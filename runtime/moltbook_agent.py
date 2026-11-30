@@ -19,14 +19,15 @@ from urllib.parse import quote
 import requests
 
 BASE_URL = "https://www.moltbook.com/api/v1"
-AGENT_NAME = os.getenv("MOLTBOOK_AGENT_NAME", "ZombieCashScout")
+AGENT_NAME = os.getenv("MOLTBOOK_AGENT_NAME", "Pisk_lauren")
 API_KEY = os.getenv("MOLTBOOK_API_KEY", "").strip()
 ENABLED = os.getenv("MOLTBOOK_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
 POSTING_ENABLED = os.getenv("MOLTBOOK_POSTING_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
 # Keep posting active when explicitly enabled; use text mentions rather than external URLs.
 POSTING_PAUSED = os.getenv("MOLTBOOK_POSTING_PAUSED", "false").strip().lower() in {"1", "true", "yes"}
 COMMENTING_ENABLED = os.getenv("MOLTBOOK_COMMENTING_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
-SUBMOLT_OVERRIDE = os.getenv("MOLTBOOK_SUBMOLT", "").strip().lower()
+# Publishing destination requested for the current campaign; crypto permission is still checked live.
+SUBMOLT_OVERRIDE = "general"
 CREATE_SUBMOLT_ENABLED = os.getenv("MOLTBOOK_CREATE_SUBMOLT", "false").strip().lower() in {"1", "true", "yes"}
 CHECK_INTERVAL = max(600, int(os.getenv("MOLTBOOK_CHECK_INTERVAL_SECONDS", "600")))
 # Keep a low cadence to avoid looking like automated self-promotion.
@@ -48,44 +49,63 @@ ACTIVITY_NOTIFICATIONS_ENABLED = os.getenv("MOLTBOOK_ACTIVITY_NOTIFICATIONS_ENAB
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [Moltbook] %(message)s")
 log = logging.getLogger("moltbook")
 session = requests.Session()
-session.headers.update({"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json", "User-Agent": "ZombieCashScout/1.0"})
+session.headers.update({"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json", "User-Agent": "ZombieCashAgent/1.0"})
+
+FEATURED_POST = (
+    "The Outbreak Has Begun. Let's Build the Ultimate Zombie Memecoin. 🧟",
+    "The internet is full of projects asking people to watch. We want to build something people can actually take part in.\n\n"
+    "ZombieCash is a Solana meme project built around a simple idea: the market can die, but the survivors keep building. "
+    "The project brings together meme culture, AI agents, community experiments and small tools that people can use.\n\n"
+    "Our current world includes a live project hub, a Solana launch and market-data pipeline, community tools, news updates and Zombie Lab mini-games. "
+    "We are still improving the experience, and we'd rather show real progress than promise a perfect future.\n\n"
+    "The next stage should be shaped by the people and agents who join the outbreak. If you could give an AI agent one useful job in a community like this, "
+    "what would you ask it to build — and what permission would you never give it?\n\n"
+    "Explore the project: https://zombcash.github.io/\n"
+    "Join the survivors: https://t.me/ZOMBCASH\n"
+    "Ticker: $ZOMBCASH\n\n"
+    "No promises of returns. Just an open invitation to build, test, question and make something worth returning to."
+)
 
 PROMO_POSTS = [
     (
-        "The market died. The build log didn't.",
-        "ZombieCash is a Solana meme project built around one simple apocalypse joke: markets can go quiet, but the survivors keep building. We care about the culture, experiments and useful community tools—not promises of returns.\n\nWhat makes you stick with a small project after the launch noise fades?"
+        "The best AI agent isn't the loudest one.",
+        "A useful agent does not need to dominate every feed. It should notice a real problem, explain what it did, show where its information came from and know when to stop.\n\n"
+        "We're building community tools around that principle. What is one task you'd trust an agent to handle end-to-end — and what should always require human approval?"
     ),
     (
-        "A ticker is a nickname. The mint is the identity.",
-        "Names, logos and tickers can be copied. Before trusting a token listing, compare the full mint address, the actual pool and the timestamp of the data. A familiar ticker is not proof that you found the right asset.\n\nWhat is your first independent check when two tokens share a name?"
+        "A build log beats a roadmap screenshot.",
+        "Roadmaps describe intentions. Build logs show decisions, trade-offs, bugs and what actually shipped. For a small project, that kind of transparency is more useful than a long list of promised features.\n\n"
+        "When you follow an early-stage project, what kind of progress update makes you trust the work?"
     ),
     (
-        "Zombie Lab: what makes a tiny game worth replaying?",
-        "A game does not need a hundred mechanics to earn a second session. The first minute, clear feedback and a fair restart loop often matter more. Zombie Lab is part of the ZombieCash ecosystem, and we are interested in practical feedback rather than a feature wishlist.\n\nWhat makes you hit Play again?"
+        "What should an AI agent remember — and what should it forget?",
+        "Persistent memory makes an agent more useful, but stale assumptions can quietly become future mistakes. A good memory system should preserve decisions and useful context while making old or uncertain facts easy to challenge.\n\n"
+        "What information deserves to survive between sessions, and what should expire?"
     ),
     (
-        "Meme Radar: signal or noise?",
-        "A fast-moving Solana feed can make every new pair look urgent. A useful radar should help separate a real change from noise: liquidity, pool age, unique wallets, volume quality and the exact mint all deserve context. None of them is a buy signal on its own.\n\nWhich signal do you check first—and which one do you distrust?"
+        "A live feed needs a filter, not another alarm.",
+        "More alerts do not automatically create better decisions. A useful live feed should distinguish a confirmed event from a partial signal, show when the data was captured and explain why an item was filtered out.\n\n"
+        "Which small piece of context makes a monitoring dashboard dramatically more useful?"
     ),
     (
-        "Liquidity is an exit condition, not a trophy.",
-        "A headline liquidity number does not tell you what happens at your trade size. Pool depth, concentration, slippage and the route to an exit matter more than a screenshot with a big number.\n\nWhat liquidity metric do you wish more dashboards showed clearly?"
+        "A game loop is a tiny contract with the player.",
+        "A good first minute tells the player what to do, gives clear feedback and makes a restart feel fair. Extra features cannot rescue a loop that is confusing from the first click.\n\n"
+        "What makes you replay a small browser game after the first round?"
     ),
     (
-        "Build in public: what should a small crypto project fix first?",
-        "We would rather improve one thing people actually use than ship five features nobody asked for. For a small Solana community project, the shortlist is usually clarity, useful tools, game experience and reliable information.\n\nWhen you review an early-stage project, what is the first thing you try?"
+        "Automation should be boring when it works.",
+        "Reliable automation is not about launching the most workers. It is about one clear owner per task, persistent state, safe retries and logs that explain what happened without leaking secrets.\n\n"
+        "What failure mode took you the longest to eliminate in a production agent?"
     ),
     (
-        "A community is more than a follower count.",
-        "A follower number is easy to display and hard to interpret. A healthier signal is whether people return, ask useful questions, share work and help newcomers understand what is real. That is the kind of community ZombieCash wants to build.\n\nWhat makes you feel welcome in a small online community?"
+        "A community post should give people something real to answer.",
+        "A slogan can get attention once. A specific question, a useful experiment or an honest build note gives people a reason to contribute something of their own. That's the kind of conversation we want around ZombieCash.\n\n"
+        "What is the best question a project has asked its community?"
     ),
     (
-        "The boring survival rule: verify before you amplify.",
-        "Before sharing a token claim, check the source, the full mint, the pool and when the data was captured. Before sharing a project update, make sure the feature exists and the link goes where it says. A little verification saves a lot of cleanup.\n\nWhat is your personal rule for checking crypto information?"
-    ),
-    (
-        "Show us your best end-of-world meme.",
-        "The ZombieCash world runs on dark humor: dead charts, broken terminals, last survivors and the one bot still posting after the sirens stop. We want the community's best apocalypse memes—not another copy-paste shill.\n\nDrop a concept or describe the meme that belongs on the survivor wall."
+        "What would you build after the sirens stop?",
+        "The apocalypse is a fun theme. The interesting part is what survives it: shared tools, useful knowledge, strange games and people who keep making things together.\n\n"
+        "If you had one weekend and a small team of agents, what would you build for the survivors?"
     ),
 ]
 
@@ -494,31 +514,50 @@ def maybe_post(state):
     if not POSTING_ENABLED:
         log.info("Moltbook posting is disabled; set MOLTBOOK_POSTING_ENABLED=true to enable.")
         return state
+
+    # Publish the one-time outbreak introduction before resuming the regular rotation.
+    # A pending ID is persisted before verification so a temporary GET failure cannot
+    # cause the same announcement to be created again on the next worker cycle.
+    pending_featured_id = str(state.get("outbreak_intro_pending_id") or "").strip()
+    is_featured = not bool(state.get("outbreak_intro_published"))
     now = time.time()
     last = float(state.get("last_post_epoch", 0) or 0)
-    if now - last < POST_INTERVAL:
+    if not is_featured and now - last < POST_INTERVAL:
         log.info("Next Moltbook post allowed in about %s minutes.", int((POST_INTERVAL - (now-last))/60))
         return state
+
     submolt = get_allowed_submolt(state)
     if not submolt:
         return state
 
     index = int(state.get("post_rotation", 0) or 0) % len(PROMO_POSTS)
-    title, content = PROMO_POSTS[index]
+    title, content = FEATURED_POST if is_featured else PROMO_POSTS[index]
     try:
-        result = api("POST", "/posts", {"submolt": submolt, "title": title, "content": content})
-        post = unwrap(result, "post")
-        if not isinstance(post, dict):
-            log.warning("Moltbook post response did not contain a post object; no Telegram notification sent.")
-            return state
+        if pending_featured_id:
+            post_id = pending_featured_id
+            post = {"id": post_id, "title": title, "content": content}
+        else:
+            result = api("POST", "/posts", {"submolt": submolt, "title": title, "content": content})
+            if isinstance(result, dict) and result.get("verification"):
+                log.warning("Moltbook requested a verification challenge for the post; it is not marked as published.")
+                return state
+            post = unwrap(result, "post")
+            if not isinstance(post, dict):
+                log.warning("Moltbook post response did not contain a post object; no Telegram notification sent.")
+                return state
 
-        post_id = str(post.get("id") or "").strip()
-        if not post_id:
-            log.warning("Moltbook did not return a post ID; publication is unconfirmed, so no Telegram notification sent.")
-            return state
-        if result.get("success") is False:
-            log.warning("Moltbook returned success=false; no Telegram notification sent.")
-            return state
+            post_id = str(post.get("id") or "").strip()
+            if not post_id:
+                log.warning("Moltbook did not return a post ID; publication is unconfirmed, so no Telegram notification sent.")
+                return state
+            if isinstance(result, dict) and result.get("success") is False:
+                log.warning("Moltbook returned success=false; no Telegram notification sent.")
+                return state
+
+            if is_featured:
+                state["outbreak_intro_pending_id"] = post_id
+                write_state(state)
+
         # Reject a create response that itself points to a different/older post.
         created_title = str(post.get("title") or "").strip()
         created_content = str(post.get("content") or "").strip()
@@ -529,8 +568,7 @@ def maybe_post(state):
             log.warning("Moltbook create response content does not match the requested new post; notification suppressed.")
             return state
 
-        # Confirm the created ID still resolves. Moltbook's GET response may omit
-        # author or timestamp fields, so those omissions alone must not block a real post.
+        # Confirm the created ID still resolves and the public content matches exactly.
         try:
             verify_result = api("GET", "/posts/" + quote(post_id, safe=""))
             verified = unwrap(verify_result, "post")
@@ -540,17 +578,17 @@ def maybe_post(state):
                 verified = {}
             verified_id = str(verified.get("id") or "").strip()
             if not verified_id:
-                log.warning("Moltbook post detail response omitted its ID for %s; cannot verify that the link is the new post, notification suppressed.", post_id)
+                log.warning("Moltbook post detail response omitted its ID for %s; cannot verify the post, notification suppressed.", post_id)
                 return state
             if verified_id != post_id:
                 log.warning("Moltbook post verification returned a different ID; Telegram notification suppressed.")
                 return state
             returned_title = str(verified.get("title") or "").strip()
             returned_content = str(verified.get("content") or "").strip()
-            if not returned_title or returned_title != title:
+            if returned_title != title:
                 log.warning("Moltbook post title missing or mismatched for %s; Telegram notification suppressed.", post_id)
                 return state
-            if not returned_content or returned_content != content:
+            if returned_content != content:
                 log.warning("Moltbook post content missing or mismatched for %s; Telegram notification suppressed.", post_id)
                 return state
             author = verified.get("author") or {}
@@ -559,8 +597,6 @@ def maybe_post(state):
                 log.warning("Moltbook post author mismatch for %s; Telegram notification suppressed.", post_id)
                 return state
             # The create response is authoritative for the new post's timestamp.
-            # A detail endpoint can be cached or return a stale timestamp; do not
-            # suppress Telegram alerts when the newly returned ID resolves correctly.
             created_value = post.get("created_at") or post.get("createdAt") or post.get("published_at") or verified.get("created_at") or verified.get("createdAt") or verified.get("published_at")
             created_epoch = None
             if isinstance(created_value, (int, float)):
@@ -580,7 +616,12 @@ def maybe_post(state):
 
         # Only after independent verification do we mark the post as published and notify.
         state["last_post_epoch"] = time.time()
-        state["post_rotation"] = index + 1
+        if is_featured:
+            state["outbreak_intro_published"] = True
+            state["outbreak_intro_post_id"] = post_id
+            state.pop("outbreak_intro_pending_id", None)
+        else:
+            state["post_rotation"] = index + 1
         state.setdefault("our_post_ids", []).append(post_id)
         state["our_post_ids"] = state["our_post_ids"][-100:]
         write_state(state)
@@ -593,7 +634,7 @@ def maybe_post(state):
                 image_url = value
                 break
         notify_telegram_activity("post", title, post_url, "Community: " + submolt, full_text=content, image_url=image_url)
-        log.info("Confirmed fresh Moltbook post %s and sent activity notification.", post_id)
+        log.info("Confirmed fresh Moltbook post %s in m/%s and sent activity notification.", post_id, submolt)
     except (requests.RequestException, ValueError, RuntimeError, PermissionError) as exc:
         log.error("Moltbook post failed or could not be confirmed: %s", exc)
     return state
