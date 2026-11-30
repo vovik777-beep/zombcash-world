@@ -23,7 +23,7 @@ AGENT_NAME = os.getenv("MOLTBOOK_AGENT_NAME", "Pisk_lauren")
 API_KEY = os.getenv("MOLTBOOK_API_KEY", "").strip()
 ENABLED = os.getenv("MOLTBOOK_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
 POSTING_ENABLED = os.getenv("MOLTBOOK_POSTING_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
-# Keep posting active when explicitly enabled; use text mentions rather than external URLs.
+# Regular community posts stay link-free; the one-time project introduction may include official links.
 POSTING_PAUSED = os.getenv("MOLTBOOK_POSTING_PAUSED", "false").strip().lower() in {"1", "true", "yes"}
 COMMENTING_ENABLED = os.getenv("MOLTBOOK_COMMENTING_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
 # Publishing destination requested for the current campaign; crypto permission is still checked live.
@@ -516,9 +516,9 @@ def maybe_post(state):
         log.info("Moltbook posting is disabled; set MOLTBOOK_POSTING_ENABLED=true to enable.")
         return state
 
-    # Publish the one-time outbreak introduction before resuming the regular rotation.
-    # A pending ID is persisted before verification so a temporary GET failure cannot
-    # cause the same announcement to be created again on the next worker cycle.
+    # Try the one-time project introduction first. If m/general does not permit crypto,
+    # keep that announcement queued and continue with the non-crypto community rotation.
+    # Persist a created ID before verification to prevent duplicate announcements.
     pending_featured_id = str(state.get("outbreak_intro_pending_id") or "").strip()
     is_featured = not bool(state.get("outbreak_intro_published"))
     now = time.time()
