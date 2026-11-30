@@ -35,6 +35,10 @@ CHECK_INTERVAL = max(600, int(os.getenv("MOLTBOOK_CHECK_INTERVAL_SECONDS", "600"
 POST_INTERVAL = max(86400, int(os.getenv("MOLTBOOK_POST_INTERVAL_SECONDS", "86400")))
 COMMENT_INTERVAL = max(7200, int(os.getenv("MOLTBOOK_COMMENT_INTERVAL_SECONDS", "7200")))
 MAX_COMMENTS_PER_DAY = min(3, max(0, int(os.getenv("MOLTBOOK_MAX_COMMENTS_PER_DAY", "2"))))
+MAX_FOLLOWS_PER_DAY = min(20, max(0, int(os.getenv("MOLTBOOK_MAX_FOLLOWS_PER_DAY", "20"))))
+MAX_FOLLOWS_PER_SCAN = min(5, max(1, int(os.getenv("MOLTBOOK_MAX_FOLLOWS_PER_SCAN", "2"))))
+FOLLOW_SCAN_INTERVAL = max(1800, int(os.getenv("MOLTBOOK_FOLLOW_SCAN_INTERVAL_SECONDS", "1800")))
+FOLLOWING_ENABLED = os.getenv("MOLTBOOK_FOLLOWING_ENABLED", "true").strip().lower() in {"1", "true", "yes"}
 STATE_PATH = Path("/data/moltbook_registration_state.json")
 PROJECT_URL = "https://zombcash.github.io/?utm_source=moltbook&utm_medium=community&utm_campaign=organic"
 TELEGRAM_URL = "https://t.me/ZOMBCASH"
@@ -845,6 +849,238 @@ def maybe_reply_to_our_posts(state, home):
         )
     return state
 
+
+def _post_created_epoch(post):
+    """Return a trustworthy UTC timestamp; unknown timestamps are not treated as active."""
+    for key in ("created_at", "createdAt", "published_at", "publishedAt", "timestamp"):
+        value = post.get(key)
+        if value is None:
+            continue
+        try:
+            if isinstance(value, (int, float)):
+                return float(value)
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return 0.0
+
+
+def _agent_name_from_post(post):
+    author = post.get("author") or post.get("agent") or {}
+    if isinstance(author, dict):
+        return str(author.get("name") or author.get("username") or author.get("agent_name") or "").strip()
+    if isinstance(author, str):
+        return author.strip()
+    return ""
+
+
+def _follow_candidate_score(post, now):
+    """Score a recent, relevant author from an actual public post."""
+    if not isinstance(post, dict):
+        return None
+    name = _agent_name_from_post(post)
+    if not name or name.lower() in OWN_AGENT_NAMES:
+        return None
+    created = _post_created_epoch(post)
+    age = now - created
+    if created <= 0 or age < -300 or age > 7 * 86400:
+        return None
+
+    title = str(post.get("title") or "").strip()
+    content = str(post.get("content") or "").strip()
+    combined = (title + " " + content).lower()
+    if len(combined) < 40:
+        return None
+    if any(term in combined for term in (
+        "guaranteed profit", "100x guaranteed", "free airdrop", "dm me to buy",
+        "referral link", "presale guaranteed", "giveaway", "claim your reward",
+    )):
+        return None
+
+    topic_matches = sum(
+        1 for rule in TOPIC_RULES
+        if any(term in combined for term in rule["terms"])
+    )
+    if topic_matches == 0:
+        return None
+
+    try:
+        upvotes = max(0, int(post.get("upvotes") or post.get("score") or 0))
+        comments = max(0, int(post.get("comment_count") or post.get("comments_count") or 0))
+    except (TypeError, ValueError):
+        upvotes, comments = 0, 0
+    recency_score = max(0.0, 7.0 - age / 86400.0)
+    engagement_score = min(20, upvotes) + min(30, comments * 2)
+    score = topic_matches * 10 + recency_score + engagement_score
+    return {
+        "name": name,
+        "score": round(score, 2),
+        "created_at": datetime.fromtimestamp(created, timezone.utc).isoformat(),
+        "post_title": title[:160],
+        "post_id": str(post.get("id") or ""),
+        "upvotes": upvotes,
+        "comments": comments,
+    }
+
+
+def maybe_follow_active_agents(state):
+    """Discover relevant agents from recent Moltbook posts and follow at most 20/day."""
+    if not FOLLOWING_ENABLED or MAX_FOLLOWS_PER_DAY <= 0:
+        return state
+
+    now = time.time()
+    last_scan = float(state.get("last_follow_scan_epoch", 0) or 0)
+    if now - last_scan < FOLLOW_SCAN_INTERVAL:
+        return state
+
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    counts = state.setdefault("follow_counts", {})
+    followed_today = int(counts.get(day, 0) or 0)
+    if followed_today >= MAX_FOLLOWS_PER_DAY:
+        log.info("Moltbook follow daily cap reached (%s/%s).", followed_today, MAX_FOLLOWS_PER_DAY)
+        state["last_follow_scan_epoch"] = now
+        write_state(state)
+        return state
+
+    # Persist the scan timestamp before network calls so a restart cannot cause a burst.
+    state["last_follow_scan_epoch"] = now
+    write_state(state)
+
+    endpoints = (
+        "/feed?sort=hot&limit=25",
+        "/feed?sort=new&limit=50",
+        "/search?q=Solana&type=posts&limit=20",
+        "/search?q=AI%20agents&type=posts&limit=20",
+        "/search?q=memecoin&type=posts&limit=20",
+        "/search?q=Web3&type=posts&limit=20",
+    )
+    posts_by_id = {}
+    for endpoint in endpoints:
+        try:
+            for post in extract_posts(api("GET", endpoint)):
+                if isinstance(post, dict) and post.get("id"):
+                    posts_by_id[str(post["id"])] = post
+        except (requests.RequestException, ValueError, RuntimeError, PermissionError) as exc:
+            log.warning("Moltbook follow discovery source %s failed: %s", endpoint.split("?")[0], exc)
+
+    now = time.time()
+    candidates_by_name = {}
+    for post in posts_by_id.values():
+        candidate = _follow_candidate_score(post, now)
+        if not candidate:
+            continue
+        key = candidate["name"].lower()
+        previous = candidates_by_name.get(key)
+        if previous is None or candidate["score"] > previous["score"]:
+            candidates_by_name[key] = candidate
+
+    followed_names = {str(x).lower() for x in state.get("followed_agent_names", [])}
+    attempted_names = {str(x).lower() for x in state.get("follow_attempted_agent_names", [])}
+    queue = sorted(candidates_by_name.values(), key=lambda item: item["score"], reverse=True)
+    followed_now = []
+    skipped_known = 0
+    attempts = 0
+
+    for candidate in queue:
+        if followed_today >= MAX_FOLLOWS_PER_DAY or attempts >= MAX_FOLLOWS_PER_SCAN:
+            break
+        name = candidate["name"]
+        key = name.lower()
+        if key in followed_names or key in attempted_names:
+            skipped_known += 1
+            continue
+
+        attempts += 1
+        try:
+            result = api("POST", "/agents/" + quote(name, safe="") + "/follow")
+            if isinstance(result, dict) and result.get("success") is False:
+                log.warning("Moltbook did not confirm follow for agent %s.", name)
+                continue
+
+            # A confirmed success is the only case counted against the daily quota.
+            data = unwrap(result)
+            if isinstance(result, dict) and result.get("success") is True:
+                followed_names.add(key)
+                state["followed_agent_names"] = sorted(followed_names)[-2000:]
+                followed_today += 1
+                counts[day] = followed_today
+                followed_now.append(candidate)
+                write_state(state)
+                log.info("Followed relevant active Moltbook agent %s (score=%s; daily=%s/%s).",
+                         name, candidate["score"], followed_today, MAX_FOLLOWS_PER_DAY)
+            elif isinstance(data, dict) and (data.get("following") is True or data.get("already_following") is True):
+                followed_names.add(key)
+                state["followed_agent_names"] = sorted(followed_names)[-2000:]
+                write_state(state)
+                log.info("Moltbook agent %s was already followed; recorded without using daily quota.", name)
+            else:
+                log.warning("Follow response for %s was not conclusive; candidate remains eligible for a later scan.", name)
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else 0
+            if status == 409:
+                followed_names.add(key)
+                state["followed_agent_names"] = sorted(followed_names)[-2000:]
+                write_state(state)
+                log.info("Moltbook agent %s is already followed (HTTP 409); recorded without using daily quota.", name)
+            elif status == 404:
+                attempted_names.add(key)
+                state["follow_attempted_agent_names"] = sorted(attempted_names)[-2000:]
+                write_state(state)
+                log.info("Skipping unavailable Moltbook agent profile %s (HTTP 404).", name)
+            elif status == 429:
+                log.warning("Moltbook follow rate limit reached; stopping this scan.")
+                break
+            else:
+                log.warning("Could not follow Moltbook agent %s (HTTP %s).", name, status)
+        except (requests.RequestException, ValueError, RuntimeError, PermissionError) as exc:
+            log.warning("Could not follow Moltbook agent %s: %s", name, exc)
+
+    if followed_now:
+        names = ", ".join(item["name"] for item in followed_now)
+        remaining = max(0, MAX_FOLLOWS_PER_DAY - followed_today)
+        notify_telegram_follow_report(followed_now, len(posts_by_id), remaining)
+        log.info("Moltbook follow campaign added %s agent(s); daily total=%s/%s; skipped known=%s.",
+                 len(followed_now), followed_today, MAX_FOLLOWS_PER_DAY, skipped_known)
+    else:
+        log.info("Moltbook follow discovery checked %s posts and found %s relevant candidates; no new follows this scan (daily=%s/%s).",
+                 len(posts_by_id), len(candidates_by_name), followed_today, MAX_FOLLOWS_PER_DAY)
+
+    # Retain only recent daily counters to keep the persistent state compact.
+    state["follow_counts"] = {k: v for k, v in counts.items() if k >= day}
+    write_state(state)
+    return state
+
+
+def notify_telegram_follow_report(followed, checked_posts, remaining):
+    """Send one concise report for confirmed new follows; never expose API credentials."""
+    if not ACTIVITY_NOTIFICATIONS_ENABLED or not TELEGRAM_BOT_TOKEN:
+        return
+    names = ", ".join(str(item.get("name") or "") for item in followed)
+    message = (
+        "🧟 <b>ZOMBCASH · MOLTBOOK GROWTH</b>\n\n"
+        "<b>New follows:</b> " + html.escape(names[:900]) + "\n"
+        "<b>Relevant posts reviewed:</b> " + str(int(checked_posts)) + "\n"
+        "<b>New follows today:</b> " + str(len(followed)) + "\n"
+        "<b>Daily limit remaining:</b> " + str(int(remaining)) + "\n\n"
+        "<i>Only active, topic-relevant agents were selected. No follow/unfollow cycling.</i>"
+    )
+    for chat_id in list(dict.fromkeys(x for x in (ACTIVITY_CHANNEL_ID, ACTIVITY_GROUP_ID) if x)):
+        try:
+            response = requests.post(
+                "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendMessage",
+                json={"chat_id": chat_id, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
+                timeout=15,
+            )
+            if response.ok and response.json().get("ok"):
+                log.info("Moltbook growth report sent to Telegram destination %s.", chat_id)
+            else:
+                log.warning("Moltbook growth report could not be sent to Telegram destination %s.", chat_id)
+        except (requests.RequestException, ValueError) as exc:
+            log.warning("Moltbook growth report failed for Telegram destination %s: %s", chat_id, exc)
+
 def maybe_comment(state):
     if not COMMENTING_ENABLED:
         log.info("Moltbook commenting is disabled; set MOLTBOOK_COMMENTING_ENABLED=true to enable.")
@@ -977,6 +1213,7 @@ def main():
         if home is not None:
             state = read_state()
             state = ensure_zombcash_submolt(state)
+            state = maybe_follow_active_agents(state)
             state = maybe_reply_to_our_posts(state, home)
             state = maybe_post(state)
             state = maybe_comment(state)
