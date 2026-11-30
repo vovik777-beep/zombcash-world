@@ -343,12 +343,9 @@ def ensure_zombcash_submolt(state):
         log.error("Moltbook community creation failed; no automatic retry will be made: %s", exc)
     return state
 
-def get_allowed_submolt(state=None):
-    """Find a crypto-permitted community; trust our confirmed creation response for our own submolt."""
+def get_allowed_submolt(state=None, require_crypto=True):
+    """Resolve the configured community; only crypto posts require explicit crypto permission."""
     state = state if isinstance(state, dict) else {}
-    # Moltbook may omit allow_crypto from community list/detail payloads even when
-    # creation was confirmed with allow_crypto=true. Avoid blocking our own community
-    # forever when the persisted creation confirmation is available.
     if SUBMOLT_OVERRIDE == "zombcash" and state.get("zombcash_submolt_created") is True:
         log.info("Using our confirmed ZombieCash community 'zombcash' (created with allow_crypto=true).")
         return "zombcash"
@@ -373,8 +370,6 @@ def get_allowed_submolt(state=None):
             if not candidates:
                 candidates = [(SUBMOLT_OVERRIDE, {})]
         else:
-            # Prefer communities whose names suggest relevant topics, but check
-            # the detail endpoint rather than assuming that the name grants permission.
             relevant = ("crypto", "solana", "memecoin", "meme", "token", "defi", "web3", "blockchain")
             candidates = [(name, item) for name, item in normalized
                           if any(term in name for term in relevant)]
@@ -384,6 +379,7 @@ def get_allowed_submolt(state=None):
         checked = 0
         for name, item in candidates:
             checked += 1
+            community_exists = bool(item.get("name") or item.get("slug"))
             allowed = item.get("allow_crypto") is True or item.get("crypto_allowed") is True
             if not allowed:
                 try:
@@ -392,20 +388,25 @@ def get_allowed_submolt(state=None):
                     if not isinstance(detail, dict):
                         detail = detail_data.get("data", detail_data) if isinstance(detail_data, dict) else {}
                     if isinstance(detail, dict):
+                        community_exists = community_exists or str(detail.get("name") or detail.get("slug") or "").strip().lower() == name
                         allowed = detail.get("allow_crypto") is True or detail.get("crypto_allowed") is True
                 except (requests.RequestException, ValueError, RuntimeError, PermissionError) as exc:
                     log.debug("Could not inspect Moltbook community '%s': %s", name, exc)
+
             if allowed:
                 log.info("Found Moltbook community allowing crypto posts: '%s'.", name)
                 return name
+            if name == "general" and not require_crypto and community_exists:
+                log.info("Using existing m/general for a non-crypto community post; crypto promotion remains blocked unless Moltbook confirms permission.")
+                return name
 
         if SUBMOLT_OVERRIDE:
-            log.warning("Configured MOLTBOOK_SUBMOLT '%s' was not found or does not explicitly allow crypto.", SUBMOLT_OVERRIDE)
+            log.warning("Configured MOLTBOOK_SUBMOLT '%s' is unavailable or does not allow the requested content type.", SUBMOLT_OVERRIDE)
         else:
-            log.warning("No crypto-permitted Moltbook community found after checking %s community details; skipping promotional post.", checked)
+            log.warning("No suitable Moltbook community found after checking %s community details; skipping post.", checked)
         return None
     except (requests.RequestException, ValueError, RuntimeError, PermissionError) as exc:
-        log.warning("Could not verify crypto-permitted Moltbook communities: %s", exc)
+        log.warning("Could not verify Moltbook community availability: %s", exc)
         return None
 
 def notify_telegram_activity(kind, title, post_url, detail="", full_text="", image_url=""):
@@ -526,12 +527,28 @@ def maybe_post(state):
         log.info("Next Moltbook post allowed in about %s minutes.", int((POST_INTERVAL - (now-last))/60))
         return state
 
-    submolt = get_allowed_submolt(state)
+    index = int(state.get("post_rotation", 0) or 0) % len(PROMO_POSTS)
+    if pending_featured_id:
+        submolt = SUBMOLT_OVERRIDE or "general"
+    elif is_featured:
+        submolt = get_allowed_submolt(state, require_crypto=True)
+        if not submolt:
+            log.warning("The featured ZombieCash announcement remains queued: m/general has not confirmed crypto-post permission.")
+            is_featured = False
+            title, content = PROMO_POSTS[index]
+            submolt = get_allowed_submolt(state, require_crypto=False)
+        else:
+            title, content = FEATURED_POST
+    else:
+        submolt = get_allowed_submolt(state, require_crypto=False)
+        title, content = PROMO_POSTS[index]
     if not submolt:
         return state
-
-    index = int(state.get("post_rotation", 0) or 0) % len(PROMO_POSTS)
-    title, content = FEATURED_POST if is_featured else PROMO_POSTS[index]
+    if not is_featured and now - last < POST_INTERVAL:
+        log.info("Next Moltbook post allowed in about %s minutes.", int((POST_INTERVAL - (now-last))/60))
+        return state
+    if is_featured:
+        title, content = FEATURED_POST
     try:
         if pending_featured_id:
             post_id = pending_featured_id
