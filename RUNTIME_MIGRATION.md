@@ -13,7 +13,8 @@ This document records the migration of the ZombieCash production runtime from th
 - **Deployment entrypoint:** repository-root `start.sh`
 - **Current app status checked:** `running` (2026-12-01)
 - **Configured source repository checked in FadeHost:** `vovik777-beep/zombcash-world`
-- **Latest public main commit observed:** `bd16fc587a6c00909e82475d7c5e30d63e22795e` (2026-11-30)
+- **Latest runtime-code commit observed before documentation-only corrections:** `bd16fc587a6c00909e82475d7c5e30d63e22795e` (2026-11-30)
+- **Documentation correction commit:** `bfc9f2d753d4fa00a86191a6f00230fde0e467c5` (2026-12-01)
 
 The FadeHost status response confirms the app name, app ID, running state and configured repository. It does not expose the exact deployed commit SHA; do not claim that the running container is byte-for-byte at the latest GitHub commit unless a deployment record or runtime build metadata confirms it.
 
@@ -82,6 +83,7 @@ The runtime was copied from private `vovik777-beep/zombcash-bot`, branch `main`,
 - FadeHost app: `zombcash-bot` — `running`
 - Configured repository: `vovik777-beep/zombcash-world`
 - Public branch: `main`
-- Latest GitHub main SHA observed: `bd16fc587a6c00909e82475d7c5e30d63e22795e`
+- Latest runtime-code SHA observed before documentation-only corrections: `bd16fc587a6c00909e82475d7c5e30d63e22795e`
+- Documentation correction commit: `bfc9f2d753d4fa00a86191a6f00230fde0e467c5`
 - Exact deployed SHA: not exposed by the available FadeHost status response
 - Runtime logs showed an image-generation provider HTTP 503 / Pollinations failure during an auto-post attempt; retry was deferred. This is a separate runtime issue, not evidence that the deployment source is incorrect.
