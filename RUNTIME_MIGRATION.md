@@ -68,7 +68,7 @@ SOI source and tests are retained, but the production source disables SOI collec
 2. Edit runtime files under `runtime/`; use root `start.sh` and root `requirements.txt` as deployment entrypoints.
 3. Treat `vovik777-beep/zombcash-bot` as historical/private source only. Do not commit current fixes there unless the user explicitly requests historical maintenance.
 4. Before a production change, fetch the current file from public `main`, inspect its SHA and surrounding code, then make the smallest safe change.
-5. Never touch the separate `zombcash-local-control`, website files, or the prohibited `zombcash-world` boundary incorrectly; for this project, `zombcash-world` is the active public ecosystem/runtime repository and may be changed only for the requested bot/runtime or website task in its appropriate paths.
+5. Keep the separate `zombcash-local-control` repository independent. Within `zombcash-world`, change only the requested paths: `runtime/` for bot/runtime work and root website files for website work.
 6. Do not change FadeHost app identity, repository configuration, environment variables, restart the service, or alter persistent data unless the task requires it and the user has authorized that operational action.
 7. After a code change, validate the affected files/tests, inspect FadeHost logs and service health, and report the deployed commit only when confirmed.
 
