@@ -2394,7 +2394,7 @@ async def sniper_paper_list(request):
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
     try:
         positions = await _supabase_request(
-            "POST", "rpc/sniper_paper_list",
+            "POST", "rpc/sniper_demo_paper_list",
             payload={"p_telegram_id": int(telegram_id)},
         )
         return web.json_response({"ok": True, "positions": positions if isinstance(positions, list) else []})
@@ -2418,7 +2418,7 @@ async def sniper_paper_save(request):
         return web.json_response({"error": "Expected a valid JSON paper position"}, status=400)
     try:
         saved = await _supabase_request(
-            "POST", "rpc/sniper_paper_save",
+            "POST", "rpc/sniper_demo_paper_save",
             payload={"p_telegram_id": int(telegram_id), "p_position": position},
         )
         return web.json_response({"ok": True, "position": saved})
