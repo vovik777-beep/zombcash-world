@@ -11,6 +11,7 @@ log = logging.getLogger("zombcash.sniper.boost_paper")
 DEX_API = "https://api.dexscreener.com"
 POLL_SECONDS = 25
 MAX_BOOSTS = 60
+WRAPPED_SOL = "So11111111111111111111111111111111111111112"
 
 
 def _num(value, default=0.0):
@@ -22,8 +23,10 @@ def _num(value, default=0.0):
 
 
 def _rank_pair(pair):
-    liq = _num((pair.get("liquidity") or {}).get("usd"))
-    return liq
+    quote = pair.get("quoteToken") or {}
+    if quote.get("symbol") != "SOL" and quote.get("address") != WRAPPED_SOL:
+        return -1.0
+    return _num((pair.get("liquidity") or {}).get("usd"), -1.0)
 
 
 async def _load_boost_candidates(session, extra_mints=None):
@@ -42,7 +45,7 @@ async def _load_boost_candidates(session, extra_mints=None):
             response.raise_for_status()
             rows = await response.json(content_type=None)
         for pair in rows if isinstance(rows, list) else []:
-            if pair.get("chainId") != "solana":
+            if pair.get("chainId") != "solana" or _rank_pair(pair) < 0:
                 continue
             mint = str((pair.get("baseToken") or {}).get("address") or "")
             if mint not in batch:
