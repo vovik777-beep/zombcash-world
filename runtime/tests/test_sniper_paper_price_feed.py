@@ -205,7 +205,7 @@ class PaperPriceFeedTests(unittest.TestCase):
                 {
                     "attributes": {"address": "11111111111111111111111111111111",
                                    "base_token_price_native_currency": "0.000001",
-                                   "reserve_in_usd": "499.99"},
+                                   "reserve_in_usd": "0.99"},
                     "relationships": {
                         "base_token": {"data": {"id": "solana_" + MINT}},
                         "quote_token": {"data": {"id": "solana_" + SOL_MINT}},
