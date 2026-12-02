@@ -2394,7 +2394,7 @@ async def sniper_paper_list(request):
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
     try:
         positions = await _supabase_request(
-            "POST", "rpc/sniper_paper_list",
+            "POST", "rpc/sniper_demo_paper_list",
             payload={"p_telegram_id": int(telegram_id)},
         )
         return web.json_response({"ok": True, "positions": positions if isinstance(positions, list) else []})
@@ -2418,7 +2418,7 @@ async def sniper_paper_save(request):
         return web.json_response({"error": "Expected a valid JSON paper position"}, status=400)
     try:
         saved = await _supabase_request(
-            "POST", "rpc/sniper_paper_save",
+            "POST", "rpc/sniper_demo_paper_save",
             payload={"p_telegram_id": int(telegram_id), "p_position": position},
         )
         return web.json_response({"ok": True, "position": saved})
@@ -2486,7 +2486,9 @@ async def _sniper_live_engine_status(*, check_rpc=False):
             )
     except Exception as exc:
         checks = {"databaseHealthError": type(exc).__name__}
-    if code_ready and global_enabled and check_rpc:
+    # A read-only readiness request must probe RPC even while the global Live
+    # kill switch is off; the probe cannot arm trading or submit transactions.
+    if check_rpc:
         rpc_operational = await check_execution_rpc()
     return {
         "codeReady": code_ready,
@@ -2496,6 +2498,27 @@ async def _sniper_live_engine_status(*, check_rpc=False):
         "available": code_ready and database_ready and global_enabled and rpc_operational is True,
         "checks": checks,
     }
+
+async def sniper_live_status(request):
+    """Authenticated, read-only Live preflight including a fresh execution RPC probe."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        status = await _sniper_live_engine_status(check_rpc=True)
+        return web.json_response({
+            "ok": True,
+            "liveExecutionStatus": status,
+            "tradingMode": "paper",
+            "liveArmed": False,
+            "note": "Read-only preflight. This endpoint never enables Live trading or submits orders.",
+        }, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Sniper Live status check failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not check Live execution readiness."}, status=502)
+
 
 async def sniper_settings_update(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4150,6 +4173,7 @@ app.router.add_get("/api/roulette/stats", roulette_demo_stats)
 app.router.add_get("/api/sniper/candidates", sniper_candidate_sources)
 app.router.add_get("/api/sniper/trades", sniper_trade_latest)
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
+app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)

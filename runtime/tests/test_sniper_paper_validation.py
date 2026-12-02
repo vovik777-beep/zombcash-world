@@ -157,5 +157,35 @@ class SniperDemoPaperIsolationApiTests(unittest.TestCase):
         self.assertEqual(rpc.await_args.args[:2], ("POST", "rpc/sniper_demo_paper_clear"))
 
 
+class SniperLiveReadinessTests(unittest.TestCase):
+    def test_read_only_preflight_checks_rpc_while_global_live_switch_is_off(self):
+        async def run_check():
+            health = {
+                "ready": True,
+                "checks": {
+                    "exit_retry": True,
+                    "exit_attempt_recording": True,
+                    "entry_buy_count_filter": True,
+                    "entry_social_filter": True,
+                },
+            }
+            with (
+                patch("sniper_execution.live_execution_ready", return_value=True),
+                patch("sniper_execution.live_execution_enabled", return_value=False),
+                patch("sniper_execution.check_execution_rpc", new=AsyncMock(return_value=True)) as rpc_check,
+                patch.object(api_server, "_supabase_request", new=AsyncMock(return_value=health)),
+            ):
+                status = await api_server._sniper_live_engine_status(check_rpc=True)
+                rpc_check.assert_awaited_once()
+                return status
+
+        status = asyncio.run(run_check())
+        self.assertTrue(status["codeReady"])
+        self.assertTrue(status["databaseReady"])
+        self.assertFalse(status["globalEnabled"])
+        self.assertTrue(status["rpcOperational"])
+        self.assertFalse(status["available"])
+
+
 if __name__ == "__main__":
     unittest.main()
