@@ -13,7 +13,8 @@ log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SHRINE_MAX_ACTIVE_SUBSCRIPTIONS = 20
-SHRINE_SUBSCRIPTION_TTL_SECONDS = 30
+# Keep launch subscriptions alive through the full 60-second Paper entry window.
+SHRINE_SUBSCRIPTION_TTL_SECONDS = 65
 PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
 SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
 
@@ -160,6 +161,10 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         metadata_tasks = set()
         quote_mints = {}
         pending_trades = {}
+        # Keep WebSocket reads independent from Supabase latency. A bounded queue
+        # absorbs short database slowdowns without silently stalling the trade stream.
+        trade_write_queue = asyncio.Queue(maxsize=5000)
+        trade_writer_task = None
         metadata_lock = asyncio.Lock()
         last_metadata_request = [0.0]
         try:
@@ -187,17 +192,41 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         if not normalized:
                             return None
                         try:
-                            await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
-                            feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
-                            feed_state["lastTradeAt"] = int(time.time() * 1000)
-                            feed_state["shrineTradeLastError"] = None
-                            feed_state["shrineTradeLastInvalidReason"] = None
+                            trade_write_queue.put_nowait(normalized)
+                            feed_state["shrineTradeWriteQueueDepth"] = trade_write_queue.qsize()
                             return True
-                        except Exception as exc:
-                            feed_state["shrineTradePersistErrors"] = int(feed_state.get("shrineTradePersistErrors", 0)) + 1
-                            feed_state["shrineTradeLastError"] = type(exc).__name__
-                            log.warning("[Sniper] Shrine trade persist failed (%s)", type(exc).__name__)
+                        except asyncio.QueueFull:
+                            feed_state["shrineTradeWriteQueueDrops"] = int(feed_state.get("shrineTradeWriteQueueDrops", 0)) + 1
+                            log.error("[Sniper] Shrine trade write queue full; dropping mint=%s", normalized["mint"])
                             return False
+
+                    async def trade_writer():
+                        while True:
+                            normalized = await trade_write_queue.get()
+                            try:
+                                last_error = None
+                                for attempt in range(3):
+                                    try:
+                                        await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
+                                        last_error = None
+                                        break
+                                    except Exception as exc:
+                                        last_error = exc
+                                        if attempt < 2:
+                                            await asyncio.sleep(0.25 * (2 ** attempt))
+                                if last_error is not None:
+                                    raise last_error
+                                feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
+                                feed_state["lastTradeAt"] = int(time.time() * 1000)
+                                feed_state["shrineTradeLastError"] = None
+                                feed_state["shrineTradeLastInvalidReason"] = None
+                            except Exception as exc:
+                                feed_state["shrineTradePersistErrors"] = int(feed_state.get("shrineTradePersistErrors", 0)) + 1
+                                feed_state["shrineTradeLastError"] = type(exc).__name__
+                                log.warning("[Sniper] Shrine trade persist failed after retries (%s)", type(exc).__name__)
+                            finally:
+                                trade_write_queue.task_done()
+                                feed_state["shrineTradeWriteQueueDepth"] = trade_write_queue.qsize()
 
                     async def resolve_quote_mint(mint):
                         try:
@@ -252,15 +281,25 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                     async def subscribe_dispatcher():
                         while launch_enabled.is_set() and not ws.closed:
-                            queue_used = paper_mint_queue
+                            # New launches get first access to the limited Shrine slots:
+                            # delaying their subscription directly consumes the 60-second entry window.
+                            queue_used = mint_queue
                             try:
-                                mint, queued_at = paper_mint_queue.get_nowait()
+                                mint, queued_at = mint_queue.get_nowait()
                             except asyncio.QueueEmpty:
-                                queue_used = mint_queue
+                                queue_used = paper_mint_queue
                                 try:
-                                    mint, queued_at = await asyncio.wait_for(mint_queue.get(), timeout=2)
-                                except asyncio.TimeoutError:
-                                    continue
+                                    mint, queued_at = paper_mint_queue.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    queue_used = mint_queue
+                                    try:
+                                        mint, queued_at = await asyncio.wait_for(mint_queue.get(), timeout=1)
+                                    except asyncio.TimeoutError:
+                                        queue_used = paper_mint_queue
+                                        try:
+                                            mint, queued_at = await asyncio.wait_for(paper_mint_queue.get(), timeout=1)
+                                        except asyncio.TimeoutError:
+                                            continue
                             now_ms = int(time.time() * 1000)
                             if now_ms - queued_at >= 60_000:
                                 feed_state["shrineTradeQueueExpired"] = int(feed_state.get("shrineTradeQueueExpired", 0)) + 1
@@ -317,6 +356,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             expiry_tasks.add(task)
                             task.add_done_callback(expiry_tasks.discard)
 
+                    trade_writer_task = asyncio.create_task(trade_writer())
                     dispatcher = asyncio.create_task(subscribe_dispatcher())
                     backoff = 15
                     while launch_enabled.is_set() and not ws.closed:
@@ -413,6 +453,17 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         finally:
             for task in tuple(expiry_tasks) + tuple(metadata_tasks):
                 task.cancel()
+            if trade_writer_task is not None:
+                try:
+                    await asyncio.wait_for(trade_write_queue.join(), timeout=10)
+                except asyncio.TimeoutError:
+                    log.warning("[Sniper] Shrine write queue drain timed out; remaining=%s", trade_write_queue.qsize())
+                trade_writer_task.cancel()
+                try:
+                    await trade_writer_task
+                except asyncio.CancelledError:
+                    pass
+            feed_state["shrineTradeWriteQueueDepth"] = trade_write_queue.qsize()
             feed_state["shrineTradeConnected"] = False
             feed_state["shrineTradeSubscriptions"] = 0
             if not launch_enabled.is_set():
