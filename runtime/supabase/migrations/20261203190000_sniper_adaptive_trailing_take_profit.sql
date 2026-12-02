@@ -343,7 +343,7 @@ AS $function$
         and pg_catalog.to_regprocedure('public.sniper_adaptive_trailing_distance(numeric)') is not null
         and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_position_mark(text,numeric,timestamptz)'::regprocedure),'peak_net_pnl_pct') > 0
         and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_open_positions()'::regprocedure),'trailing_distance_pct') > 0
-        and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_paper_engine_process(text)'),'trailing_stop') > 0
+        and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_paper_engine_process(text)'::regprocedure),'trailing_stop') > 0
       ) as trailing_exit_tracking,
       (
         pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_paper_engine_process(text)'::regprocedure),'min_buy_count') > 0
