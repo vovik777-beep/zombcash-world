@@ -2,7 +2,7 @@ name: ZombieCash full runtime CI
 
 on:
   push:
-    branches: [migration/full-bot-public]
+    branches: [main, migration/full-bot-public]
   pull_request:
     branches: [main]
     paths:
