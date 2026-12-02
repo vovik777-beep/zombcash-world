@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from aiohttp import ClientSession, ClientTimeout, web
 import aiohttp
+from sniper_boost_paper import boost_paper_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zombcash_api")
@@ -4177,9 +4178,34 @@ async def _bootstrap_registered_sniper_wallets(application):
         log.error("Sniper wallet bootstrap unavailable (%s)", type(exc).__name__)
 
 
+async def _start_boost_paper_worker(application):
+    stop_event = asyncio.Event()
+    application["boost_paper_stop_event"] = stop_event
+    application["boost_paper_task"] = asyncio.create_task(
+        boost_paper_worker(_supabase_request, stop_event),
+        name="sniper-boost-paper-worker",
+    )
+    log.info("Sniper Boost Paper worker scheduled")
+
+
+async def _stop_boost_paper_worker(application):
+    stop_event = application.get("boost_paper_stop_event")
+    task = application.get("boost_paper_task")
+    if stop_event:
+        stop_event.set()
+    if task:
+        try:
+            await asyncio.wait_for(task, timeout=8)
+        except asyncio.TimeoutError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 # TV uploads stream up to 250 MiB; allow multipart framing overhead while the TV handler enforces the file cap.
 app = web.Application(middlewares=[cors_middleware], client_max_size=250 * 1024 * 1024 + 64 * 1024)
 app.on_startup.append(_bootstrap_registered_sniper_wallets)
+app.on_startup.append(_start_boost_paper_worker)
+app.on_cleanup.append(_stop_boost_paper_worker)
 app.router.add_get("/health", health)
 app.router.add_post("/api/assistant/chat", website_assistant_chat)
 app.router.add_get("/api/assistant/status", website_assistant_status)
