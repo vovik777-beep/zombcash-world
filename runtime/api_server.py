@@ -2486,7 +2486,9 @@ async def _sniper_live_engine_status(*, check_rpc=False):
             )
     except Exception as exc:
         checks = {"databaseHealthError": type(exc).__name__}
-    if code_ready and global_enabled and check_rpc:
+    # A read-only readiness request must probe RPC even while the global Live
+    # kill switch is off; the probe cannot arm trading or submit transactions.
+    if check_rpc:
         rpc_operational = await check_execution_rpc()
     return {
         "codeReady": code_ready,
