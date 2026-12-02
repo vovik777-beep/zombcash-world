@@ -2609,12 +2609,21 @@ async def sniper_live_status(request):
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
     try:
         status = await _sniper_live_engine_status(check_rpc=True)
+        row = await _supabase_request(
+            "POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        row = row if isinstance(row, dict) else {}
+        trading_mode = str(row.get("mode") or "paper").lower()
+        live_armed = bool(row.get("live_armed", False))
+        trading_enabled = bool(row.get("enabled", False))
         return web.json_response({
             "ok": True,
             "liveExecutionStatus": status,
-            "tradingMode": "paper",
-            "liveArmed": False,
-            "note": "Read-only preflight. This endpoint never enables Live trading or submits orders.",
+            "tradingMode": trading_mode,
+            "liveArmed": live_armed,
+            "tradingEnabled": trading_enabled,
+            "note": "Read-only status. This endpoint never enables Live trading or submits orders.",
         }, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         log.warning("Sniper Live status check failed (%s)", type(exc).__name__)
