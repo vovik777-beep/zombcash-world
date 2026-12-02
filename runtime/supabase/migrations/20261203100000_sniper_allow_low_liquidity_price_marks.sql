@@ -35,12 +35,10 @@ BEGIN
         RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid_numeric_value');
     END;
     IF v_price IS NULL OR v_price <= 0 OR v_price >= 'Infinity'::numeric
-       OR v_liquidity IS NULL OR v_liquidity <= 0 OR v_liquidity >= 'Infinity'::numeric
+       OR v_liquidity IS NULL OR v_liquidity < 0 OR v_liquidity >= 'Infinity'::numeric
+       OR (v_source <> 'trade_feed' AND v_liquidity < 1)
        OR (v_source = 'trade_feed' AND v_liquidity <> 0)
        OR v_observed_ms IS NULL OR v_observed_ms <= 0 OR v_observed_ms >= 'Infinity'::numeric THEN
-        RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid_price_or_liquidity');
-    END IF;
-    IF v_source = 'trade_feed' AND v_liquidity <> 0 THEN
         RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid_price_or_liquidity');
     END IF;
     IF v_observed_ms < (extract(epoch FROM (pg_catalog.now() - interval '2 minutes')) * 1000)
