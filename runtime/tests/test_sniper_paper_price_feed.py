@@ -57,12 +57,15 @@ class PaperPriceFeedTests(unittest.TestCase):
         ], MINT)
         self.assertAlmostEqual(result["priceSol"], 0.002)
 
-    def test_rejects_low_liquidity_and_non_solana_pairs(self):
+    def test_accepts_low_liquidity_sol_pair_but_rejects_zero_liquidity_and_non_solana(self):
         result = normalize_dexscreener_paper_mark([
-            pair("pair-low", MINT, SOL_MINT, 0.001, 499.99),
+            pair("pair-low", MINT, SOL_MINT, 0.001, 25.0),
             {**pair("pair-eth", MINT, SOL_MINT, 0.001, 10000), "chainId": "ethereum"},
         ], MINT)
-        self.assertIsNone(result)
+        self.assertEqual(result["liquidityUsd"], 25.0)
+        self.assertIsNone(normalize_dexscreener_paper_mark([
+            pair("pair-zero", MINT, SOL_MINT, 0.001, 0),
+        ], MINT))
 
     def test_rejects_non_sol_quote_pairs_and_invalid_prices(self):
         result = normalize_dexscreener_paper_mark([
@@ -83,13 +86,18 @@ class PaperPriceFeedTests(unittest.TestCase):
         self.assertEqual(mark["pairAddress"], "jupiter-price-v3")
         self.assertEqual(mark["observedAt"], 123456)
 
-    def test_jupiter_omitted_or_low_liquidity_token_has_no_mark(self):
+    def test_jupiter_requires_positive_liquidity_but_accepts_small_pools(self):
         self.assertIsNone(normalize_jupiter_paper_mark(
             {SOL_MINT: {"usdPrice": 150}}, MINT
         ))
+        mark = normalize_jupiter_paper_mark({
+            SOL_MINT: {"usdPrice": 150},
+            MINT: {"usdPrice": 0.00003, "liquidity": 25.0},
+        }, MINT)
+        self.assertEqual(mark["liquidityUsd"], 25.0)
         self.assertIsNone(normalize_jupiter_paper_mark({
             SOL_MINT: {"usdPrice": 150},
-            MINT: {"usdPrice": 0.00003, "liquidity": 499.99},
+            MINT: {"usdPrice": 0.00003, "liquidity": 0},
         }, MINT))
 
     def test_geckoterminal_batch_price_converts_usd_to_sol(self):
@@ -113,14 +121,19 @@ class PaperPriceFeedTests(unittest.TestCase):
         self.assertEqual(mark["pairAddress"], "geckoterminal-simple-price")
         self.assertEqual(mark["observedAt"], 123456)
 
-    def test_geckoterminal_rejects_missing_sol_price_or_low_reserve(self):
+    def test_geckoterminal_requires_positive_reserve_but_accepts_small_pools(self):
         self.assertIsNone(normalize_geckoterminal_paper_mark({
             "data": {"attributes": {"token_prices": {MINT: "0.00003"},
                                     "total_reserve_in_usd": {MINT: "1200"}}}
         }, MINT))
+        mark = normalize_geckoterminal_paper_mark({
+            "data": {"attributes": {"token_prices": {SOL_MINT: "150", MINT: "0.00003"},
+                                    "total_reserve_in_usd": {MINT: "25.0"}}}
+        }, MINT)
+        self.assertEqual(mark["liquidityUsd"], 25.0)
         self.assertIsNone(normalize_geckoterminal_paper_mark({
             "data": {"attributes": {"token_prices": {SOL_MINT: "150", MINT: "0.00003"},
-                                    "total_reserve_in_usd": {MINT: "499.99"}}}
+                                    "total_reserve_in_usd": {MINT: "0"}}}
         }, MINT))
 
     def test_geckoterminal_token_pools_selects_highest_liquidity_pool(self):
@@ -296,7 +309,7 @@ class PaperPriceFeedTests(unittest.TestCase):
             "matching_pool_count": 0, "max_liquidity_usd": None,
         }), "no_pool")
         self.assertEqual(classify_gecko_pool_result({
-            "matching_pool_count": 2, "max_liquidity_usd": 499.99,
+            "matching_pool_count": 2, "max_liquidity_usd": 0.99,
         }), "below_liquidity_threshold")
         self.assertEqual(classify_gecko_pool_result({
             "matching_pool_count": 1, "max_liquidity_usd": 800,
