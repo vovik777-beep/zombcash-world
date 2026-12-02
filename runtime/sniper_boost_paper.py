@@ -171,7 +171,7 @@ async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None 
     while not stop_event.is_set():
         try:
             settings = await _rest(
-                supabase_request, "GET", "user_settings",
+                supabase_request, "GET", "sniper_paper_user_settings",
                 params={"select": "telegram_id,enabled,mode,take_profit_pct,stop_loss_pct,max_trade_sol,"
                                  "max_open_positions,min_buy_count,paper_fee_bps,paper_network_fee_sol",
                         "enabled": "eq.true", "mode": "eq.paper", "limit": "1000"},
