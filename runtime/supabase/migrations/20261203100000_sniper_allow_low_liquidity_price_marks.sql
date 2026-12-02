@@ -64,3 +64,13 @@ BEGIN
         'liquidityUsd', v_liquidity, 'observedAt', v_observed_ms);
 END;
 $function$;
+
+ALTER TABLE sniper.paper_price_marks
+    DROP CONSTRAINT IF EXISTS paper_price_marks_liquidity_usd_check;
+
+ALTER TABLE sniper.paper_price_marks
+    ADD CONSTRAINT paper_price_marks_liquidity_usd_check
+    CHECK (
+        (source = 'trade_feed' AND liquidity_usd = 0)
+        OR (source <> 'trade_feed' AND liquidity_usd >= 1)
+    );
