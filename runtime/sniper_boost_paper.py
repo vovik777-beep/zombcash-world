@@ -131,7 +131,7 @@ async def _process_user(settings, candidates, supabase_request):
     opened = opened if isinstance(opened, list) else []
     open_mints = {str(x.get("mint")) for x in opened}
     max_open = max(1, min(20, int(_num(settings.get("max_open_positions"), 2))))
-    max_trade = max(0.001, _num(settings.get("max_trade_sol"), 0.02))
+    max_trade = max(0.001, _num(settings.get("buy_amount_sol"), 0.02))
     min_buys = max(1, min(100, int(_num(settings.get("min_buy_count"), 4))))
     available_slots = max(0, max_open - len(opened))
     if not available_slots:
@@ -172,8 +172,8 @@ async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None 
     while not stop_event.is_set():
         try:
             settings = await _rest(
-                supabase_request, "GET", "sniper_paper_user_settings",
-                params={"select": "telegram_id,enabled,mode,take_profit_pct,stop_loss_pct,max_trade_sol,"
+                supabase_request, "GET", "boost_paper_settings",
+                params={"select": "telegram_id,enabled,mode,take_profit_pct,stop_loss_pct,buy_amount_sol,"
                                  "max_open_positions,min_buy_count,paper_fee_bps,paper_network_fee_sol",
                         "enabled": "eq.true", "mode": "eq.paper", "limit": "1000"},
             )
