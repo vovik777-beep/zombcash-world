@@ -26,14 +26,15 @@ def _rank_pair(pair):
     return liq
 
 
-async def _load_boost_candidates(session):
+async def _load_boost_candidates(session, extra_mints=None):
     async with session.get(f"{DEX_API}/token-boosts/latest/v1") as response:
         response.raise_for_status()
         raw = await response.json(content_type=None)
     boosts = [x for x in raw if isinstance(x, dict)
               and str(x.get("chainId") or "").lower() == "solana"
               and x.get("tokenAddress")] if isinstance(raw, list) else []
-    mints = list(dict.fromkeys(str(x["tokenAddress"]) for x in boosts))[:MAX_BOOSTS]
+    boost_by_mint = {str(x["tokenAddress"]): x for x in boosts}
+    mints = list(dict.fromkeys([*(str(x["tokenAddress"]) for x in boosts), *(str(x) for x in (extra_mints or []))]))[:MAX_BOOSTS + 100]
     pairs = {}
     for offset in range(0, len(mints), 30):
         batch = mints[offset:offset + 30]
@@ -49,8 +50,8 @@ async def _load_boost_candidates(session):
             if mint not in pairs or _rank_pair(pair) > _rank_pair(pairs[mint]):
                 pairs[mint] = pair
     result = []
-    for boost in boosts:
-        mint = str(boost.get("tokenAddress") or "")
+    for mint in mints:
+        boost = boost_by_mint.get(mint, {})
         pair = pairs.get(mint)
         if not pair:
             continue
@@ -179,9 +180,18 @@ async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None 
             )
             settings = settings if isinstance(settings, list) else []
             if settings:
+                active_ids = [str(int(row["telegram_id"])) for row in settings]
+                open_mints = []
+                for user_id in active_ids:
+                    rows = await _rest(
+                        supabase_request, "GET", "boost_paper_positions",
+                        params={"select": "mint", "telegram_id": "eq." + user_id,
+                                "status": "eq.open", "limit": "100"},
+                    )
+                    open_mints.extend(str(row.get("mint")) for row in rows if row.get("mint"))
                 async with ClientSession(timeout=timeout,
                                          headers={"User-Agent": "ZombieCash-BoostPaper/1.0"}) as session:
-                    candidates = await _load_boost_candidates(session)
+                    candidates = await _load_boost_candidates(session, extra_mints=open_mints)
                 for user_settings in settings:
                     try:
                         await _process_user(user_settings, candidates, supabase_request)
