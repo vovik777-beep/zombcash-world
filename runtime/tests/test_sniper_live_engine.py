@@ -88,14 +88,15 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["side"], "buy")
         self.assertEqual(calls[0]["amount"], 0.02)
 
-    async def test_exit_worker_triggers_take_profit(self):
+    async def test_exit_worker_triggers_full_exit_after_trailing_pullback(self):
         calls = []
         async def request(method, path, payload=None):
             self.assertEqual(path, "rpc/sniper_live_open_positions")
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
                 "telegram_id": 7, "mint": MINT, "quantity": "1000",
-                "net_pnl_pct": "42", "take_profit_pct": "40", "stop_loss_pct": "20",
+                "net_pnl_pct": "34", "take_profit_pct": "12", "stop_loss_pct": "20",
+                "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
                 "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
                 "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
                 "last_exit_order_id": None,
@@ -116,7 +117,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
-                    "net_pnl_pct": "42", "take_profit_pct": "40", "stop_loss_pct": "20",
+                    "net_pnl_pct": "34", "take_profit_pct": "12", "stop_loss_pct": "20",
+                    "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
                     "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
                     "last_exit_order_id": None,
                 }]
@@ -143,7 +145,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
-                    "net_pnl_pct": "42", "take_profit_pct": "40", "stop_loss_pct": "20",
+                    "net_pnl_pct": "34", "take_profit_pct": "12", "stop_loss_pct": "20",
+                    "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
                     "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
                     "last_exit_order_id": "22222222-2222-4222-8222-222222222222",
                 }]
@@ -158,12 +161,64 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["triggered"], 0)
         self.assertIn("rpc/sniper_live_exit_retry_allowed", calls)
 
+    async def test_exit_worker_does_not_sell_at_peak_without_pullback(self):
+        async def request(method, path, payload=None):
+            return [{
+                "position_id": "11111111-1111-4111-8111-111111111111",
+                "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                "net_pnl_pct": "42", "take_profit_pct": "12", "stop_loss_pct": "15",
+                "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
+                "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
+                "last_exit_order_id": None,
+            }]
+        async def submit_order(**kwargs):
+            raise AssertionError("trailing take-profit must wait for a pullback")
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 0)
+
+    async def test_exit_worker_uses_tighter_trail_after_sixty_percent_peak(self):
+        calls = []
+        async def request(method, path, payload=None):
+            return [{
+                "position_id": "11111111-1111-4111-8111-111111111111",
+                "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                "net_pnl_pct": "58", "take_profit_pct": "12", "stop_loss_pct": "15",
+                "peak_net_pnl_pct": "65", "trailing_distance_pct": "6",
+                "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
+                "last_exit_order_id": None,
+            }]
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 1)
+        self.assertEqual(calls[0]["amount"], 1000.0)
+
+    async def test_trailing_activation_disables_stagnation_exit(self):
+        async def request(method, path, payload=None):
+            return [{
+                "position_id": "11111111-1111-4111-8111-111111111111",
+                "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                "net_pnl_pct": "20", "take_profit_pct": "12", "stop_loss_pct": "15",
+                "peak_net_pnl_pct": "25", "trailing_distance_pct": "8",
+                "idle_exit_seconds": 60, "last_mark_at": NOW.isoformat(),
+                "last_movement_at": (NOW - timedelta(minutes=10)).isoformat(),
+                "last_exit_order_id": None,
+            }]
+        async def submit_order(**kwargs):
+            raise AssertionError("stagnation must not close an activated trailing position")
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 0)
+
     async def test_exit_worker_skips_stale_marks(self):
         async def request(method, path, payload=None):
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
                 "telegram_id": 7, "mint": MINT, "quantity": "1000",
-                "net_pnl_pct": "42", "take_profit_pct": "40", "stop_loss_pct": "20",
+                "net_pnl_pct": "34", "take_profit_pct": "12", "stop_loss_pct": "20",
+                    "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
                 "idle_exit_seconds": 3600, "last_mark_at": (NOW - timedelta(seconds=120)).isoformat(),
             }]
         async def submit_order(**kwargs):

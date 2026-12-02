@@ -24,7 +24,7 @@ LIVE_EXIT_DATABASE_CHECKS = (
     "fill_ledger", "wallet_bound_orders", "cost_basis", "movement_tracking",
     "order_prepare", "order_transition", "order_wallet_secret", "fill_accounting",
     "price_marking", "fill_reconciliation", "unknown_order_reconciliation",
-    "exit_monitoring", "exit_retry", "exit_attempt_recording",
+    "exit_monitoring", "exit_retry", "exit_attempt_recording", "trailing_exit_tracking",
 )
 
 
@@ -131,15 +131,18 @@ async def process_live_exit_positions(
             net_pct = float(row.get("net_pnl_pct"))
             take_profit = float(row.get("take_profit_pct") or 0)
             stop_loss = float(row.get("stop_loss_pct") or 0)
+            peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
+            trailing_distance = float(row.get("trailing_distance_pct") or 0)
+            trailing_activated = take_profit > 0 and peak_net_pct >= take_profit
             if quantity <= 0:
                 continue
 
             reason = None
-            if take_profit > 0 and net_pct >= take_profit:
-                reason = "target"
-            elif stop_loss > 0 and net_pct <= -stop_loss:
+            if stop_loss > 0 and net_pct <= -stop_loss:
                 reason = "stop"
-            else:
+            elif trailing_activated and trailing_distance > 0 and net_pct <= peak_net_pct - trailing_distance:
+                reason = "trailing_stop"
+            elif not trailing_activated:
                 idle_seconds = int(row.get("idle_exit_seconds") or 0)
                 last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                 if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
