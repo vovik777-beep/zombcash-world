@@ -204,7 +204,18 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         while True:
                             normalized = await trade_write_queue.get()
                             try:
-                                await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
+                                last_error = None
+                                for attempt in range(3):
+                                    try:
+                                        await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
+                                        last_error = None
+                                        break
+                                    except Exception as exc:
+                                        last_error = exc
+                                        if attempt < 2:
+                                            await asyncio.sleep(0.25 * (2 ** attempt))
+                                if last_error is not None:
+                                    raise last_error
                                 feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
                                 feed_state["lastTradeAt"] = int(time.time() * 1000)
                                 feed_state["shrineTradeLastError"] = None
@@ -212,7 +223,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             except Exception as exc:
                                 feed_state["shrineTradePersistErrors"] = int(feed_state.get("shrineTradePersistErrors", 0)) + 1
                                 feed_state["shrineTradeLastError"] = type(exc).__name__
-                                log.warning("[Sniper] Shrine trade persist failed (%s)", type(exc).__name__)
+                                log.warning("[Sniper] Shrine trade persist failed after retries (%s)", type(exc).__name__)
                             finally:
                                 trade_write_queue.task_done()
                                 feed_state["shrineTradeWriteQueueDepth"] = trade_write_queue.qsize()
