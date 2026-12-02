@@ -123,7 +123,16 @@ def _sniper_candidate_from_pair(mint, pair, source, extra=None):
         "priceUsd": _safe_float(pair.get("priceUsd")),
         "priceSol": _safe_float(pair.get("priceNative")),
         "liquidityUsd": _safe_float(liquidity),
+        "volume5mUsd": _safe_float((pair.get("volume") or {}).get("m5")),
+        "volume15mUsd": _safe_float((pair.get("volume") or {}).get("m15")),
+        "volume1hUsd": _safe_float((pair.get("volume") or {}).get("h1")),
         "volume24hUsd": _safe_float((pair.get("volume") or {}).get("h24")),
+        "buys5m": int(((pair.get("txns") or {}).get("m5") or {}).get("buys") or 0),
+        "sells5m": int(((pair.get("txns") or {}).get("m5") or {}).get("sells") or 0),
+        "buys15m": int(((pair.get("txns") or {}).get("m15") or {}).get("buys") or 0),
+        "sells15m": int(((pair.get("txns") or {}).get("m15") or {}).get("sells") or 0),
+        "priceChange5mPct": _safe_float((pair.get("priceChange") or {}).get("m5")),
+        "priceChange15mPct": _safe_float((pair.get("priceChange") or {}).get("m15")),
         "pairCreatedAt": pair.get("pairCreatedAt"),
         "url": pair.get("url") or f"https://dexscreener.com/solana/{mint}",
         "socials": social_links,
@@ -188,6 +197,23 @@ async def sniper_candidate_sources(request):
                 boosts = [x for x in boost_rows if isinstance(x, dict) and str(x.get("chainId") or "").lower() == "solana" and x.get("tokenAddress")] if isinstance(boost_rows, list) else []
                 boosts = boosts[:limit]
                 pair_map = await _sniper_fetch_token_pairs(session, [x.get("tokenAddress") for x in boosts])
+                # Rank Boost Monitor candidates by current trading activity, not boost
+                # recency alone. Keep 5m volume primary, with 15m volume and trade
+                # counts as deterministic tie-breakers; strategy gates run separately.
+                def _boost_activity_rank(item):
+                    pair = pair_map.get(str(item.get("tokenAddress") or "")) or {}
+                    volume = pair.get("volume") or {}
+                    txns = pair.get("txns") or {}
+                    m5 = txns.get("m5") or {}
+                    m15 = txns.get("m15") or {}
+                    return (
+                        _safe_float(volume.get("m5")) or 0.0,
+                        _safe_float(volume.get("m15")) or 0.0,
+                        int(m5.get("buys") or 0) + int(m5.get("sells") or 0),
+                        int(m15.get("buys") or 0) + int(m15.get("sells") or 0),
+                        _safe_float(item.get("totalAmount")) or _safe_float(item.get("amount")) or 0.0,
+                    )
+                boosts.sort(key=_boost_activity_rank, reverse=True)
                 for item in boosts:
                     mint = str(item.get("tokenAddress") or "")
                     candidates.append(_sniper_candidate_from_pair(mint, pair_map.get(mint), "boosts", {
