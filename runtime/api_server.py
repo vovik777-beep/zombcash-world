@@ -173,6 +173,7 @@ async def sniper_candidate_sources(request):
                     "creatorHistoryStatus": str(launch.get("creatorHistoryStatus") or "unknown"),
                     "eventAt": launch.get("eventAt"),
                     "status": launch.get("status"),
+                    "isMayhem": launch.get("isMayhem") is True,
                     "initialBuy": launch.get("initialBuy"),
                     "firstMinute": launch.get("firstMinute") or {},
                     "priceSol": _safe_float((launch.get("firstMinute") or {}).get("lastPriceSol")) or candidate.get("priceSol"),
