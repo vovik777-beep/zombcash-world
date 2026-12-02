@@ -268,20 +268,9 @@ async def sniper_candidate_sources(request):
         except Exception as exc:
             log.warning("Sniper social status persistence failed (%s)", type(exc).__name__)
 
-    feed_state = request.app.get("sniper_feed_state") or {}
-    shrine_connected = bool(feed_state.get("shrineTradeConnected", False))
-    pumpdev_connected = bool(feed_state.get("pumpdevConnected", False))
-    pumpportal_connected = bool(feed_state.get("pumpPortalTradeConnected", False))
     return web.json_response({
         "ok": True, "source": source, "candidates": list(merged.values())[:limit],
         "sources": {"pumpportal": "PumpPortal new-token/migration feed", "boosts": "DexScreener latest Solana boosts", "community": "ZombieCash community submissions and ratings"},
-        "feed": {
-            "pumpdevConnected": pumpdev_connected,
-            "shrineTradeConnected": shrine_connected,
-            "pumpportalTradeConnected": pumpportal_connected,
-            "tradeStreamingEnabled": pumpdev_connected or shrine_connected or pumpportal_connected,
-            "paperEngineEnabled": bool(feed_state.get("paperEngineEnabled", False)),
-        },
         "updatedAt": int(time.time()),
     })
 
