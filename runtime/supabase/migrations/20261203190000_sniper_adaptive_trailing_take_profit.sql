@@ -246,7 +246,7 @@ begin
   end loop;
   return pg_catalog.jsonb_build_object('ok',true,'entered',v_entered,'updated',v_updated,'closed',v_closed);
 end;
-$function$
+$function$;
 
 
 DROP FUNCTION public.sniper_live_open_positions();
@@ -266,7 +266,7 @@ AS $function$
     from sniper.positions p
     left join sniper.user_settings s on s.telegram_id = p.telegram_id
    where p.status = 'open';
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION public.sniper_live_open_positions() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_open_positions() TO service_role;
@@ -312,7 +312,7 @@ begin
   get diagnostics v_count = row_count;
   return v_count;
 end;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION public.sniper_live_engine_health()
  RETURNS jsonb
@@ -363,7 +363,7 @@ AS $function$
     'checks', pg_catalog.to_jsonb(checks)
   )
   from checks;
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION public.sniper_live_engine_health() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_engine_health() TO service_role;
