@@ -341,8 +341,8 @@ AS $function$
         exists(select 1 from information_schema.columns where table_schema='sniper' and table_name='positions' and column_name='peak_net_pnl_pct')
         and exists(select 1 from information_schema.columns where table_schema='sniper' and table_name='paper_positions' and column_name='peak_net_pnl_pct')
         and pg_catalog.to_regprocedure('public.sniper_adaptive_trailing_distance(numeric)') is not null
-        and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_position_mark(text,numeric,timestamptz)'),'peak_net_pnl_pct') > 0
-        and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_open_positions()'),'trailing_distance_pct') > 0
+        and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_position_mark(text,numeric,timestamptz)'::regprocedure),'peak_net_pnl_pct') > 0
+        and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_open_positions()'::regprocedure),'trailing_distance_pct') > 0
         and pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_paper_engine_process(text)'),'trailing_stop') > 0
       ) as trailing_exit_tracking,
       (
