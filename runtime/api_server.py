@@ -2497,6 +2497,27 @@ async def _sniper_live_engine_status(*, check_rpc=False):
         "checks": checks,
     }
 
+async def sniper_live_status(request):
+    """Authenticated, read-only Live preflight including a fresh execution RPC probe."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        status = await _sniper_live_engine_status(check_rpc=True)
+        return web.json_response({
+            "ok": True,
+            "liveExecutionStatus": status,
+            "tradingMode": "paper",
+            "liveArmed": False,
+            "note": "Read-only preflight. This endpoint never enables Live trading or submits orders.",
+        }, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Sniper Live status check failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not check Live execution readiness."}, status=502)
+
+
 async def sniper_settings_update(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -4150,6 +4171,7 @@ app.router.add_get("/api/roulette/stats", roulette_demo_stats)
 app.router.add_get("/api/sniper/candidates", sniper_candidate_sources)
 app.router.add_get("/api/sniper/trades", sniper_trade_latest)
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
+app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
