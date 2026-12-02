@@ -9,7 +9,7 @@ from aiohttp import ClientSession, ClientTimeout
 
 log = logging.getLogger("zombcash.sniper.boost_paper")
 DEX_API = "https://api.dexscreener.com"
-POLL_SECONDS = 25
+POLL_SECONDS = 10
 MAX_BOOSTS = 60
 WRAPPED_SOL = "So11111111111111111111111111111111111111112"
 
