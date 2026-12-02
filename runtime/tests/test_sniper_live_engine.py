@@ -96,7 +96,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 "position_id": "11111111-1111-4111-8111-111111111111",
                 "telegram_id": 7, "mint": MINT, "quantity": "1000",
                 "net_pnl_pct": "34", "take_profit_pct": "12", "stop_loss_pct": "20",
-                    "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
+                "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
                 "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
                 "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
                 "last_exit_order_id": None,
