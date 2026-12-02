@@ -32,6 +32,22 @@ class SniperEntryFilterMigrationTests(unittest.TestCase):
         self.assertIn("REVOKE ALL ON FUNCTION public.sniper_live_entry_candidates()", migration)
         self.assertIn("TO service_role", migration)
 
+    def test_paper_entry_serializes_concurrent_user_mint_evaluations(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase"
+            / "migrations"
+            / "20261202194500_sniper_serialize_paper_entry_per_mint.sql"
+        ).read_text(encoding="utf-8")
+
+        lock = "pg_catalog.pg_advisory_xact_lock("
+        position_lookup = "select p.* into v_position from sniper.paper_positions p"
+        self.assertIn(lock, migration)
+        self.assertIn("pg_catalog.hashtextextended(v_user.telegram_id::text || ':' || p_mint, 0)", migration)
+        self.assertLess(migration.index(lock), migration.index(position_lookup))
+        self.assertIn("REVOKE ALL ON FUNCTION public.sniper_paper_engine_process(text)", migration)
+        self.assertIn("GRANT EXECUTE ON FUNCTION public.sniper_paper_engine_process(text) TO service_role", migration)
+
 
 if __name__ == "__main__":
     unittest.main()
