@@ -2413,6 +2413,25 @@ def _sniper_parse_paper_position(payload):
     }
 
 
+async def sniper_boost_paper_list(request):
+    """Return the authenticated user's independent Boost Monitor Paper positions."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        positions = await _supabase_request(
+            "GET", "boost_paper_positions",
+            params={"select": "*", "telegram_id": "eq." + str(int(telegram_id)),
+                    "order": "opened_at.desc", "limit": "200"},
+        )
+        return web.json_response({"ok": True, "positions": positions if isinstance(positions, list) else []})
+    except Exception:
+        log.exception("Sniper Boost Paper positions lookup failed")
+        return web.json_response({"error": "Could not load Boost Paper positions"}, status=502)
+
+
 async def sniper_paper_list(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -4233,6 +4252,7 @@ app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_
 app.router.add_post("/api/sniper/wallet/provision", sniper_wallet_provision)
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
 app.router.add_get("/api/sniper/paper", sniper_paper_list)
+app.router.add_get("/api/sniper/boost-paper", sniper_boost_paper_list)
 app.router.add_post("/api/sniper/paper", sniper_paper_save)
 app.router.add_post("/api/sniper/paper/clear", sniper_paper_clear)
 app.router.add_get("/api/profile", survivor_profile)
