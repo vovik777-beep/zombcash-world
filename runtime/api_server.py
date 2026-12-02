@@ -2457,9 +2457,11 @@ async def sniper_boost_paper_settings(request):
     except (ValueError, TypeError):
         return web.json_response({"error": "Invalid Boost Paper settings."}, status=400)
     try:
-        rows = await _supabase_request("POST", "boost_paper_settings", payload=row)
-        saved = rows[0] if isinstance(rows, list) and rows else row
-        return web.json_response({"ok": True, "settings": saved})
+        saved = await _supabase_request(
+            "POST", "rpc/sniper_boost_paper_settings_upsert",
+            payload={"p_row": row},
+        )
+        return web.json_response({"ok": True, "settings": saved if isinstance(saved, dict) else row})
     except Exception:
         log.exception("Boost Paper settings save failed")
         return web.json_response({"error": "Could not save Boost Paper settings."}, status=502)
