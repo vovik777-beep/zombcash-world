@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import time
+from datetime import datetime, timezone
 from aiohttp import ClientSession, ClientTimeout
 
 log = logging.getLogger("zombcash.sniper.boost_paper")
@@ -119,9 +120,9 @@ async def _process_user(settings, candidates, supabase_request):
         net_pct = net_pnl / invested * 100.0
         reason = "target" if net_pct >= take_profit else ("stop" if net_pct <= -stop_loss else None)
         patch = {"last_price_sol": price, "net_pnl_sol": net_pnl, "net_pnl_pct": net_pct,
-                 "last_metrics": item, "updated_at": "now()"}
+                 "last_metrics": item, "updated_at": datetime.now(timezone.utc).isoformat()}
         if reason:
-            patch.update({"status": "closed", "exit_reason": reason, "closed_at": "now()"})
+            patch.update({"status": "closed", "exit_reason": reason, "closed_at": datetime.now(timezone.utc).isoformat()})
         await _rest(supabase_request, "PATCH", "boost_paper_positions",
                     params={"id": f"eq.{position['id']}", "status": "eq.open"}, payload=patch)
 
