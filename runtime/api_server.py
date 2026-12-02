@@ -2417,7 +2417,7 @@ async def sniper_paper_save(request):
         return web.json_response({"error": "Expected a valid JSON paper position"}, status=400)
     try:
         saved = await _supabase_request(
-            "POST", "rpc/sniper_demo_paper_save",
+            "POST", "rpc/sniper_paper_save",
             payload={"p_telegram_id": int(telegram_id), "p_position": position},
         )
         return web.json_response({"ok": True, "position": saved})
