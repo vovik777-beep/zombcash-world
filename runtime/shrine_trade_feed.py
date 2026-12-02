@@ -13,7 +13,8 @@ log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SHRINE_MAX_ACTIVE_SUBSCRIPTIONS = 20
-SHRINE_SUBSCRIPTION_TTL_SECONDS = 30
+# Keep launch subscriptions alive through the full 60-second Paper entry window.
+SHRINE_SUBSCRIPTION_TTL_SECONDS = 65
 PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
 SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
 
@@ -252,15 +253,25 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                     async def subscribe_dispatcher():
                         while launch_enabled.is_set() and not ws.closed:
-                            queue_used = paper_mint_queue
+                            # New launches get first access to the limited Shrine slots:
+                            # delaying their subscription directly consumes the 60-second entry window.
+                            queue_used = mint_queue
                             try:
-                                mint, queued_at = paper_mint_queue.get_nowait()
+                                mint, queued_at = mint_queue.get_nowait()
                             except asyncio.QueueEmpty:
-                                queue_used = mint_queue
+                                queue_used = paper_mint_queue
                                 try:
-                                    mint, queued_at = await asyncio.wait_for(mint_queue.get(), timeout=2)
-                                except asyncio.TimeoutError:
-                                    continue
+                                    mint, queued_at = paper_mint_queue.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    queue_used = mint_queue
+                                    try:
+                                        mint, queued_at = await asyncio.wait_for(mint_queue.get(), timeout=1)
+                                    except asyncio.TimeoutError:
+                                        queue_used = paper_mint_queue
+                                        try:
+                                            mint, queued_at = await asyncio.wait_for(paper_mint_queue.get(), timeout=1)
+                                        except asyncio.TimeoutError:
+                                            continue
                             now_ms = int(time.time() * 1000)
                             if now_ms - queued_at >= 60_000:
                                 feed_state["shrineTradeQueueExpired"] = int(feed_state.get("shrineTradeQueueExpired", 0)) + 1
