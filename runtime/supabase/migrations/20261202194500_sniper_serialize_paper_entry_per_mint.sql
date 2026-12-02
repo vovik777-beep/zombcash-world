@@ -195,3 +195,6 @@ begin
   return pg_catalog.jsonb_build_object('ok',true,'entered',v_entered,'updated',v_updated,'closed',v_closed);
 end;
 $function$;
+
+REVOKE ALL ON FUNCTION public.sniper_paper_engine_process(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_paper_engine_process(text) TO service_role;
