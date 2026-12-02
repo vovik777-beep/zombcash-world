@@ -114,6 +114,11 @@ async def process_live_exit_positions(
     limit: int = 50,
 ) -> dict:
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
+    flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
+    flash_dump_mints = {
+        str(item.get("mint")) for item in flash_dump_rows
+        if isinstance(item, dict) and item.get("mint")
+    } if isinstance(flash_dump_rows, list) else set()
     if not isinstance(rows, list):
         return {"checked": 0, "triggered": 0, "stale": 0, "errors": 1}
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -138,7 +143,9 @@ async def process_live_exit_positions(
                 continue
 
             reason = None
-            if stop_loss > 0 and net_pct <= -stop_loss:
+            if str(row.get("mint") or "") in flash_dump_mints:
+                reason = "flash_dump"
+            elif stop_loss > 0 and net_pct <= -stop_loss:
                 reason = "stop"
             elif trailing_activated and trailing_distance > 0 and net_pct <= peak_net_pct - trailing_distance:
                 reason = "trailing_stop"
