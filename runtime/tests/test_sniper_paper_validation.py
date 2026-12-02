@@ -167,6 +167,7 @@ class SniperLiveReadinessTests(unittest.TestCase):
                     "exit_attempt_recording": True,
                     "entry_buy_count_filter": True,
                     "entry_social_filter": True,
+                    "trailing_exit_tracking": True,
                 },
             }
             with (
