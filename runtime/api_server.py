@@ -2413,6 +2413,58 @@ def _sniper_parse_paper_position(payload):
     }
 
 
+async def sniper_boost_paper_settings(request):
+    """Read/update a dedicated Boost-only Paper strategy; Live mode is not supported."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    user_id = int(telegram_id)
+    if request.method == "GET":
+        rows = await _supabase_request(
+            "GET", "boost_paper_settings",
+            params={"select": "*", "telegram_id": "eq." + str(user_id), "limit": "1"},
+        )
+        if isinstance(rows, list) and rows:
+            return web.json_response({"ok": True, "settings": rows[0]})
+        return web.json_response({"ok": True, "settings": {
+            "telegram_id": user_id, "enabled": False, "mode": "paper",
+            "buy_amount_sol": 0.02, "max_open_positions": 2,
+            "take_profit_pct": 12, "stop_loss_pct": 15, "min_buy_count": 4,
+            "paper_fee_bps": 498, "paper_network_fee_sol": 0.00022,
+        }})
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+            raise ValueError("A boolean enabled value is required.")
+        def number(key, default, low, high, integer=False):
+            value = float(payload.get(key, default))
+            if not math.isfinite(value) or value < low or value > high:
+                raise ValueError("Invalid " + key)
+            return int(value) if integer else value
+        row = {
+            "telegram_id": user_id, "enabled": payload["enabled"], "mode": "paper",
+            "buy_amount_sol": number("buy_amount_sol", 0.02, 0.001, 1000),
+            "max_open_positions": number("max_open_positions", 2, 1, 20, True),
+            "take_profit_pct": number("take_profit_pct", 12, 0.1, 500),
+            "stop_loss_pct": number("stop_loss_pct", 15, 0.1, 100),
+            "min_buy_count": number("min_buy_count", 4, 1, 100, True),
+            "paper_fee_bps": number("paper_fee_bps", 498, 0, 5000, True),
+            "paper_network_fee_sol": number("paper_network_fee_sol", 0.00022, 0, 0.01),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Invalid Boost Paper settings."}, status=400)
+    try:
+        rows = await _supabase_request("POST", "boost_paper_settings", payload=row)
+        saved = rows[0] if isinstance(rows, list) and rows else row
+        return web.json_response({"ok": True, "settings": saved})
+    except Exception:
+        log.exception("Boost Paper settings save failed")
+        return web.json_response({"error": "Could not save Boost Paper settings."}, status=502)
+
+
 async def sniper_boost_paper_list(request):
     """Return the authenticated user's independent Boost Monitor Paper positions."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4252,6 +4304,8 @@ app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_
 app.router.add_post("/api/sniper/wallet/provision", sniper_wallet_provision)
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
 app.router.add_get("/api/sniper/paper", sniper_paper_list)
+app.router.add_route("GET", "/api/sniper/boost-paper/settings", sniper_boost_paper_settings)
+app.router.add_post("/api/sniper/boost-paper/settings", sniper_boost_paper_settings)
 app.router.add_get("/api/sniper/boost-paper", sniper_boost_paper_list)
 app.router.add_post("/api/sniper/paper", sniper_paper_save)
 app.router.add_post("/api/sniper/paper/clear", sniper_paper_clear)
