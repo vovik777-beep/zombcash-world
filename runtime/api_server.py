@@ -2715,7 +2715,7 @@ async def sniper_settings_update(request):
                 "p_telegram_id": int(telegram_id),
                 "p_enabled": payload["enabled"],
                 "p_mode": mode,
-                "p_live_confirmation": confirmation if mode == "live" and payload["enabled"] else None,
+                "p_live_confirmation": "ENABLE LIVE TRADING" if mode == "live" and payload["enabled"] else None,
                 **optional_settings,
                 "p_creator_policy": creator_policy,
                 "p_require_socials": require_socials,
