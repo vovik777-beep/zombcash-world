@@ -60,6 +60,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ready": False, "checks": checks}
             if path == "rpc/sniper_live_open_positions":
                 return []
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
             raise AssertionError(path)
         with patch("sniper_live_engine.live_execution_ready", return_value=True), \
              patch("sniper_live_engine.live_execution_enabled", return_value=True), \
@@ -91,6 +93,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_triggers_full_exit_after_trailing_pullback(self):
         calls = []
         async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
             self.assertEqual(path, "rpc/sniper_live_open_positions")
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
@@ -113,6 +117,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def request(method, path, payload=None):
             calls.append((path, payload))
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
             if path == "rpc/sniper_live_open_positions":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
@@ -141,6 +147,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def request(method, path, payload=None):
             calls.append(path)
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
             if path == "rpc/sniper_live_open_positions":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",

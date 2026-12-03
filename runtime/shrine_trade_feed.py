@@ -38,7 +38,7 @@ def normalize_shrine_trade(payload, quote_mint=None):
         return None
     mint = str(payload.get("mint") or "").strip()
     signature = str(payload.get("signature") or "").strip()
-    quote = str(payload.get("quote") or payload.get("quoteMint") or quote_mint or "").strip()
+    quote = str(quote_mint or payload.get("quote") or payload.get("quoteMint") or "").strip()
     if not MINT_RE.fullmatch(mint) or not signature:
         return None
     is_buy = payload.get("is_buy")
@@ -357,8 +357,17 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastEventAt"] = int(time.time() * 1000)
                             feed_state["shrineTradeLastEventMint"] = str(payload.get("mint") or "")[:64] if isinstance(payload, dict) else None
                             mint_value = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
-                            quote_value = (payload.get("quote") or payload.get("quoteMint") or quote_mints.get(mint_value)) if isinstance(payload, dict) else None
-                            if isinstance(payload, dict) and payload.get("sol_amount") in (None, "") and not quote_value:
+                            metadata_quote = quote_mints.get(mint_value) if isinstance(payload, dict) else None
+                            event_quote = (payload.get("quote") or payload.get("quoteMint")) if isinstance(payload, dict) else None
+                            # Shrine metadata is authoritative for the token's pool quote.
+                            # Event quote fields can be stale or contain a non-quote mint.
+                            quote_value = metadata_quote or event_quote
+                            if (
+                                isinstance(payload, dict)
+                                and payload.get("sol_amount") in (None, "")
+                                and not metadata_quote
+                                and str(event_quote or "").strip() not in {SOL_MINT, "SOL", "WSOL"}
+                            ):
                                 pending = pending_trades.setdefault(mint_value, [])
                                 if len(pending) < 20:
                                     pending.append(payload)
