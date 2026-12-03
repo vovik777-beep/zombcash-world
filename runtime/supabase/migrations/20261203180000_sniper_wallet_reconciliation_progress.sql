@@ -2,6 +2,7 @@
 alter table sniper.wallet_reconciliation_state
   add column if not exists scan_cursor text,
   add column if not exists scan_target_slot bigint,
+  add column if not exists scan_target_balance_lamports bigint,
   add column if not exists scanned_delta_lamports bigint not null default 0,
   add column if not exists scanned_transaction_count bigint not null default 0,
   add column if not exists history_boundary_reached boolean not null default false;
@@ -28,6 +29,7 @@ create or replace function public.sniper_wallet_reconciliation_save_page(
   p_expected_cursor text,
   p_next_cursor text,
   p_target_slot bigint,
+  p_target_balance_lamports bigint,
   p_entries jsonb,
   p_boundary_reached boolean,
   p_last_scanned_slot bigint
@@ -45,6 +47,7 @@ declare
 begin
   if p_telegram_id is null or p_telegram_id <= 0 or p_wallet_id is null
      or p_target_slot is null or p_target_slot < 0
+     or p_target_balance_lamports is null or p_target_balance_lamports < 0
      or p_entries is null or jsonb_typeof(p_entries) <> 'array'
      or jsonb_array_length(p_entries) > 1000
      or p_boundary_reached is null then
@@ -72,8 +75,9 @@ begin
     return jsonb_build_object('saved', false, 'reason', 'cursor_conflict',
       'currentCursor', v_state.scan_cursor, 'status', v_state.coverage_status);
   end if;
-  if v_state.scan_target_slot is not null and v_state.scan_target_slot <> p_target_slot then
-    raise exception 'reconciliation_target_slot_changed';
+  if v_state.scan_target_slot is not null and (v_state.scan_target_slot <> p_target_slot
+     or v_state.scan_target_balance_lamports <> p_target_balance_lamports) then
+    raise exception 'reconciliation_target_changed';
   end if;
   if p_target_slot < v_state.baseline_slot then raise exception 'reconciliation_target_before_baseline'; end if;
 
@@ -107,6 +111,7 @@ begin
   set coverage_status = 'scanning',
       scan_cursor = p_next_cursor,
       scan_target_slot = p_target_slot,
+      scan_target_balance_lamports = p_target_balance_lamports,
       scanned_delta_lamports = v_total_delta,
       scanned_transaction_count = v_total_count,
       history_boundary_reached = history_boundary_reached or p_boundary_reached,
@@ -188,7 +193,7 @@ begin
 end;
 $$;
 
-revoke all on function public.sniper_wallet_reconciliation_save_page(bigint, uuid, text, text, bigint, jsonb, boolean, bigint)
+revoke all on function public.sniper_wallet_reconciliation_save_page(bigint, uuid, text, text, bigint, bigint, jsonb, boolean, bigint)
   from public, anon, authenticated;
 revoke all on function public.sniper_wallet_reconciliation_finalize(bigint, uuid, bigint, bigint)
   from public, anon, authenticated;
