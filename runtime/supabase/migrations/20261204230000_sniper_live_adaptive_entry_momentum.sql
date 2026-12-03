@@ -1,6 +1,8 @@
 -- Use ingestion time for freshness because Shrine batches events with second-level
 -- event timestamps and can deliver them tens of seconds after the on-chain event.
--- Keep event_at for launch-window membership and chronological price movement.\n-- Use the newest ingestion timestamp independently of event ordering: delayed or\n-- out-of-order batches must not make a currently active mint look stale.
+-- Keep event_at for launch-window membership and chronological price movement.
+-- Use the newest ingestion timestamp independently of event ordering: delayed or
+-- out-of-order batches must not make a currently active mint look stale.
 CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates()
 RETURNS TABLE(
   telegram_id bigint,
@@ -63,7 +65,10 @@ AS $function$
     AND stats.buy_sol > stats.sell_sol
     AND stats.last_side = 'buy'
     AND stats.last_event_at IS NOT NULL
-    -- Do not cap total launch-window appreciation: that rejects fast, broad\n    -- adoption before the short-window confirmation can evaluate current risk.\n    -- The 15-second price-rise cap and peak-retention checks below remain active.\n    -- Freshness is based on the newest ingestion, not event ordering.
+    -- Do not cap total launch-window appreciation: that rejects fast, broad
+    -- adoption before the short-window confirmation can evaluate current risk.
+    -- The 15-second price-rise cap and peak-retention checks below remain active.
+    -- Freshness is based on the newest ingestion, not event ordering.
     -- Source event timestamps are still constrained to the launch's buy window.
     AND stats.last_received_at >= pg_catalog.now() - interval '30 seconds'
     AND stats.last_received_at <= pg_catalog.now() + interval '5 seconds'
