@@ -3085,6 +3085,7 @@ async def sniper_wallet_reconciliation_scan(request):
         baseline_lamports = state.get("baselineLamports")
         cursor = state.get("scanCursor")
         target_slot = state.get("scanTargetSlot")
+        target_balance_lamports = state.get("scanTargetBalanceLamports")
 
         timeout = ClientTimeout(total=55, connect=5)
         async with ClientSession(timeout=timeout) as session:
@@ -3102,9 +3103,22 @@ async def sniper_wallet_reconciliation_scan(request):
                 return body.get("result")
 
             if not isinstance(target_slot, int) or isinstance(target_slot, bool):
-                target_slot = await rpc("getSlot", [{"commitment": "confirmed"}], 1)
-                if not isinstance(target_slot, int) or isinstance(target_slot, bool) or target_slot < baseline_slot:
-                    raise RuntimeError("Archival RPC returned an invalid target slot")
+                snapshot = await rpc(
+                    "getBalance",
+                    [public_key, {"commitment": "confirmed", "withContext": True}],
+                    1,
+                )
+                context = snapshot.get("context") if isinstance(snapshot, dict) else None
+                target_slot = context.get("slot") if isinstance(context, dict) else None
+                target_balance_lamports = snapshot.get("value") if isinstance(snapshot, dict) else None
+                if (not isinstance(target_slot, int) or isinstance(target_slot, bool)
+                    or target_slot < baseline_slot
+                    or not isinstance(target_balance_lamports, int)
+                    or isinstance(target_balance_lamports, bool)
+                    or target_balance_lamports < 0):
+                    raise RuntimeError("Archival RPC returned an invalid balance snapshot")
+            if not isinstance(target_balance_lamports, int) or isinstance(target_balance_lamports, bool):
+                raise RuntimeError("Persisted reconciliation balance snapshot is unavailable")
 
             options = {"limit": 25, "commitment": "confirmed"}
             if cursor:
@@ -3164,6 +3178,7 @@ async def sniper_wallet_reconciliation_scan(request):
                 "p_expected_cursor": cursor,
                 "p_next_cursor": next_cursor,
                 "p_target_slot": target_slot,
+                "p_target_balance_lamports": target_balance_lamports,
                 "p_entries": entries,
                 "p_boundary_reached": boundary_reached,
                 "p_last_scanned_slot": last_scanned_slot,
@@ -3178,32 +3193,12 @@ async def sniper_wallet_reconciliation_scan(request):
 
         finalized = None
         if boundary_reached:
-            async with ClientSession(timeout=ClientTimeout(total=15, connect=5)) as session:
-                async with session.post(
-                    rpc_url,
-                    json={"jsonrpc": "2.0", "id": 99, "method": "getBalance",
-                          "params": [public_key, {"commitment": "confirmed", "minContextSlot": target_slot, "withContext": True}]},
-                    headers={"Content-Type": "application/json"},
-                ) as response:
-                    if response.status != 200:
-                        raise RuntimeError("Archival RPC balance check failed")
-                    body = await response.json(content_type=None)
-            if not isinstance(body, dict) or body.get("error"):
-                raise RuntimeError("Archival RPC balance check failed")
-            balance = body.get("result")
-            context = balance.get("context") if isinstance(balance, dict) else None
-            observed = balance.get("value") if isinstance(balance, dict) else None
-            observed_slot = context.get("slot") if isinstance(context, dict) else None
-            if not isinstance(observed, int) or isinstance(observed, bool) or not isinstance(observed_slot, int):
-                raise RuntimeError("Archival RPC returned an invalid balance context")
-            # A later balance context can include activity newer than the fixed scan
-            # target. The DB finalizer will only mark complete on an exact match.
             finalized = await _supabase_request(
                 "POST", "rpc/sniper_wallet_reconciliation_finalize",
                 payload={
                     "p_telegram_id": int(telegram_id),
                     "p_wallet_id": wallet_id,
-                    "p_observed_balance_lamports": observed,
+                    "p_observed_balance_lamports": target_balance_lamports,
                     "p_target_slot": target_slot,
                 },
             )
