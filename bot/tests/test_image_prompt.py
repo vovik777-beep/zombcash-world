@@ -17,12 +17,19 @@ class ImagePromptTests(unittest.TestCase):
                 self.assertIn("Scene: " + scene, prompt)
                 self.assertIn("ZombieCash branding", prompt)
 
-    def test_photo_pinup_keeps_adult_and_profile_constraints(self):
+    def test_after_dark_is_cinematic_three_state_viking_ninja_editorial(self):
         prompt, scene = build_image_prompt("PHOTO_PINUP")
         self.assertTrue(scene)
-        self.assertIn("heroine is 25+", prompt)
-        self.assertIn("natural LEFT OR RIGHT SIDE PROFILE", prompt)
-        self.assertIn("opaque intimate panels", prompt)
+        self.assertIn("UNDEAD AFTER DARK", prompt)
+        self.assertIn("VIKING GODDESSES & ASIAN NINJAS", prompt)
+        self.assertIn("HUMAN, TRANSITION and ZOMBIE", prompt)
+        self.assertIn("same heroine", prompt)
+        self.assertIn("adult 25+", prompt)
+        self.assertIn("bare legs", prompt)
+        self.assertIn("translucent lace", prompt)
+        self.assertIn("opaque fabric", prompt)
+        self.assertIn("three-panel", prompt)
+        self.assertIn("action film", prompt)
 
     def test_horror_keeps_live_action_and_no_children_constraint(self):
         prompt, scene = build_image_prompt("HORROR")
