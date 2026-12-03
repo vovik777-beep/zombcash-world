@@ -20,6 +20,8 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
         self.assertIn('request.headers.get("Origin", "") != ALLOWED_ORIGIN', source)
         self.assertIn("_read_survivor_session(request)", source)
         self.assertIn('os.getenv("SOLANA_ARCHIVAL_RPC_URL", "")', source)
+        self.assertIn('os.getenv("HELIUS_RPC_URL", "")', source)
+        self.assertIn("or os.getenv", source)
         self.assertIn('os.getenv("SOLANA_ARCHIVAL_RPC_HISTORY_GUARANTEED", "")', source)
         self.assertIn("or not archival_history_guaranteed", source)
         self.assertIn('"rpc/sniper_wallet_reconciliation_save_page"', source)
