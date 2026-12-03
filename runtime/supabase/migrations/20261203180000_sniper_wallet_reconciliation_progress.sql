@@ -169,8 +169,9 @@ begin
 
   if not found then raise exception 'wallet_baseline_state_unavailable'; end if;
   if v_state.history_boundary_reached is not true
-     or v_state.scan_target_slot is distinct from p_target_slot then
-    raise exception 'reconciliation_history_incomplete';
+     or v_state.scan_target_slot is distinct from p_target_slot
+     or v_state.scan_target_balance_lamports is distinct from p_observed_balance_lamports then
+    raise exception 'reconciliation_history_incomplete_or_snapshot_mismatch';
   end if;
 
   v_calculated := v_state.baseline_lamports + v_state.scanned_delta_lamports;
