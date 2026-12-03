@@ -148,6 +148,32 @@ PUMPDEV_ANONYMOUS_FALLBACK_UNTIL_UTC = 1797724800  # 2026-12-20 00:00 UTC
 PUMPDEV_ANONYMOUS_SUBSCRIPTION_LIMIT = 5
 PUMPDEV_SUBSCRIPTION_IDLE_ROTATE_MS = 10_000
 PUMPDEV_SUBSCRIPTION_MAX_AGE_MS = 60_000
+PUMPDEV_PENDING_MINT_MAX_AGE_MS = 60_000
+PUMPDEV_PENDING_MINT_LIMIT = 25
+
+
+def _pumpdev_pending_add(pending, mint: str, queued_at_ms: int, now_ms: int) -> int:
+    """Keep a bounded, de-duplicated queue of the freshest launch mints."""
+    pending[:] = [
+        (queued_mint, queued_at)
+        for queued_mint, queued_at in pending
+        if now_ms - queued_at < PUMPDEV_PENDING_MINT_MAX_AGE_MS and queued_mint != mint
+    ]
+    pending.append((mint, queued_at_ms))
+    if len(pending) > PUMPDEV_PENDING_MINT_LIMIT:
+        del pending[:-PUMPDEV_PENDING_MINT_LIMIT]
+    return len(pending)
+
+
+def _pumpdev_pending_take(pending, now_ms: int):
+    """Take the newest still-fresh launch first; discard expired backlog entries."""
+    while pending:
+        mint, queued_at = pending.pop()
+        if now_ms - queued_at < PUMPDEV_PENDING_MINT_MAX_AGE_MS:
+            return mint, queued_at
+    return None
+
+
 
 
 def _pumpdev_subscription_should_rotate(started_at_ms: int, last_trade_at_ms: int, now_ms: int) -> bool:
@@ -529,13 +555,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         except asyncio.QueueFull:
                                             log.warning("[Sniper] PumpPortal mint queue full; paid secondary subscription skipped")
                                     now_ms = int(time.time() * 1000)
-                                    pending_mints = {item[0] for item in pending}
-                                    if MINT_RE.fullmatch(mint) and mint not in active and mint not in pending_mints:
-                                        pending.append((mint, now_ms))
-                                    # A queued launch is useful only inside the same first-minute
-                                    # window as the Paper entry rule; never subscribe to stale backlog.
-                                    pending = [(queued_mint, queued_at) for queued_mint, queued_at in pending
-                                               if now_ms - queued_at < 60_000]
+                                    if MINT_RE.fullmatch(mint) and mint not in active:
+                                        _pumpdev_pending_add(pending, mint, now_ms, now_ms)
                                     expired = [
                                         key for key, started_ms in active.items()
                                         if _pumpdev_subscription_should_rotate(
@@ -552,9 +573,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         helius_mints_changed.set()
                                     max_subs = subscription_limit
                                     while pending and len(active) < max_subs:
-                                        next_mint, queued_at = pending.pop(0)
-                                        if now_ms - queued_at >= 60_000:
-                                            continue
+                                        next_item = _pumpdev_pending_take(pending, now_ms)
+                                        if next_item is None:
+                                            break
+                                        next_mint, queued_at = next_item
                                         active[next_mint] = now_ms
                                         active_last_trade_at[next_mint] = now_ms
                                         helius_active_mints[next_mint] = now_ms
