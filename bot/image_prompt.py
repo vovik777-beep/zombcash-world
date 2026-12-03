@@ -249,6 +249,14 @@ def build_image_prompt(style_mode: str) -> tuple[str, str]:
             "three connected cinematic frames with consistent character identity, each panel showing a distinct stage of the same transformation",
             "low but natural 35mm camera angle, full figure from head to boots, dramatic rooftop escape and practical city lighting"
         ])
+    elif style_mode == "CARTOON":
+        composition = random.choice([
+            "polished animated feature-film wide shot with the visual gag instantly readable",
+            "expressive medium shot with the main character and one funny background detail",
+            "dynamic comic-book action panel with clear silhouettes and exaggerated but clean poses",
+            "premium 3D animation frame with a playful low-angle camera and rich gothic set dressing",
+            "centered character scene with strong visual hierarchy and a readable comedic reaction",
+        ])
     else:
         composition = random.choice([
             "extreme close-up creature reveal with a second horror detail reflected in glass behind it",
