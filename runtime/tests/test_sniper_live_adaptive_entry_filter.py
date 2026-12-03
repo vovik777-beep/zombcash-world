@@ -19,7 +19,7 @@ class SniperLiveAdaptiveEntryFilterTests(unittest.TestCase):
         self.assertNotIn("stats.last_price <= stats.first_price * 1.25", MIGRATION)
 
     def test_keeps_short_window_risk_guards(self):
-        self.assertIn("recent_last", MIGRATION)
+        self.assertIn("ORDER BY t.received_at DESC, t.id DESC", MIGRATION)
         self.assertIn("* 1.25", MIGRATION)
         self.assertIn("max(t.price_sol) * 0.90", MIGRATION)
         self.assertIn("stats.distinct_buyers >= 3", MIGRATION)
