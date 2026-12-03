@@ -222,6 +222,17 @@ def build_image_prompt(style_mode: str) -> tuple[str, str]:
             "SUBCATEGORY: CINEMATIC HEROINE — elegant gothic survivor dress with a high slit, translucent sleeves, secure opaque lining, bare legs, leather harness accents and practical boots"
         ])
 
+        # Keep the selected wardrobe family and scene family consistent.
+        selected_subcategory = wardrobe_direction.split(" —", 1)[0].replace("SUBCATEGORY: ", "")
+        scenes = [
+            scene for scene in scenes
+            if scene.startswith("UNDEAD AFTER DARK / " + selected_subcategory + ":")
+        ]
+        if not scenes:
+            raise RuntimeError(
+                f"No scenes configured for UNDEAD AFTER DARK subcategory: {selected_subcategory}"
+            )
+
 
     if style_mode == "HORROR":
         composition = random.choice([
@@ -273,6 +284,20 @@ def build_image_prompt(style_mode: str) -> tuple[str, str]:
             "wide anamorphic cinema frame with oppressive negative space and a single infected figure",
         ])
     chosen_scene = choose_fresh_scene(style_mode, scenes)
+    if style_mode == "PHOTO_PINUP":
+        scene_lower = chosen_scene.lower()
+        if any(term in scene_lower for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
+            wardrobe_direction = random.choice([
+                "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Japanese kunoichi, fitted black-and-crimson ninja layers, sheer sleeves, fully covered daring silhouette, bare legs, thigh-high boots, katana and jade accents",
+                "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Korean-inspired kunoichi, dark silk wrap top with opaque coverage, translucent trailing panels, short combat skirt, bare legs, shin guards and twin short blades",
+                "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Japanese ninja, translucent black outer robe over opaque fitted combat outfit, bare legs, arm wraps, tabi-inspired boots and a controlled katana draw",
+            ])
+        elif any(term in scene_lower for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
+            wardrobe_direction = random.choice([
+                "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Nordic shieldmaiden, translucent black mesh sleeves, daring leather corset-inspired top with opaque coverage, short layered battle skirt, bare legs, thigh-high boots, fur and raven details",
+                "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Scandinavian warrior woman, open fur-edged mantle, fitted leather corset armor with secure coverage, short battle skirt, bare legs, braided platinum hair and a hand axe",
+                "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Icelandic-inspired shieldmaiden, deep-oxblood leather, sheer cloak, engraved belt, short layered skirt, bare legs, thigh-high boots and a Norse seax",
+            ])
     prompt = (
         "Create a completely new original ZombieCash image. "
         "Editorial category: " + ("UNDEAD AFTER DARK" if style_mode == "PHOTO_PINUP" else style_mode) + ". "
