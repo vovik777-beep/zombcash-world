@@ -36,11 +36,13 @@ class ImagePromptTests(unittest.TestCase):
             prompt, scene = build_image_prompt("PHOTO_PINUP")
             wardrobe = prompt.split("Wardrobe variation for this image: ", 1)[1].split(". ", 1)[0].lower()
             scene_lower = scene.lower()
+            # Ignore the shared editorial heading when identifying the actual scene culture.
+            scene_detail = scene.split(": ", 1)[-1].lower()
             if "viking goddesses & asian ninjas" in scene_lower:
                 self.assertIn("viking goddesses & asian ninjas", wardrobe)
-                if any(term in scene_lower for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
+                if any(term in scene_detail for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
                     self.assertTrue(any(term in wardrobe for term in ("kunoichi", "ninja")))
-                if any(term in scene_lower for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
+                if any(term in scene_detail for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
                     self.assertTrue(any(term in wardrobe for term in ("shieldmaiden", "scandinavian", "icelandic")))
             else:
                 self.assertIn("cinematic heroine", scene_lower)
