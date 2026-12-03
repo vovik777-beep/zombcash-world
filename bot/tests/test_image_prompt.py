@@ -31,6 +31,21 @@ class ImagePromptTests(unittest.TestCase):
         self.assertIn("three-panel", prompt)
         self.assertIn("action film", prompt)
 
+    def test_after_dark_scene_and_wardrobe_subcategories_match(self):
+        for _ in range(40):
+            prompt, scene = build_image_prompt("PHOTO_PINUP")
+            wardrobe = prompt.split("Wardrobe variation for this image: ", 1)[1].split(". ", 1)[0].lower()
+            scene_lower = scene.lower()
+            if "viking goddesses & asian ninjas" in scene_lower:
+                self.assertIn("viking goddesses & asian ninjas", wardrobe)
+                if any(term in scene_lower for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
+                    self.assertTrue(any(term in wardrobe for term in ("kunoichi", "ninja")))
+                if any(term in scene_lower for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
+                    self.assertTrue(any(term in wardrobe for term in ("shieldmaiden", "scandinavian", "icelandic")))
+            else:
+                self.assertIn("cinematic heroine", scene_lower)
+                self.assertIn("cinematic heroine", wardrobe)
+
     def test_horror_keeps_live_action_and_no_children_constraint(self):
         prompt, scene = build_image_prompt("HORROR")
         self.assertTrue(scene)
