@@ -66,6 +66,24 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
         self.assertIsNotNone(event)
         self.assertAlmostEqual(event["priceSol"], 0.0002)
 
+    def test_metadata_quote_overrides_stale_event_quote_for_sparse_sol_trade(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "stale-event-quote", "is_buy": True,
+            "token_amount": 2000, "quote_amount": 0.12,
+            "quote": "not-the-pool-quote", "timestamp": 1788976012,
+        }, quote_mint=SOL)
+        self.assertIsNotNone(event)
+        self.assertAlmostEqual(event["solAmount"], 0.12)
+        self.assertAlmostEqual(event["priceSol"], 0.00006)
+
+    def test_metadata_non_sol_quote_overrides_stale_sol_event_quote(self):
+        usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        self.assertIsNone(normalize_shrine_trade({
+            "mint": MINT, "signature": "metadata-usdc-quote", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 12.5,
+            "quote": SOL, "timestamp": 1788976012,
+        }, quote_mint=usdc))
+
     def test_rejects_non_sol_quote_without_sol_normalized_amount(self):
         self.assertIsNone(normalize_shrine_trade({
             "mint": MINT, "signature": "usdc-no-sol", "is_buy": True,
