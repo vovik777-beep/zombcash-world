@@ -3051,6 +3051,178 @@ async def sniper_wallet_activity(request):
         return web.json_response({"error": "Could not load wallet activity."}, status=502)
 
 
+async def sniper_wallet_reconciliation_scan(request):
+    """Advance one bounded page of owner-scoped archival wallet history."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+
+    rpc_url = os.getenv("SOLANA_ARCHIVAL_RPC_URL", "").strip()
+    if not rpc_url.startswith("https://"):
+        return web.json_response({"error": "Archival Solana RPC is not configured."}, status=503)
+
+    try:
+        wallet = await _supabase_request(
+            "POST", "rpc/sniper_wallet_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        public_key = wallet.get("publicKey") if isinstance(wallet, dict) else None
+        wallet_id = wallet.get("walletId") if isinstance(wallet, dict) else None
+        if not public_key or not wallet_id:
+            return web.json_response({"error": "No managed wallet exists for this profile."}, status=404)
+
+        state = await _supabase_request(
+            "POST", "rpc/sniper_wallet_reconciliation_state",
+            payload={"p_telegram_id": int(telegram_id), "p_wallet_id": wallet_id},
+        )
+        if not isinstance(state, dict) or not state:
+            return web.json_response({"error": "Wallet baseline is not initialized."}, status=409)
+        if state.get("status") == "history_complete":
+            return web.json_response({"ok": True, "complete": True, "state": state})
+        baseline_slot = state.get("baselineSlot")
+        baseline_lamports = state.get("baselineLamports")
+        cursor = state.get("scanCursor")
+        target_slot = state.get("scanTargetSlot")
+
+        timeout = ClientTimeout(total=55, connect=5)
+        async with ClientSession(timeout=timeout) as session:
+            async def rpc(method, params, request_id):
+                async with session.post(
+                    rpc_url,
+                    json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                    headers={"Content-Type": "application/json"},
+                ) as response:
+                    if response.status != 200:
+                        raise RuntimeError("Archival RPC returned a non-200 response")
+                    body = await response.json(content_type=None)
+                if not isinstance(body, dict) or body.get("error"):
+                    raise RuntimeError("Archival RPC returned an error")
+                return body.get("result")
+
+            if not isinstance(target_slot, int) or isinstance(target_slot, bool):
+                target_slot = await rpc("getSlot", [{"commitment": "confirmed"}], 1)
+                if not isinstance(target_slot, int) or isinstance(target_slot, bool) or target_slot < baseline_slot:
+                    raise RuntimeError("Archival RPC returned an invalid target slot")
+
+            options = {"limit": 25, "commitment": "confirmed"}
+            if cursor:
+                options["before"] = cursor
+            page = await rpc("getSignaturesForAddress", [public_key, options], 2)
+            if not isinstance(page, list) or not page:
+                return web.json_response({
+                    "ok": False,
+                    "complete": False,
+                    "error": "History boundary has not been proven; archival provider returned no further signatures.",
+                    "state": state,
+                }, status=409)
+            if any(not isinstance(row, dict) for row in page):
+                raise RuntimeError("Archival RPC returned a malformed signature page")
+
+            from sniper_wallet_reconciliation import wallet_transaction_delta, ReconciliationIncomplete
+            entries = []
+            boundary_reached = False
+            last_scanned_slot = baseline_slot
+            for index, row in enumerate(page, start=10):
+                signature = row.get("signature")
+                slot = row.get("slot")
+                if not isinstance(signature, str) or not isinstance(slot, int) or isinstance(slot, bool):
+                    raise RuntimeError("Archival RPC returned an invalid signature entry")
+                if slot <= baseline_slot:
+                    boundary_reached = True
+                    break
+                if slot > target_slot:
+                    continue
+                transaction = await rpc(
+                    "getTransaction",
+                    [signature, {
+                        "commitment": "confirmed",
+                        "encoding": "json",
+                        "maxSupportedTransactionVersion": 0,
+                    }],
+                    index,
+                )
+                delta = wallet_transaction_delta(transaction, public_key, signature, slot)
+                entries.append({
+                    "signature": delta.signature,
+                    "slot": delta.slot,
+                    "delta_lamports": delta.delta_lamports,
+                    "fee_lamports": delta.fee_lamports,
+                    "failed": delta.failed,
+                })
+                last_scanned_slot = max(last_scanned_slot, slot)
+
+        next_cursor = page[-1].get("signature")
+        if not isinstance(next_cursor, str) or next_cursor == cursor:
+            raise RuntimeError("Archival RPC returned a repeated pagination cursor")
+        saved = await _supabase_request(
+            "POST", "rpc/sniper_wallet_reconciliation_save_page",
+            payload={
+                "p_telegram_id": int(telegram_id),
+                "p_wallet_id": wallet_id,
+                "p_expected_cursor": cursor,
+                "p_next_cursor": next_cursor,
+                "p_target_slot": target_slot,
+                "p_entries": entries,
+                "p_boundary_reached": boundary_reached,
+                "p_last_scanned_slot": last_scanned_slot,
+            },
+        )
+        if not isinstance(saved, dict) or saved.get("saved") is not True:
+            return web.json_response({
+                "ok": False, "complete": False,
+                "error": "Another scan advanced this wallet. Reload status before continuing.",
+                "progress": saved,
+            }, status=409)
+
+        finalized = None
+        if boundary_reached:
+            async with ClientSession(timeout=ClientTimeout(total=15, connect=5)) as session:
+                async with session.post(
+                    rpc_url,
+                    json={"jsonrpc": "2.0", "id": 99, "method": "getBalance",
+                          "params": [public_key, {"commitment": "confirmed", "minContextSlot": target_slot, "withContext": True}]},
+                    headers={"Content-Type": "application/json"},
+                ) as response:
+                    if response.status != 200:
+                        raise RuntimeError("Archival RPC balance check failed")
+                    body = await response.json(content_type=None)
+            if not isinstance(body, dict) or body.get("error"):
+                raise RuntimeError("Archival RPC balance check failed")
+            balance = body.get("result")
+            context = balance.get("context") if isinstance(balance, dict) else None
+            observed = balance.get("value") if isinstance(balance, dict) else None
+            observed_slot = context.get("slot") if isinstance(context, dict) else None
+            if not isinstance(observed, int) or isinstance(observed, bool) or not isinstance(observed_slot, int):
+                raise RuntimeError("Archival RPC returned an invalid balance context")
+            # A later balance context can include activity newer than the fixed scan
+            # target. The DB finalizer will only mark complete on an exact match.
+            finalized = await _supabase_request(
+                "POST", "rpc/sniper_wallet_reconciliation_finalize",
+                payload={
+                    "p_telegram_id": int(telegram_id),
+                    "p_wallet_id": wallet_id,
+                    "p_observed_balance_lamports": observed,
+                    "p_target_slot": target_slot,
+                },
+            )
+        return web.json_response({
+            "ok": True,
+            "complete": isinstance(finalized, dict) and finalized.get("status") == "history_complete",
+            "pageTransactions": len(entries),
+            "progress": saved,
+            "finalization": finalized,
+            "note": "A balance mismatch or incomplete archive never enables live trading.",
+        }, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Sniper wallet reconciliation scan failed (%s)", type(exc).__name__)
+        return web.json_response({
+            "error": "Could not safely advance wallet history reconciliation.",
+            "complete": False,
+        }, status=502)
+
+
 async def sniper_wallet_reconciliation_state(request):
     """Read the authenticated wallet's persisted one-time reconciliation baseline."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4313,6 +4485,7 @@ app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
 app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_reconciliation_baseline)
+app.router.add_post("/api/sniper/wallet/reconciliation/scan", sniper_wallet_reconciliation_scan)
 app.router.add_post("/api/sniper/wallet/provision", sniper_wallet_provision)
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
 app.router.add_get("/api/sniper/paper", sniper_paper_list)
