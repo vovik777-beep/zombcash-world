@@ -285,14 +285,16 @@ def build_image_prompt(style_mode: str) -> tuple[str, str]:
         ])
     chosen_scene = choose_fresh_scene(style_mode, scenes)
     if style_mode == "PHOTO_PINUP":
-        scene_lower = chosen_scene.lower()
-        if any(term in scene_lower for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
+        # Classify the heroine from the scene description, not the shared category heading
+        # ("VIKING GODDESSES & ASIAN NINJAS"), which would otherwise match every scene.
+        scene_detail = chosen_scene.split(": ", 1)[-1].lower()
+        if any(term in scene_detail for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
             wardrobe_direction = random.choice([
                 "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Japanese kunoichi, fitted black-and-crimson ninja layers, sheer sleeves, fully covered daring silhouette, bare legs, thigh-high boots, katana and jade accents",
                 "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Korean-inspired kunoichi, dark silk wrap top with opaque coverage, translucent trailing panels, short combat skirt, bare legs, shin guards and twin short blades",
                 "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Japanese ninja, translucent black outer robe over opaque fitted combat outfit, bare legs, arm wraps, tabi-inspired boots and a controlled katana draw",
             ])
-        elif any(term in scene_lower for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
+        elif any(term in scene_detail for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
             wardrobe_direction = random.choice([
                 "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Nordic shieldmaiden, translucent black mesh sleeves, daring leather corset-inspired top with opaque coverage, short layered battle skirt, bare legs, thigh-high boots, fur and raven details",
                 "SUBCATEGORY: VIKING GODDESSES & ASIAN NINJAS — adult Scandinavian warrior woman, open fur-edged mantle, fitted leather corset armor with secure coverage, short battle skirt, bare legs, braided platinum hair and a hand axe",
