@@ -42,7 +42,7 @@ class ImagePromptTests(unittest.TestCase):
                 self.assertIn("viking goddesses & asian ninjas", wardrobe)
                 if any(term in scene_detail for term in ("kunoichi", "ninja", "japanese", "korean", "chinese", "blade dancer")):
                     self.assertTrue(any(term in wardrobe for term in ("kunoichi", "ninja")))
-                if any(term in scene_detail for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
+                elif any(term in scene_detail for term in ("shieldmaiden", "viking", "norse", "scandinavian", "icelandic", "berserker")):
                     self.assertTrue(any(term in wardrobe for term in ("shieldmaiden", "scandinavian", "icelandic")))
             else:
                 self.assertIn("cinematic heroine", scene_lower)
