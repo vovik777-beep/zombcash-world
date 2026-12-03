@@ -14,7 +14,7 @@ from helius_standard_ws import helius_trade_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker
-from shrine_trade_feed import paper_position_subscription_worker, shrine_trade_worker
+from shrine_trade_feed import enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_trade_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -368,7 +368,7 @@ def _normalize_pumpportal_trade_event(payload):
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
-    shrine_mint_queue = asyncio.Queue(maxsize=1000)
+    shrine_mint_queue = asyncio.Queue(maxsize=25)
     shrine_paper_mint_queue = asyncio.Queue(maxsize=40)
     active_launch_ws = None
     active_pumpdev_ws = None
@@ -543,12 +543,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         except Exception as exc:
                                             FEED_STATE["pumpdevLastError"] = type(exc).__name__
                                             log.warning("[Sniper] PumpDev launch persist failed (%s)", type(exc).__name__)
-                                    try:
-                                        shrine_mint_queue.put_nowait((mint, int(time.time() * 1000)))
+                                    if enqueue_fresh_launch_mint(
+                                        shrine_mint_queue, mint, int(time.time() * 1000), FEED_STATE
+                                    ):
                                         FEED_STATE["shrineTradeQueued"] = int(FEED_STATE.get("shrineTradeQueued", 0)) + 1
-                                    except asyncio.QueueFull:
-                                        FEED_STATE["shrineTradeQueueDrops"] = int(FEED_STATE.get("shrineTradeQueueDrops", 0)) + 1
-                                        log.warning("[Sniper] Shrine mint queue full; free secondary subscription skipped")
+                                    else:
+                                        log.warning("[Sniper] Shrine rejected invalid launch mint; secondary subscription skipped")
                                     if os.getenv("PUMPPORTAL_API_KEY", "").strip():
                                         try:
                                             pumpportal_mint_queue.put_nowait((mint, int(time.time() * 1000)))
