@@ -6,6 +6,7 @@ from shrine_trade_feed import (
     _safe_ws_send,
     normalize_shrine_trade,
     select_paper_subscription_mints,
+    SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS,
     shrine_metadata_retry_delay,
 )
 
@@ -119,6 +120,10 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
 
 
 class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
+    def test_paper_positions_cannot_consume_all_new_launch_slots(self):
+        self.assertEqual(SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS, 5)
+        self.assertLess(SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS, 20)
+
     def test_selects_unique_valid_open_mints(self):
         rows = [
             {"mint": MINT},
