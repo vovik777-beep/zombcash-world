@@ -3059,7 +3059,9 @@ async def sniper_wallet_reconciliation_scan(request):
     if not telegram_id:
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
 
-    rpc_url = os.getenv("SOLANA_ARCHIVAL_RPC_URL", "").strip()
+    # Helius documents archival getSignaturesForAddress/getTransaction support on all plans.
+    # Reuse the existing Helius endpoint unless an operator supplies a dedicated archive URL.
+    rpc_url = (os.getenv("SOLANA_ARCHIVAL_RPC_URL", "").strip() or os.getenv("HELIUS_RPC_URL", "").strip())
     archival_history_guaranteed = os.getenv("SOLANA_ARCHIVAL_RPC_HISTORY_GUARANTEED", "").strip().lower() in {"1", "true", "yes", "on"}
     if not rpc_url.startswith("https://") or not archival_history_guaranteed:
         return web.json_response({"error": "A verified archival Solana RPC is not configured."}, status=503)
