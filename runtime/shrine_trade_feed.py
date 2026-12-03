@@ -13,12 +13,38 @@ log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SHRINE_MAX_ACTIVE_SUBSCRIPTIONS = 20
+SHRINE_PENDING_LAUNCH_QUEUE_LIMIT = 25
 # Reserve most free Shrine slots for newly discovered launches; old Paper positions
 # are already covered by the independent price-mark/watchdog workers.
 SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS = 5
 SHRINE_SUBSCRIPTION_TTL_SECONDS = 30
 PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
 SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
+
+
+
+def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
+    """Keep launch subscriptions fresh by evicting the oldest queued mint on overflow."""
+    if not MINT_RE.fullmatch(str(mint or "")):
+        return False
+    if queue.full():
+        try:
+            queue.get_nowait()
+            queue.task_done()
+        except asyncio.QueueEmpty:
+            pass
+        else:
+            feed_state["shrineTradeQueueDrops"] = int(
+                feed_state.get("shrineTradeQueueDrops", 0)
+            ) + 1
+    try:
+        queue.put_nowait((mint, queued_at_ms))
+        return True
+    except asyncio.QueueFull:
+        feed_state["shrineTradeQueueDrops"] = int(
+            feed_state.get("shrineTradeQueueDrops", 0)
+        ) + 1
+        return False
 
 
 def shrine_metadata_retry_delay(retry_after=None):
