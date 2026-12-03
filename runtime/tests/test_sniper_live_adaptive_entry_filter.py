@@ -15,6 +15,11 @@ class SniperLiveAdaptiveEntryFilterTests(unittest.TestCase):
         self.assertIn("max(t.received_at) AS last_received_at", MIGRATION)
         self.assertNotIn("array_agg(t.received_at ORDER BY t.event_at DESC", MIGRATION)
 
+    def test_evaluates_launches_during_the_active_buy_window(self):
+        self.assertIn("l.event_at >= pg_catalog.now() - pg_catalog.make_interval(secs => s.buy_window_seconds)", MIGRATION)
+        self.assertIn("l.event_at <= pg_catalog.now()", MIGRATION)
+        self.assertNotIn("l.event_at <= pg_catalog.now() - pg_catalog.make_interval(secs => s.buy_window_seconds)", MIGRATION)
+
     def test_removes_redundant_full_window_price_ceiling(self):
         self.assertNotIn("stats.last_price <= stats.first_price * 1.25", MIGRATION)
 
