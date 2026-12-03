@@ -2646,12 +2646,12 @@ async def sniper_settings_update(request):
     mode = str(payload.get("mode") or "paper").strip().lower()
     if mode not in {"paper", "live"}:
         return web.json_response({"error": "Mode must be paper or live."}, status=400)
-    confirmation = str(payload.get("confirmation") or "")
+    confirmation = payload.get("confirmation")
     live_status = None
     if mode == "live" and payload["enabled"]:
-        if confirmation != "ENABLE LIVE TRADING":
+        if confirmation is not True:
             return web.json_response({
-                "error": "Type ENABLE LIVE TRADING to explicitly arm real-money trading."
+                "error": "Explicit Live activation confirmation is required."
             }, status=400)
         live_status = await _sniper_live_engine_status(check_rpc=True)
         if not live_status["available"]:
