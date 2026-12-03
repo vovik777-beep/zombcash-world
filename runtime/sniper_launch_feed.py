@@ -115,11 +115,11 @@ FEED_STATE = {
 }
 
 
-async def _read_paper_monitoring_opt_in(supabase_request):
-    """Read the aggregate Paper-mode opt-in without exposing individual users."""
+async def _read_launch_monitoring_opt_in(supabase_request):
+    """Read aggregate Auto Sniper opt-in without exposing individual users."""
     try:
         enabled = await supabase_request(
-            "POST", "rpc/sniper_any_paper_monitoring_enabled", payload={}
+            "POST", "rpc/sniper_any_launch_monitoring_enabled", payload={}
         )
     except Exception as exc:
         log.warning(
@@ -130,9 +130,9 @@ async def _read_paper_monitoring_opt_in(supabase_request):
     return enabled is True
 
 
-async def _restore_paper_monitoring_opt_in(supabase_request, launch_enabled: asyncio.Event) -> bool:
-    """Restore the persisted Paper-mode opt-in after an API process restart."""
-    enabled = await _read_paper_monitoring_opt_in(supabase_request)
+async def _restore_launch_monitoring_opt_in(supabase_request, launch_enabled: asyncio.Event) -> bool:
+    """Restore the persisted Auto Sniper opt-in (Paper or armed Live) after restart."""
+    enabled = await _read_launch_monitoring_opt_in(supabase_request)
     if enabled:
         launch_enabled.set()
         FEED_STATE["paperEngineEnabled"] = True
@@ -351,7 +351,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def set_enabled(enabled: bool) -> None:
         nonlocal active_launch_ws, active_pumpdev_ws
-        persisted = await _read_paper_monitoring_opt_in(supabase_request)
+        persisted = await _read_launch_monitoring_opt_in(supabase_request)
         if persisted is None:
             # If the database cannot confirm a new opt-in, do not start new feeds.
             # An explicit opt-out still stops this process immediately.
@@ -365,7 +365,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if effective_enabled:
             launch_enabled.set()
             FEED_STATE["paperEngineEnabled"] = True
-            log.info("[Sniper] Launch monitoring active from persisted Paper-mode user settings")
+            log.info("[Sniper] Launch monitoring active from persisted enabled Auto Sniper settings")
             return
         launch_enabled.clear()
         helius_active_mints.clear()
@@ -375,7 +375,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             if ws is not None and not ws.closed:
                 await ws.close()
         FEED_STATE.update({"connected": False, "lastError": None})
-        log.info("[Sniper] Launch monitoring stopped; no Paper-mode users remain opted in")
+        log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
 
     async def persist_launch(event: dict) -> None:
         await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
@@ -834,7 +834,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def startup(application: web.Application) -> None:
         application["sniper_launch_feed_set_enabled"] = set_enabled
-        restored = await _restore_paper_monitoring_opt_in(supabase_request, launch_enabled)
+        restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
         application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         application["shrine_paper_subscription_task"] = asyncio.create_task(
@@ -865,7 +865,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if restored:
             log.info("[Sniper] Restored launch monitoring from persisted Paper-mode user settings")
         else:
-            log.info("[Sniper] Launch monitoring remains OFF (no enabled Paper-mode user); Paper watchdog runs independently")
+            log.info("[Sniper] Launch monitoring remains OFF (no enabled Auto Sniper user); position watchdogs run independently")
 
     async def cleanup(application: web.Application) -> None:
         task = application.get("sniper_launch_feed_task")
