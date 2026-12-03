@@ -6,7 +6,7 @@ MIGRATION = (
     Path(__file__).resolve().parents[1]
     / "supabase"
     / "migrations"
-    / "20261204100000_sniper_live_entry_receive_time_freshness.sql"
+    / "20261204230000_sniper_live_adaptive_entry_momentum.sql"
 ).read_text(encoding="utf-8")
 
 
