@@ -7,6 +7,8 @@ from shrine_trade_feed import (
     normalize_shrine_trade,
     select_paper_subscription_mints,
     SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS,
+    SHRINE_PENDING_LAUNCH_QUEUE_LIMIT,
+    enqueue_fresh_launch_mint,
     shrine_metadata_retry_delay,
 )
 
@@ -135,6 +137,30 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
         }
         self.assertIsNone(normalize_shrine_trade(base))
         self.assertIsNone(normalize_shrine_trade({**base, "signature": "x", "price": float("nan")}))
+
+
+class ShrineFreshLaunchQueueTests(unittest.TestCase):
+    def test_launch_queue_is_bounded_for_first_minute_freshness(self):
+        self.assertEqual(SHRINE_PENDING_LAUNCH_QUEUE_LIMIT, 25)
+
+    def test_overflow_evicts_oldest_launch_and_keeps_newest(self):
+        queue = asyncio.Queue(maxsize=2)
+        state = {"shrineTradeQueueDrops": 0}
+        second = "7P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump"
+        third = "8P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump"
+        self.assertTrue(enqueue_fresh_launch_mint(queue, MINT, 1000, state))
+        self.assertTrue(enqueue_fresh_launch_mint(queue, second, 2000, state))
+        self.assertTrue(enqueue_fresh_launch_mint(queue, third, 3000, state))
+        self.assertEqual(queue.get_nowait(), (second, 2000))
+        self.assertEqual(queue.get_nowait(), (third, 3000))
+        self.assertEqual(state["shrineTradeQueueDrops"], 1)
+
+    def test_rejects_invalid_mint_without_queue_mutation(self):
+        queue = asyncio.Queue(maxsize=2)
+        state = {"shrineTradeQueueDrops": 0}
+        self.assertFalse(enqueue_fresh_launch_mint(queue, "bad", 1000, state))
+        self.assertTrue(queue.empty())
+        self.assertEqual(state["shrineTradeQueueDrops"], 0)
 
 
 class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
