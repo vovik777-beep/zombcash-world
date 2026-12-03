@@ -863,7 +863,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_exit_worker(supabase_request, FEED_STATE)
         )
         if restored:
-            log.info("[Sniper] Restored launch monitoring from persisted Paper-mode user settings")
+            log.info("[Sniper] Restored launch monitoring from persisted Auto Sniper settings")
         else:
             log.info("[Sniper] Launch monitoring remains OFF (no enabled Auto Sniper user); position watchdogs run independently")
 
