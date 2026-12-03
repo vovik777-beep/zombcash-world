@@ -1,5 +1,6 @@
 -- Use ingestion time for freshness because Shrine batches events with second-level
 -- event timestamps and can deliver them tens of seconds after the on-chain event.
+-- Evaluate the launch during its active buy window; do not wait until it has expired.
 -- Keep event_at for launch-window membership and chronological price movement.
 -- Use the newest ingestion timestamp independently of event ordering: delayed or
 -- out-of-order batches must not make a currently active mint look stale.
@@ -34,7 +35,8 @@ AS $function$
    AND w.custody_mode = 'managed'
    AND w.vault_secret_id IS NOT NULL
   JOIN sniper.launches l
-    ON l.event_at <= pg_catalog.now() - pg_catalog.make_interval(secs => s.buy_window_seconds)
+    ON l.event_at >= pg_catalog.now() - pg_catalog.make_interval(secs => s.buy_window_seconds)
+   AND l.event_at <= pg_catalog.now()
   CROSS JOIN LATERAL (
     SELECT
       count(*) FILTER (WHERE t.side = 'buy') AS buy_count,
