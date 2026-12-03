@@ -186,6 +186,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         "shrineTradeLastError": None,
                     })
                     log.info("[Sniper] Shrine free trade stream connected")
+
                     async def persist_trade(payload, resolved_quote=None):
                         normalized = normalize_shrine_trade(payload, quote_mint=resolved_quote)
                         if not normalized:
@@ -385,7 +386,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     diagnostic_quote = str(quote_value or "")[:64]
                                     sol_raw = payload.get("sol_amount")
                                     quote_raw = payload.get("quote_amount")
-                                    if not isinstance(payload.get("is_buy"), bool):                                        reason = "invalid_is_buy"
+                                    if not isinstance(payload.get("is_buy"), bool):
+                                        reason = "invalid_is_buy"
                                     elif sol_raw in (None, "") and diagnostic_quote not in {SOL_MINT, "SOL", "WSOL"}:
                                         reason = "no_sol_value_for_quote"
                                     elif not payload.get("token_amount") or not payload.get("price") or not payload.get("timestamp"):
