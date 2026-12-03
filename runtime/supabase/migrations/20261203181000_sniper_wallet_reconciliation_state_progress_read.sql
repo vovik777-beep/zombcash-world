@@ -39,6 +39,7 @@ begin
     'discrepancyLamports', v_state.discrepancy_lamports,
     'scanCursor', v_state.scan_cursor,
     'scanTargetSlot', v_state.scan_target_slot,
+    'scanTargetBalanceLamports', v_state.scan_target_balance_lamports,
     'scannedDeltaLamports', v_state.scanned_delta_lamports,
     'scannedTransactionCount', v_state.scanned_transaction_count,
     'historyBoundaryReached', v_state.history_boundary_reached,
