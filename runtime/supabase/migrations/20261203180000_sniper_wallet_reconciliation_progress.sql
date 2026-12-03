@@ -198,7 +198,7 @@ revoke all on function public.sniper_wallet_reconciliation_save_page(bigint, uui
   from public, anon, authenticated;
 revoke all on function public.sniper_wallet_reconciliation_finalize(bigint, uuid, bigint, bigint)
   from public, anon, authenticated;
-grant execute on function public.sniper_wallet_reconciliation_save_page(bigint, uuid, text, text, bigint, jsonb, boolean, bigint)
+grant execute on function public.sniper_wallet_reconciliation_save_page(bigint, uuid, text, text, bigint, bigint, jsonb, boolean, bigint)
   to service_role;
 grant execute on function public.sniper_wallet_reconciliation_finalize(bigint, uuid, bigint, bigint)
   to service_role;
