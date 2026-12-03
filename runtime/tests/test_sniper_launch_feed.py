@@ -10,8 +10,8 @@ from sniper_launch_feed import (
     _pumpdev_effective_api_key,
     _pumpdev_safe_subscription_limit,
     _pumpdev_subscription_should_rotate,
-    _read_paper_monitoring_opt_in,
-    _restore_paper_monitoring_opt_in,
+    _read_launch_monitoring_opt_in,
+    _restore_launch_monitoring_opt_in,
     _safe_number,
 )
 
@@ -197,28 +197,36 @@ class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_aggregate_opt_in_reads_true_without_user_data(self):
         async def fake_supabase(method, path, *, payload=None):
             return True
-        self.assertTrue(await _read_paper_monitoring_opt_in(fake_supabase))
+        self.assertTrue(await _read_launch_monitoring_opt_in(fake_supabase))
 
     async def test_aggregate_opt_in_fails_closed_on_database_error(self):
         async def fake_supabase(method, path, *, payload=None):
             raise RuntimeError("database unavailable")
-        self.assertIsNone(await _read_paper_monitoring_opt_in(fake_supabase))
+        self.assertIsNone(await _read_launch_monitoring_opt_in(fake_supabase))
 
-    async def test_restores_persisted_paper_opt_in(self):
+    async def test_restores_persisted_live_or_paper_opt_in(self):
         event = asyncio.Event()
         async def fake_supabase(method, path, *, payload=None):
             self.assertEqual(method, "POST")
-            self.assertEqual(path, "rpc/sniper_any_paper_monitoring_enabled")
+            self.assertEqual(path, "rpc/sniper_any_launch_monitoring_enabled")
             return True
-        restored = await _restore_paper_monitoring_opt_in(fake_supabase, event)
+        restored = await _restore_launch_monitoring_opt_in(fake_supabase, event)
         self.assertTrue(restored)
         self.assertTrue(event.is_set())
 
-    async def test_keeps_feeds_stopped_when_no_paper_user_enabled(self):
+    async def test_restores_live_opt_in_using_shared_aggregate(self):
+        event = asyncio.Event()
+        async def fake_supabase(method, path, *, payload=None):
+            self.assertEqual(path, "rpc/sniper_any_launch_monitoring_enabled")
+            return True
+        self.assertTrue(await _restore_launch_monitoring_opt_in(fake_supabase, event))
+        self.assertTrue(event.is_set())
+
+    async def test_keeps_feeds_stopped_when_no_user_enabled(self):
         event = asyncio.Event()
         async def fake_supabase(method, path, *, payload=None):
             return False
-        restored = await _restore_paper_monitoring_opt_in(fake_supabase, event)
+        restored = await _restore_launch_monitoring_opt_in(fake_supabase, event)
         self.assertFalse(restored)
         self.assertFalse(event.is_set())
 
@@ -226,7 +234,7 @@ class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
         event = asyncio.Event()
         async def fake_supabase(method, path, *, payload=None):
             raise RuntimeError("database unavailable")
-        restored = await _restore_paper_monitoring_opt_in(fake_supabase, event)
+        restored = await _restore_launch_monitoring_opt_in(fake_supabase, event)
         self.assertFalse(restored)
         self.assertFalse(event.is_set())
 
