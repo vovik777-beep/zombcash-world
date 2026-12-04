@@ -247,7 +247,7 @@ async def manual_close_live_position(
             payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
         )
         if retry_allowed is not True:
-            raise RuntimeError("live_exit_already_pending_or_cooldown")
+            raise RuntimeError("live_exit_pending_chain_reconciliation")
 
     result = await submit_order(
         telegram_id=telegram_id,
@@ -285,7 +285,7 @@ async def process_live_exit_positions(
     if not isinstance(rows, list):
         return {"checked": 0, "triggered": 0, "stale": 0, "errors": 1}
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    checked = triggered = stale = errors = 0
+    checked = triggered = stale = errors = blocked_pending = 0
     for row in rows[:max(1, min(int(limit), 100))]:
         if not isinstance(row, dict):
             continue
@@ -334,6 +334,12 @@ async def process_live_exit_positions(
                     payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
                 )
                 if retry_allowed is not True:
+                    blocked_pending += 1
+                    log.warning(
+                        "[Sniper] Live exit blocked: unresolved previous order position=%s "
+                        "reason=%s previous_order=%s; waiting for definitive chain reconciliation",
+                        position_id, reason, previous_exit,
+                    )
                     continue
 
             client_order_id = str(uuid.uuid5(
@@ -358,7 +364,10 @@ async def process_live_exit_positions(
         except Exception as exc:
             errors += 1
             log.warning("Live exit position check failed (%s)", type(exc).__name__)
-    return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors}
+    return {
+        "checked": checked, "triggered": triggered, "stale": stale,
+        "blocked_pending": blocked_pending, "errors": errors,
+    }
 
 
 async def live_entry_worker(supabase_request, state) -> None:
@@ -402,8 +411,12 @@ async def live_exit_worker(supabase_request, state) -> None:
                     state["liveExitStatus"] = "active"
                     state["liveExitLastAt"] = int(time.time() * 1000)
                     state["liveExitLastSweep"] = result
-                    if result["triggered"]:
-                        log.info("[Sniper] Live exit sweep checked=%s triggered=%s stale=%s errors=%s", result["checked"], result["triggered"], result["stale"], result["errors"])
+                    if result["triggered"] or result.get("blocked_pending"):
+                        log.info(
+                            "[Sniper] Live exit sweep checked=%s triggered=%s blocked_pending=%s stale=%s errors=%s",
+                            result["checked"], result["triggered"], result.get("blocked_pending", 0),
+                            result["stale"], result["errors"],
+                        )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
