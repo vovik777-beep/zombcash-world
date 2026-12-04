@@ -291,13 +291,16 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def executor(**kwargs):
             raise LiveExecutionError("pumpportal_transaction_build_failed")
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
-            )
+            with self.assertLogs("zombcash.sniper.live_lifecycle", level="WARNING") as captured:
+                result = await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
+                )
         transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
         self.assertEqual(transitions, ["broadcasting", "failed"])
         self.assertEqual(result["status"], "failed")
+        self.assertIn("order_id=", captured.output[0])
+        self.assertIn("error_code=pumpportal_transaction_build_failed", captured.output[0])
 
 
 if __name__ == "__main__":
