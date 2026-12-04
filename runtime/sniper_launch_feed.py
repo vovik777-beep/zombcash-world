@@ -793,12 +793,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     FEED_STATE["lastError"] = type(exc).__name__
                                     log.warning("[Sniper] Could not store launch event (%s)", type(exc).__name__)
                                 mint = launch["mint"]
-                                try:
-                                    shrine_mint_queue.put_nowait((mint, int(time.time() * 1000)))
+                                if enqueue_fresh_launch_mint(
+                                    shrine_mint_queue, mint, int(time.time() * 1000), FEED_STATE
+                                ):
                                     FEED_STATE["shrineTradeQueued"] = int(FEED_STATE.get("shrineTradeQueued", 0)) + 1
-                                except asyncio.QueueFull:
-                                    FEED_STATE["shrineTradeQueueDrops"] = int(FEED_STATE.get("shrineTradeQueueDrops", 0)) + 1
-                                    log.warning("[Sniper] Shrine mint queue full; free secondary subscription skipped")
+                                else:
+                                    log.warning("[Sniper] Shrine rejected invalid PumpPortal launch mint; secondary subscription skipped")
                                 if pumpportal_api_key:
                                     try:
                                         pumpportal_mint_queue.put_nowait((mint, int(time.time() * 1000)))
