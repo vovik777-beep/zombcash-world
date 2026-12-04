@@ -333,6 +333,32 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["stale"], 1)
         self.assertEqual(result["triggered"], 0)
 
+    async def test_stale_mark_does_not_block_elapsed_stagnation_exit(self):
+        calls = []
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "net_pnl_pct": "1", "take_profit_pct": "40", "stop_loss_pct": "20",
+                    "idle_exit_seconds": 300,
+                    "last_mark_at": (NOW - timedelta(seconds=180)).isoformat(),
+                    "last_movement_at": (NOW - timedelta(seconds=301)).isoformat(),
+                }]
+            raise AssertionError(path)
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["stale"], 1)
+        self.assertEqual(result["triggered"], 1)
+        self.assertEqual(calls[0]["side"], "sell")
+        self.assertEqual(calls[0]["amount"], 1000.0)
+
     async def test_exit_worker_triggers_stagnation_exit(self):
         calls = []
         async def request(method, path, payload=None):
