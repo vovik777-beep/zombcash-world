@@ -329,34 +329,26 @@ async def execute_pumpportal_local_trade(
             log.warning("Solana transaction broadcast outcome unknown (%s)", type(exc).__name__)
             return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
 
-        # A signature means broadcast was accepted; until the chain confirms it,
-        # the result remains submitted/unknown and must never be retried blindly.
-        for attempt in range(15):
-            status_payload = {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "getSignatureStatuses",
-                "params": [[signature], {"searchTransactionHistory": True}],
-            }
+        # A signature means broadcast was accepted. Confirm through the shared
+        # read path so an exhausted/limited Helius response falls back to QuickNode.
+        # Helius-only polling caused false unknown orders when Helius stopped serving
+        # status reads even though sendTransaction had returned a signature.
+        for attempt in range(4):
             try:
-                async with session.post(rpc_url, json=status_payload) as response:
-                    status_result = await response.json(content_type=None)
-                if response.status == 200 and isinstance(status_result, dict) and not status_result.get("error"):
-                    values = (status_result.get("result") or {}).get("value") or []
-                    status = values[0] if values else None
-                    classification = classify_signature_status(status)
-                    if classification == "failed":
-                        return {"signature": signature, "status": "failed", "errorCode": "solana_transaction_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
-                    if classification == "confirmed":
-                        return {
-                            "signature": signature,
-                            "status": "confirmed",
-                            "slot": status.get("slot"),
-                            "side": side,
-                            "mint": mint,
-                        }
+                status = await fetch_signature_status(signature)
+                classification = classify_signature_status(status)
+                if classification == "failed":
+                    return {"signature": signature, "status": "failed", "errorCode": "solana_transaction_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
+                if classification == "confirmed":
+                    return {
+                        "signature": signature,
+                        "status": "confirmed",
+                        "slot": status.get("slot"),
+                        "side": side,
+                        "mint": mint,
+                    }
             except Exception as exc:
                 log.warning("Solana confirmation lookup inconclusive (%s)", type(exc).__name__)
-            if attempt < 14:
-                await asyncio.sleep(0.5)
+            if attempt < 3:
+                await asyncio.sleep(1.0)
         return {"signature": signature, "status": "unknown", "errorCode": "confirmation_timeout", "side": side, "mint": mint}
