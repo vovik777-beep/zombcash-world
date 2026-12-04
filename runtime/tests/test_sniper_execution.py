@@ -73,11 +73,13 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertEqual(classify_signature_status({"confirmationStatus": "finalized", "err": None}), "confirmed")
         self.assertEqual(classify_signature_status({"confirmationStatus": "confirmed", "err": {"InstructionError": [0, "Custom"]}}), "failed")
 
-    def test_execution_uses_helius_rpc_only(self):
+    def test_trade_confirmation_uses_shared_rpc_failover(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         self.assertIn('os.getenv("HELIUS_RPC_URL"', source)
-        self.assertNotIn('os.getenv("SOLANA_RPC_URL"', source)
+        self.assertIn('os.getenv("QUICKNODE_RPC_URL"', source)
+        self.assertIn('status = await fetch_signature_status(signature)', source)
+        self.assertIn('searchTransactionHistory', source)
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
