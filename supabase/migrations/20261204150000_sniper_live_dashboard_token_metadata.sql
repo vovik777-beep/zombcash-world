@@ -7,16 +7,14 @@ BEGIN
     'public.sniper_live_dashboard_snapshot(bigint)'::regprocedure
   ) INTO v_definition;
 
-  IF pg_catalog.strpos(v_definition, '''name'',coalesce(nullif(l.token_name') > 0 THEN
+  IF pg_catalog.strpos(v_definition, '''name'',coalesce(l.token_name') > 0 THEN
     RETURN;
   END IF;
 
   v_definition := pg_catalog.replace(
     v_definition,
     '''symbol'',p.token_symbol,''status'',p.status,',
-    '''symbol'',coalesce(nullif(p.token_symbol, ''''''''),nullif(l.token_symbol, '''''''')),' ||
-    '''name'',coalesce(nullif(l.token_name, ''''''''),nullif(l.token_symbol, '''''''')),' ||
-    '''status'',p.status,'
+    '''symbol'',coalesce(p.token_symbol,l.token_symbol),''name'',coalesce(l.token_name,l.token_symbol),''status'',p.status,'
   );
 
   v_definition := pg_catalog.replace(
@@ -31,7 +29,7 @@ BEGIN
     ' where p.telegram_id=p_telegram_id)'
   );
 
-  IF pg_catalog.strpos(v_definition, '''name'',coalesce(nullif(l.token_name') = 0
+  IF pg_catalog.strpos(v_definition, '''name'',coalesce(l.token_name') = 0
      OR pg_catalog.strpos(v_definition, 'left join lateral (select l.token_name') = 0 THEN
     RAISE EXCEPTION 'Live dashboard token metadata patch did not apply';
   END IF;
