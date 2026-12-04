@@ -55,7 +55,10 @@ async def _transition(
     return result
 
 
-async def _apply_confirmed_fill(supabase_request, *, order_id, wallet_public_key, mint, side, signature, chain_slot, transaction_fetcher):
+async def _apply_confirmed_fill(
+    supabase_request, *, order_id, telegram_id, wallet_id, wallet_public_key,
+    mint, side, signature, chain_slot, transaction_fetcher
+):
     transaction = await transaction_fetcher(signature)
     if not transaction:
         return False
@@ -64,6 +67,33 @@ async def _apply_confirmed_fill(supabase_request, *, order_id, wallet_public_key
         return False
     block_time = fill.get('blockTime')
     block_time_iso = datetime.fromtimestamp(block_time, tz=timezone.utc).isoformat() if isinstance(block_time, int) else None
+    wallet_net_lamports = fill.get('walletNetLamports')
+    fee_lamports = fill.get('feeLamports')
+    if (
+        not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0
+        or not wallet_id
+        or not isinstance(wallet_net_lamports, int) or isinstance(wallet_net_lamports, bool)
+        or not isinstance(fee_lamports, int) or isinstance(fee_lamports, bool) or fee_lamports < 0
+    ):
+        return False
+    direction = "incoming" if wallet_net_lamports > 0 else "outgoing" if wallet_net_lamports < 0 else "neutral"
+    # Persist the exact native SOL wallet delta first. This RPC is idempotent;
+    # if fill accounting later fails, the confirmed wallet movement remains
+    # visible and the reconciler can safely retry both records.
+    await supabase_request(
+        "POST", "rpc/sniper_wallet_transaction_upsert",
+        payload={
+            "p_telegram_id": telegram_id,
+            "p_wallet_id": wallet_id,
+            "p_signature": signature,
+            "p_slot": fill.get("slot") or chain_slot,
+            "p_block_time": block_time,
+            "p_net_lamports": wallet_net_lamports,
+            "p_fee_lamports": fee_lamports,
+            "p_direction": direction,
+            "p_accounting_status": "confirmed",
+        },
+    )
     applied = await supabase_request(
         'POST', 'rpc/sniper_live_position_apply_fill',
         payload={
@@ -142,7 +172,9 @@ async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetch
             else:
                 fetcher = transaction_fetcher
             filled = await _apply_confirmed_fill(
-                supabase_request, order_id=order_id, wallet_public_key=str(wallet["publicKey"]),
+                supabase_request, order_id=order_id, telegram_id=int(order.get("telegram_id") or 0),
+                wallet_id=str(wallet.get("walletId") or ""),
+                wallet_public_key=str(wallet["publicKey"]),
                 mint=mint, side=side, signature=signature,
                 chain_slot=order.get("chain_slot") if isinstance(order.get("chain_slot"), int) else None,
                 transaction_fetcher=fetcher,
@@ -412,7 +444,9 @@ async def submit_live_order(
     if final_status == "confirmed" and signature:
         try:
             fill_applied = await _apply_confirmed_fill(
-                supabase_request, order_id=order_id, wallet_public_key=str(wallet["publicKey"]),
+                supabase_request, order_id=order_id, telegram_id=telegram_id,
+                wallet_id=str(wallet.get("walletId") or ""),
+                wallet_public_key=str(wallet["publicKey"]),
                 mint=mint, side=side, signature=signature, chain_slot=slot,
                 transaction_fetcher=transaction_fetcher,
             )
