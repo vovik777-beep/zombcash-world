@@ -93,10 +93,11 @@ def shrine_subscription_error_context(payload):
 
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+PUMP_MINT = "pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn"
 USD_STABLE_QUOTES = {USDC_MINT, USDT_MINT, "USDC", "USDT"}
 
 
-def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None):
+def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_usd_price=None):
     """Map Shrine per-token events to a SOL-denominated shared trade schema."""
     if not isinstance(payload, dict):
         return None
@@ -120,6 +121,16 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None):
             if not math.isfinite(sol_usd) or sol_usd <= 0:
                 return None
             raw_sol_amount = quote_amount / sol_usd
+        # Pump.fun's verified PUMP mint is also used as a quote asset. Convert
+        # only this exact mint, using a fresh USD quote and the same fresh SOL/USD
+        # tick; never interpret an arbitrary quote token as SOL.
+        if raw_sol_amount in (None, "") and quote == PUMP_MINT:
+            quote_amount = float(payload.get("quote_amount"))
+            pump_usd = float(pump_usd_price)
+            sol_usd = float(sol_usd_price)
+            if not all(math.isfinite(v) and v > 0 for v in (quote_amount, pump_usd, sol_usd)):
+                return None
+            raw_sol_amount = quote_amount * pump_usd / sol_usd
         sol_amount = float(raw_sol_amount)
         token_amount = float(payload.get("token_amount"))
         timestamp = float(payload.get("timestamp"))
@@ -292,12 +303,58 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 log.warning("[Sniper] Shrine SOL/USD quote conversion unavailable (%s)", type(exc).__name__)
                                 return None
 
+                    pump_usd_cache = {"price": None, "fetched_at": 0.0}
+                    pump_usd_lock = asyncio.Lock()
+
+                    async def current_pump_usd_price():
+                        now = time.monotonic()
+                        if pump_usd_cache["price"] is not None and now - pump_usd_cache["fetched_at"] < 15:
+                            return pump_usd_cache["price"]
+                        async with pump_usd_lock:
+                            now = time.monotonic()
+                            if pump_usd_cache["price"] is not None and now - pump_usd_cache["fetched_at"] < 15:
+                                return pump_usd_cache["price"]
+                            try:
+                                async with session.get(
+                                    f"https://api.dexscreener.com/tokens/v1/solana/{PUMP_MINT}",
+                                    timeout=ClientTimeout(total=5),
+                                ) as response:
+                                    if response.status != 200:
+                                        raise RuntimeError(f"dexscreener_pump_price_http_{response.status}")
+                                    pairs = await response.json(content_type=None)
+                                candidates = []
+                                for pair in pairs if isinstance(pairs, list) else []:
+                                    base = pair.get("baseToken") or {}
+                                    if pair.get("chainId") != "solana" or str(base.get("address") or "") != PUMP_MINT:
+                                        continue
+                                    price = float(pair.get("priceUsd") or 0)
+                                    liquidity = float((pair.get("liquidity") or {}).get("usd") or 0)
+                                    if math.isfinite(price) and price > 0 and math.isfinite(liquidity):
+                                        candidates.append((liquidity, price))
+                                if not candidates:
+                                    raise RuntimeError("dexscreener_pump_usd_price_missing")
+                                price = max(candidates)[1]
+                                pump_usd_cache.update({"price": price, "fetched_at": time.monotonic()})
+                                feed_state["shrinePumpUsdPrice"] = price
+                                feed_state["shrinePumpUsdPriceAt"] = int(time.time() * 1000)
+                                return price
+                            except Exception as exc:
+                                feed_state["shrinePumpUsdPriceError"] = type(exc).__name__
+                                log.warning("[Sniper] Shrine PUMP quote conversion unavailable (%s)", type(exc).__name__)
+                                return None
+
                     async def persist_trade(payload, resolved_quote=None):
                         quote_asset = str(resolved_quote or payload.get("quote") or payload.get("quoteMint") or "").strip()
                         sol_usd = None
-                        if payload.get("sol_amount") in (None, "") and quote_asset in USD_STABLE_QUOTES:
+                        pump_usd = None
+                        if payload.get("sol_amount") in (None, "") and (quote_asset in USD_STABLE_QUOTES or quote_asset == PUMP_MINT):
                             sol_usd = await current_sol_usd_price()
-                        normalized = normalize_shrine_trade(payload, quote_mint=resolved_quote, sol_usd_price=sol_usd)
+                        if payload.get("sol_amount") in (None, "") and quote_asset == PUMP_MINT:
+                            pump_usd = await current_pump_usd_price()
+                        normalized = normalize_shrine_trade(
+                            payload, quote_mint=resolved_quote,
+                            sol_usd_price=sol_usd, pump_usd_price=pump_usd,
+                        )
                         if not normalized:
                             return None
                         try:
