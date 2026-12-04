@@ -329,7 +329,7 @@ async def execute_pumpportal_local_trade(
                 safe_logs = []
                 for line in sim_logs[:8]:
                     if isinstance(line, str):
-                        line = re.sub(r"https?://\\S+", "[url]", line)
+                        line = re.sub(r"https?://\S+", "[url]", line)
                         safe_logs.append(" ".join(line.split())[:180])
                 log.warning(
                     "Solana preflight rejected provider=helius code=-32002 err=%r logs=%r",
