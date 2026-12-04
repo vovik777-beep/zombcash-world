@@ -201,27 +201,41 @@ async def process_live_exit_positions(
         checked += 1
         try:
             last_mark_at = _parse_datetime(row.get("last_mark_at"))
-            if last_mark_at is None or (current - last_mark_at).total_seconds() > 90:
+            mark_is_fresh = (
+                last_mark_at is not None
+                and 0 <= (current - last_mark_at).total_seconds() <= 90
+            )
+            if not mark_is_fresh:
                 stale += 1
-                continue
+
             quantity = float(row.get("quantity") or 0)
-            net_pct = float(row.get("net_pnl_pct"))
-            take_profit = float(row.get("take_profit_pct") or 0)
-            stop_loss = float(row.get("stop_loss_pct") or 0)
-            peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
-            trailing_distance = float(row.get("trailing_distance_pct") or 0)
-            trailing_activated = take_profit > 0 and peak_net_pct >= take_profit
             if quantity <= 0:
                 continue
 
             reason = None
+            # A flash-dump signal is an explicit exit trigger and does not depend
+            # on a current valuation mark.
             if str(row.get("mint") or "") in flash_dump_mints:
                 reason = "flash_dump"
-            elif stop_loss > 0 and net_pct <= -stop_loss:
-                reason = "stop"
-            elif trailing_activated and trailing_distance > 0 and net_pct <= peak_net_pct - trailing_distance:
-                reason = "trailing_stop"
-            elif not trailing_activated:
+            elif mark_is_fresh:
+                net_pct = float(row.get("net_pnl_pct"))
+                take_profit = float(row.get("take_profit_pct") or 0)
+                stop_loss = float(row.get("stop_loss_pct") or 0)
+                peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
+                trailing_distance = float(row.get("trailing_distance_pct") or 0)
+                trailing_activated = take_profit > 0 and peak_net_pct >= take_profit
+                if stop_loss > 0 and net_pct <= -stop_loss:
+                    reason = "stop"
+                elif trailing_activated and trailing_distance > 0 and net_pct <= peak_net_pct - trailing_distance:
+                    reason = "trailing_stop"
+                elif not trailing_activated:
+                    idle_seconds = int(row.get("idle_exit_seconds") or 0)
+                    last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
+                    if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
+                        reason = "stagnant"
+            else:
+                # Missing/stale price must not disable the independent idle-exit
+                # timer. SL/TP/trailing checks remain fail-closed without a fresh mark.
                 idle_seconds = int(row.get("idle_exit_seconds") or 0)
                 last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                 if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
