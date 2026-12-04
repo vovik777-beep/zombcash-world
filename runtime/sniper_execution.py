@@ -38,7 +38,7 @@ def live_execution_enabled() -> bool:
 
 def live_buy_enabled() -> bool:
     """New Live buys are opt-in separately; exits remain available when this is off."""
-    return os.getenv("SNIPER_LIVE_BUY_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+    return os.getenv("SNIPER_LIVE_BUY_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def classify_signature_status(status: Any) -> str | None:
