@@ -12,6 +12,7 @@ import math
 import os
 import uuid
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -22,6 +23,8 @@ from sniper_execution import (
     fetch_confirmed_transaction,
     fetch_signature_status,
     get_wallet_sol_balance_lamports,
+    get_wallet_token_balance,
+    live_buy_enabled,
     classify_signature_status,
     live_execution_enabled,
 )
@@ -230,6 +233,7 @@ async def submit_live_order(
     executor: Callable[..., Awaitable[dict]] = execute_pumpportal_local_trade,
     balance_checker: Callable[..., Awaitable[int]] = get_wallet_sol_balance_lamports,
     transaction_fetcher: Callable[..., Awaitable[dict | None]] = fetch_confirmed_transaction,
+    token_balance_checker: Callable[..., Awaitable[dict]] = get_wallet_token_balance,
     priority_fee_sol: float | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
@@ -249,6 +253,8 @@ async def submit_live_order(
         raise ValueError("invalid_client_order_id") from exc
     if side not in {"buy", "sell"}:
         raise ValueError("invalid_trade_side")
+    if side == "buy" and not live_buy_enabled():
+        raise LiveExecutionDisabled("live_buys_temporarily_disabled")
     try:
         numeric_amount = float(amount)
     except (TypeError, ValueError) as exc:
@@ -312,6 +318,28 @@ async def submit_live_order(
     ):
         await _transition(supabase_request, order_id, "failed", error_code="active_managed_wallet_required")
         return {"orderId": order_id, "status": "failed", "errorCode": "active_managed_wallet_required"}
+
+    if side == "sell":
+        # Never ask PumpPortal to sell more than the wallet currently owns.
+        # This read uses Helius first and QuickNode as a read-only fallback.
+        try:
+            token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
+            available = Decimal(str(token_balance.get("amount", "0"))) if isinstance(token_balance, dict) else Decimal("0")
+            decimals = int(token_balance.get("decimals", 0)) if isinstance(token_balance, dict) else -1
+            if not available.is_finite() or available <= 0 or not 0 <= decimals <= 18:
+                raise LiveExecutionError("wallet_token_balance_empty_or_invalid")
+            unit = Decimal(1).scaleb(-decimals)
+            requested = Decimal(str(numeric_amount))
+            sell_amount = min(requested, available).quantize(unit)
+            if sell_amount <= 0:
+                raise LiveExecutionError("wallet_token_balance_below_trade_precision")
+            if sell_amount < requested:
+                log.warning("Live sell amount capped to wallet token balance mint=%s", mint)
+            numeric_amount = float(sell_amount)
+        except Exception as exc:
+            log.warning("Live sell token balance check failed (%s)", type(exc).__name__)
+            await _transition(supabase_request, order_id, "failed", error_code="wallet_token_balance_check_failed")
+            return {"orderId": order_id, "status": "failed", "errorCode": "wallet_token_balance_check_failed"}
 
     execution_fee = priority_fee_sol
     if execution_fee is None:
