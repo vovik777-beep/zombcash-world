@@ -18,6 +18,7 @@ SHRINE_PENDING_LAUNCH_QUEUE_LIMIT = 25
 # are already covered by the independent price-mark/watchdog workers.
 SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS = 5
 SHRINE_SUBSCRIPTION_TTL_SECONDS = 30
+SHRINE_QUIET_SUBSCRIPTION_TTL_SECONDS = 12
 PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
 SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
 
@@ -219,6 +220,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
     while True:
         await launch_enabled.wait()
         active = {}
+        active_last_trade_at = {}
         expiry_tasks = set()
         metadata_tasks = set()
         retry_tasks = set()
@@ -372,7 +374,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 except Exception:
                                     pass
                                 return
-                            active[mint] = time.monotonic()
+                            subscribed_at = time.monotonic()
+                            active[mint] = subscribed_at
+                            active_last_trade_at[mint] = subscribed_at
                             feed_state["shrineTradeSubscriptions"] = len(active)
                             feed_state["shrineTradeSubscriptionsSent"] = int(feed_state.get("shrineTradeSubscriptionsSent", 0)) + 1
                             feed_state["shrineTradeLastSubscriptionAt"] = int(time.time() * 1000)
@@ -384,16 +388,26 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 task.add_done_callback(metadata_tasks.discard)
                             async def expire(target):
                                 try:
-                                    await asyncio.sleep(SHRINE_SUBSCRIPTION_TTL_SECONDS)
-                                    if target not in active:
+                                    while target in active and not ws.closed:
+                                        await asyncio.sleep(5)
+                                        last_trade_at = active_last_trade_at.get(target, active.get(target, time.monotonic()))
+                                        quiet_limit = (
+                                            SHRINE_SUBSCRIPTION_TTL_SECONDS
+                                            if last_trade_at > active.get(target, last_trade_at)
+                                            else SHRINE_QUIET_SUBSCRIPTION_TTL_SECONDS
+                                        )
+                                        if time.monotonic() - last_trade_at < quiet_limit:
+                                            continue
+                                        active.pop(target, None)
+                                        active_last_trade_at.pop(target, None)
+                                        feed_state["shrineTradeSubscriptions"] = len(active)
+                                        await _safe_ws_send(
+                                            ws,
+                                            "42" + json.dumps(["unsubscribe_trades", {"mint": target}], separators=(",", ":")),
+                                            send_lock,
+                                        )
+                                        log.info("[Sniper] Shrine quiet subscription rotated mint=%s", target)
                                         return
-                                    active.pop(target, None)
-                                    feed_state["shrineTradeSubscriptions"] = len(active)
-                                    await _safe_ws_send(
-                                        ws,
-                                        "42" + json.dumps(["unsubscribe_trades", {"mint": target}], separators=(",", ":")),
-                                        send_lock,
-                                    )
                                 except asyncio.CancelledError:
                                     raise
                                 except Exception as exc:
@@ -443,6 +457,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 # mints, with at most three bounded attempts per mint.
                                 if is_active and error_mint not in retry_pending:
                                     active.pop(error_mint, None)
+                                    active_last_trade_at.pop(error_mint, None)
                                     feed_state["shrineTradeSubscriptions"] = len(active)
                                     attempt = int(retry_attempts.get(error_mint, 0)) + 1
                                     if attempt <= 3:
@@ -467,6 +482,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             mint_value = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
                             if mint_value:
                                 retry_attempts.pop(mint_value, None)
+                                if mint_value in active:
+                                    active_last_trade_at[mint_value] = time.monotonic()
                             metadata_quote = quote_mints.get(mint_value) if isinstance(payload, dict) else None
                             event_quote = (payload.get("quote") or payload.get("quoteMint")) if isinstance(payload, dict) else None
                             # Shrine metadata is authoritative for the token's pool quote.
