@@ -455,9 +455,21 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                     subscription_mints[payload["result"]] = mint
                                     log.info("[Sniper] Helius logsSubscribe accepted (active subscriptions=%s)", len(subscribed))
                                 elif response_id in pending_requests and payload.get("error"):
-                                    pending_requests.pop(response_id, None)
-                                    state["heliusError"] = "logs_subscribe_rejected"
-                                    raise RuntimeError("Helius logsSubscribe rejected")
+                                    rejected_mint = pending_requests.pop(response_id, None)
+                                    rpc_error = payload.get("error")
+                                    if isinstance(rpc_error, dict):
+                                        rpc_code = str(rpc_error.get("code") or "unknown")[:32]
+                                        rpc_message = re.sub(r"\\s+", " ", str(rpc_error.get("message") or "no message")).strip()[:180]
+                                    else:
+                                        rpc_code = "unknown"
+                                        rpc_message = "provider returned a non-object RPC error"
+                                    state["heliusError"] = f"{provider}_logs_subscribe_rejected_{rpc_code}"[:80]
+                                    log.warning(
+                                        "[Sniper] %s logsSubscribe rejected code=%s message=%s mint=%s",
+                                        provider.capitalize(), rpc_code, rpc_message,
+                                        str(rejected_mint or "")[:64],
+                                    )
+                                    raise RuntimeError(f"{provider}_logsSubscribe_rejected_{rpc_code}")
                                 if pumpfun_events and signature and signature not in seen_signatures:
                                     seen_signatures.add(signature)
                                     if len(seen_signatures) > 2000:
