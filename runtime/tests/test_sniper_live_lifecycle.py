@@ -91,7 +91,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             calls.append((path, payload or {}))
             if path == "rpc/sniper_live_unfilled_confirmed_orders":
-                return [{"order_id": "22222222-2222-4222-8222-222222222222", "signature": "sig", "mint": MINT, "side": "buy", "chain_slot": 123}]
+                return [{"order_id": "22222222-2222-4222-8222-222222222222", "telegram_id": 123456789, "signature": "sig", "mint": MINT, "side": "buy", "chain_slot": 123}]
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "inactive", "custodyMode": "managed"}
             if path == "rpc/sniper_wallet_transaction_upsert":

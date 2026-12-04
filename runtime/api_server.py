@@ -2650,6 +2650,7 @@ async def sniper_live_manual_close(request):
     try:
         from sniper_execution import check_execution_rpc, live_execution_enabled, live_execution_ready
         from sniper_live_engine import LIVE_EXIT_DATABASE_CHECKS, manual_close_live_position
+        from sniper_live_lifecycle import reconcile_unknown_live_orders
 
         if not live_execution_ready():
             return web.json_response({"error": "Live sell execution is not configured."}, status=503)
@@ -2666,6 +2667,10 @@ async def sniper_live_manual_close(request):
                 "error": "Live exit database safeguards are not ready.",
                 "missingChecks": missing,
             }, status=503)
+
+        # Resolve any definitively failed unknown sell before attempting a new manual exit.
+        # Inconclusive signatures remain locked by the database's duplicate-sell guard.
+        await reconcile_unknown_live_orders(_supabase_request, limit=20)
 
         result = await manual_close_live_position(
             _supabase_request,
@@ -2685,7 +2690,7 @@ async def sniper_live_manual_close(request):
         return web.json_response({"error": str(exc)}, status=400)
     except RuntimeError as exc:
         code = str(exc)[:120]
-        status = 409 if code == "live_exit_already_pending_or_cooldown" else 502
+        status = 409 if code in {"live_exit_already_pending_or_cooldown", "live_sell_already_pending", "live_order_already_pending"} else 502
         return web.json_response({"error": code}, status=status)
     except Exception as exc:
         log.warning("Manual Live position close failed (%s)", type(exc).__name__)
