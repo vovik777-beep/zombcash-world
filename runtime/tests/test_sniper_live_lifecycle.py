@@ -158,7 +158,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         request, calls = self.make_supabase("broadcasting")
         async def executor(**kwargs):
             raise AssertionError("executor must not be called")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
@@ -174,7 +174,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["secret_key_base58"], DUMMY_KEY_MATERIAL)
             self.assertEqual(kwargs["max_slippage_bps"], 300)
             return {"status": "confirmed", "signature": "sig123", "slot": 42}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
@@ -191,7 +191,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             return 10_000_000
         async def executor(**kwargs):
             raise AssertionError("executor must not be called")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor,
@@ -208,7 +208,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             return 10_000
         async def executor(**kwargs):
             raise AssertionError("executor must not be called without SOL for fees")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
                 amount=1000, supabase_request=request, executor=executor,
@@ -223,7 +223,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         request, calls = self.make_supabase()
         async def executor(**kwargs):
             return {"status": "unknown", "signature": "sig-unknown", "errorCode": "confirmation_timeout"}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
@@ -248,7 +248,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError("unexpected RPC: " + path)
         async def executor(**kwargs):
             raise AssertionError("broadcast must not start without the DB lock")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             with self.assertRaises(RuntimeError):
                 await submit_live_order(
                     telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
@@ -263,7 +263,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["side"], "sell")
             self.assertEqual(kwargs["max_slippage_bps"], 500)
             return {"status": "confirmed", "signature": "sell-sig", "slot": 77}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
                 amount=1000, supabase_request=request, executor=executor,
@@ -278,7 +278,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         request, calls = self.make_supabase(settings={
             "enabled": False, "mode": "paper", "live_armed": False, "max_slippage_bps": 300,
         })
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             with self.assertRaises(LiveExecutionDisabled):
                 await submit_live_order(
                     telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
@@ -290,7 +290,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         request, calls = self.make_supabase()
         async def executor(**kwargs):
             raise LiveExecutionError("pumpportal_transaction_build_failed")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
