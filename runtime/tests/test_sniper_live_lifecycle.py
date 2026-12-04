@@ -195,6 +195,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor,
                 balance_checker=balance_checker,
+                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
             )
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
@@ -265,6 +266,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
                 amount=1000, supabase_request=request, executor=executor,
                 balance_checker=self.balance_ok,
+                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
             )
         self.assertEqual(result["status"], "confirmed")
         transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
