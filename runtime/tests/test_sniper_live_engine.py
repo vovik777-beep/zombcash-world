@@ -243,6 +243,55 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["triggered"], 1)
         self.assertIn("rpc/sniper_live_position_note_exit_attempt", [call[0] for call in calls])
 
+    async def test_exit_worker_triggers_stop_loss_at_or_below_threshold(self):
+        calls = []
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "net_pnl_pct": "-15.01", "take_profit_pct": "12", "stop_loss_pct": "15",
+                    "peak_net_pnl_pct": "0", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_movement_at": NOW.isoformat(), "last_exit_order_id": None,
+                }]
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 1)
+        self.assertEqual(calls[0]["side"], "sell")
+        self.assertEqual(calls[0]["amount"], 1000.0)
+
+    async def test_exit_worker_reports_unresolved_previous_order_without_resending(self):
+        calls = []
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "net_pnl_pct": "-25", "take_profit_pct": "12", "stop_loss_pct": "15",
+                    "peak_net_pnl_pct": "0", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_movement_at": NOW.isoformat(),
+                    "last_exit_order_id": "22222222-2222-4222-8222-222222222222",
+                }]
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return False
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            raise AssertionError("an unresolved chain order must never be blindly resubmitted")
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(result["blocked_pending"], 1)
+        self.assertEqual(calls, [])
+
     async def test_exit_worker_waits_for_failed_order_cooldown(self):
         calls = []
         async def request(method, path, payload=None):
