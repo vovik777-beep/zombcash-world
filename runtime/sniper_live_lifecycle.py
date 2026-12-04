@@ -344,7 +344,7 @@ async def submit_live_order(
     execution_fee = priority_fee_sol
     if execution_fee is None:
         try:
-            execution_fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.00005"))
+            execution_fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001"))
         except (TypeError, ValueError) as exc:
             await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
             return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
