@@ -542,8 +542,13 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
             raise
         except Exception as exc:
             state["heliusError"] = type(exc).__name__
-            if launch_enabled.is_set():
-                log.warning("[Sniper] Helius Standard WSS disconnected (%s); retry in %ss", type(exc).__name__, backoff)
+            if launch_enabled.is_set() and provider == "helius" and quicknode_ws_url:
+                state["heliusBudgetBlockedUntil"] = time.time() + 60
+                state["tradeFeedProvider"] = "quicknode"
+                log.warning("[Sniper] Helius WSS failed (%s); switching trade feed to QuickNode for 60s", type(exc).__name__)
+                await asyncio.sleep(1)
+            elif launch_enabled.is_set():
+                log.warning("[Sniper] %s trade WSS disconnected (%s); retry in %ss", provider.capitalize(), type(exc).__name__, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 300)
         finally:
@@ -559,4 +564,10 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
             log.warning("[Sniper] Helius budget exhausted; switching trade feed to QuickNode for %.0fs", seconds_to_utc_reset)
             await asyncio.sleep(1)
         elif budget_rpc_failed:
-            await asyncio.sleep(60)
+            if provider == "helius" and quicknode_ws_url:
+                state["heliusBudgetBlockedUntil"] = time.time() + 60
+                state["tradeFeedProvider"] = "quicknode"
+                log.warning("[Sniper] Helius budget service unavailable; switching trade feed to QuickNode for 60s")
+                await asyncio.sleep(1)
+            else:
+                await asyncio.sleep(60)
