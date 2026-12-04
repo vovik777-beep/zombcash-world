@@ -2690,8 +2690,18 @@ async def sniper_live_manual_close(request):
         return web.json_response({"error": str(exc)}, status=400)
     except RuntimeError as exc:
         code = str(exc)[:120]
-        status = 409 if code in {"live_exit_already_pending_or_cooldown", "live_sell_already_pending", "live_order_already_pending"} else 502
-        return web.json_response({"error": code}, status=status)
+        status = 409 if code in {
+            "live_exit_already_pending_or_cooldown", "live_exit_pending_chain_reconciliation",
+            "live_sell_already_pending", "live_order_already_pending",
+        } else 502
+        response = {"error": code}
+        if code == "live_exit_pending_chain_reconciliation":
+            response["message"] = (
+                "The previous sell has no definitive on-chain result yet. "
+                "A second sell is blocked to prevent a duplicate transaction; "
+                "the Live reconciler will retry the chain status check."
+            )
+        return web.json_response(response, status=status)
     except Exception as exc:
         log.warning("Manual Live position close failed (%s)", type(exc).__name__)
         return web.json_response({"error": "Could not submit the manual Live close."}, status=502)
