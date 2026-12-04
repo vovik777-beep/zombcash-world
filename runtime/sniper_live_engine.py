@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import ClientSession, ClientTimeout
 
-from sniper_execution import live_execution_enabled, live_execution_ready
+from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
 from sniper_live_lifecycle import submit_live_order
 
 log = logging.getLogger("zombcash.sniper.live_engine")
@@ -366,6 +366,8 @@ async def live_entry_worker(supabase_request, state) -> None:
         try:
             if not live_execution_ready() or not live_execution_enabled():
                 state["liveEntryStatus"] = "locked"
+            elif not live_buy_enabled():
+                state["liveEntryStatus"] = "paused_buys_disabled"
             else:
                 missing = await _live_database_missing_checks(supabase_request, LIVE_ENTRY_DATABASE_CHECKS)
                 state["liveEntryMissingDatabaseChecks"] = missing
