@@ -366,13 +366,13 @@ async def live_entry_worker(supabase_request, state) -> None:
         try:
             if not live_execution_ready() or not live_execution_enabled():
                 state["liveEntryStatus"] = "locked"
-            elif not live_buy_enabled():
-                state["liveEntryStatus"] = "paused_buys_disabled"
             else:
                 missing = await _live_database_missing_checks(supabase_request, LIVE_ENTRY_DATABASE_CHECKS)
                 state["liveEntryMissingDatabaseChecks"] = missing
                 if missing:
                     state["liveEntryStatus"] = "locked_database_migrations"
+                elif not live_buy_enabled():
+                    state["liveEntryStatus"] = "paused_buys_disabled"
                 else:
                     result = await process_live_entry_candidates(supabase_request)
                     state["liveEntryStatus"] = "active"
