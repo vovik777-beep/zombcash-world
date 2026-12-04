@@ -58,6 +58,38 @@ def shrine_metadata_retry_delay(retry_after=None):
     return min(30.0, max(1.0, delay))
 
 
+def shrine_subscription_error_context(payload):
+    """Extract bounded, non-secret diagnostics from Shrine error packets."""
+    if isinstance(payload, dict):
+        source = payload
+    elif isinstance(payload, str):
+        source = {"message": payload}
+    else:
+        source = {"payload_type": type(payload).__name__}
+    result = {}
+    for key in ("mint", "code", "reason", "message", "error", "status", "event"):
+        value = source.get(key)
+        if value is None:
+            continue
+        if isinstance(value, (str, int, float, bool)):
+            result[key] = str(value)[:160]
+        elif isinstance(value, dict):
+            nested = {}
+            for nested_key in ("code", "reason", "message", "status"):
+                nested_value = value.get(nested_key)
+                if isinstance(nested_value, (str, int, float, bool)):
+                    nested[nested_key] = str(nested_value)[:120]
+            if nested:
+                result[key] = nested
+            else:
+                result[key] = "object"
+        else:
+            result[key] = type(value).__name__
+    if "mint" in result and not MINT_RE.fullmatch(result["mint"]):
+        result["mint"] = "invalid"
+    return result or {"payload_type": type(payload).__name__}
+
+
 def normalize_shrine_trade(payload, quote_mint=None):
     """Map Shrine per-token events to a SOL-denominated shared trade schema."""
     if not isinstance(payload, dict):
@@ -375,7 +407,18 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 continue
                             event_name, payload = packet[0], packet[1]
                             if event_name in {"subscription_error", "error"}:
+                                context = shrine_subscription_error_context(payload)
                                 feed_state["shrineTradeLastError"] = "subscription_error"
+                                feed_state["shrineTradeSubscriptionErrors"] = int(
+                                    feed_state.get("shrineTradeSubscriptionErrors", 0)
+                                ) + 1
+                                feed_state["shrineTradeLastSubscriptionError"] = context
+                                error_mint = context.get("mint")
+                                log.warning(
+                                    "[Sniper] Shrine subscription error context=%s active=%s",
+                                    context,
+                                    error_mint in active if error_mint and error_mint != "invalid" else None,
+                                )
                                 continue
                             if event_name != "trade":
                                 continue
