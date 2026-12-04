@@ -349,11 +349,11 @@ async def submit_live_order(
             await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
             return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
     try:
-        execution_fee = float(execution_fee)
+        execution_fee = min(float(execution_fee), 0.000001)
     except (TypeError, ValueError):
         await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
         return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
-    if not math.isfinite(execution_fee) or not 0 <= execution_fee <= 0.01:
+    if not math.isfinite(execution_fee) or not 0 <= execution_fee <= 0.000001:
         await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
         return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
 
