@@ -21,7 +21,7 @@ class SniperExecutionTests(unittest.TestCase):
     def test_buy_request_uses_sol_amount_and_auto_routes_to_current_pool(self):
         payload = build_pumpportal_trade_request(
             public_key=WALLET, mint=MINT, side="buy", amount=0.01,
-            max_slippage_bps=300, priority_fee_sol=0.00005,
+            max_slippage_bps=300, priority_fee_sol=0.000001,
         )
         self.assertEqual(payload["action"], "buy")
         self.assertEqual(payload["denominatedInSol"], "true")
