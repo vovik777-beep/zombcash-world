@@ -221,6 +221,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         active = {}
         expiry_tasks = set()
         metadata_tasks = set()
+        retry_tasks = set()
+        retry_attempts = {}
+        retry_pending = set()
         quote_mints = {}
         pending_trades = {}
         metadata_lock = asyncio.Lock()
@@ -312,6 +315,22 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastError"] = type(exc).__name__
                             feed_state["shrineTradeLastInvalidReason"] = "metadata_quote_lookup_failed"
                             log.warning("[Sniper] Shrine quote lookup failed mint=%s error=%s pending_preserved=%s", mint, error_detail, len(pending_trades.get(mint, [])))
+
+                    async def retry_failed_subscription(target, attempt):
+                        try:
+                            # A just-created mint can briefly be unknown to Shrine's
+                            # index. Retry with bounded backoff instead of losing its
+                            # first-minute trade window after one early 404/limit ack.
+                            await asyncio.sleep(min(2 ** max(0, attempt - 1), 8))
+                            if not launch_enabled.is_set() or ws.closed or target in active:
+                                return
+                            queued_at = int(time.time() * 1000)
+                            if not enqueue_fresh_launch_mint(mint_queue, target, queued_at, feed_state):
+                                log.warning("[Sniper] Shrine retry queue rejected mint=%s attempt=%s", target, attempt)
+                                return
+                            log.info("[Sniper] Shrine retry queued mint=%s attempt=%s", target, attempt)
+                        finally:
+                            retry_pending.discard(target)
 
                     async def subscribe_dispatcher():
                         while launch_enabled.is_set() and not ws.closed:
@@ -414,11 +433,31 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 ) + 1
                                 feed_state["shrineTradeLastSubscriptionError"] = context
                                 error_mint = context.get("mint")
+                                is_active = bool(error_mint and error_mint in active)
                                 log.warning(
                                     "[Sniper] Shrine subscription error context=%s active=%s",
-                                    context,
-                                    error_mint in active if error_mint and error_mint != "invalid" else None,
+                                    context, is_active,
                                 )
+                                # A failed subscribe must not occupy one of the 20
+                                # live slots for the full TTL. Retry only identified
+                                # mints, with at most three bounded attempts per mint.
+                                if is_active and error_mint not in retry_pending:
+                                    active.pop(error_mint, None)
+                                    feed_state["shrineTradeSubscriptions"] = len(active)
+                                    attempt = int(retry_attempts.get(error_mint, 0)) + 1
+                                    if attempt <= 3:
+                                        retry_attempts[error_mint] = attempt
+                                        retry_pending.add(error_mint)
+                                        task = asyncio.create_task(
+                                            retry_failed_subscription(error_mint, attempt)
+                                        )
+                                        retry_tasks.add(task)
+                                        task.add_done_callback(retry_tasks.discard)
+                                    else:
+                                        log.warning(
+                                            "[Sniper] Shrine subscription retries exhausted mint=%s",
+                                            error_mint,
+                                        )
                                 continue
                             if event_name != "trade":
                                 continue
@@ -426,6 +465,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastEventAt"] = int(time.time() * 1000)
                             feed_state["shrineTradeLastEventMint"] = str(payload.get("mint") or "")[:64] if isinstance(payload, dict) else None
                             mint_value = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
+                            if mint_value:
+                                retry_attempts.pop(mint_value, None)
                             metadata_quote = quote_mints.get(mint_value) if isinstance(payload, dict) else None
                             event_quote = (payload.get("quote") or payload.get("quoteMint")) if isinstance(payload, dict) else None
                             # Shrine metadata is authoritative for the token's pool quote.
@@ -497,7 +538,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 180)
         finally:
-            for task in tuple(expiry_tasks) + tuple(metadata_tasks):
+            for task in tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks):
                 task.cancel()
             feed_state["shrineTradeConnected"] = False
             feed_state["shrineTradeSubscriptions"] = 0
