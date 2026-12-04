@@ -91,7 +91,12 @@ def shrine_subscription_error_context(payload):
     return result or {"payload_type": type(payload).__name__}
 
 
-def normalize_shrine_trade(payload, quote_mint=None):
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+USD_STABLE_QUOTES = {USDC_MINT, USDT_MINT, "USDC", "USDT"}
+
+
+def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None):
     """Map Shrine per-token events to a SOL-denominated shared trade schema."""
     if not isinstance(payload, dict):
         return None
@@ -105,10 +110,16 @@ def normalize_shrine_trade(payload, quote_mint=None):
         return None
     try:
         raw_sol_amount = payload.get("sol_amount")
-        # Some trade packets omit quote/sol_amount/price. Resolve the mint's
-        # quote asset from Shrine metadata before treating quote_amount as SOL.
+        # Shrine usually supplies sol_amount for stablecoin pools. If omitted,
+        # convert only known USD stablecoins using a fresh SOL/USD tick.
         if raw_sol_amount in (None, "") and quote in {SOL_MINT, "SOL", "WSOL"}:
             raw_sol_amount = payload.get("quote_amount")
+        if raw_sol_amount in (None, "") and quote in USD_STABLE_QUOTES:
+            quote_amount = float(payload.get("quote_amount"))
+            sol_usd = float(sol_usd_price)
+            if not math.isfinite(sol_usd) or sol_usd <= 0:
+                return None
+            raw_sol_amount = quote_amount / sol_usd
         sol_amount = float(raw_sol_amount)
         token_amount = float(payload.get("token_amount"))
         timestamp = float(payload.get("timestamp"))
@@ -250,8 +261,43 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     })
                     log.info("[Sniper] Shrine free trade stream connected")
 
+                    sol_usd_cache = {"price": None, "fetched_at": 0.0}
+                    sol_usd_lock = asyncio.Lock()
+
+                    async def current_sol_usd_price():
+                        now = time.monotonic()
+                        if sol_usd_cache["price"] is not None and now - sol_usd_cache["fetched_at"] < 15:
+                            return sol_usd_cache["price"]
+                        async with sol_usd_lock:
+                            now = time.monotonic()
+                            if sol_usd_cache["price"] is not None and now - sol_usd_cache["fetched_at"] < 15:
+                                return sol_usd_cache["price"]
+                            try:
+                                async with session.get("https://sol.shrine.trade/sol-price", timeout=ClientTimeout(total=5)) as response:
+                                    if response.status != 200:
+                                        raise RuntimeError(f"shrine_sol_price_http_{response.status}")
+                                    price_payload = await response.json()
+                                price = float(price_payload.get("priceUSD"))
+                                tick_time = float(price_payload.get("time") or 0)
+                                if not math.isfinite(price) or price <= 0:
+                                    raise RuntimeError("shrine_sol_price_invalid")
+                                if tick_time and abs(time.time() - tick_time) > 180:
+                                    raise RuntimeError("shrine_sol_price_stale")
+                                sol_usd_cache.update({"price": price, "fetched_at": time.monotonic()})
+                                feed_state["shrineSolUsdPrice"] = price
+                                feed_state["shrineSolUsdPriceAt"] = int(time.time() * 1000)
+                                return price
+                            except Exception as exc:
+                                feed_state["shrineSolUsdPriceError"] = type(exc).__name__
+                                log.warning("[Sniper] Shrine SOL/USD quote conversion unavailable (%s)", type(exc).__name__)
+                                return None
+
                     async def persist_trade(payload, resolved_quote=None):
-                        normalized = normalize_shrine_trade(payload, quote_mint=resolved_quote)
+                        quote_asset = str(resolved_quote or payload.get("quote") or payload.get("quoteMint") or "").strip()
+                        sol_usd = None
+                        if payload.get("sol_amount") in (None, "") and quote_asset in USD_STABLE_QUOTES:
+                            sol_usd = await current_sol_usd_price()
+                        normalized = normalize_shrine_trade(payload, quote_mint=resolved_quote, sol_usd_price=sol_usd)
                         if not normalized:
                             return None
                         try:
