@@ -311,34 +311,85 @@ async def execute_pumpportal_local_trade(
         }
         try:
             async with session.post(rpc_url, json=rpc_payload) as response:
+                response_status = response.status
                 try:
                     rpc_result = await response.json(content_type=None)
                 except Exception:
                     rpc_result = None
-                rpc_error = rpc_result.get("error") if isinstance(rpc_result, dict) else None
-                if response.status != 200 or rpc_error:
-                    # Bounded diagnostics only: never log request payload, signed bytes,
-                    # wallet secrets, or provider URLs.
-                    error_code = None
-                    error_message = None
-                    if isinstance(rpc_error, dict):
-                        raw_code = rpc_error.get("code")
-                        if isinstance(raw_code, (int, str)) and len(str(raw_code)) <= 32:
-                            error_code = str(raw_code)
-                        raw_message = rpc_error.get("message")
-                        if isinstance(raw_message, str):
-                            error_message = " ".join(raw_message.split())[:240]
-                    safe_code = error_code or "http_" + str(response.status)
-                    log.warning(
-                        "Solana sendTransaction rejected http=%s rpc_code=%s rpc_message=%r",
-                        response.status, error_code, error_message,
-                    )
-                    raise LiveExecutionError("solana_transaction_rejected_" + safe_code)
-                if not isinstance(rpc_result, dict) or not rpc_result.get("result"):
-                    # The request may have reached the RPC even if its response was lost.
-                    # Never retry automatically: the caller must reconcile this unknown order.
-                    return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
-                signature = str(rpc_result["result"])
+            rpc_error = rpc_result.get("error") if isinstance(rpc_result, dict) else None
+
+            # -32002 is a definitive preflight/simulation rejection: the RPC did
+            # not relay this transaction. It is safe to ask the independent
+            # QuickNode endpoint to simulate and relay the exact same signed bytes.
+            # Never fail over after a timeout, HTTP 5xx, malformed response or any
+            # ambiguous broadcast outcome: that could create a duplicate trade.
+            if isinstance(rpc_error, dict) and str(rpc_error.get("code")) == "-32002":
+                details = rpc_error.get("data") if isinstance(rpc_error.get("data"), dict) else {}
+                sim_logs = details.get("logs") if isinstance(details.get("logs"), list) else []
+                safe_logs = []
+                for line in sim_logs[:8]:
+                    if isinstance(line, str):
+                        line = re.sub(r"https?://\\S+", "[url]", line)
+                        safe_logs.append(" ".join(line.split())[:180])
+                log.warning(
+                    "Solana preflight rejected provider=helius code=-32002 err=%r logs=%r",
+                    details.get("err"), safe_logs,
+                )
+                quicknode_url = os.getenv("QUICKNODE_RPC_URL", "").strip()
+                quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+                if quicknode_url.startswith("https://") and quicknode_token:
+                    try:
+                        async with session.post(
+                            quicknode_url, json=rpc_payload, headers={"x-token": quicknode_token}
+                        ) as fallback_response:
+                            fallback_status = fallback_response.status
+                            try:
+                                fallback_result = await fallback_response.json(content_type=None)
+                            except Exception:
+                                fallback_result = None
+                        fallback_error = fallback_result.get("error") if isinstance(fallback_result, dict) else None
+                        if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
+                            rpc_result = fallback_result
+                            response_status = fallback_status
+                            log.info("Solana sendTransaction failover succeeded provider=quicknode after helius_preflight_rejection")
+                        else:
+                            fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
+                            fallback_data = fallback_error.get("data") if isinstance(fallback_error, dict) and isinstance(fallback_error.get("data"), dict) else {}
+                            fallback_logs = fallback_data.get("logs") if isinstance(fallback_data.get("logs"), list) else []
+                            log.warning(
+                                "Solana preflight rejected provider=quicknode http=%s rpc_code=%s err=%r logs=%r",
+                                fallback_status, fallback_code, fallback_data.get("err"),
+                                [" ".join(x.split())[:180] for x in fallback_logs[:8] if isinstance(x, str)],
+                            )
+                            raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
+                    except LiveExecutionError:
+                        raise
+                    except Exception as exc:
+                        # QuickNode request outcome is ambiguous; do not send again elsewhere.
+                        log.warning("QuickNode fallback broadcast outcome unknown (%s)", type(exc).__name__)
+                        return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+                else:
+                    raise LiveExecutionError("solana_transaction_rejected_-32002")
+
+            if response_status != 200 or (isinstance(rpc_result, dict) and rpc_result.get("error")):
+                error_code = None
+                error_message = None
+                if isinstance(rpc_error, dict):
+                    raw_code = rpc_error.get("code")
+                    if isinstance(raw_code, (int, str)) and len(str(raw_code)) <= 32:
+                        error_code = str(raw_code)
+                    raw_message = rpc_error.get("message")
+                    if isinstance(raw_message, str):
+                        error_message = " ".join(raw_message.split())[:240]
+                safe_code = error_code or "http_" + str(response_status)
+                log.warning(
+                    "Solana sendTransaction rejected http=%s rpc_code=%s rpc_message=%r",
+                    response_status, error_code, error_message,
+                )
+                raise LiveExecutionError("solana_transaction_rejected_" + safe_code)
+            if not isinstance(rpc_result, dict) or not rpc_result.get("result"):
+                return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+            signature = str(rpc_result["result"])
         except LiveExecutionError:
             raise
         except Exception as exc:
