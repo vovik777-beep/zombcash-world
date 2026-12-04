@@ -81,6 +81,16 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('status = await fetch_signature_status(signature)', source)
         self.assertIn('searchTransactionHistory', source)
 
+    def test_send_transaction_rejection_logs_bounded_rpc_details(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn('rpc_error = rpc_result.get("error")', source)
+        self.assertIn('raw_code = rpc_error.get("code")', source)
+        self.assertIn('raw_message = rpc_error.get("message")', source)
+        self.assertIn('[:240]', source)
+        self.assertIn('solana_transaction_rejected_" + safe_code', source)
+        self.assertNotIn('log.warning("Solana RPC rejected signed trade: HTTP %s", response.status)', source)
+
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
             "HELIUS_RPC_URL": "https://rpc.example.invalid",
