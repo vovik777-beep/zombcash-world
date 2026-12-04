@@ -415,6 +415,12 @@ async def submit_live_order(
         return {"orderId": order_id, "status": "failed", "errorCode": code}
     except LiveExecutionError as exc:
         code = str(exc)[:100] or "live_execution_failed"
+        # Include order context in the runtime log while keeping provider messages,
+        # signed transaction bytes, wallet secrets and RPC URLs out of this layer.
+        log.warning(
+            "Live order execution rejected order_id=%s side=%s mint=%s error_code=%s",
+            order_id, side, mint, code,
+        )
         await _transition(supabase_request, order_id, "failed", error_code=code)
         return {"orderId": order_id, "status": "failed", "errorCode": code}
     except Exception as exc:
