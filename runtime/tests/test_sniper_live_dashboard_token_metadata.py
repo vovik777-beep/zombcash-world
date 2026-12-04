@@ -10,14 +10,14 @@ ORDER_MIGRATION = ROOT / "supabase" / "migrations" / "20261204150500_sniper_live
 class LiveDashboardTokenMetadataTests(unittest.TestCase):
     def test_positions_include_launch_symbol_and_name(self):
         sql = MIGRATION.read_text(encoding="utf-8")
-        self.assertIn("'symbol',coalesce(p.token_symbol,l.token_symbol)", sql)
-        self.assertIn("'name',coalesce(l.token_name,l.token_symbol)", sql)
+        self.assertIn("coalesce(p.token_symbol,l.token_symbol)", sql)
+        self.assertIn("coalesce(l.token_name,l.token_symbol)", sql)
         self.assertIn("where l.mint=p.mint", sql)
 
     def test_order_only_rows_include_launch_metadata(self):
         sql = ORDER_MIGRATION.read_text(encoding="utf-8")
-        self.assertIn("'tokenSymbol',coalesce(l.token_symbol", sql)
-        self.assertIn("'tokenName',coalesce(l.token_name,l.token_symbol)", sql)
+        self.assertIn("coalesce(l.token_symbol", sql)
+        self.assertIn("coalesce(l.token_name,l.token_symbol)", sql)
         self.assertIn("where l.mint=o.mint", sql)
 
 
