@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
+from aiohttp import ClientSession, ClientTimeout
+
 from sniper_execution import live_execution_enabled, live_execution_ready
 from sniper_live_lifecycle import submit_live_order
 
@@ -55,6 +57,81 @@ def _parse_datetime(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+LIVE_ENTRY_MIN_LIQUIDITY_USD = 5000.0
+LIVE_ENTRY_LIQUIDITY_TIMEOUT_SECONDS = 10
+
+
+def candidate_liquidity_is_safe(liquidity_usd: float | None) -> bool:
+    """Fail closed unless a fresh external market quote confirms adequate liquidity."""
+    try:
+        value = float(liquidity_usd)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(value) and value >= LIVE_ENTRY_MIN_LIQUIDITY_USD
+
+
+async def _fetch_live_candidate_liquidity(mints: list[str]) -> dict[str, float]:
+    """Fetch current SOL/stablecoin pool liquidity; never infer it from virtual reserves."""
+    from sniper_paper_price_feed import (
+        _fetch_jupiter_prices_batched,
+        _fetch_token_pairs_batch,
+        normalize_jupiter_paper_mark,
+    )
+
+    unique = list(dict.fromkeys(str(mint) for mint in mints if mint))
+    if not unique:
+        return {}
+
+    liquidity_by_mint: dict[str, float] = {}
+    timeout = ClientTimeout(total=LIVE_ENTRY_LIQUIDITY_TIMEOUT_SECONDS, connect=4)
+    async with ClientSession(timeout=timeout) as session:
+        pairs_by_mint = await _fetch_token_pairs_batch(session, unique)
+        quote_symbols = {"SOL", "WSOL", "USDC", "USDT"}
+        for mint in unique:
+            candidates = []
+            for pair in pairs_by_mint.get(mint, []):
+                if not isinstance(pair, dict) or pair.get("chainId") != "solana":
+                    continue
+                base = pair.get("baseToken") if isinstance(pair.get("baseToken"), dict) else {}
+                quote = pair.get("quoteToken") if isinstance(pair.get("quoteToken"), dict) else {}
+                base_address = str(base.get("address") or "")
+                quote_address = str(quote.get("address") or "")
+                base_symbol = str(base.get("symbol") or "").upper()
+                quote_symbol = str(quote.get("symbol") or "").upper()
+                is_supported_quote = (
+                    base_address == mint and quote_symbol in quote_symbols
+                ) or (
+                    quote_address == mint and base_symbol in quote_symbols
+                )
+                liquidity = _number((pair.get("liquidity") or {}).get("usd"))
+                if is_supported_quote and liquidity is not None and liquidity > 0:
+                    candidates.append(liquidity)
+            if candidates:
+                liquidity_by_mint[mint] = max(candidates)
+
+        # Jupiter is a fallback only when DexScreener has no matching SOL/stable pool.
+        missing = [mint for mint in unique if mint not in liquidity_by_mint]
+        if missing:
+            prices = await _fetch_jupiter_prices_batched(session, missing)
+            observed_at_ms = int(time.time() * 1000)
+            for mint in missing:
+                mark = normalize_jupiter_paper_mark(prices, mint, observed_at_ms)
+                if mark:
+                    try:
+                        liquidity_by_mint[mint] = float(mark.get("liquidityUsd") or 0)
+                    except (TypeError, ValueError):
+                        continue
+    return liquidity_by_mint
+
+
+def _number(value):
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -64,8 +141,20 @@ async def process_live_entry_candidates(
     rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
     if not isinstance(rows, list):
         return {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0, "failed": 0, "errors": 1}
-    checked = submitted = confirmed = unknown = failed = errors = 0
-    for row in rows[:max(1, min(int(limit), 50))]:
+    checked = submitted = confirmed = unknown = failed = errors = liquidity_rejected = 0
+    candidates = [row for row in rows[:max(1, min(int(limit), 50))] if isinstance(row, dict)]
+    candidate_mints = [str(row.get("mint") or "") for row in candidates if row.get("mint")]
+    try:
+        liquidity_by_mint = await _fetch_live_candidate_liquidity(candidate_mints)
+    except Exception as exc:
+        # Fail closed: no fresh independent liquidity result means no Live entry.
+        log.warning("[Sniper] Live candidate liquidity lookup failed (%s); entries skipped", type(exc).__name__)
+        return {
+            "checked": len(candidates), "submitted": 0, "confirmed": 0,
+            "unknown": 0, "failed": 0, "errors": 1,
+            "liquidity_rejected": len(candidates),
+        }
+    for row in candidates:
         if not isinstance(row, dict):
             continue
         checked += 1
@@ -76,6 +165,9 @@ async def process_live_entry_candidates(
             amount = float(row.get("max_trade_sol"))
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
+                continue
+            if not candidate_liquidity_is_safe(liquidity_by_mint.get(mint)):
+                liquidity_rejected += 1
                 continue
             client_order_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
@@ -104,6 +196,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
+        "liquidity_rejected": liquidity_rejected,
     }
 
 
