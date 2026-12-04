@@ -263,7 +263,7 @@ async def execute_pumpportal_local_trade(
 
     fee = priority_fee_sol
     if fee is None:
-        fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.00005"))
+        fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001"))
     trade_request = build_pumpportal_trade_request(
         public_key=public_key,
         mint=mint,
