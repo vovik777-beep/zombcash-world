@@ -125,6 +125,12 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         apply_call = next(payload for path, payload in calls if path == "rpc/sniper_live_position_apply_fill")
         self.assertEqual(apply_call["p_order_id"], "22222222-2222-4222-8222-222222222222")
         self.assertEqual(apply_call["p_token_amount"], "1000")
+        wallet_tx_call = next(payload for path, payload in calls if path == "rpc/sniper_wallet_transaction_upsert")
+        self.assertEqual(wallet_tx_call["p_net_lamports"], -1_002_044_280)
+        self.assertEqual(wallet_tx_call["p_fee_lamports"], 5000)
+        self.assertEqual(wallet_tx_call["p_direction"], "outgoing")
+        call_paths = [path for path, _ in calls]
+        self.assertLess(call_paths.index("rpc/sniper_wallet_transaction_upsert"), call_paths.index("rpc/sniper_live_position_apply_fill"))
 
     async def test_reconciler_does_not_call_chain_when_no_confirmed_orders(self):
         calls = []
