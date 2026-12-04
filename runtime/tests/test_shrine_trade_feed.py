@@ -10,10 +10,45 @@ from shrine_trade_feed import (
     SHRINE_PENDING_LAUNCH_QUEUE_LIMIT,
     enqueue_fresh_launch_mint,
     shrine_metadata_retry_delay,
+    shrine_subscription_error_context,
 )
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 SOL = "So11111111111111111111111111111111111111112"
+
+
+class ShrineSubscriptionErrorDiagnosticsTests(unittest.TestCase):
+    def test_extracts_bounded_error_fields_without_extra_payload(self):
+        context = shrine_subscription_error_context({
+            "mint": MINT,
+            "code": "POOL_NOT_READY",
+            "message": "pool is not ready",
+            "secret": "must-not-be-copied",
+            "details": {"private": "ignored"},
+        })
+        self.assertEqual(context["mint"], MINT)
+        self.assertEqual(context["code"], "POOL_NOT_READY")
+        self.assertEqual(context["message"], "pool is not ready")
+        self.assertNotIn("secret", context)
+        self.assertNotIn("details", context)
+
+    def test_sanitizes_invalid_mint_and_bounds_strings(self):
+        context = shrine_subscription_error_context({
+            "mint": "not-a-mint",
+            "message": "x" * 500,
+        })
+        self.assertEqual(context["mint"], "invalid")
+        self.assertEqual(len(context["message"]), 160)
+
+    def test_handles_string_and_unknown_payloads(self):
+        self.assertEqual(
+            shrine_subscription_error_context("subscription refused"),
+            {"message": "subscription refused"},
+        )
+        self.assertEqual(
+            shrine_subscription_error_context([1, 2]),
+            {"payload_type": "list"},
+        )
 
 
 class ShrineMetadataRetryTests(unittest.TestCase):
