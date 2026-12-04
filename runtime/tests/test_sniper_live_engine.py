@@ -83,16 +83,15 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def submit_order(**kwargs):
             calls.append(kwargs)
             return {"status": "confirmed"}
-        with patch("sniper_live_engine._fetch_live_candidate_liquidity", return_value={MINT: 5000.0}):
-            first = await process_live_entry_candidates(request, submit_order=submit_order)
-            second = await process_live_entry_candidates(request, submit_order=submit_order)
+        first = await process_live_entry_candidates(request, submit_order=submit_order)
+        second = await process_live_entry_candidates(request, submit_order=submit_order)
         self.assertEqual(first["confirmed"], 1)
         self.assertEqual(second["confirmed"], 1)
         self.assertEqual(calls[0]["client_order_id"], calls[1]["client_order_id"])
         self.assertEqual(calls[0]["side"], "buy")
         self.assertEqual(calls[0]["amount"], 0.02)
 
-    async def test_entry_candidates_fail_closed_below_liquidity_floor(self):
+    async def test_entry_candidates_do_not_require_external_liquidity_lookup(self):
         calls = []
         async def request(method, path, payload=None):
             return [{
@@ -102,11 +101,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def submit_order(**kwargs):
             calls.append(kwargs)
             return {"status": "confirmed"}
-        with patch("sniper_live_engine._fetch_live_candidate_liquidity", return_value={MINT: 141.46}):
-            result = await process_live_entry_candidates(request, submit_order=submit_order)
-        self.assertEqual(result["liquidity_rejected"], 1)
-        self.assertEqual(result["confirmed"], 0)
-        self.assertEqual(calls, [])
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(len(calls), 1)
 
     async def test_manual_close_sells_only_the_owned_open_position_quantity(self):
         calls = []
