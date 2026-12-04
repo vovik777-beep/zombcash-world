@@ -93,7 +93,9 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_unfilled_confirmed_orders":
                 return [{"order_id": "22222222-2222-4222-8222-222222222222", "signature": "sig", "mint": MINT, "side": "buy", "chain_slot": 123}]
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": WALLET, "status": "inactive", "custodyMode": "managed"}
+                return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "inactive", "custodyMode": "managed"}
+            if path == "rpc/sniper_wallet_transaction_upsert":
+                return None
             if path == "rpc/sniper_live_position_apply_fill":
                 return {"positionId": "44444444-4444-4444-8444-444444444444", "status": "open"}
             if path == "rpc/sniper_live_order_fill_reconciliation_touch":
@@ -123,6 +125,12 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         apply_call = next(payload for path, payload in calls if path == "rpc/sniper_live_position_apply_fill")
         self.assertEqual(apply_call["p_order_id"], "22222222-2222-4222-8222-222222222222")
         self.assertEqual(apply_call["p_token_amount"], "1000")
+        wallet_tx_call = next(payload for path, payload in calls if path == "rpc/sniper_wallet_transaction_upsert")
+        self.assertEqual(wallet_tx_call["p_net_lamports"], -1_002_044_280)
+        self.assertEqual(wallet_tx_call["p_fee_lamports"], 5000)
+        self.assertEqual(wallet_tx_call["p_direction"], "outgoing")
+        call_paths = [path for path, _ in calls]
+        self.assertLess(call_paths.index("rpc/sniper_wallet_transaction_upsert"), call_paths.index("rpc/sniper_live_position_apply_fill"))
 
     async def test_reconciler_does_not_call_chain_when_no_confirmed_orders(self):
         calls = []
