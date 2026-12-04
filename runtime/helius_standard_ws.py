@@ -459,7 +459,7 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                     rpc_error = payload.get("error")
                                     if isinstance(rpc_error, dict):
                                         rpc_code = str(rpc_error.get("code") or "unknown")[:32]
-                                        rpc_message = re.sub(r"\\s+", " ", str(rpc_error.get("message") or "no message")).strip()[:180]
+                                        rpc_message = __import__("re").sub(r"\\s+", " ", str(rpc_error.get("message") or "no message")).strip()[:180]
                                     else:
                                         rpc_code = "unknown"
                                         rpc_message = "provider returned a non-object RPC error"
