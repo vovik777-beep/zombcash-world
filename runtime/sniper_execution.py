@@ -315,9 +315,25 @@ async def execute_pumpportal_local_trade(
                     rpc_result = await response.json(content_type=None)
                 except Exception:
                     rpc_result = None
-                if response.status != 200 or (isinstance(rpc_result, dict) and rpc_result.get("error")):
-                    log.warning("Solana RPC rejected signed trade: HTTP %s", response.status)
-                    raise LiveExecutionError("solana_transaction_rejected")
+                rpc_error = rpc_result.get("error") if isinstance(rpc_result, dict) else None
+                if response.status != 200 or rpc_error:
+                    # Bounded diagnostics only: never log request payload, signed bytes,
+                    # wallet secrets, or provider URLs.
+                    error_code = None
+                    error_message = None
+                    if isinstance(rpc_error, dict):
+                        raw_code = rpc_error.get("code")
+                        if isinstance(raw_code, (int, str)) and len(str(raw_code)) <= 32:
+                            error_code = str(raw_code)
+                        raw_message = rpc_error.get("message")
+                        if isinstance(raw_message, str):
+                            error_message = " ".join(raw_message.split())[:240]
+                    safe_code = error_code or "http_" + str(response.status)
+                    log.warning(
+                        "Solana sendTransaction rejected http=%s rpc_code=%s rpc_message=%r",
+                        response.status, error_code, error_message,
+                    )
+                    raise LiveExecutionError("solana_transaction_rejected_" + safe_code)
                 if not isinstance(rpc_result, dict) or not rpc_result.get("result"):
                     # The request may have reached the RPC even if its response was lost.
                     # Never retry automatically: the caller must reconcile this unknown order.
