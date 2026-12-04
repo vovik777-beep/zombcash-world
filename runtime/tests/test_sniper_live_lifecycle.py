@@ -93,7 +93,9 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_unfilled_confirmed_orders":
                 return [{"order_id": "22222222-2222-4222-8222-222222222222", "signature": "sig", "mint": MINT, "side": "buy", "chain_slot": 123}]
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": WALLET, "status": "inactive", "custodyMode": "managed"}
+                return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "inactive", "custodyMode": "managed"}
+            if path == "rpc/sniper_wallet_transaction_upsert":
+                return None
             if path == "rpc/sniper_live_position_apply_fill":
                 return {"positionId": "44444444-4444-4444-8444-444444444444", "status": "open"}
             if path == "rpc/sniper_live_order_fill_reconciliation_touch":
