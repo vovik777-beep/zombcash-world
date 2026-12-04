@@ -4,6 +4,7 @@ import unittest
 from helius_standard_ws import (
     _helius_rpc_url_from_env,
     _helius_ws_url_from_rpc,
+    _quicknode_rpc_config_from_env,
     _normalize_helius_trade_event,
     _normalize_pumpfun_log_trade,
     _consume_helius_frame_budget,
@@ -67,6 +68,25 @@ class HeliusStandardWsTests(unittest.TestCase):
             "wss://mainnet.helius-rpc.com/?api-key=secret",
         )
         self.assertIsNone(_helius_ws_url_from_rpc("https://example.com/?api-key=secret"))
+
+    def test_derives_quicknode_wss_and_auth_header(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {
+            "QUICKNODE_RPC_URL": "https://example.solana-mainnet.quiknode.pro/abc123/",
+            "QUICKNODE_AUTH_TOKEN": "token-value",
+        }, clear=False):
+            rpc, ws, headers = _quicknode_rpc_config_from_env()
+        self.assertEqual(rpc, "https://example.solana-mainnet.quiknode.pro/abc123/")
+        self.assertEqual(ws, "wss://example.solana-mainnet.quiknode.pro/abc123/")
+        self.assertEqual(headers, {"x-token": "token-value"})
+
+    def test_quicknode_config_is_disabled_without_https_url(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {
+            "QUICKNODE_RPC_URL": "",
+            "QUICKNODE_AUTH_TOKEN": "token-value",
+        }, clear=False):
+            self.assertEqual(_quicknode_rpc_config_from_env(), (None, None, {}))
 
     def test_normalizes_buy_and_sell_from_balance_deltas(self):
         buy = _normalize_helius_trade_event(self._transaction("buy"), MINT)
