@@ -130,6 +130,26 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
             "timestamp": 1788976012,
         }))
 
+    def test_normalizes_usdc_quote_amount_with_fresh_sol_usd_rate(self):
+        usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "usdc-converted", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 12.5, "price": 0.0125,
+            "quote": usdc, "timestamp": 1788976012,
+        }, quote_mint=usdc, sol_usd_price=125.0)
+        self.assertIsNotNone(event)
+        self.assertAlmostEqual(event["solAmount"], 0.1)
+        self.assertAlmostEqual(event["priceSol"], 0.0001)
+
+    def test_rejects_usdc_conversion_without_valid_sol_usd_rate(self):
+        usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        for rate in (None, 0, -1, float("nan")):
+            self.assertIsNone(normalize_shrine_trade({
+                "mint": MINT, "signature": "usdc-no-rate", "is_buy": True,
+                "token_amount": 1000, "quote_amount": 12.5,
+                "quote": usdc, "timestamp": 1788976012,
+            }, quote_mint=usdc, sol_usd_price=rate))
+
     def test_normalizes_sparse_sol_trade_using_metadata_quote(self):
         event = normalize_shrine_trade({
             "mint": MINT, "signature": "sparse-sol-buy", "is_buy": True,
