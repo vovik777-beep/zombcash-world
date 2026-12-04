@@ -55,8 +55,8 @@ def classify_signature_status(status: Any) -> str | None:
 async def _solana_rpc_call(method: str, params: list) -> Any:
     """Read RPC with Helius primary and optional QuickNode fallback.
 
-    Broadcasts are deliberately NOT routed through this helper: an ambiguous
-    sendTransaction must never be replayed against a second provider.
+    Null transaction lookups and empty signature histories are checked against
+    the secondary provider. Broadcasts never use this helper.
     """
     providers = []
     helius = os.getenv("HELIUS_RPC_URL", "").strip()
@@ -70,21 +70,35 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
         raise LiveExecutionDisabled("solana_rpc_not_configured")
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
-    errors = []
+    last_result = None
+    successful_response = False
     async with ClientSession(timeout=timeout) as session:
         for index, (rpc_url, headers) in enumerate(providers):
             try:
                 async with session.post(rpc_url, json=payload, headers=headers) as response:
                     data = await response.json(content_type=None)
-                if response.status == 200 and isinstance(data, dict) and not data.get("error") and "result" in data:
-                    if index:
-                        log.info("Solana read RPC failover succeeded provider=quicknode method=%s", method)
-                    return data.get("result")
-                errors.append("http_or_rpc_error")
+                if response.status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
+                    log.warning("Solana RPC provider failed provider=%s method=%s http=%s",
+                                "helius" if index == 0 else "quicknode", method, response.status)
+                    continue
+                successful_response = True
+                last_result = data.get("result")
+                empty_history = (
+                    method == "getSignatureStatuses"
+                    and isinstance(last_result, dict)
+                    and isinstance(last_result.get("value"), list)
+                    and all(item is None for item in last_result["value"])
+                )
+                if last_result is None or empty_history:
+                    continue
+                if index:
+                    log.info("Solana read RPC failover succeeded provider=quicknode method=%s", method)
+                return last_result
             except Exception as exc:
-                errors.append(type(exc).__name__)
                 log.warning("Solana RPC provider failed provider=%s method=%s error=%s",
                             "helius" if index == 0 else "quicknode", method, type(exc).__name__)
+    if successful_response:
+        return last_result
     raise LiveExecutionError("solana_rpc_request_inconclusive")
 
 
