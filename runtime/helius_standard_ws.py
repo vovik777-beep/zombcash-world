@@ -38,6 +38,20 @@ def _helius_ws_url_from_rpc(rpc_url: str):
     return urlunsplit(("wss", parts.netloc, parts.path or "/", parts.query, ""))
 
 
+def _quicknode_rpc_config_from_env():
+    """Return QuickNode HTTP/WSS endpoints and optional x-token header."""
+    rpc_url = os.getenv("QUICKNODE_RPC_URL", "").strip()
+    token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+    try:
+        parts = urlsplit(rpc_url)
+    except Exception:
+        return None, None, {}
+    if parts.scheme != "https" or not parts.hostname:
+        return None, None, {}
+    ws_url = urlunsplit(("wss", parts.netloc, parts.path or "/", parts.query, ""))
+    return rpc_url, ws_url, ({"x-token": token} if token else {})
+
+
 def _number(value):
     try:
         result = float(value)
@@ -262,16 +276,35 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
     seen_signatures = set()
     while True:
         await launch_enabled.wait()
-        rpc_url = _helius_rpc_url_from_env()
-        ws_url = _helius_ws_url_from_rpc(rpc_url)
-        if not ws_url:
-            state.update({"heliusEnabled": False, "heliusConnected": False,
-                          "heliusError": "missing_or_invalid_helius_credentials"})
-            if not state.get("heliusMissingKeyLogged"):
-                log.warning("[Sniper] Helius Standard WSS disabled: configure HELIUS_RPC_URL or HELIUS_API_KEY")
-                state["heliusMissingKeyLogged"] = True
-            await asyncio.sleep(60)
-            continue
+        helius_rpc_url = _helius_rpc_url_from_env()
+        helius_ws_url = _helius_ws_url_from_rpc(helius_rpc_url)
+        quicknode_rpc_url, quicknode_ws_url, provider_headers = _quicknode_rpc_config_from_env()
+        provider = "helius" if helius_ws_url else "quicknode"
+        if helius_ws_url and state.get("heliusBudgetBlockedUntil", 0) > time.time():
+            provider = "quicknode"
+        if provider == "quicknode":
+            rpc_url, ws_url = quicknode_rpc_url, quicknode_ws_url
+            if not ws_url:
+                state.update({"heliusEnabled": False, "heliusConnected": False,
+                              "heliusError": "helius_budget_blocked_no_quicknode_fallback"})
+                if not state.get("quicknodeMissingLogged"):
+                    log.warning("[Sniper] QuickNode WSS fallback unavailable: configure QUICKNODE_RPC_URL")
+                    state["quicknodeMissingLogged"] = True
+                await asyncio.sleep(60)
+                continue
+            state.update({"tradeFeedProvider": "quicknode", "quicknodeTradeConnected": False})
+        else:
+            rpc_url, ws_url = helius_rpc_url, helius_ws_url
+            provider_headers = {}
+            if not ws_url:
+                state.update({"heliusEnabled": False, "heliusConnected": False,
+                              "heliusError": "missing_or_invalid_helius_credentials"})
+                if not state.get("heliusMissingKeyLogged"):
+                    log.warning("[Sniper] Helius Standard WSS disabled: configure HELIUS_RPC_URL or HELIUS_API_KEY")
+                    state["heliusMissingKeyLogged"] = True
+                await asyncio.sleep(60)
+                continue
+            state.update({"tradeFeedProvider": "helius"})
 
         while launch_enabled.is_set():
             now_ms = int(time.time() * 1000)
@@ -294,11 +327,15 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
             timeout = ClientTimeout(total=None, connect=8)
             async with ClientSession(timeout=timeout) as session:
                 async with session.ws_connect(
-                    ws_url, heartbeat=30, receive_timeout=600, max_msg_size=262144
+                    ws_url, headers=provider_headers, heartbeat=30,
+                    receive_timeout=600, max_msg_size=262144
                 ) as ws:
-                    state.update({"heliusEnabled": True, "heliusConnected": True,
-                                  "heliusConnectedAt": int(time.time() * 1000), "heliusError": None})
-                    log.info("[Sniper] Helius Standard WSS connected (mint-specific logsSubscribe; max 4)")
+                    state.update({"heliusEnabled": provider == "helius",
+                                  "heliusConnected": provider == "helius",
+                                  "quicknodeTradeConnected": provider == "quicknode",
+                                  "heliusConnectedAt": int(time.time() * 1000) if provider == "helius" else state.get("heliusConnectedAt"),
+                                  "heliusError": None})
+                    log.info("[Sniper] %s trade WSS connected (mint-specific logsSubscribe; max 4)", provider.capitalize())
                     request_id = 1
                     pending_requests = {}
                     subscribed = {}
@@ -386,9 +423,12 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                               and not pumpfun_events and looks_like_pumpswap_trade
                                               and signature not in seen_signatures)
                             try:
-                                budget = await _consume_helius_frame_budget(
-                                    supabase_request, frame_bytes, lookup
-                                )
+                                if provider == "helius":
+                                    budget = await _consume_helius_frame_budget(
+                                        supabase_request, frame_bytes, lookup
+                                    )
+                                else:
+                                    budget = {"allowed": True, "provider": "quicknode"}
                                 if isinstance(budget, dict) and budget.pop("lookupSkippedDueToBudget", False):
                                     lookup = False
                                     state["heliusLookupBudgetSkips"] = int(state.get("heliusLookupBudgetSkips", 0)) + 1
@@ -464,7 +504,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                     request_id += 1
                                     try:
                                         async with session.post(
-                                            rpc_url, json=rpc_payload, timeout=ClientTimeout(total=8)
+                                            rpc_url, json=rpc_payload, headers=provider_headers,
+                                            timeout=ClientTimeout(total=8)
                                         ) as response:
                                             tx_response = await response.json(content_type=None)
                                         if response.status != 200 or not isinstance(tx_response, dict) or tx_response.get("error"):
@@ -506,11 +547,16 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 300)
         finally:
-            state["heliusConnected"] = False
-        if budget_blocked:
+            if provider == "helius":
+                state["heliusConnected"] = False
+            else:
+                state["quicknodeTradeConnected"] = False
+        if budget_blocked and provider == "helius":
             now = time.time()
             seconds_to_utc_reset = max(60, ((int(now) // 86400) + 1) * 86400 - now)
-            log.warning("[Sniper] Helius Standard WSS paused until the next UTC day after reaching its hard budget")
-            await asyncio.sleep(seconds_to_utc_reset)
+            state["heliusBudgetBlockedUntil"] = now + seconds_to_utc_reset
+            state["tradeFeedProvider"] = "quicknode"
+            log.warning("[Sniper] Helius budget exhausted; switching trade feed to QuickNode for %.0fs", seconds_to_utc_reset)
+            await asyncio.sleep(1)
         elif budget_rpc_failed:
             await asyncio.sleep(60)
