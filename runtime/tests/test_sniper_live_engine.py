@@ -9,6 +9,7 @@ from sniper_live_engine import (
     _live_database_missing_checks,
     live_entry_worker,
     live_exit_worker,
+    manual_close_live_position,
     process_live_entry_candidates,
     process_live_exit_positions,
 )
@@ -89,6 +90,88 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["client_order_id"], calls[1]["client_order_id"])
         self.assertEqual(calls[0]["side"], "buy")
         self.assertEqual(calls[0]["amount"], 0.02)
+
+    async def test_manual_close_sells_only_the_owned_open_position_quantity(self):
+        calls = []
+        position_id = "11111111-1111-4111-8111-111111111111"
+        async def request(method, path, payload=None):
+            self.assertEqual((method, path), ("POST", "rpc/sniper_live_open_positions"))
+            return [{
+                "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                "quantity": "1234.5", "last_exit_order_id": None,
+            }]
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed", "orderId": "22222222-2222-4222-8222-222222222222"}
+        result = await manual_close_live_position(
+            request, telegram_id=7, position_id=position_id, submit_order=submit_order,
+        )
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(calls[0]["mint"], MINT)
+        self.assertEqual(calls[0]["side"], "sell")
+        self.assertEqual(calls[0]["amount"], 1234.5)
+        self.assertEqual(calls[0]["telegram_id"], 7)
+
+    async def test_manual_close_rejects_position_owned_by_another_user(self):
+        async def request(method, path, payload=None):
+            return [{
+                "position_id": "11111111-1111-4111-8111-111111111111",
+                "telegram_id": 8, "mint": MINT, "quantity": "1000",
+            }]
+        async def submit_order(**kwargs):
+            raise AssertionError("must not submit a sell for another user's position")
+        with self.assertRaises(LookupError):
+            await manual_close_live_position(
+                request, telegram_id=7,
+                position_id="11111111-1111-4111-8111-111111111111",
+                submit_order=submit_order,
+            )
+
+    async def test_manual_close_respects_pending_exit_and_retry_cooldown(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload))
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "last_exit_order_id": "22222222-2222-4222-8222-222222222222",
+                }]
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return False
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            raise AssertionError("must not duplicate an active exit")
+        with self.assertRaisesRegex(RuntimeError, "live_exit_already_pending_or_cooldown"):
+            await manual_close_live_position(
+                request, telegram_id=7,
+                position_id="11111111-1111-4111-8111-111111111111",
+                submit_order=submit_order,
+            )
+        self.assertIn("rpc/sniper_live_exit_retry_allowed", [item[0] for item in calls])
+
+    async def test_manual_close_records_failed_sell_for_retry_cooldown(self):
+        calls = []
+        position_id = "11111111-1111-4111-8111-111111111111"
+        order_id = "22222222-2222-4222-8222-222222222222"
+        async def request(method, path, payload=None):
+            calls.append((path, payload))
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                    "quantity": "1000", "last_exit_order_id": None,
+                }]
+            if path == "rpc/sniper_live_position_note_exit_attempt":
+                self.assertEqual(payload, {"p_position_id": position_id, "p_order_id": order_id})
+                return True
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            return {"status": "failed", "orderId": order_id}
+        result = await manual_close_live_position(
+            request, telegram_id=7, position_id=position_id, submit_order=submit_order,
+        )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("rpc/sniper_live_position_note_exit_attempt", [item[0] for item in calls])
 
     async def test_exit_worker_triggers_full_exit_after_trailing_pullback(self):
         calls = []

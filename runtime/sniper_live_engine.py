@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -104,6 +105,75 @@ async def process_live_entry_candidates(
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
     }
+
+
+async def manual_close_live_position(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    telegram_id: int,
+    position_id: str,
+    submit_order: Callable[..., Awaitable[dict]] = submit_live_order,
+) -> dict:
+    """Close the full remaining quantity of one authenticated user's Live position.
+
+    The position is resolved server-side by its UUID and owner. The existing
+    order-prepare RPC serializes sells and rejects duplicate/pending exits.
+    """
+    if not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0:
+        raise ValueError("invalid_telegram_id")
+    try:
+        normalized_position_id = str(uuid.UUID(str(position_id)))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("invalid_live_position_id") from exc
+
+    rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
+    if not isinstance(rows, list):
+        raise RuntimeError("live_positions_unavailable")
+    position = next((
+        row for row in rows
+        if isinstance(row, dict)
+        and str(row.get("position_id") or "") == normalized_position_id
+        and int(row.get("telegram_id") or 0) == telegram_id
+    ), None)
+    if position is None:
+        raise LookupError("live_position_not_found")
+
+    mint = str(position.get("mint") or "")
+    try:
+        quantity = float(position.get("quantity") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid_live_position_quantity") from exc
+    if not mint or not math.isfinite(quantity) or quantity <= 0:
+        raise ValueError("invalid_live_position_quantity")
+
+    previous_exit = str(position.get("last_exit_order_id") or "")
+    if previous_exit:
+        retry_allowed = await supabase_request(
+            "POST",
+            "rpc/sniper_live_exit_retry_allowed",
+            payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
+        )
+        if retry_allowed is not True:
+            raise RuntimeError("live_exit_already_pending_or_cooldown")
+
+    result = await submit_order(
+        telegram_id=telegram_id,
+        client_order_id=str(uuid.uuid4()),
+        mint=mint,
+        side="sell",
+        amount=quantity,
+        supabase_request=supabase_request,
+    )
+    if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
+        await supabase_request(
+            "POST",
+            "rpc/sniper_live_position_note_exit_attempt",
+            payload={
+                "p_position_id": normalized_position_id,
+                "p_order_id": str(result["orderId"]),
+            },
+        )
+    return result if isinstance(result, dict) else {"status": "unknown", "errorCode": "invalid_execution_result"}
 
 
 async def process_live_exit_positions(

@@ -2630,6 +2630,68 @@ async def sniper_live_status(request):
         return web.json_response({"error": "Could not check Live execution readiness."}, status=502)
 
 
+async def sniper_live_manual_close(request):
+    """Manually sell the full remaining quantity of one owner's Live position."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    if not isinstance(payload, dict) or payload.get("confirmation") != "CLOSE LIVE POSITION":
+        return web.json_response({"error": "Explicit manual-close confirmation is required."}, status=400)
+    position_id = str(payload.get("positionId") or "").strip()
+    if not position_id:
+        return web.json_response({"error": "A positionId is required."}, status=400)
+
+    try:
+        from sniper_execution import check_execution_rpc, live_execution_enabled, live_execution_ready
+        from sniper_live_engine import LIVE_EXIT_DATABASE_CHECKS, manual_close_live_position
+
+        if not live_execution_ready():
+            return web.json_response({"error": "Live sell execution is not configured."}, status=503)
+        if not live_execution_enabled():
+            return web.json_response({"error": "The global Live execution switch is disabled. Manual sell is locked."}, status=503)
+        if not await check_execution_rpc():
+            return web.json_response({"error": "The Solana execution RPC is unavailable. Manual sell is locked."}, status=503)
+
+        health = await _supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
+        checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
+        missing = [name for name in LIVE_EXIT_DATABASE_CHECKS if checks.get(name) is not True]
+        if missing:
+            return web.json_response({
+                "error": "Live exit database safeguards are not ready.",
+                "missingChecks": missing,
+            }, status=503)
+
+        result = await manual_close_live_position(
+            _supabase_request,
+            telegram_id=int(telegram_id),
+            position_id=position_id,
+        )
+        status = str(result.get("status") or "unknown")
+        response_status = 502 if status == "failed" else (202 if status in {"prepared", "broadcasting", "submitted", "unknown"} else 200)
+        return web.json_response({
+            "ok": status != "failed",
+            "order": result,
+            "note": "Manual close sells the full remaining token quantity. Confirmed fills are reconciled into the Live ledger.",
+        }, status=response_status, headers={"Cache-Control": "no-store"})
+    except LookupError:
+        return web.json_response({"error": "The Live position is not open or does not belong to this account."}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except RuntimeError as exc:
+        code = str(exc)[:120]
+        status = 409 if code == "live_exit_already_pending_or_cooldown" else 502
+        return web.json_response({"error": code}, status=status)
+    except Exception as exc:
+        log.warning("Manual Live position close failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not submit the manual Live close."}, status=502)
+
+
 async def sniper_live_dashboard(request):
     """Return the authenticated user's read-only Live ledger and SOL balance history."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4500,6 +4562,7 @@ app.router.add_get("/api/sniper/trades", sniper_trade_latest)
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
+app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
