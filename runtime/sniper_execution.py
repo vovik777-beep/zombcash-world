@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
@@ -35,6 +36,11 @@ def live_execution_enabled() -> bool:
     return os.getenv("SNIPER_LIVE_TRADING_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def live_buy_enabled() -> bool:
+    """New Live buys are opt-in separately; exits remain available when this is off."""
+    return os.getenv("SNIPER_LIVE_BUY_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def classify_signature_status(status: Any) -> str | None:
     """Return confirmed/failed only for a definitive chain status."""
     if not isinstance(status, dict):
@@ -47,23 +53,39 @@ def classify_signature_status(status: Any) -> str | None:
 
 
 async def _solana_rpc_call(method: str, params: list) -> Any:
-    rpc_url = os.getenv("HELIUS_RPC_URL", "").strip()
-    if not rpc_url.startswith("https://"):
-        raise LiveExecutionDisabled("helius_execution_rpc_not_configured")
+    """Read RPC with Helius primary and optional QuickNode fallback.
+
+    Broadcasts are deliberately NOT routed through this helper: an ambiguous
+    sendTransaction must never be replayed against a second provider.
+    """
+    providers = []
+    helius = os.getenv("HELIUS_RPC_URL", "").strip()
+    quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
+    quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+    if helius.startswith("https://"):
+        providers.append((helius, {}))
+    if quicknode.startswith("https://") and quicknode_token:
+        providers.append((quicknode, {"x-token": quicknode_token}))
+    if not providers:
+        raise LiveExecutionDisabled("solana_rpc_not_configured")
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
-    try:
-        async with ClientSession(timeout=timeout) as session:
-            async with session.post(rpc_url, json=payload) as response:
-                data = await response.json(content_type=None)
-        if response.status != 200 or not isinstance(data, dict) or data.get("error"):
-            raise LiveExecutionError("solana_rpc_request_failed")
-        return data.get("result")
-    except (LiveExecutionDisabled, LiveExecutionError):
-        raise
-    except Exception as exc:
-        log.warning("Solana RPC request inconclusive method=%s error=%s", method, type(exc).__name__)
-        raise LiveExecutionError("solana_rpc_request_inconclusive") from exc
+    errors = []
+    async with ClientSession(timeout=timeout) as session:
+        for index, (rpc_url, headers) in enumerate(providers):
+            try:
+                async with session.post(rpc_url, json=payload, headers=headers) as response:
+                    data = await response.json(content_type=None)
+                if response.status == 200 and isinstance(data, dict) and not data.get("error") and "result" in data:
+                    if index:
+                        log.info("Solana read RPC failover succeeded provider=quicknode method=%s", method)
+                    return data.get("result")
+                errors.append("http_or_rpc_error")
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+                log.warning("Solana RPC provider failed provider=%s method=%s error=%s",
+                            "helius" if index == 0 else "quicknode", method, type(exc).__name__)
+    raise LiveExecutionError("solana_rpc_request_inconclusive")
 
 
 async def fetch_signature_status(signature: str) -> dict | None:
@@ -93,6 +115,38 @@ async def get_wallet_sol_balance_lamports(public_key: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise LiveExecutionError("solana_balance_response_invalid")
     return value
+
+
+async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
+    """Return parsed wallet token balance for SPL Token and Token-2022 mints."""
+    if not MINT_RE.fullmatch(str(public_key or "")) or not MINT_RE.fullmatch(str(mint or "")):
+        raise ValueError("invalid_wallet_or_mint")
+    result = await _solana_rpc_call(
+        "getTokenAccountsByOwner",
+        [public_key, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+    )
+    values = result.get("value") if isinstance(result, dict) else None
+    if not isinstance(values, list):
+        raise LiveExecutionError("solana_token_balance_response_invalid")
+    total = Decimal("0")
+    decimals_seen = set()
+    for account in values:
+        try:
+            info = account["account"]["data"]["parsed"]["info"]
+            token_amount = info["tokenAmount"]
+            if info.get("owner") != public_key or info.get("mint") != mint:
+                continue
+            decimals = int(token_amount["decimals"])
+            amount = Decimal(str(token_amount.get("uiAmountString", "")))
+            if not amount.is_finite() or amount < 0 or not 0 <= decimals <= 18:
+                raise ValueError("invalid_token_amount")
+            total += amount
+            decimals_seen.add(decimals)
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            raise LiveExecutionError("solana_token_balance_parse_failed") from exc
+    if len(decimals_seen) > 1:
+        raise LiveExecutionError("solana_token_decimals_mismatch")
+    return {"amount": str(total), "decimals": next(iter(decimals_seen), 0)}
 
 
 async def fetch_confirmed_transaction(signature: str, attempts: int = 3) -> dict | None:
