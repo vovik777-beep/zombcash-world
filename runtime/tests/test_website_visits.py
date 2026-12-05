@@ -56,9 +56,9 @@ def test_endpoint_requires_site_origin_and_persists_only_new_ids():
 def test_transient_heartbeat_cache_discards_stale_ids():
     limiter, namespace = _load_rate_limiter()
     namespace["_VISITOR_LAST_HEARTBEAT"].update({
-        "stale-id": 1.0,
+        **{f"stale-{index}": 1.0 for index in range(20000)},
         "recent-id": 99.0,
     })
     assert limiter("new-id", 100.0, False) is False
-    assert "stale-id" not in namespace["_VISITOR_LAST_HEARTBEAT"]
+    assert not any(key.startswith("stale-") for key in namespace["_VISITOR_LAST_HEARTBEAT"])
     assert namespace["_VISITOR_LAST_HEARTBEAT"]["recent-id"] == 99.0
