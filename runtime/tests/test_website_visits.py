@@ -50,3 +50,15 @@ def test_endpoint_requires_site_origin_and_persists_only_new_ids():
     assert "if is_new_visitor or is_new_today:" in source
     assert "_VISITOR_PRESENCE[visitor_hash] = now" in source
     assert "save_community_data(data)" in source
+
+
+
+def test_transient_heartbeat_cache_discards_stale_ids():
+    limiter, namespace = _load_rate_limiter()
+    namespace["_VISITOR_LAST_HEARTBEAT"].update({
+        "stale-id": 1.0,
+        "recent-id": 99.0,
+    })
+    assert limiter("new-id", 100.0, False) is False
+    assert "stale-id" not in namespace["_VISITOR_LAST_HEARTBEAT"]
+    assert namespace["_VISITOR_LAST_HEARTBEAT"]["recent-id"] == 99.0
