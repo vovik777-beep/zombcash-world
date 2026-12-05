@@ -34,6 +34,39 @@ COMMUNITY_FILE = os.path.join(DATA_DIR, "community_features.json")
 SOI_DATA_DIR = os.getenv("SOI_DATA_DIR", os.path.join(DATA_DIR, "soi"))
 SOI_PUBLIC_REPORT_FILE = os.getenv("SOI_PUBLIC_REPORT_PATH", os.path.join(SOI_DATA_DIR, "daily-report.json"))
 COMMUNITY_LOCK = asyncio.Lock()
+
+
+# In-memory presence and abuse controls. No IP addresses are collected or persisted.
+VISITOR_HEARTBEAT_COOLDOWN_SECONDS = 8.0
+VISITOR_NEW_ID_WINDOW_SECONDS = 60.0
+VISITOR_NEW_ID_LIMIT = 300
+_VISITOR_LAST_HEARTBEAT = {}
+_VISITOR_PRESENCE = {}
+_VISITOR_NEW_ID_TIMES = []
+
+
+def _visitor_rate_limited(visitor_hash, now_monotonic, is_new_visitor):
+    """Throttle repeated heartbeats and cap bursts of fabricated new visitor IDs."""
+    last_seen = _VISITOR_LAST_HEARTBEAT.get(visitor_hash)
+    if last_seen is not None and now_monotonic - last_seen < VISITOR_HEARTBEAT_COOLDOWN_SECONDS:
+        return True
+
+    if is_new_visitor:
+        cutoff = now_monotonic - VISITOR_NEW_ID_WINDOW_SECONDS
+        while _VISITOR_NEW_ID_TIMES and _VISITOR_NEW_ID_TIMES[0] <= cutoff:
+            _VISITOR_NEW_ID_TIMES.pop(0)
+        if len(_VISITOR_NEW_ID_TIMES) >= VISITOR_NEW_ID_LIMIT:
+            return True
+        _VISITOR_NEW_ID_TIMES.append(now_monotonic)
+
+    _VISITOR_LAST_HEARTBEAT[visitor_hash] = now_monotonic
+    # Bound transient memory if an attacker rotates IDs continuously.
+    if len(_VISITOR_LAST_HEARTBEAT) > 20000:
+        stale_before = now_monotonic - 120.0
+        for key, value in list(_VISITOR_LAST_HEARTBEAT.items()):
+            if value < stale_before:
+                _VISITOR_LAST_HEARTBEAT.pop(key, None)
+    return False
 VOTE_OPTIONS = {"meme": "More ZombieCash memes", "raid": "Community raid mission", "game": "New survival game challenge"}
 # Survival Points are activity-only until explicitly enabled after review.
 SURVIVAL_POINTS_ENABLED = os.getenv("SURVIVAL_POINTS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
@@ -1394,16 +1427,30 @@ async def website_visits(request):
         visits = data.setdefault("site_visits", {"visitors": [], "daily": {}, "presence": {}})
         daily = visits.setdefault("daily", {})
         today_ids = daily.get(today, [])
-        presence = visits.setdefault("presence", {})
+        # Presence is deliberately ephemeral: heartbeats no longer rewrite the
+        # persistent community data file every 20 seconds.
+        presence = dict(visits.setdefault("presence", {}))
+        presence.update(_VISITOR_PRESENCE)
         online_cutoff = now - 75
-        online = {key: seen for key, seen in presence.items() if isinstance(seen, (int, float)) and seen >= online_cutoff}
-        visits["presence"] = online
+        online = {
+            key: seen for key, seen in presence.items()
+            if isinstance(seen, (int, float)) and seen >= online_cutoff
+        }
+        stale = [key for key, seen in _VISITOR_PRESENCE.items() if seen < online_cutoff]
+        for key in stale:
+            _VISITOR_PRESENCE.pop(key, None)
         return web.json_response({
             "total": len(visits.setdefault("visitors", [])),
             "today": len(today_ids),
             "online": len(online),
             "date": today,
         })
+
+    # The public heartbeat is only intended for the GitHub Pages site.
+    # Origin is a browser cross-origin guard, not authentication: non-browser
+    # clients can forge it, so rate limiting below remains necessary.
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Presence is only available from the ZombieCash website."}, status=403)
 
     try:
         payload = await request.json()
@@ -1412,6 +1459,7 @@ async def website_visits(request):
     visitor = str(payload.get("visitor", ""))
     if not re.fullmatch(r"[a-f0-9-]{16,80}", visitor):
         return web.json_response({"error": "Invalid visitor id"}, status=400)
+
     visitor_hash = hashlib.sha256(visitor.encode("utf-8")).hexdigest()
     async with COMMUNITY_LOCK:
         data = load_community_data()
@@ -1419,18 +1467,41 @@ async def website_visits(request):
         all_visitors = visits.setdefault("visitors", [])
         daily = visits.setdefault("daily", {})
         today_ids = daily.setdefault(today, [])
-        if visitor_hash not in all_visitors:
+        is_new_visitor = visitor_hash not in all_visitors
+        is_new_today = visitor_hash not in today_ids
+
+        if _visitor_rate_limited(visitor_hash, time.monotonic(), is_new_visitor):
+            return web.json_response(
+                {"error": "Heartbeat rate limit exceeded. Please retry shortly."},
+                status=429,
+                headers={"Retry-After": "8"},
+            )
+
+        _VISITOR_PRESENCE[visitor_hash] = now
+        if is_new_visitor:
             all_visitors.append(visitor_hash)
-        if visitor_hash not in today_ids:
+        if is_new_today:
             today_ids.append(visitor_hash)
-        presence = visits.setdefault("presence", {})
-        presence[visitor_hash] = now
+
         online_cutoff = now - 75
-        visits["presence"] = {key: seen for key, seen in presence.items() if isinstance(seen, (int, float)) and seen >= online_cutoff}
+        for key, seen in list(_VISITOR_PRESENCE.items()):
+            if seen < online_cutoff:
+                _VISITOR_PRESENCE.pop(key, None)
+
         cutoff = time.strftime("%Y-%m-%d", time.gmtime(now - 60 * 86400))
         visits["daily"] = {day: ids for day, ids in daily.items() if day >= cutoff}
-        save_community_data(data)
-        return web.json_response({"total": len(all_visitors), "today": len(today_ids), "online": len(visits["presence"]), "date": today})
+
+        # Persist only when a genuinely new all-time or daily browser ID is
+        # recorded. Routine 20-second heartbeats update in-memory presence only.
+        if is_new_visitor or is_new_today:
+            save_community_data(data)
+
+        return web.json_response({
+            "total": len(all_visitors),
+            "today": len(today_ids),
+            "online": len(_VISITOR_PRESENCE),
+            "date": today,
+        })
 
 
 async def game_scores(request):
