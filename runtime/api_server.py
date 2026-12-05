@@ -63,10 +63,9 @@ def _visitor_rate_limited(visitor_hash, now_monotonic, is_new_visitor):
     # Bound transient memory if an attacker rotates IDs continuously.
     if len(_VISITOR_LAST_HEARTBEAT) > 20000:
         stale_before = now_monotonic - 120.0
-        _VISITOR_LAST_HEARTBEAT.update({
-            key: value for key, value in list(_VISITOR_LAST_HEARTBEAT.items())
-            if value >= stale_before
-        })
+        for key, value in list(_VISITOR_LAST_HEARTBEAT.items()):
+            if value < stale_before:
+                _VISITOR_LAST_HEARTBEAT.pop(key, None)
     return False
 VOTE_OPTIONS = {"meme": "More ZombieCash memes", "raid": "Community raid mission", "game": "New survival game challenge"}
 # Survival Points are activity-only until explicitly enabled after review.
