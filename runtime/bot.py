@@ -1900,7 +1900,7 @@ def clear_pending_auto_post_image(style_mode):
 
 
 def choose_fresh_auto_post_scene(style_mode, scenes, recent_limit=8):
-    """Avoid reusing the same scene prompt within the last eight posts of a style."""
+    """Avoid exact scene repeats and balance HEROINE's three visual forms."""
     import random
 
     state = {}
@@ -1919,6 +1919,18 @@ def choose_fresh_auto_post_scene(style_mode, scenes, recent_limit=8):
         recent = []
     recent = [item for item in recent if isinstance(item, str)]
     candidates = [scene for scene in scenes if scene not in recent]
+    if style_mode == "HEROINE":
+        recent_forms = [
+            item.split("|", 1)[0].replace("FORM=", "").strip()
+            for item in recent[-2:]
+        ]
+        form_balanced = [
+            scene for scene in candidates
+            if scene.split("|", 1)[0].replace("FORM=", "").strip() not in recent_forms
+        ]
+        if form_balanced:
+            candidates = form_balanced
+        recent_limit = max(recent_limit, 12)
     chosen = random.choice(candidates or scenes)
 
     state[style_mode] = (recent + [chosen])[-min(recent_limit, len(scenes)):]
@@ -2086,58 +2098,91 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         ]
 
     elif style_mode == "HEROINE":
-        # One recurring heroine; the scene's FORM tag controls her story state.
+        # Raven's diary: preserve identity while deliberately rotating outfit families and story set-pieces.
         scenes = [
-            "FORM=HUMAN | DIARY 01 — the same dark-haired heroine in fitted olive combat trousers, a close-fitting tactical field top and open cropped camouflage jacket leads a daring rooftop escape, one boot on broken concrete, fierce confident grin, wind in her hair",
-            "FORM=HUMAN | DIARY 02 — brunette heroine in a fitted dark olive tactical top, open field jacket, utility belt and fingerless gloves charges through a breached checkpoint carrying a rescue flare, fearless action-hero stance",
-            "FORM=HUMAN | DIARY 03 — dark-haired heroine in a fitted camouflage combat outfit and practical harness vaults over a barricade while pulling a survivor to safety, athletic movement and determined expression",
-            "FORM=HUMAN | DIARY 04 — confident brunette heroine in a fitted tactical crop field top under an open camouflage jacket stands on an armored vehicle scanning the ruined street, one hand on her radio, chin raised",
-            "FORM=HUMAN | DIARY 05 — heroine in a close-fitting olive tactical uniform with shaped field vest and cargo trousers kicks open a laboratory door during a rescue, dynamic low-angle cinematic action",
-            "FORM=HUMAN | DIARY 06 — dark-haired heroine in fitted combat gear and open camouflage jacket faces a hostile infected horde at a barricade, holding a bright green emergency flare, bold defiant expression",
-            "FORM=TRANSITION | DIARY 07 — same heroine in fitted camouflage field gear studies her reflection; a silver streak appears in dark hair, one iris begins glowing vivid magenta, first fine scar near her temple, stubborn defiant gaze",
-            "FORM=TRANSITION | DIARY 08 — the same woman braces herself against a shelter wall, half her hair turning silver-white, one eye glowing magenta, new delicate scars across cheekbone, torn camouflage jacket, controlled anger",
-            "FORM=TRANSITION | DIARY 09 — during a laboratory escape, same face with dark roots and silver strands, one natural eye and one bright magenta eye, fine branching scar near one eye; camouflage partly torn, biohazard pendant visible",
-            "FORM=TRANSITION | DIARY 10 — cinematic awakening moment, same woman's hair changing from dark to silver-white, both irises igniting neon magenta, distinctive cheek scar emerging, goggles in her hand, fierce half-smile",
-            "FORM=UNDEAD | DIARY 11 — canonical silver-white-haired heroine with luminous neon-magenta eyes and her distinctive diagonal cheek scar storms through a cold laboratory corridor; daring fitted black asymmetric $ZOMBCASH crop top, open distressed leather jacket, biohazard goggles on her head",
-            "FORM=UNDEAD | DIARY 12 — same silver-haired heroine, vivid magenta eyes and recognizable facial scars leads survivors across a rooftop, fitted low-cut black $ZOMBCASH top, open leather jacket, tactical harness and biohazard pendant",
-            "FORM=UNDEAD | DIARY 13 — canonical silver-haired heroine with glowing magenta eyes and two signature healed facial scars kicks open a containment-room door, structured black leather bustier-style tactical top, open cropped jacket, exposed shoulders and tasteful midriff",
-            "FORM=UNDEAD | DIARY 14 — silver hair loose and windblown, bright magenta eyes, distinctive scar beside one eye; heroine leaps across a flooded metro gap in a torn fitted $ZOMBCASH top, open distressed jacket and asymmetric tactical straps",
-            "FORM=UNDEAD | DIARY 15 — silver-haired heroine with intense magenta eyes and visible fine scars across cheek and collarbone confronts a mutated specimen, fitted black cutout tactical top, open leather jacket, goggles and biohazard pendant",
-            "FORM=UNDEAD | DIARY 16 — iconic silver-haired heroine, unmistakable magenta glowing eyes and signature cheek scar stands triumphantly atop a rooftop signal mast, bold fitted $ZOMBCASH crop top, open distressed leather jacket and tactical harness",
+            "FORM=HUMAN | DIARY — leads a night rescue across a suspended rooftop skybridge as a storm rolls over the dead city",
+            "FORM=HUMAN | DIARY — pilots a battered rescue motorcycle through a flooded boulevard, escorting two survivors toward a safe zone",
+            "FORM=HUMAN | DIARY — climbs through a glass-roof botanical conservatory to retrieve medicine while infected move below",
+            "FORM=HUMAN | DIARY — holds a railway platform against an approaching infected pack, guiding evacuees into a maintenance train",
+            "FORM=HUMAN | DIARY — rappels down the side of a ruined hospital to reach a trapped doctor on a broken balcony",
+            "FORM=HUMAN | DIARY — crosses a windswept desert highway beside an overturned armored bus, carrying a wounded survivor toward an abandoned radio tower",
+            "FORM=TRANSITION | DIARY — discovers the first unmistakable infection change while sealing a flooded research wing from the inside",
+            "FORM=TRANSITION | DIARY — climbs a storm-battered radio mast to send a warning, one eye beginning to glow as lightning silhouettes the skyline",
+            "FORM=TRANSITION | DIARY — protects a frightened survivor inside a candlelit chapel while silver strands spread through her dark hair",
+            "FORM=TRANSITION | DIARY — escapes a submerged metro carriage, one hand gripping a rescue cable as the infection advances",
+            "FORM=TRANSITION | DIARY — studies a bloodless scan in a field infirmary, realizing the infection is changing her but not controlling her",
+            "FORM=TRANSITION | DIARY — confronts her reflection in a shattered observatory dome as the second eye begins to glow",
+            "FORM=UNDEAD | DIARY — leads a counterattack across the roof of a moving armored train beneath toxic green signal lights",
+            "FORM=UNDEAD | DIARY — stands between a survivor convoy and a towering mutant at the entrance to a ruined cathedral",
+            "FORM=UNDEAD | DIARY — dives from a collapsed bridge onto a moving evacuation truck, silver hair and open coat caught in the wind",
+            "FORM=UNDEAD | DIARY — infiltrates a submerged biotech vault, magenta eyes illuminating sealed specimen chambers",
+            "FORM=UNDEAD | DIARY — broadcasts a defiant warning from a rain-lashed skyscraper antenna while infected gather in the streets below",
+            "FORM=UNDEAD | DIARY — retrieves the last antidote case from a ruined museum as a huge infected creature breaks through the marble hall",
         ]
+        wardrobe_by_form = {
+            "HUMAN": [
+                "fitted charcoal motorcycle jacket over an opaque black technical top, reinforced slim cargo trousers and riding boots",
+                "tailored olive field shirt with rolled sleeves, fitted utility vest, dark cargo shorts over opaque tactical leggings and knee guards",
+                "close-fitting navy rescue jumpsuit with a defined waist, open weatherproof jacket, utility belt and sturdy boots",
+                "fitted graphite combat top, cropped waxed-canvas jacket, reinforced trousers, climbing harness and fingerless gloves",
+                "dark fitted tank under an open burgundy field jacket, high-waisted tactical trousers and practical combat boots",
+                "sleek black urban-survival suit with an armored waistcoat, utility straps and a weathered long scarf",
+            ],
+            "TRANSITION": [
+                "fitted charcoal tactical bodysuit with opaque coverage, cropped distressed jacket and a narrow utility harness",
+                "asymmetric black field top, open weatherproof coat, fitted cargo trousers and a biohazard pendant",
+                "tailored dark-green rescue jacket over a fitted technical top, reinforced trousers and fingerless gloves",
+                "structured graphite armored vest over a close-fitting black base layer, utility belt and practical boots",
+                "fitted black leather field jacket over an opaque tactical top, slim cargo trousers and climbing straps",
+                "dark fitted survival suit with one sleeve torn, a cinched utility belt and a weathered shoulder holster",
+            ],
+            "UNDEAD": [
+                "structured black leather corset-inspired armored top with opaque coverage, open distressed long coat and tactical trousers",
+                "asymmetric fitted black $ZOMBCASH top, cropped leather jacket, exposed shoulders, opaque coverage and utility harness",
+                "sleek black tactical bodysuit with sculpted protective panels, open long coat and fitted gloves",
+                "fitted charcoal armored bustier over a secure opaque base, asymmetrical shoulder guard, utility belt and combat boots",
+                "black high-neck fitted combat top with a dramatic open leather jacket, tactical shorts over opaque leggings and harness straps",
+                "dark graphite fitted survival suit with a sculpted waist, torn half-cape, biohazard pendant and reinforced boots",
+            ],
+        }
+        scene_variants = []
+        for scene in scenes:
+            form = scene.split("|", 1)[0].replace("FORM=", "").strip()
+            for outfit in wardrobe_by_form.get(form, []):
+                scene_variants.append(scene + " | WARDROBE=" + outfit)
+        scenes = scene_variants
+        wardrobe_direction = ""
         visual_direction = (
-            "ZOMBCASH HEROINE CHARACTER BIBLE: one iconic adult woman, age 25+, the same person and same facial identity in every image. "
-            "She is exceptionally beautiful, feminine, magnetic and mysterious, with elegant facial proportions, expressive eyes, full natural lips, "
-            "realistic skin texture and a confident emotionally readable gaze. Preserve the same face shape, nose, lips, cheekbones and body proportions "
-            "across every form. Never turn her into a generic model or a different actress. "
-            "FORM LOCK: obey the selected scene's FORM= tag exactly. HUMAN: dark brown or near-black hair, natural human eyes, no glowing pupils, "
-            "no zombie pallor and no silver hair; confident, lively, daring human action heroine with a visible athletic hourglass silhouette and "
-            "strong feminine shape. Use fitted olive/grey camouflage trousers, a close-fitting tactical field top that follows her figure, a tailored "
-            "open camouflage jacket, shaped lightweight field vest or harness, utility belt, gloves and boots. Favor a fitted waist and defined silhouette "
-            "over oversized shapeless armor or baggy layers. Her posture is bold and energetic: shoulders back, chin raised, fearless direct gaze or defiant "
-            "half-smile; she looks like a capable survivor who takes the lead, never timid, passive or fashion-catalogue posed. "
-            "TRANSITION: same face and body, with only the partial infection changes named in that scene; do not complete the transformation early. Early eye change is unmistakable but restrained: one iris develops a magenta inner glow with amber-red flecks; first fine healed scar lines appear near the temple or cheek. "
-            "UNDEAD: tousled silver/white hair, intensely luminous neon-magenta irises with a hot amber-red core and sharply defined pupils, dark smoky under-eye shading, "
-            "distinctive visible scars: one elegant diagonal healed scar crossing a cheekbone, a few fine branching scar marks near the temple and subtle infection tracery along the collarbone; keep scars readable, attractive and non-gory. Hypnotic, confident, slightly dangerous expression. Signature markers: black industrial goggles on her head with "
-            "neon-green biohazard symbols on the lenses, biohazard pendant/choker, black fingerless gloves and tactical shoulder straps. "
-            "UNDEAD WARDROBE MUST BE BOLDER than the human tactical form: fitted low-cut or cropped black $ZOMBCASH top, asymmetric torn tactical crop top, structured leather bustier-style outer layer, open distressed leather jacket, bare shoulders, tasteful neckline and occasional exposed midriff; pair with tactical harness straps, gloves, belt, shorts or fitted utility trousers. Use confident feminine silhouettes and fashion-forward post-apocalyptic styling, not bulky armor or a plain fully-covered tank top. Keep the look daring, alluring and non-explicit, with opaque coverage of intimate areas. A distressed black leather jacket or stylish torn "
-            "tactical layers. Daring, feminine and alluring, but non-explicit and suitable for a survival story. Do not force undead markers into "
-            "HUMAN scenes unless the scene explicitly calls for them. The two forms are the same woman, not sisters or different actresses. "
-            "Her attractiveness, face identity, proportions and charisma never change. Personality: intelligence, resourcefulness, dark humor, "
-            "vulnerability and controlled danger. She may be quietly sensual and self-assured without posing like a fashion catalogue model. "
-            "Create cinematic story moments with meaningful action, expressive eyes, graceful natural posture and a strong environmental narrative. "
-            "Photorealistic live-action prestige survival-thriller cinematography, lifelike skin, believable fabric, metal, weather and practical lighting. "
-            "Palette: charcoal, black, graphite, cold steel, muted olive camouflage, toxic neon green accents and vivid magenta eye glow with amber-red cores only in "
-            "UNDEAD scenes; minimal unrelated red. Preserve the scene's exact form and outfit. No random hair/eye changes, outfit switches or face drift; "
-            "no anime/cartoon look, plastic CGI, nudity, exposed intimate areas, distorted anatomy, text errors, watermarks or unrelated logos. "
-            "If '$ZOMBCASH' cannot be rendered accurately, keep the top plain rather than inventing misspelled text."
+            "ZOMBCASH HEROINE CHARACTER BIBLE — RAVEN: one unmistakably adult woman, age 25+, the same recognizable person in every image. "
+            "Preserve her facial identity, face shape, eyes, nose, lips, cheekbones, age and natural body proportions. The reference image is an identity guide ONLY: "
+            "do not copy its pose, camera angle, crop, clothing, lighting or background. Every new image must be a genuinely new cinematic episode. "
+            "She is beautiful, sensual, athletic and charismatic, with a feminine hourglass silhouette, realistic skin texture and expressive eyes. "
+            "SEXY HEROIC DESIGN: confident magnetic presence, elegant curves, fitted waist, strong athletic legs and shoulders, tasteful neckline, flattering tailored clothing "
+            "and natural movement. Sensuality comes from costume design, silhouette, expression and cinematic attitude — never nudity or explicit exposure. "
+            "FORM LOCK: obey FORM exactly. HUMAN: dark brown or near-black hair, natural human eyes, healthy human complexion, no glowing pupils, no silver hair, no zombie pallor. "
+            "TRANSITION: same face; only partial changes shown in the selected scene, dark roots with silver strands, the specified one or two magenta eyes and fine healed scars; "
+            "do not complete the transformation early. UNDEAD: tousled silver-white hair, vivid neon-magenta irises with amber-red cores, signature elegant diagonal cheek scar, "
+            "subtle branching temple marks, restrained infection tracery, black industrial biohazard goggles and pendant. Keep her beautiful, dangerous and unmistakably undead, "
+            "with non-gory healed details. "
+            "WARDROBE VARIETY IS REQUIRED: follow the selected WARDROBE instruction. Do not default to camouflage, a plain tank top, the same leather jacket or the same crop top. "
+            "Across posts rotate urban tactical, rescue, motorcycle, climbing, expedition, fitted fieldwear, armored fashion and dark leather silhouettes. Keep each outfit coherent "
+            "with the action and location; vary jacket length, neckline, sleeves, layering, trousers/shorts, harnesses and accessories while keeping intimate areas fully covered. "
+            "Do not add the $ZOMBCASH logo unless explicitly present in the selected wardrobe; if lettering cannot be rendered exactly, leave it blank. "
+            "HEROINE IS THE LEAD: show her making a decision, rescuing someone, escaping danger, fighting strategically, investigating a clue or commanding a team. "
+            "Avoid passive catalogue poses. Use varied believable action, emotionally readable expressions and strong heroic body language. "
+            "Photorealistic live-action prestige survival-adventure cinematography, lifelike skin and hair, detailed fabric, practical props, believable weather and lighting. "
+            "Use a broader palette: charcoal, graphite, cold steel, muted olive, deep navy, burgundy, weathered tan, black and toxic green; magenta glow only for infection states. "
+            "No anime, cartoon, plastic CGI, beauty-filter skin, nudity, exposed intimate areas, gore, distorted anatomy, text errors, watermarks or unrelated logos."
         )
         styles = [
             "photorealistic prestige survival-thriller film still, subtle 35mm grain and natural skin detail",
-            "high-end live-action outbreak drama, cinematic 50mm lens, expressive face and atmospheric depth",
-            "grounded post-apocalyptic character photography, practical lighting and tactile materials",
-            "cinematic field-report still, beautiful chiaroscuro and restrained cold color grade",
-            "photorealistic dark survival adventure frame, natural weather and detailed environment",
+            "epic anamorphic post-apocalyptic adventure frame, wide environmental scale and dramatic practical light",
+            "gritty handheld documentary-style outbreak photograph, candid movement and natural available light",
+            "high-end live-action action-drama still, crisp subject separation and tactile costume detail",
+            "moody neo-noir survival cinema, wet streets, hard side light and deep atmospheric shadows",
+            "bright overcast expedition photography, realistic color and crisp environmental detail",
+            "intimate 85mm character close-up with natural skin texture and emotionally expressive eyes",
+            "dynamic 28mm action frame with controlled perspective and physically believable movement",
         ]
     else:
         # UNDEAD AFTER DARK: adult vampire-zombie gothic editorial and dark-fantasy warrior scenes.
@@ -2205,11 +2250,18 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
 
     if style_mode == "HEROINE":
         composition = random.choice([
-            "dynamic low-angle cinematic action-hero frame, strong confident stance, full body or three-quarter body visible, expressive face and fitted tactical silhouette readable",
-            "heroic wide action shot with the heroine in the foreground rescuing a survivor or confronting danger, dramatic environmental scale",
-            "confident three-quarter portrait, shoulders back, chin raised, fearless half-smile, wind moving her hair and jacket",
-            "cinematic full-body movement frame, heroine vaulting a barricade or striding through smoke, believable athletic anatomy",
-            "bold medium shot with the heroine taking command at a ruined-city checkpoint, direct challenging gaze and strong posture",
+            "wide anamorphic establishing action frame, heroine smaller against a huge ruined environment",
+            "dynamic low-angle full-body hero shot during a decisive action, strong readable silhouette",
+            "intimate 85mm portrait with a fierce expression, face and costume details sharply readable",
+            "overhead rooftop or stairwell view showing her tactical route through the environment",
+            "side-tracking action frame as she runs, climbs or rides through danger",
+            "three-quarter waist-up command portrait, shoulders squared and direct fearless gaze",
+            "first-person field-report perspective with her visible in the foreground handling equipment",
+            "long-lens documentary frame through rain, glass or drifting smoke",
+            "wide rescue tableau with heroine protecting another survivor, clear spatial storytelling",
+            "profile silhouette against a flare, sunrise, emergency lights or storm lightning",
+            "ground-level perspective as she steps over debris toward the camera",
+            "natural candid moment while she examines evidence, reloads a radio or treats an injury",
         ])
     elif style_mode == "HORROR":
         composition = random.choice([
@@ -2246,6 +2298,7 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
     heroine_reference_url = ""
     if style_mode == "HEROINE":
         heroine_form = chosen_scene.split("|", 1)[0].replace("FORM=", "").strip()
+        logging.info("HEROINE_SCENE selected: form=%s scene=%s", heroine_form, chosen_scene[:420])
         if heroine_form == "HUMAN":
             heroine_reference_url = HEROINE_HUMAN_REFERENCE_URL
         elif heroine_form == "TRANSITION":
@@ -2263,7 +2316,7 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         "Create a completely new original ZombieCash zombie-apocalypse image. "
         "Scene: " + chosen_scene + ". Visual direction: " + visual_direction + ". "
         "Art style: " + random.choice(styles) + ". Camera: " + composition + ". " +
-        ("For HEROINE, preserve the same woman's face, age, facial proportions and the scene's declared HUMAN/TRANSITION/UNDEAD form; vary only location, action, expression, pose, camera distance and lighting. Never randomize her hair color, eye state, body identity or outfit form. "
+        ("For HEROINE, preserve the same woman's face, age, facial proportions and the scene's declared HUMAN/TRANSITION/UNDEAD form; deliberately vary location, action, outfit family, silhouette, pose, camera distance, lens, weather, time of day and lighting. The reference is identity-only, never copy its pose or clothes. Never randomize her hair color, eye state or body identity. "
          if style_mode == "HEROINE" else
          "Make this image visually distinct from recent posts; vary location, character appearance, body type, hairstyle, outfit, pose, camera distance, lens perspective, color palette, and lighting. "
          "Use a different visual subgenre and composition each time; avoid repeated poster layouts and repeated character designs. ") +
@@ -2281,15 +2334,15 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
     )
     if style_mode == "HEROINE":
         prompt += (
-            " HEROINE DIARY MODE OVERRIDE: cinematic survival-story frame with a bold, glamorous undead transformation aesthetic when FORM=UNDEAD. "
-            "Ignore any generic fully-covered wardrobe restriction. Obey the selected FORM exactly: HUMAN remains dark-haired in practical camouflage; "
-            "TRANSITION shows only the specified partial changes; UNDEAD has silver-white messy hair, intensely glowing neon-magenta eyes with amber-red cores, "
-            "clearly readable elegant facial scars, black industrial goggles with neon-green biohazard symbols, biohazard pendant and a daring fitted black "
-            "$ZOMBCASH crop top or structured distressed leather top with an open jacket, exposed shoulders and tasteful midriff. The undead form should "
-            "look strikingly feminine, confident, mysterious and dangerously attractive, not bulky or fully covered. Keep intimate areas opaque and covered. "
-            "The scene must read as one specific diary episode with a clear action or discovery. Use charcoal-grey ruined-city cinematography, toxic neon-green "
-            "fog/moonlight, subtle magenta highlights and minimal red. No gore or grotesque facial deformation. No lettering unless the exact '$ZOMBCASH' "
-            "ticker can be rendered cleanly; otherwise use a simple biohazard emblem without misspelled text."
+            " HEROINE DIARY MODE OVERRIDE: cinematic, sexy-but-tasteful survival-adventure starring the same adult heroine. "
+            "Obey the selected FORM and the exact WARDROBE variant embedded in the selected scene. HUMAN stays dark-haired with natural eyes and healthy skin; "
+            "TRANSITION shows only the selected partial infection changes; UNDEAD has silver-white hair, luminous magenta eyes with amber-red cores, elegant scars, "
+            "black biohazard goggles and pendant. Do not force camouflage, a crop top, a leather jacket or any single outfit on every generation. "
+            "Make her visibly heroic through a meaningful action, rescue, confrontation, escape or discovery; make her alluring through a confident expression, "
+            "feminine athletic silhouette, fitted fashion-forward survival clothing and cinematic posture. Keep all intimate areas covered by opaque fabric. "
+            "Use varied locations, weather, camera language and color accents while preserving face identity. Charcoal and steel remain the visual foundation, "
+            "but rotate navy, olive, burgundy, weathered tan and toxic green; magenta highlights belong to infection states. No gore or grotesque facial deformation. "
+            "No lettering unless the exact '$ZOMBCASH' ticker can be rendered cleanly; otherwise use a simple biohazard emblem."
         )
     seed = random.randint(1, 2_000_000_000)
     payload = {
