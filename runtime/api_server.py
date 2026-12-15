@@ -4587,16 +4587,16 @@ async def _sniper_live_reconciliation_worker():
 
 
 async def _start_sniper_live_workers(application):
-    """Start automatic exits and read-only reconciliation; never arm new buys here."""
-    from sniper_live_engine import live_exit_worker
+    """Start guarded Live entries, automatic exits and chain reconciliation."""
+    from sniper_live_engine import live_entry_worker, live_exit_worker
     state = {}
     application["sniper_live_state"] = state
     application["sniper_live_tasks"] = [
+        asyncio.create_task(live_entry_worker(_supabase_request, state), name="sniper-live-entry-worker"),
         asyncio.create_task(live_exit_worker(_supabase_request, state), name="sniper-live-exit-worker"),
         asyncio.create_task(_sniper_live_reconciliation_worker(), name="sniper-live-reconciliation-worker"),
     ]
-    log.info("Sniper Live automatic exit and reconciliation workers scheduled; entries remain separately gated")
-
+    log.info("Sniper Live entry, automatic exit and reconciliation workers scheduled; per-user live arming and database risk gates remain enforced")
 
 async def _stop_sniper_live_workers(application):
     tasks = application.get("sniper_live_tasks") or []
