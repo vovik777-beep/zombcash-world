@@ -392,9 +392,10 @@ async def execute_pumpportal_local_trade(
             if isinstance(rpc_error, dict) and str(rpc_error.get("code")) == "-32002":
                 details = rpc_error.get("data") if isinstance(rpc_error.get("data"), dict) else {}
                 sim_logs = details.get("logs") if isinstance(details.get("logs"), list) else []
-                # Pump 6024 is commonly a stale quote/minimum-output guard.
-                # The RPC definitively rejected this packet before relay, so it
-                # is safe to rebuild once from a fresh PumpPortal quote. Keep
+                # Pump program error 6024 is Overflow, not a generic stale-quote
+                # signal. A single fresh-quote rebuild is safe after definitive
+                # preflight rejection; if it repeats, report the actual program
+                # failure so retry policy/diagnostics can distinguish it. Keep
                 # the user's configured slippage unchanged.
                 overflow_6024 = any(
                     isinstance(line, str) and (
@@ -455,7 +456,7 @@ async def execute_pumpportal_local_trade(
                                 retry_http, retry_code, retry_overflow,
                                 retry_failing_program or "unknown", retry_safe_logs,
                             )
-                            raise LiveExecutionError("solana_sell_quote_stale_after_retry" if retry_overflow else "solana_sell_retry_rejected_" + str(retry_code or ("http_" + str(retry_http))))
+                            raise LiveExecutionError("pump_program_overflow_6024_after_fresh_quote" if retry_overflow else "solana_sell_retry_rejected_" + str(retry_code or ("http_" + str(retry_http))))
                     except LiveExecutionError:
                         raise
                     except Exception as exc:
