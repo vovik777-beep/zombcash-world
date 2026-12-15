@@ -147,11 +147,35 @@ async def reconcile_unknown_live_orders(
                         slot = tx_slot
 
             if classified not in {"confirmed", "failed"}:
-                pending += 1
-                continue
+                # PumpPortal Local signs with a recent blockhash and broadcasts
+                # immediately. After a conservative 180s window the blockhash
+                # lifetime has elapsed. Only release the order when both the
+                # signature-history lookup and getTransaction returned null;
+                # RPC errors raise and therefore keep the order locked.
+                created_at = order.get("created_at")
+                created_dt = None
+                if isinstance(created_at, str):
+                    try:
+                        created_dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                    except ValueError:
+                        created_dt = None
+                if created_dt is not None:
+                    if created_dt.tzinfo is None:
+                        created_dt = created_dt.replace(tzinfo=timezone.utc)
+                    age_seconds = (datetime.now(timezone.utc) - created_dt.astimezone(timezone.utc)).total_seconds()
+                else:
+                    age_seconds = 0
+                if chain_status is None and transaction is None and age_seconds >= 180:
+                    classified = "failed"
+                    expiry_error = "signature_absent_after_blockhash_expiry"
+                else:
+                    pending += 1
+                    continue
+            else:
+                expiry_error = None
             await _transition(
                 supabase_request, order_id, classified, signature=signature,
-                error_code="chain_transaction_failed" if classified == "failed" else None,
+                error_code=(expiry_error or "chain_transaction_failed") if classified == "failed" else None,
                 chain_slot=slot,
             )
             if classified == "confirmed":
