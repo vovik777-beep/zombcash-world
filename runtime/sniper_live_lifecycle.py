@@ -164,7 +164,7 @@ async def reconcile_unknown_live_orders(
                     block_time = item.get("blockTime")
                     if item.get("err") is not None or not isinstance(block_time, int):
                         continue
-                    if not order_epoch - 120 <= block_time <= order_epoch + 900:
+                    if not order_epoch - 120 <= block_time <= order_epoch + 180:
                         continue
                     tx = await transaction_fetcher(str(item["signature"]))
                     if not isinstance(tx, dict) or not isinstance(tx.get("meta"), dict) or tx["meta"].get("err") is not None:
