@@ -558,9 +558,18 @@ async def execute_pumpportal_local_trade(
                                 if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
                                     retry_failing_program = line.split(" ", 2)[1][:64]
                                     break
-                            if retry_http == 429 or retry_code == -32003 or retry_http >= 500:
-                                log.warning("Pump sell fresh-quote retry outcome inconclusive http=%s rpc_code=%s; no second broadcast attempted", retry_http, retry_code)
-                                return {"signature": None, "status": "failed", "errorCode": "sell_retry_rpc_unavailable", "side": side, "mint": mint}
+                            if retry_http == 429 or retry_http >= 500:
+                                # The retry transaction may have reached the RPC
+                                # despite a rate-limit/server response. Preserve
+                                # its locally-derived signature and reconcile it;
+                                # never classify this as failed or rebroadcast.
+                                log.warning("Pump sell fresh-quote retry outcome inconclusive http=%s rpc_code=%s; signature retained for reconciliation", retry_http, retry_code)
+                                return {"signature": local_signature, "status": "unknown", "errorCode": "sell_retry_broadcast_outcome_unknown", "side": side, "mint": mint}
+                            if retry_code == -32003:
+                                # Solana -32003 is signature-verification failure,
+                                # a definitive rejection before relay.
+                                log.warning("Pump sell fresh-quote retry rejected before relay: signature verification failed")
+                                raise LiveExecutionError("solana_sell_retry_signature_verification_failed")
                             log.warning(
                                 "Pump sell fresh-quote retry rejected http=%s rpc_code=%s overflow_6024=%s failing_program=%s logs=%r",
                                 retry_http, retry_code, retry_overflow,
