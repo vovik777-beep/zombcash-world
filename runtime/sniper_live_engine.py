@@ -9,7 +9,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
+from sniper_execution import (
+    classify_signature_status, fetch_signature_status,
+    live_buy_enabled, live_execution_enabled, live_execution_ready,
+)
 from sniper_live_lifecycle import submit_live_order
 
 log = logging.getLogger("zombcash.sniper.live_engine")
@@ -251,6 +254,49 @@ async def process_live_exit_positions(
                 continue
             previous_exit = str(row.get("last_exit_order_id") or "none")
             if previous_exit != "none":
+                # Resolve an old unknown SELL before retrying. Live broadcasts use
+                # recent blockhashes (not durable nonces); after blockhash expiry,
+                # a null status across all configured read RPCs is definitive enough
+                # to release the stale reservation. Inconclusive RPC errors fail closed.
+                prior_rows = await supabase_request(
+                    "GET",
+                    f"sniper.live_orders?id=eq.{previous_exit}&select=id,status,signature,created_at,side",
+                )
+                prior = prior_rows[0] if isinstance(prior_rows, list) and prior_rows else None
+                if isinstance(prior, dict) and prior.get("side") == "sell" and prior.get("status") == "unknown":
+                    signature = str(prior.get("signature") or "")
+                    created_at = _parse_datetime(prior.get("created_at"))
+                    age_seconds = (current - created_at).total_seconds() if created_at else 0
+                    if signature and age_seconds >= 180:
+                        chain_status = await fetch_signature_status(signature)
+                        classification = classify_signature_status(chain_status)
+                        if classification == "confirmed":
+                            await supabase_request(
+                                "POST", "rpc/sniper_live_order_transition",
+                                payload={"p_order_id": previous_exit, "p_status": "confirmed",
+                                         "p_signature": signature, "p_error_code": None,
+                                         "p_chain_slot": chain_status.get("slot")},
+                            )
+                            continue
+                        if classification == "failed":
+                            await supabase_request(
+                                "POST", "rpc/sniper_live_order_transition",
+                                payload={"p_order_id": previous_exit, "p_status": "failed",
+                                         "p_signature": signature, "p_error_code": "chain_transaction_failed",
+                                         "p_chain_slot": chain_status.get("slot")},
+                            )
+                        elif chain_status is None:
+                            await supabase_request(
+                                "POST", "rpc/sniper_live_order_transition",
+                                payload={"p_order_id": previous_exit, "p_status": "failed",
+                                         "p_signature": signature,
+                                         "p_error_code": "signature_absent_after_blockhash_expiry",
+                                         "p_chain_slot": None},
+                            )
+                        else:
+                            continue
+                    else:
+                        continue
                 retry_allowed = await supabase_request(
                     "POST",
                     "rpc/sniper_live_exit_retry_allowed",
