@@ -112,6 +112,14 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('"status": "unknown", "errorCode": "broadcast_response_unknown"', source)
         self.assertIn('"signature": local_signature', source)
 
+    def test_pump_sell_retry_429_and_5xx_keep_signature_unknown(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn('if retry_http == 429 or retry_http >= 500:', source)
+        self.assertIn('"signature": local_signature, "status": "unknown", "errorCode": "sell_retry_broadcast_outcome_unknown"', source)
+        self.assertIn('if retry_code == -32003:', source)
+        self.assertNotIn('"signature": None, "status": "failed", "errorCode": "sell_retry_rpc_unavailable"', source)
+
     def test_pump_sell_6024_requotes_once_without_widening_slippage(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
