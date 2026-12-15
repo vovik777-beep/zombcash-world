@@ -416,8 +416,11 @@ def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV
 
 async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
     """Fetch a fresh PumpPortal quote/transaction and sign it locally."""
+    trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
+    if not trade_url.startswith("https://"):
+        raise LiveExecutionError("pumpportal_trade_local_url_invalid")
     async with session.post(
-        PUMPPORTAL_LOCAL_URL,
+        trade_url,
         json=trade_request,
         headers={"Content-Type": "application/json"},
     ) as response:
