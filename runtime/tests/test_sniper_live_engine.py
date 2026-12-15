@@ -163,7 +163,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 position_id="11111111-1111-4111-8111-111111111111",
                 submit_order=submit_order,
             )
-        self.assertIn("rpc/sniper_live_exit_retry_allowed", [item[0] for item in calls])
+        retry_call = next(item for item in calls if item[0] == "rpc/sniper_live_exit_retry_allowed")
+        self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
 
     async def test_manual_close_records_failed_sell_for_retry_cooldown(self):
         calls = []
@@ -265,7 +266,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
         self.assertEqual(result["triggered"], 0)
-        self.assertIn("rpc/sniper_live_exit_retry_allowed", calls)
+        retry_call = next(item for item in calls if isinstance(item, tuple) and item[0] == "rpc/sniper_live_exit_retry_allowed")
+        self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
 
     async def test_exit_worker_does_not_sell_at_peak_without_pullback(self):
         async def request(method, path, payload=None):
