@@ -1,16 +1,14 @@
 """Single-source schedule configuration for ZombieCash's editorial channel posts."""
 
-# Emergency cost control: automatic hourly channel publications are paused.
-# Set to True only after an explicit request to resume them.
-AUTO_POST_ENABLED = False
+# Automatic channel publishing is enabled: one post per hour, rotating across three active categories.
+AUTO_POST_ENABLED = True
 AUTO_POST_INTERVAL_SECONDS = 60 * 60
 
-# Balanced four-category cycle: each series receives one post per four slots.
+# Three-category hourly cycle. HEROINE'S SURVIVAL DIARY is paused, not deleted.
 AUTO_POST_CATEGORIES = (
     ("ZombieCash Memes", "CARTOON"),
     ("Undead After Dark", "PHOTO_PINUP"),
     ("Nightmare & Horror", "HORROR"),
-    ("HEROINE'S SURVIVAL DIARY", "HEROINE"),
 )
 
 

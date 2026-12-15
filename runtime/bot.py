@@ -2004,18 +2004,26 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
             "a demonic queen in ornate black armor and a horned crown watches a ruined city from a throne of charred stone, ember-like eyes glowing in the fog",
             "an adult witch with silver hair and ritual robes performs a forbidden spell in an abandoned plague hospital, floating instruments circling a sealed specimen jar",
             "a vampire huntress with sharp fangs and a blood-red cloak stalks through a rain-soaked graveyard as a second silhouette appears behind a mausoleum",
-            "a coven of adult witches gathers around a cracked mirror in a ruined manor, but the reflection shows one extra figure"
+            "a coven of adult witches gathers around a cracked mirror in a ruined manor, but the reflection shows one extra figure",
+            "a tall, faceless spirit wrapped in funeral veils manifests inside a candlelit underground chapel as every flame bends toward it",
+            "an ancient witch queen opens a forbidden grimoire and summons a ring of spectral ravens above a flooded crypt",
+            "a horned forest entity with bark-like skin and antlers emerges from a ring of standing stones while ghostly lights orbit its body",
+            "a possessed porcelain oracle levitates above a ritual circle in an abandoned theatre, its shadow moving independently",
+            "a coven of adult witches performs a moon eclipse rite as a many-eyed shadow deity appears behind the stained-glass window",
+            "a demonic familiar with long limbs and ember eyes crawls out of an antique mirror in a decaying aristocratic bedroom",
+            "a ghostly bride spirit drifts through a ruined ballroom while invisible dancers leave wet footprints around her",
+            "a plague witch wearing a crown of thorns commands a swarm of black moths above a mass grave",
+            "an ancient stone idol awakens in a subterranean temple, its carved face splitting open with cold blue light"
         ]
         visual_direction = (
-            "maximum photorealism: uncompromising live-action outbreak horror, premium practical creature effects and grounded disaster-film cinematography. "
-            "Make each image a distinct horror set-piece rather than another generic chase. Rotate between visceral body horror, grotesque undead close-ups, "
-            "environmental dread, infection aftermath, claustrophobic discoveries, failed quarantine scenes, mutated creatures and psychological jump-scares. "
-            "Show convincing fictional horror details: blood-smeared surfaces, torn and decayed skin prosthetics, bite wounds, bruising, grime, blackened nails, "
-            "cloudy eyes, exposed creature makeup, damaged clothing and unsettling physical mutations. Keep gore clearly fictional and cinematic, never instructional. "
-            "Use varied adult survivors and undead of different genders, ages (adults only), builds and silhouettes; do not make every scene a beautiful female attacker. Alongside outbreak creatures, rotate dark-fantasy antagonists: ominous vampire queens, adult succubi with demonic wings, infernal demon queens and sinister witches. Keep these figures genuinely threatening and story-driven, not fashion catalogue models. "
-            "Vary locations, weather, time of day, practical light sources, color temperature and camera distance. Use oppressive atmosphere, strong visual storytelling, "
-            "realistic materials, natural anatomy, detailed practical makeup, deep shadows, film grain and high-end horror color grading. "
-            "No sexual violence, children, real victims, text, logos or watermarks. Frightening, shocking and memorable."
+            "maximum photorealism, premium supernatural horror cinematography. Make NIGHTMARE & HORROR a dark occult world, not merely a zombie outbreak gallery. "
+            "Give witches, sorceresses, covens, vampire queens, succubi, demon queens, cursed spirits, ancient entities, familiars, revenants and eldritch beings a major share of the rotation. "
+            "Show distinct magical events with readable cause and effect: forbidden rituals, summoning circles, haunted mirrors, possession, curses, spectral manifestations, enchanted relics, witchcraft, occult bargains and supernatural transformations. "
+            "Every entity needs a memorable silhouette, unsettling presence and coherent supernatural visual signature: antlers, horns, veils, unnatural shadows, spectral eyes, ritual markings, impossible reflections or levitating objects. "
+            "Keep the atmosphere frightening, mysterious and cinematic rather than glamorous fashion posing. Mix occult set-pieces with outbreak horror, practical creature effects, environmental dread and grotesque undead discoveries. "
+            "Use varied ruined churches, forests, manor houses, crypts, plague hospitals, abandoned theatres and underground sanctums; vary weather, time, lighting and camera distance. "
+            "Photorealistic materials, natural anatomy, detailed practical makeup, deep shadows, film grain and high-end horror color grading. "
+            "All human characters are adults. No sexual violence, children, real victims, text, logos or watermarks. Frightening, uncanny and story-driven."
         )
 
         styles = [
@@ -2243,10 +2251,13 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
             "Plague Bride — distressed ivory-and-black gothic gown, dark lace veil, structured corset, antique jewelry and subtle undead detailing",
             "Blood Moon Aristocrat — deep-jade velvet dress with a fitted corset, open cloak, ornate belt and dark gemstone necklace",
             "Undead Sovereign — black satin corset top beneath a long distressed leather coat, fitted trousers, gloves and a dramatic high collar",
-            "Vampire Temptress — sheer black lace bodysuit with strategically opaque panels, open crimson silk robe and dark jewelry",
-            "Midnight Siren — translucent black mesh corset dress layered over an opaque bodice, open sides, antique chains and a dramatic high slit",
-            "Gothic Boudoir — sheer lace and satin lingerie-inspired set with secure opaque lining, long gloves and a loose velvet robe",
-            "Velvet Succubus — daring black corset with translucent sleeves, ornamental chains, open back and flowing dark-red cape; intimate areas concealed",
+            "Vampire Temptress — daring sheer black lace bodysuit with strategically placed opaque panels, open crimson silk robe, garter details and dark jewelry",
+            "Midnight Siren — translucent black mesh corset with a daring neckline, open sides, high slit and antique body chains over discreet opaque coverage",
+            "Gothic Boudoir — bold black lace lingerie-inspired set, satin garter details, stockings, long gloves and a loosely draped velvet robe",
+            "Velvet Succubus — provocative structured corset, translucent sleeves, open back, dramatic leg slit, ornamental chains and flowing dark-red cape; intimate areas concealed",
+            "After-Dark Countess — sheer lace-and-mesh gown over carefully placed opaque panels, plunging corset neckline, open back and thigh-high slit",
+            "Demon Queen — sculpted black armored-bra silhouette, sheer detached sleeves, high-cut armored hip panels, long gloves and a horned crown",
+            "Midnight Confession — satin corset and translucent robe, exposed shoulders and back, lace stockings and antique waist jewelry",
             "Armored Elf Queen — sculpted silver-and-black armored bra, engraved shoulder guards, protective hip armor, pointed elven ear jewelry and battle cloak",
             "Moonlit Warrior Elf — jade-and-bronze breastplate with an armored-bra silhouette, sheer detached sleeves, layered battle skirt and thigh guards",
             "Viking Vampire — sculpted dark-steel protective chest armor, fur-edged leather mantle, engraved belt, layered battle skirt and thigh guards; wielding one axe",
@@ -2336,9 +2347,9 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         "CAMERA ORIENTATION FOR UNDEAD AFTER DARK IS CRITICAL: show a natural LEFT OR RIGHT SIDE PROFILE. Keep shoulders, ribcage, waist and pelvis aligned in the same direction; do not twist the torso or rotate the hips toward the camera. The model's body is side-on, while her head turns only slightly toward the lens so her face remains visible. Never show a rear view, back-to-camera pose, looking-away pose or over-the-shoulder rear composition. Use an eye-level 50mm perspective with natural proportions and no wide-angle distortion. " +
         "ANATOMY QUALITY CONTROL IS CRITICAL: every visible human character has exactly one head, one neck, two shoulders, two arms, two hands, two legs and two feet; natural human proportions, correctly attached limbs, anatomically plausible joints and hands, five fingers on each visible hand. Never add extra, duplicated, missing, fused, twisted or detached limbs, hands, feet, fingers, heads or facial features. No backwards-facing heads, reversed joints, broken spines, impossible body twists, melted anatomy or overlapping body parts. Keep hands and feet clearly separated and naturally posed. Both arms must be visibly traceable from their own shoulders to their wrists; no extra hand may emerge from hair, sleeves, robe folds, props, weapons or the background. Give each hand one simple task only. Avoid hidden hands, overlapping wrists, crossed arms over the torso, extreme foreshortening, hands directly against the lens, crawling on all fours, mid-air contortions and complex multi-character contact. For a weapon pose, use one clearly visible hand on the grip and keep the other hand relaxed and separate, unless a deliberate two-handed grip is needed. Prefer stable, physically believable standing or guarded poses. If a pose risks anatomical distortion, simplify it rather than sacrificing anatomy. "
         "Square composition, high detail, believable materials, strong readable focal point. "
-        "For HORROR/NIGHTMARE, create maximum photorealism and rotate between beautiful adult (25+) female zombie predators and adult female survivors. Female undead should dominate the frame in readable, physically plausible actions: stalking, hiding in ambush, rising, walking, running or reaching from a natural stance. Other scenes show adult women escaping pursuit with clear, grounded running poses. Keep the main character large in frame and avoid crowded physical interactions. Prioritize practical creature makeup, decayed skin, natural pores, anatomically correct bodies and hands, believable stunt movement, fabric physics, cinematic lenses, film grain and dramatic lighting. Torn survival outfits may look daring but must keep intimate areas fully covered; no nudity or sexual activity. "
+        "For HORROR/NIGHTMARE, create maximum photorealism in an occult supernatural-horror universe. Rotate prominently between adult witches, sorceresses, covens, vampire queens, succubi, demon queens, cursed spirits, familiars and ancient magical entities, alongside occasional outbreak creatures. Show an actual supernatural event or threat—summoning, possession, haunting, curse, forbidden ritual, magical transformation or an entity manifesting. Give each being a distinct frightening silhouette and coherent visual signature; keep scenes cinematic, mysterious and genuinely unsettling, not fashion editorials. Use believable materials, detailed practical effects, natural anatomy, dramatic lighting, film grain and strong visual storytelling. All human characters are adults; no sexual violence or children. "
         "For PHOTO_PINUP/UNDEAD AFTER DARK, create a photorealistic live-action adult vampire-zombie gothic editorial, not an ordinary lingerie catalogue. The woman is 25+ and must read as visibly undead through elegant fangs, cool corpse-pale skin, luminous supernatural eyes, subtle infection veins or healed scars and dark gothic makeup. Preserve realistic, attractive adult anatomy. " +
-        "WARDROBE PRIORITY: rotate dramatic vampire gowns, velvet and satin corset dresses, gothic leather, high collars, open cloaks, antique jewelry, sheer lace, translucent mesh, lingerie-inspired styling and daring fantasy armor including sculpted armored bras. Transparent fabrics and tasteful partial nudity are welcome; use strategic lace, jewelry, costume placement or pose to keep nipples and genitalia concealed. Avoid explicit sexual activity and cheap catalogue posing. " +
+        "WARDROBE PRIORITY: make this series markedly bolder, more uninhibited and provocative while remaining non-explicit. Regularly feature sheer and translucent black lace, fine mesh, daring lingerie-inspired sets, satin corsets, bodysuits, garter details, stockings, open robes, dramatic plunging necklines, high slits, exposed backs, shoulders and legs, and sculpted armored-bra fantasy looks. Do not default to conservative full-length gowns: rotate genuinely daring silhouettes and revealing styling as a core visual identity, not an occasional exception. Use strategic opaque panels, lace placement, hair, jewelry or pose to conceal nipples and genitalia. No explicit sexual activity. Keep the result luxurious, confident, adult and cinematic—not cheap catalogue posing. " +
         "Wardrobe variation for this image: " + wardrobe_direction + ". " +
         "Make the image sensual, seductive and confident through natural posture, believable weight, relaxed gestures, expressive eyes and genuine facial emotion. Use lifelike skin pores, subtle natural imperfections, realistic hair strands and minimal retouching; avoid plastic skin and artificial beauty-filter effects. " +
         "The ZombieCash world should be visible in the atmosphere: post-apocalyptic gothic luxury, dark refined interiors, charcoal grey, black, muted jade green and restrained crimson accents. Most images should use beautiful glamorous gothic fashion with natural skin and elegant makeup; occasionally use the original stronger undead look as a deliberate variation: pale porcelain corpse-like complexion, shadowed eerie eyes, subtle undead makeup and a haunting but beautiful expression, like a cinematic vampire-zombie fashion portrait. Keep this variation tasteful and editorial, not graphic. Photograph it like a luxury dark editorial with detailed fabrics and stitching, cinematic light, true-to-life light falloff, optical depth of field and restrained film grain. No explicit sexual activity, exposed nipples or genitalia, anime, CGI, exaggerated proportions, text, logos or watermarks. Transparent fabrics and non-explicit partial nudity are allowed with strategic coverage. "
@@ -3351,11 +3362,11 @@ async def _auto_post_job_once(context):
             )
         elif image_style == "PHOTO_PINUP":
             caption_instruction = (
-                "Write a witty, confident caption grounded in the exact scene and personality of this adult gothic undead heroine. "
-                "Give her a distinct voice: seductive aristocrat, sarcastic vampire, confident warrior elf, chaotic kunoichi, dramatic valkyrie, spoiled zombie princess, "
-                "or deadpan goth girl. Use clever dark comedy, playful menace, a tasteful cheeky double meaning, mock-romantic drama, "
-                "or an unexpected apocalypse inconvenience. The joke must be about her action or the scene, not just her body or outfit. "
-                "Avoid generic beauty compliments, generic flirting, and recycled catchphrases. One memorable punchline only."
+                "Write a bold, teasing, self-assured caption grounded in the exact scene and personality of this adult gothic undead heroine. "
+                "Give her a distinct voice: dangerously seductive vampire aristocrat, unapologetic succubus, dominant dark queen, sarcastic vampire, "
+                "confident warrior elf, chaotic kunoichi or deadpan goth girl. Use sharp flirtation, provocative wit, playful menace, daring double meanings "
+                "and dark humor without becoming explicit. The line should feel fearless and mischievous, never timid or prudish. "
+                "Avoid generic beauty compliments and recycled catchphrases. One memorable punchline only."
             )
         else:
             caption_instruction = (
