@@ -75,7 +75,7 @@ AS $function$
     -- confirm direction, while keeping the existing momentum and risk gates.
     AND stats.trade_count BETWEEN 2 AND 6
     AND stats.buy_count >= 2
-    AND stats.first_buy_at IS NOT NULL
+    AND first_buy.first_buy_at IS NOT NULL
     AND first_buy.first_buy_sol >= 0.01
     AND (l.creator IS NULL OR first_buy.first_buy_trader IS DISTINCT FROM l.creator)
     AND stats.last_side = 'buy'
