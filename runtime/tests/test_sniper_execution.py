@@ -99,6 +99,15 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('solana_transaction_rejected_" + safe_code', source)
         self.assertNotIn('log.warning("Solana RPC rejected signed trade: HTTP %s", response.status)', source)
 
+    def test_pump_sell_6024_requotes_once_without_widening_slippage(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn("Pump sell preflight overflow 6024; rebuilding once with a fresh quote at unchanged slippage", source)
+        self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)", source)
+        self.assertIn("fresh_quote_retry_accepted", source)
+        self.assertIn('"slippage": max_slippage_bps / 100', source)
+        self.assertIn("solana_sell_quote_stale_after_retry", source)
+
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
             "HELIUS_RPC_URL": "https://rpc.example.invalid",
