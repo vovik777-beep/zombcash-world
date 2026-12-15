@@ -238,8 +238,12 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            feed_state["shrinePaperMintLastError"] = type(exc).__name__
-            log.warning("[Sniper] Could not refresh Shrine Paper-position subscriptions (%s)", type(exc).__name__)
+            paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+            feed_state["shrinePaperMintLastError"] = "SupabaseCircuitBreaker" if paused else type(exc).__name__
+            if paused:
+                log.debug("[Sniper] Shrine Paper-position subscriptions paused by shared Supabase circuit breaker")
+            else:
+                log.warning("[Sniper] Could not refresh Shrine Paper-position subscriptions (%s)", type(exc).__name__)
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
