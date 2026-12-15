@@ -104,6 +104,14 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('solana_transaction_rejected_" + safe_code', source)
         self.assertNotIn('log.warning("Solana RPC rejected signed trade: HTTP %s", response.status)', source)
 
+    def test_ambiguous_broadcast_keeps_locally_derived_signature_for_reconciliation(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn("signed_transaction = VersionedTransaction.from_bytes(signed_bytes)", source)
+        self.assertIn("local_signature = str(signed_transaction.signatures[0])", source)
+        self.assertIn('"status": "unknown", "errorCode": "broadcast_response_unknown"', source)
+        self.assertIn('"signature": local_signature', source)
+
     def test_pump_sell_6024_requotes_once_without_widening_slippage(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
