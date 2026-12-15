@@ -460,6 +460,11 @@ async def execute_pumpportal_local_trade(
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
         signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+        # Keep the transaction signature even when the broadcast RPC times out.
+        signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
+        local_signature = str(signed_transaction.signatures[0]) if signed_transaction.signatures else None
+        if not local_signature or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", local_signature):
+            raise LiveExecutionError("signed_transaction_signature_missing")
         encoded = base64.b64encode(signed_bytes).decode("ascii")
         rpc_payload = {
             "jsonrpc": "2.0",
@@ -508,6 +513,11 @@ async def execute_pumpportal_local_trade(
                     log.warning("Pump sell preflight overflow 6024; rebuilding once with a fresh quote at unchanged slippage mint=%s", mint)
                     try:
                         retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                        retry_transaction = VersionedTransaction.from_bytes(retry_signed)
+                        retry_signature = str(retry_transaction.signatures[0]) if retry_transaction.signatures else None
+                        if not retry_signature or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", retry_signature):
+                            raise LiveExecutionError("signed_retry_signature_missing")
+                        local_signature = retry_signature
                         retry_payload = {
                             "jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
                             "params": [
@@ -560,8 +570,8 @@ async def execute_pumpportal_local_trade(
                     except LiveExecutionError:
                         raise
                     except Exception as exc:
-                        log.warning("Pump sell fresh-quote retry inconclusive (%s); no duplicate broadcast attempted", type(exc).__name__)
-                        return {"signature": None, "status": "failed", "errorCode": "sell_retry_build_or_rpc_failed", "side": side, "mint": mint}
+                        log.warning("Pump sell fresh-quote retry inconclusive (%s); chain reconciliation required before retry", type(exc).__name__)
+                        return {"signature": local_signature, "status": "unknown", "errorCode": "sell_retry_broadcast_outcome_unknown", "side": side, "mint": mint}
                 else:
                     # For non-6024 simulation failures, retain the existing safe
                     # failover policy; only a definite preflight rejection is
@@ -620,7 +630,7 @@ async def execute_pumpportal_local_trade(
                         except Exception as exc:
                             # QuickNode request outcome is ambiguous; do not send again elsewhere.
                             log.warning("QuickNode fallback broadcast outcome unknown (%s)", type(exc).__name__)
-                            return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+                            return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
                     else:
                         raise LiveExecutionError("solana_transaction_rejected_-32002")
     
@@ -641,13 +651,13 @@ async def execute_pumpportal_local_trade(
                 )
                 raise LiveExecutionError("solana_transaction_rejected_" + safe_code)
             if not isinstance(rpc_result, dict) or not rpc_result.get("result"):
-                return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+                return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
             signature = str(rpc_result["result"])
         except LiveExecutionError:
             raise
         except Exception as exc:
             log.warning("Solana transaction broadcast outcome unknown (%s)", type(exc).__name__)
-            return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+            return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
 
         # A signature means broadcast was accepted. Confirm through the shared
         # read path so an exhausted/limited Helius response falls back to QuickNode.
