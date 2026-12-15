@@ -602,9 +602,13 @@ async def live_price_mark_worker(supabase_request, state):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            state["livePriceFeedStatus"] = "error"
-            state["livePriceFeedError"] = type(exc).__name__
-            log.warning("[Sniper] Live price feed cycle failed (%s)", type(exc).__name__)
+            paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+            state["livePriceFeedStatus"] = "paused" if paused else "error"
+            state["livePriceFeedError"] = "SupabaseCircuitBreaker" if paused else type(exc).__name__
+            if paused:
+                log.debug("[Sniper] Live price feed paused by shared Supabase circuit breaker")
+            else:
+                log.warning("[Sniper] Live price feed cycle failed (%s)", type(exc).__name__)
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
 
@@ -821,7 +825,11 @@ async def paper_price_mark_worker(supabase_request, state):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            state["paperPriceFeedStatus"] = "error"
-            state["paperPriceFeedError"] = type(exc).__name__
-            log.warning("[Sniper] Paper price feed cycle failed (%s)", type(exc).__name__)
+            paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+            state["paperPriceFeedStatus"] = "paused" if paused else "error"
+            state["paperPriceFeedError"] = "SupabaseCircuitBreaker" if paused else type(exc).__name__
+            if paused:
+                log.debug("[Sniper] Paper price feed paused by shared Supabase circuit breaker")
+            else:
+                log.warning("[Sniper] Paper price feed cycle failed (%s)", type(exc).__name__)
         await asyncio.sleep(PAPER_POLL_INTERVAL_SECONDS)

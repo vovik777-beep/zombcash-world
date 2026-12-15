@@ -39,7 +39,10 @@ async def _live_database_missing_checks(supabase_request, required_checks):
     try:
         health = await supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
     except Exception as exc:
-        log.warning("[Sniper] Live database readiness lookup failed (%s)", type(exc).__name__)
+        if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+            log.debug("[Sniper] Live database readiness paused by shared Supabase circuit breaker")
+        else:
+            log.warning("[Sniper] Live database readiness lookup failed (%s)", type(exc).__name__)
         return list(required_checks)
     checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
     return [name for name in required_checks if checks.get(name) is not True]

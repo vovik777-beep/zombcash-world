@@ -2386,18 +2386,18 @@ def _read_survivor_session(request):
 
 _SUPABASE_DNS_RETRY_AFTER = 0.0
 _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
+_SUPABASE_DNS_FAILURE_LOCK = asyncio.Lock()
 
 
 async def _supabase_request(method, path, *, payload=None, params=None):
-    """Call Supabase with bounded DNS/network retries and a shared outage backoff."""
+    """Call Supabase with retries only for pre-connect failures and a coalesced outage breaker."""
     global _SUPABASE_DNS_RETRY_AFTER, _SUPABASE_DNS_BACKOFF_SECONDS
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url or not service_key:
         raise RuntimeError("Supabase is not configured")
 
-    now = time.monotonic()
-    if now < _SUPABASE_DNS_RETRY_AFTER:
+    if time.monotonic() < _SUPABASE_DNS_RETRY_AFTER:
         raise RuntimeError("Supabase network backoff active")
 
     headers = {
@@ -2407,37 +2407,53 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
     timeout = ClientTimeout(total=12, connect=5)
-    last_error = None
-    for attempt in range(3):
-        try:
-            async with ClientSession(timeout=timeout) as session:
-                async with session.request(
-                    method, base_url + "/rest/v1/" + path,
-                    headers=headers, json=payload, params=params
-                ) as response:
-                    raw = await response.text()
-                    if response.status >= 300:
-                        log.warning("Supabase request failed: HTTP %s body=%s", response.status, raw[:500])
-                        raise RuntimeError("Supabase request failed")
-                    _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
-                    _SUPABASE_DNS_RETRY_AFTER = 0.0
-                    return json.loads(raw) if raw else None
-        except aiohttp.ClientConnectorError as exc:
-            last_error = exc
-            if attempt < 2:
-                await asyncio.sleep(0.35 * (2 ** attempt))
-                continue
 
-    # Shared circuit breaker: avoid every 5-second worker hammering DNS while
-    # the hosting resolver is unavailable. Requests resume automatically.
-    delay = min(30.0, max(2.0, _SUPABASE_DNS_BACKOFF_SECONDS))
-    _SUPABASE_DNS_RETRY_AFTER = time.monotonic() + delay
-    _SUPABASE_DNS_BACKOFF_SECONDS = min(30.0, delay * 2.0)
-    log.warning(
-        "Supabase temporarily unreachable (%s); retrying automatically in %.0fs",
-        type(last_error).__name__ if last_error else "network_error", delay,
-    )
-    raise RuntimeError("Supabase temporarily unavailable") from last_error
+    async def perform_request():
+        async with ClientSession(timeout=timeout) as session:
+            async with session.request(
+                method, base_url + "/rest/v1/" + path,
+                headers=headers, json=payload, params=params
+            ) as response:
+                raw = await response.text()
+                if response.status >= 300:
+                    log.warning("Supabase request failed: HTTP %s body=%s", response.status, raw[:500])
+                    raise RuntimeError("Supabase request failed")
+                return json.loads(raw) if raw else None
+
+    try:
+        result = await perform_request()
+        _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
+        _SUPABASE_DNS_RETRY_AFTER = 0.0
+        return result
+    except aiohttp.ClientConnectorError as first_error:
+        # Only connector failures are safe to retry: no TCP connection means
+        # the HTTP request (including POST/RPC mutations) was never transmitted.
+        # Serialize recovery probes so concurrent workers do not all retry DNS.
+        async with _SUPABASE_DNS_FAILURE_LOCK:
+            now = time.monotonic()
+            if now < _SUPABASE_DNS_RETRY_AFTER:
+                raise RuntimeError("Supabase network backoff active") from first_error
+
+            last_error = first_error
+            for retry_attempt in range(2):
+                await asyncio.sleep(0.35 * (2 ** retry_attempt))
+                try:
+                    result = await perform_request()
+                except aiohttp.ClientConnectorError as retry_error:
+                    last_error = retry_error
+                    continue
+                _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
+                _SUPABASE_DNS_RETRY_AFTER = 0.0
+                return result
+
+            delay = min(30.0, max(2.0, _SUPABASE_DNS_BACKOFF_SECONDS))
+            _SUPABASE_DNS_RETRY_AFTER = time.monotonic() + delay
+            _SUPABASE_DNS_BACKOFF_SECONDS = min(30.0, delay * 2.0)
+            log.warning(
+                "Supabase temporarily unreachable (%s); shared retry pause %.0fs",
+                type(last_error).__name__, delay,
+            )
+            raise RuntimeError("Supabase temporarily unavailable") from last_error
 
 
 def _sniper_parse_paper_position(payload):
@@ -4615,7 +4631,10 @@ async def _sniper_live_reconciliation_worker():
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("Sniper Live reconciliation worker failed (%s)", type(exc).__name__)
+            if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+                log.debug("Sniper Live reconciliation paused by shared Supabase circuit breaker")
+            else:
+                log.warning("Sniper Live reconciliation worker failed (%s)", type(exc).__name__)
         await asyncio.sleep(10)
 
 
