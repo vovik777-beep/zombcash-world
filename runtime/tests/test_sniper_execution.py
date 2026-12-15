@@ -106,7 +106,8 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)", source)
         self.assertIn("fresh_quote_retry_accepted", source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
-        self.assertIn("solana_sell_quote_stale_after_retry", source)
+        self.assertIn("pump_program_overflow_6024_after_fresh_quote", source)
+        self.assertNotIn("solana_sell_quote_stale_after_retry", source)
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
