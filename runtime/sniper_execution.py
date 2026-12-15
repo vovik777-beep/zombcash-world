@@ -430,8 +430,9 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
     try:
         unsigned = VersionedTransaction.from_bytes(raw)
         message = unsigned.message
-        if trade_request.get("action") in {"buy", "sell"}:
-            message = _append_pump_v2_remaining_account(message, str(trade_request.get("mint") or ""))
+        # Sign the exact transaction built by PumpPortal. Do not append guessed
+        # remaining accounts: Pump's IDL makes cashback accounts conditional,
+        # and a fabricated account list can corrupt router CPI account ordering.
         signed = VersionedTransaction(message, [keypair])
         # Diagnostic only: identify the venue instruction shape returned by
         # PumpPortal before preflight. Do not log account addresses or tx bytes.
