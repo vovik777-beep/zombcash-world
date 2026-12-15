@@ -366,13 +366,18 @@ async def execute_pumpportal_local_trade(
                 details = rpc_error.get("data") if isinstance(rpc_error.get("data"), dict) else {}
                 sim_logs = details.get("logs") if isinstance(details.get("logs"), list) else []
                 safe_logs = []
-                for line in sim_logs[:8]:
+                for line in sim_logs[-20:]:
                     if isinstance(line, str):
-                        line = re.sub(r"https?://\S+", "[url]", line)
-                        safe_logs.append(" ".join(line.split())[:180])
+                        line = re.sub(r"https?://\\S+", "[url]", line)
+                        safe_logs.append(" ".join(line.split())[:240])
+                failing_program = None
+                for line in reversed(sim_logs):
+                    if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
+                        failing_program = line.split(" ", 2)[1][:64]
+                        break
                 log.warning(
-                    "Solana preflight rejected provider=helius code=-32002 err=%r logs=%r",
-                    details.get("err"), safe_logs,
+                    "Solana preflight rejected provider=helius code=-32002 err=%r failing_program=%s logs=%r",
+                    details.get("err"), failing_program or "unknown", safe_logs,
                 )
                 quicknode_url = os.getenv("QUICKNODE_RPC_URL", "").strip()
                 quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
@@ -395,10 +400,16 @@ async def execute_pumpportal_local_trade(
                             fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
                             fallback_data = fallback_error.get("data") if isinstance(fallback_error, dict) and isinstance(fallback_error.get("data"), dict) else {}
                             fallback_logs = fallback_data.get("logs") if isinstance(fallback_data.get("logs"), list) else []
+                            fallback_safe_logs = [" ".join(x.split())[:240] for x in fallback_logs[-20:] if isinstance(x, str)]
+                            fallback_program = None
+                            for line in reversed(fallback_logs):
+                                if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
+                                    fallback_program = line.split(" ", 2)[1][:64]
+                                    break
                             log.warning(
-                                "Solana preflight rejected provider=quicknode http=%s rpc_code=%s err=%r logs=%r",
+                                "Solana preflight rejected provider=quicknode http=%s rpc_code=%s err=%r failing_program=%s logs=%r",
                                 fallback_status, fallback_code, fallback_data.get("err"),
-                                [" ".join(x.split())[:180] for x in fallback_logs[:8] if isinstance(x, str)],
+                                fallback_program or "unknown", fallback_safe_logs,
                             )
                             raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
                     except LiveExecutionError:
