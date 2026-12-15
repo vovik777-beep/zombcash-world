@@ -504,8 +504,17 @@ async def submit_live_order(
         payload={"p_order_id": order_id},
     )
     if not isinstance(secret, str) or not secret:
-        await _transition(supabase_request, order_id, "failed", error_code="wallet_secret_unavailable")
-        return {"orderId": order_id, "status": "failed", "errorCode": "wallet_secret_unavailable"}
+        # Another worker may have claimed this idempotent order between prepare
+        # and secret retrieval. Only fail it if it is still prepared; never turn
+        # a concurrent worker's broadcasting order into failed.
+        failed_before_broadcast = await supabase_request(
+            "POST",
+            "rpc/sniper_live_order_fail_if_prepared",
+            payload={"p_order_id": order_id, "p_error_code": "wallet_secret_unavailable"},
+        )
+        if failed_before_broadcast is True:
+            return {"orderId": order_id, "status": "failed", "errorCode": "wallet_secret_unavailable"}
+        return {"orderId": order_id, "status": "unknown", "errorCode": "order_claimed_by_concurrent_worker", "reused": True}
 
     # This durable transition is the retry lock. Do not call the executor unless
     # the database has acknowledged that the order entered broadcasting.
