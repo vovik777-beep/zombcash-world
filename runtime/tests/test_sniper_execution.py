@@ -81,6 +81,14 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('status = await fetch_signature_status(signature)', source)
         self.assertIn('searchTransactionHistory', source)
 
+    def test_read_rpc_has_public_mainnet_fallback_but_broadcast_path_is_separate(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn('https://api.mainnet-beta.solana.com', source)
+        self.assertIn('read-only last resort', source)
+        self.assertIn('method == "getSignatureStatuses"', source)
+        self.assertIn('method == "getTransaction"', source)
+
     def test_send_transaction_rejection_logs_bounded_rpc_details(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
