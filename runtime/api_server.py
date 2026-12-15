@@ -4561,6 +4561,52 @@ async def website_assistant_status(request):
 
 
 
+async def _sniper_live_reconciliation_worker():
+    """Continuously reconcile ambiguous orders and confirmed fills without broadcasting."""
+    from sniper_live_lifecycle import (
+        reconcile_confirmed_live_orders,
+        reconcile_unknown_live_orders,
+    )
+    while True:
+        try:
+            unknown = await reconcile_unknown_live_orders(_supabase_request, limit=20)
+            confirmed = await reconcile_confirmed_live_orders(_supabase_request, limit=20)
+            if any((unknown.get("checked"), confirmed.get("checked"), unknown.get("errors"), confirmed.get("errors"))):
+                log.info(
+                    "Sniper Live reconciliation unknown=%s confirmed=%s fills_applied=%s pending=%s errors=%s",
+                    unknown.get("checked", 0), unknown.get("confirmed", 0),
+                    confirmed.get("applied", 0),
+                    unknown.get("pending", 0) + confirmed.get("pending", 0),
+                    unknown.get("errors", 0) + confirmed.get("errors", 0),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Sniper Live reconciliation worker failed (%s)", type(exc).__name__)
+        await asyncio.sleep(10)
+
+
+async def _start_sniper_live_workers(application):
+    """Start guarded automatic Live entry/exit loops and read-only reconciliation."""
+    from sniper_live_engine import live_entry_worker, live_exit_worker
+    state = {}
+    application["sniper_live_state"] = state
+    application["sniper_live_tasks"] = [
+        asyncio.create_task(live_entry_worker(_supabase_request, state), name="sniper-live-entry-worker"),
+        asyncio.create_task(live_exit_worker(_supabase_request, state), name="sniper-live-exit-worker"),
+        asyncio.create_task(_sniper_live_reconciliation_worker(), name="sniper-live-reconciliation-worker"),
+    ]
+    log.info("Sniper Live entry, exit and reconciliation workers scheduled")
+
+
+async def _stop_sniper_live_workers(application):
+    tasks = application.get("sniper_live_tasks") or []
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _bootstrap_registered_sniper_wallets(application):
     """Create empty Vault-backed wallets for existing registered profiles once."""
     if os.getenv("SNIPER_WALLET_AUTO_CREATE", "true").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -4616,7 +4662,9 @@ async def _stop_boost_paper_worker(application):
 app = web.Application(middlewares=[cors_middleware], client_max_size=250 * 1024 * 1024 + 64 * 1024)
 app.on_startup.append(_bootstrap_registered_sniper_wallets)
 app.on_startup.append(_start_boost_paper_worker)
+app.on_startup.append(_start_sniper_live_workers)
 app.on_cleanup.append(_stop_boost_paper_worker)
+app.on_cleanup.append(_stop_sniper_live_workers)
 app.router.add_get("/health", health)
 app.router.add_post("/api/assistant/chat", website_assistant_chat)
 app.router.add_get("/api/assistant/status", website_assistant_status)
