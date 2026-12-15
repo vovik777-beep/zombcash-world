@@ -6,12 +6,14 @@ import logging
 import math
 import time
 import uuid
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from sniper_execution import (
     classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
+    get_wallet_token_balance,
 )
 from sniper_live_lifecycle import submit_live_order
 
@@ -181,6 +183,31 @@ async def manual_close_live_position(
     return result if isinstance(result, dict) else {"status": "unknown", "errorCode": "invalid_execution_result"}
 
 
+async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, mint: str) -> bool:
+    """Allow a retry only after the old signed window expired and wallet still owns tokens."""
+    try:
+        unknown_rows = await supabase_request("POST", "rpc/sniper_live_unknown_orders", payload={})
+        order = next((item for item in unknown_rows if isinstance(item, dict)
+                      and str(item.get("order_id") or "") == order_id
+                      and str(item.get("side") or "").lower() == "sell"), None) if isinstance(unknown_rows, list) else None
+        if not order:
+            return False
+        created_at = _parse_datetime(order.get("created_at"))
+        if created_at is None or (datetime.now(timezone.utc) - created_at).total_seconds() < 180:
+            return False
+        wallet = await supabase_request(
+            "POST", "rpc/sniper_live_order_wallet_get", payload={"p_order_id": order_id}
+        )
+        if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+            return False
+        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
+        return amount.is_finite() and amount > 0
+    except (Exception, InvalidOperation) as exc:
+        log.warning("Expired unknown SELL retry preflight failed (%s)", type(exc).__name__)
+        return False
+
+
 async def process_live_exit_positions(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -263,7 +290,8 @@ async def process_live_exit_positions(
                     payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
                 )
                 if retry_allowed is not True:
-                    continue
+                    if not await _verified_expired_unknown_sell_retry(supabase_request, previous_exit, mint):
+                        continue
 
             client_order_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
