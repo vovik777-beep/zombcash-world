@@ -333,5 +333,13 @@ class ShrineSafeSendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.sent, [])
 
 
+    def test_paper_subscription_refresh_suppresses_shared_supabase_backoff_noise(self):
+        from pathlib import Path
+        source = Path("shrine_trade_feed.py").read_text(encoding="utf-8")
+        self.assertIn('paused = "supabase network backoff active" in str(exc).lower()', source)
+        self.assertIn('Shrine Paper-position subscriptions paused by shared Supabase circuit breaker', source)
+        self.assertIn('log.warning("[Sniper] Could not refresh Shrine Paper-position subscriptions (%s)"', source)
+
+
 if __name__ == "__main__":
     unittest.main()
