@@ -245,7 +245,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_waits_for_failed_order_cooldown(self):
         calls = []
         async def request(method, path, payload=None):
-            calls.append(path)
+            calls.append((path, payload))
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
             if path == "rpc/sniper_live_open_positions":
