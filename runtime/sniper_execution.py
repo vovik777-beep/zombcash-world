@@ -56,7 +56,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     """Read RPC with Helius primary and optional QuickNode fallback.
 
     Null transaction lookups and empty signature histories are checked against
-    the secondary provider. Broadcasts never use this helper.
+    each configured read provider. Broadcasts never use this helper.
     """
     providers = []
     helius = os.getenv("HELIUS_RPC_URL", "").strip()
@@ -98,7 +98,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                 return last_result
             except Exception as exc:
                 log.warning("Solana RPC provider failed provider=%s method=%s error=%s",
-                            "helius" if index == 0 else "quicknode", method, type(exc).__name__)
+                            provider_name, method, type(exc).__name__)
     if successful_response:
         return last_result
     raise LiveExecutionError("solana_rpc_request_inconclusive")
