@@ -130,6 +130,20 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn("pump_program_overflow_6024_after_fresh_quote", source)
         self.assertNotIn("solana_sell_quote_stale_after_retry", source)
 
+    def test_pumpportal_router_instruction_is_logged_without_mutating_signed_message(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn('router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"', source)
+        self.assertIn("PumpPortal router instruction side=%s mint=%s discriminator=%s accounts=%s account_map=%s", source)
+        self.assertIn("VersionedTransaction(message, [keypair])", source)
+        self.assertNotIn("message = _append_pump_v2_remaining_account(message, trade_request.get(\"mint\"))", source)
+
+    def test_pumpportal_uses_configured_https_trade_local_endpoint(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn('os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL)', source)
+        self.assertIn('raise LiveExecutionError("pumpportal_trade_local_url_invalid")', source)
+
 
     def test_pump_v2_sell_adds_bonding_curve_v2_to_router_remaining_accounts(self):
         payer = Pubkey.new_unique()

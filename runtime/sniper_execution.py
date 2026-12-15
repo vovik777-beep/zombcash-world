@@ -416,8 +416,11 @@ def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV
 
 async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
     """Fetch a fresh PumpPortal quote/transaction and sign it locally."""
+    trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
+    if not trade_url.startswith("https://"):
+        raise LiveExecutionError("pumpportal_trade_local_url_invalid")
     async with session.post(
-        PUMPPORTAL_LOCAL_URL,
+        trade_url,
         json=trade_request,
         headers={"Content-Type": "application/json"},
     ) as response:
@@ -446,7 +449,20 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
                 data = bytes(instruction.data)
                 discriminator = data[:8].hex() if len(data) >= 8 else data.hex()
                 account_count = len(instruction.accounts)
-                if program_id in {
+                router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"
+                if program_id == router_program:
+                    account_indexes = list(bytes(instruction.accounts))
+                    account_map = [
+                        f"{index}:{static_keys[index]}" if index < len(static_keys) else f"{index}:lookup"
+                        for index in account_indexes[:64]
+                    ]
+                    log.info(
+                        "PumpPortal router instruction side=%s mint=%s discriminator=%s accounts=%s account_map=%s static_keys=%s address_tables=%s",
+                        trade_request.get("action"), trade_request.get("mint"),
+                        discriminator, account_count, account_map,
+                        len(static_keys), len(lookups),
+                    )
+                elif program_id in {
                     "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
                     "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
                 }:
