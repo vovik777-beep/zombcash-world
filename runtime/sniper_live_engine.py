@@ -254,56 +254,9 @@ async def process_live_exit_positions(
                 continue
             previous_exit = str(row.get("last_exit_order_id") or "none")
             if previous_exit != "none":
-                # Resolve an old unknown SELL before retrying. Live broadcasts use
-                # recent blockhashes (not durable nonces); after blockhash expiry,
-                # a null status across all configured read RPCs is definitive enough
-                # to release the stale reservation. Inconclusive RPC errors fail closed.
-                # Read through the owner-safe RPC; sniper.live_orders is not
-                # exposed as a PostgREST public table.
-                prior_rows = await supabase_request(
-                    "POST", "rpc/sniper_live_unknown_orders", payload={},
-                )
-                prior = next(
-                    (item for item in prior_rows if isinstance(item, dict)
-                     and str(item.get("order_id") or "") == previous_exit),
-                    None,
-                ) if isinstance(prior_rows, list) else None
-                if isinstance(prior, dict) and prior.get("side") == "sell":
-                    signature = str(prior.get("signature") or "")
-                    # Unknown-order RPC intentionally omits timestamps. A
-                    # signature first observed as unknown is reconciled by the
-                    # dedicated worker; never assume expiry from age here.
-                    age_seconds = 0
-                    if signature and age_seconds >= 180:
-                        chain_status = await fetch_signature_status(signature)
-                        classification = classify_signature_status(chain_status)
-                        if classification == "confirmed":
-                            await supabase_request(
-                                "POST", "rpc/sniper_live_order_transition",
-                                payload={"p_order_id": previous_exit, "p_status": "confirmed",
-                                         "p_signature": signature, "p_error_code": None,
-                                         "p_chain_slot": chain_status.get("slot")},
-                            )
-                            continue
-                        if classification == "failed":
-                            await supabase_request(
-                                "POST", "rpc/sniper_live_order_transition",
-                                payload={"p_order_id": previous_exit, "p_status": "failed",
-                                         "p_signature": signature, "p_error_code": "chain_transaction_failed",
-                                         "p_chain_slot": chain_status.get("slot")},
-                            )
-                        elif chain_status is None:
-                            await supabase_request(
-                                "POST", "rpc/sniper_live_order_transition",
-                                payload={"p_order_id": previous_exit, "p_status": "failed",
-                                         "p_signature": signature,
-                                         "p_error_code": "signature_absent_after_blockhash_expiry",
-                                         "p_chain_slot": None},
-                            )
-                        else:
-                            continue
-                    else:
-                        continue
+                # Retry policy is authoritative: failed orders respect cooldown;
+                # unknown orders remain blocked until the dedicated chain
+                # reconciliation worker obtains a definitive status.
                 retry_allowed = await supabase_request(
                     "POST",
                     "rpc/sniper_live_exit_retry_allowed",
