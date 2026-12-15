@@ -364,6 +364,7 @@ async def execute_pumpportal_local_trade(
             # QuickNode endpoint to simulate and relay the exact same signed bytes.
             # Never fail over after a timeout, HTTP 5xx, malformed response or any
             # ambiguous broadcast outcome: that could create a duplicate trade.
+            fresh_quote_retry_accepted = False
             if isinstance(rpc_error, dict) and str(rpc_error.get("code")) == "-32002":
                 details = rpc_error.get("data") if isinstance(rpc_error.get("data"), dict) else {}
                 sim_logs = details.get("logs") if isinstance(details.get("logs"), list) else []
@@ -399,6 +400,7 @@ async def execute_pumpportal_local_trade(
                         if retry_http == 200 and not retry_error and isinstance(retry_result, dict) and retry_result.get("result"):
                             rpc_result = retry_result
                             response_status = retry_http
+                            fresh_quote_retry_accepted = True
                             log.info("Pump sell fresh-quote retry accepted mint=%s", mint)
                         else:
                             retry_code = retry_error.get("code") if isinstance(retry_error, dict) else None
@@ -423,62 +425,63 @@ async def execute_pumpportal_local_trade(
                     # failover policy; only a definite preflight rejection is
                     # eligible for an alternate RPC relay.
                     pass
-                safe_logs = []
-                for line in sim_logs[-20:]:
-                    if isinstance(line, str):
-                        line = re.sub(r"https?://\\S+", "[url]", line)
-                        safe_logs.append(" ".join(line.split())[:240])
-                failing_program = None
-                for line in reversed(sim_logs):
-                    if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
-                        failing_program = line.split(" ", 2)[1][:64]
-                        break
-                log.warning(
-                    "Solana preflight rejected provider=helius code=-32002 err=%r failing_program=%s logs=%r",
-                    details.get("err"), failing_program or "unknown", safe_logs,
-                )
-                quicknode_url = os.getenv("QUICKNODE_RPC_URL", "").strip()
-                quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
-                if quicknode_url.startswith("https://") and quicknode_token:
-                    try:
-                        async with session.post(
-                            quicknode_url, json=rpc_payload, headers={"x-token": quicknode_token}
-                        ) as fallback_response:
-                            fallback_status = fallback_response.status
-                            try:
-                                fallback_result = await fallback_response.json(content_type=None)
-                            except Exception:
-                                fallback_result = None
-                        fallback_error = fallback_result.get("error") if isinstance(fallback_result, dict) else None
-                        if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
-                            rpc_result = fallback_result
-                            response_status = fallback_status
-                            log.info("Solana sendTransaction failover succeeded provider=quicknode after helius_preflight_rejection")
-                        else:
-                            fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
-                            fallback_data = fallback_error.get("data") if isinstance(fallback_error, dict) and isinstance(fallback_error.get("data"), dict) else {}
-                            fallback_logs = fallback_data.get("logs") if isinstance(fallback_data.get("logs"), list) else []
-                            fallback_safe_logs = [" ".join(x.split())[:240] for x in fallback_logs[-20:] if isinstance(x, str)]
-                            fallback_program = None
-                            for line in reversed(fallback_logs):
-                                if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
-                                    fallback_program = line.split(" ", 2)[1][:64]
-                                    break
-                            log.warning(
-                                "Solana preflight rejected provider=quicknode http=%s rpc_code=%s err=%r failing_program=%s logs=%r",
-                                fallback_status, fallback_code, fallback_data.get("err"),
-                                fallback_program or "unknown", fallback_safe_logs,
-                            )
-                            raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
-                    except LiveExecutionError:
-                        raise
-                    except Exception as exc:
-                        # QuickNode request outcome is ambiguous; do not send again elsewhere.
-                        log.warning("QuickNode fallback broadcast outcome unknown (%s)", type(exc).__name__)
-                        return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
-                else:
-                    raise LiveExecutionError("solana_transaction_rejected_-32002")
-
+                if not fresh_quote_retry_accepted:
+                    safe_logs = []
+                    for line in sim_logs[-20:]:
+                        if isinstance(line, str):
+                            line = re.sub(r"https?://\\S+", "[url]", line)
+                            safe_logs.append(" ".join(line.split())[:240])
+                    failing_program = None
+                    for line in reversed(sim_logs):
+                        if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
+                            failing_program = line.split(" ", 2)[1][:64]
+                            break
+                    log.warning(
+                        "Solana preflight rejected provider=helius code=-32002 err=%r failing_program=%s logs=%r",
+                        details.get("err"), failing_program or "unknown", safe_logs,
+                    )
+                    quicknode_url = os.getenv("QUICKNODE_RPC_URL", "").strip()
+                    quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+                    if quicknode_url.startswith("https://") and quicknode_token:
+                        try:
+                            async with session.post(
+                                quicknode_url, json=rpc_payload, headers={"x-token": quicknode_token}
+                            ) as fallback_response:
+                                fallback_status = fallback_response.status
+                                try:
+                                    fallback_result = await fallback_response.json(content_type=None)
+                                except Exception:
+                                    fallback_result = None
+                            fallback_error = fallback_result.get("error") if isinstance(fallback_result, dict) else None
+                            if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
+                                rpc_result = fallback_result
+                                response_status = fallback_status
+                                log.info("Solana sendTransaction failover succeeded provider=quicknode after helius_preflight_rejection")
+                            else:
+                                fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
+                                fallback_data = fallback_error.get("data") if isinstance(fallback_error, dict) and isinstance(fallback_error.get("data"), dict) else {}
+                                fallback_logs = fallback_data.get("logs") if isinstance(fallback_data.get("logs"), list) else []
+                                fallback_safe_logs = [" ".join(x.split())[:240] for x in fallback_logs[-20:] if isinstance(x, str)]
+                                fallback_program = None
+                                for line in reversed(fallback_logs):
+                                    if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
+                                        fallback_program = line.split(" ", 2)[1][:64]
+                                        break
+                                log.warning(
+                                    "Solana preflight rejected provider=quicknode http=%s rpc_code=%s err=%r failing_program=%s logs=%r",
+                                    fallback_status, fallback_code, fallback_data.get("err"),
+                                    fallback_program or "unknown", fallback_safe_logs,
+                                )
+                                raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
+                        except LiveExecutionError:
+                            raise
+                        except Exception as exc:
+                            # QuickNode request outcome is ambiguous; do not send again elsewhere.
+                            log.warning("QuickNode fallback broadcast outcome unknown (%s)", type(exc).__name__)
+                            return {"signature": None, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+                    else:
+                        raise LiveExecutionError("solana_transaction_rejected_-32002")
+    
             if response_status != 200 or (isinstance(rpc_result, dict) and rpc_result.get("error")):
                 error_code = None
                 error_message = None
