@@ -156,7 +156,7 @@ async def manual_close_live_position(
         retry_allowed = await supabase_request(
             "POST",
             "rpc/sniper_live_exit_retry_allowed",
-            payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
+            payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
         )
         if retry_allowed is not True:
             raise RuntimeError("live_exit_already_pending_or_cooldown")
@@ -260,7 +260,7 @@ async def process_live_exit_positions(
                 retry_allowed = await supabase_request(
                     "POST",
                     "rpc/sniper_live_exit_retry_allowed",
-                    payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
+                    payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
                 )
                 if retry_allowed is not True:
                     continue
