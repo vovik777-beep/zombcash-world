@@ -83,9 +83,65 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(path)
         async def status_fetcher(signature):
             return {"err": None, "confirmationStatus": "processed", "slot": 321}
-        result = await reconcile_unknown_live_orders(request, signature_status_fetcher=status_fetcher)
+        async def transaction_fetcher(signature):
+            self.assertEqual(signature, "sig")
+            return None
+        result = await reconcile_unknown_live_orders(
+            request, signature_status_fetcher=status_fetcher,
+            transaction_fetcher=transaction_fetcher,
+        )
         self.assertEqual(result["pending"], 1)
         self.assertEqual(calls, ["rpc/sniper_live_unknown_orders", "rpc/sniper_live_order_unknown_reconciliation_touch"])
+
+    async def test_unknown_reconciler_uses_transaction_lookup_when_status_is_missing(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{"order_id": "22222222-2222-4222-8222-222222222222", "signature": "sig"}]
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": payload["p_status"]}
+            if path == "rpc/sniper_live_order_unknown_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+        async def status_fetcher(signature):
+            return None
+        async def transaction_fetcher(signature):
+            self.assertEqual(signature, "sig")
+            return {"slot": 654, "meta": {"err": None}}
+        result = await reconcile_unknown_live_orders(
+            request, signature_status_fetcher=status_fetcher,
+            transaction_fetcher=transaction_fetcher,
+        )
+        self.assertEqual(result, {"checked": 1, "confirmed": 1, "failed": 0, "pending": 0, "errors": 0})
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_status"], "confirmed")
+        self.assertEqual(transition["p_chain_slot"], 654)
+
+    async def test_unknown_reconciler_marks_transaction_meta_error_failed(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{"order_id": "22222222-2222-4222-8222-222222222222", "signature": "sig"}]
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": payload["p_status"]}
+            if path == "rpc/sniper_live_order_unknown_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+        async def status_fetcher(signature):
+            return None
+        async def transaction_fetcher(signature):
+            return {"slot": 655, "meta": {"err": {"InstructionError": [0, "Custom"]}}}
+        result = await reconcile_unknown_live_orders(
+            request, signature_status_fetcher=status_fetcher,
+            transaction_fetcher=transaction_fetcher,
+        )
+        self.assertEqual(result, {"checked": 1, "confirmed": 0, "failed": 1, "pending": 0, "errors": 0})
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_status"], "failed")
+        self.assertEqual(transition["p_error_code"], "chain_transaction_failed")
+        self.assertEqual(transition["p_chain_slot"], 655)
 
     async def test_reconciler_applies_confirmed_fill_once(self):
         calls = []
