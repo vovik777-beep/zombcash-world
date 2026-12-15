@@ -338,6 +338,23 @@ async def live_fill_reconciliation_worker(supabase_request, state):
             log.warning('[Sniper] Live fill reconciler failed (%s)', type(exc).__name__)
         await asyncio.sleep(30)
 
+async def _fail_prepared_order_result(supabase_request, order_id: str, error_code: str) -> dict:
+    """Fail only an unclaimed prepared order; never overwrite another worker's broadcast."""
+    changed = await supabase_request(
+        "POST",
+        "rpc/sniper_live_order_fail_if_prepared",
+        payload={"p_order_id": order_id, "p_error_code": error_code},
+    )
+    if changed is True:
+        return {"orderId": order_id, "status": "failed", "errorCode": error_code}
+    return {
+        "orderId": order_id,
+        "status": "unknown",
+        "errorCode": "order_claimed_by_concurrent_worker",
+        "reused": True,
+    }
+
+
 async def submit_live_order(
     *,
     telegram_id: int,
@@ -432,8 +449,7 @@ async def submit_live_order(
         or wallet.get("custodyMode") != "managed"
         or (prepared.get("walletId") and wallet.get("walletId") != prepared.get("walletId"))
     ):
-        await _transition(supabase_request, order_id, "failed", error_code="active_managed_wallet_required")
-        return {"orderId": order_id, "status": "failed", "errorCode": "active_managed_wallet_required"}
+        return await _fail_prepared_order_result(supabase_request, order_id, "active_managed_wallet_required")
 
     if side == "sell":
         # Never ask PumpPortal to sell more than the wallet currently owns.
@@ -454,24 +470,20 @@ async def submit_live_order(
             numeric_amount = float(sell_amount)
         except Exception as exc:
             log.warning("Live sell token balance check failed (%s)", type(exc).__name__)
-            await _transition(supabase_request, order_id, "failed", error_code="wallet_token_balance_check_failed")
-            return {"orderId": order_id, "status": "failed", "errorCode": "wallet_token_balance_check_failed"}
+            return await _fail_prepared_order_result(supabase_request, order_id, "wallet_token_balance_check_failed")
 
     execution_fee = priority_fee_sol
     if execution_fee is None:
         try:
             execution_fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001"))
         except (TypeError, ValueError) as exc:
-            await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
-            return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
+            return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_fee_configuration")
     try:
         execution_fee = min(float(execution_fee), 0.000001)
     except (TypeError, ValueError):
-        await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
-        return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
+        return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_fee_configuration")
     if not math.isfinite(execution_fee) or not 0 <= execution_fee <= 0.000001:
-        await _transition(supabase_request, order_id, "failed", error_code="invalid_live_fee_configuration")
-        return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_fee_configuration"}
+        return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_fee_configuration")
 
     if side == "buy":
         try:
@@ -479,8 +491,7 @@ async def submit_live_order(
         except (TypeError, ValueError):
             reserve_sol = -1
         if not math.isfinite(reserve_sol) or not 0 <= reserve_sol <= 1:
-            await _transition(supabase_request, order_id, "failed", error_code="invalid_live_reserve_configuration")
-            return {"orderId": order_id, "status": "failed", "errorCode": "invalid_live_reserve_configuration"}
+            return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_reserve_configuration")
         required_sol = numeric_amount + execution_fee + reserve_sol
     else:
         # Sells still need native SOL for the network fee and priority fee.
@@ -491,12 +502,10 @@ async def submit_live_order(
         balance_lamports = await balance_checker(str(wallet["publicKey"]))
         required_lamports = math.ceil(required_sol * 1_000_000_000)
         if not isinstance(balance_lamports, int) or isinstance(balance_lamports, bool) or balance_lamports < required_lamports:
-            await _transition(supabase_request, order_id, "failed", error_code="insufficient_wallet_sol_balance")
-            return {"orderId": order_id, "status": "failed", "errorCode": "insufficient_wallet_sol_balance"}
+            return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
     except Exception as exc:
         log.warning("Live wallet balance check failed (%s)", type(exc).__name__)
-        await _transition(supabase_request, order_id, "failed", error_code="solana_balance_lookup_failed")
-        return {"orderId": order_id, "status": "failed", "errorCode": "solana_balance_lookup_failed"}
+        return await _fail_prepared_order_result(supabase_request, order_id, "solana_balance_lookup_failed")
 
     secret = await supabase_request(
         "POST",
@@ -504,17 +513,8 @@ async def submit_live_order(
         payload={"p_order_id": order_id},
     )
     if not isinstance(secret, str) or not secret:
-        # Another worker may have claimed this idempotent order between prepare
-        # and secret retrieval. Only fail it if it is still prepared; never turn
-        # a concurrent worker's broadcasting order into failed.
-        failed_before_broadcast = await supabase_request(
-            "POST",
-            "rpc/sniper_live_order_fail_if_prepared",
-            payload={"p_order_id": order_id, "p_error_code": "wallet_secret_unavailable"},
-        )
-        if failed_before_broadcast is True:
-            return {"orderId": order_id, "status": "failed", "errorCode": "wallet_secret_unavailable"}
-        return {"orderId": order_id, "status": "unknown", "errorCode": "order_claimed_by_concurrent_worker", "reused": True}
+        # Do not mark an order failed if another worker already claimed it.
+        return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
 
     # This durable transition is the retry lock. Do not call the executor unless
     # the database has acknowledged that the order entered broadcasting.
