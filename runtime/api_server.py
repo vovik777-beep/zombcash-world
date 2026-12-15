@@ -2422,7 +2422,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
                     _SUPABASE_DNS_RETRY_AFTER = 0.0
                     return json.loads(raw) if raw else None
-        except (aiohttp.ClientConnectorError, aiohttp.ClientOSError, asyncio.TimeoutError) as exc:
+        except aiohttp.ClientConnectorError as exc:
             last_error = exc
             if attempt < 2:
                 await asyncio.sleep(0.35 * (2 ** attempt))
