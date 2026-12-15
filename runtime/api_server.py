@@ -4631,7 +4631,10 @@ async def _sniper_live_reconciliation_worker():
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("Sniper Live reconciliation worker failed (%s)", type(exc).__name__)
+            if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+                log.debug("Sniper Live reconciliation paused by shared Supabase circuit breaker")
+            else:
+                log.warning("Sniper Live reconciliation worker failed (%s)", type(exc).__name__)
         await asyncio.sleep(10)
 
 
