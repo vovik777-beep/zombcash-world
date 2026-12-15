@@ -335,7 +335,11 @@ async def live_fill_reconciliation_worker(supabase_request, state):
         except Exception as exc:
             state['liveFillReconcilerStatus'] = 'error'
             state['liveFillReconcilerLastError'] = type(exc).__name__
-            log.warning('[Sniper] Live fill reconciler failed (%s)', type(exc).__name__)
+            paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+            if paused:
+                log.debug('[Sniper] Live fill reconciliation paused by shared Supabase circuit breaker')
+            else:
+                log.warning('[Sniper] Live fill reconciler failed (%s)', type(exc).__name__)
         await asyncio.sleep(30)
 
 async def _fail_prepared_order_result(supabase_request, order_id: str, error_code: str) -> dict:
