@@ -92,18 +92,22 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     http_status = response.status
                     retry_after = response.headers.get("Retry-After")
                     data = await response.json(content_type=None)
+                rpc_error = data.get("error") if isinstance(data, dict) else None
+                rpc_message = str(rpc_error.get("message") or "") if isinstance(rpc_error, dict) else ""
                 if http_status == 429 and provider_name == "quicknode":
                     cooldown = _QUICKNODE_COOLDOWN_SECONDS
-                    try:
-                        if retry_after:
-                            cooldown = max(cooldown, min(900.0, float(retry_after)))
-                    except (TypeError, ValueError):
-                        pass
+                    if "daily request limit" in rpc_message.lower():
+                        now_epoch = time.time()
+                        cooldown = max(cooldown, ((int(now_epoch) // 86400) + 1) * 86400 - now_epoch)
+                    else:
+                        try:
+                            if retry_after:
+                                cooldown = max(cooldown, min(900.0, float(retry_after)))
+                        except (TypeError, ValueError):
+                            pass
                     _QUICKNODE_COOLDOWN_UNTIL = time.monotonic() + cooldown
                 if http_status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
-                    rpc_error = data.get("error") if isinstance(data, dict) else None
                     rpc_code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
-                    rpc_message = str(rpc_error.get("message") or "") if isinstance(rpc_error, dict) else ""
                     # Never log endpoint URLs, auth headers, or response bodies wholesale.
                     log.warning(
                         "Solana RPC provider failed provider=%s method=%s http=%s rpc_code=%s rpc_message=%s",
