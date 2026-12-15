@@ -23,6 +23,12 @@ log = logging.getLogger("zombcash.sniper.execution")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PUMPPORTAL_LOCAL_URL = "https://pumpportal.fun/api/trade-local"
 
+# QuickNode can enforce endpoint-wide RPS, per-minute, and method limits.
+# After an HTTP 429, temporarily stop sending it more reads and let the
+# configured Helius/public read-only fallback handle reconciliation.
+_QUICKNODE_COOLDOWN_UNTIL = 0.0
+_QUICKNODE_COOLDOWN_SECONDS = 60.0
+
 
 class LiveExecutionDisabled(RuntimeError):
     pass
@@ -64,8 +70,12 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
     if helius.startswith("https://"):
         providers.append((helius, {}, "helius"))
+    global _QUICKNODE_COOLDOWN_UNTIL
     if quicknode.startswith("https://") and quicknode_token:
-        providers.append((quicknode, {"x-token": quicknode_token}, "quicknode"))
+        if time.monotonic() >= _QUICKNODE_COOLDOWN_UNTIL:
+            providers.append((quicknode, {"x-token": quicknode_token}, "quicknode"))
+        else:
+            log.info("Solana RPC provider skipped provider=quicknode reason=rate_limit_cooldown")
     # Public Solana mainnet RPC is a read-only last resort for reconciliation
     # and balance lookups. Transaction broadcasts use their separate, guarded
     # path and can never fall back to this endpoint.
@@ -78,10 +88,32 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
         for rpc_url, headers, provider_name in providers:
             try:
                 async with session.post(rpc_url, json=payload, headers=headers) as response:
+                    http_status = response.status
+                    retry_after = response.headers.get("Retry-After")
                     data = await response.json(content_type=None)
-                if response.status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
-                    log.warning("Solana RPC provider failed provider=%s method=%s http=%s",
-                                provider_name, method, response.status)
+                if http_status == 429 and provider_name == "quicknode":
+                    cooldown = _QUICKNODE_COOLDOWN_SECONDS
+                    try:
+                        if retry_after:
+                            cooldown = max(cooldown, min(900.0, float(retry_after)))
+                    except (TypeError, ValueError):
+                        pass
+                    _QUICKNODE_COOLDOWN_UNTIL = time.monotonic() + cooldown
+                if http_status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
+                    rpc_error = data.get("error") if isinstance(data, dict) else None
+                    rpc_code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
+                    rpc_message = str(rpc_error.get("message") or "") if isinstance(rpc_error, dict) else ""
+                    # Never log endpoint URLs, auth headers, or response bodies wholesale.
+                    log.warning(
+                        "Solana RPC provider failed provider=%s method=%s http=%s rpc_code=%s rpc_message=%s",
+                        provider_name, method, http_status, rpc_code,
+                        re.sub(r"\\s+", " ", rpc_message)[:180],
+                    )
+                    if http_status == 429 and provider_name == "quicknode":
+                        log.warning(
+                            "QuickNode read requests paused for %.0fs after HTTP 429; using read-only fallback",
+                            cooldown,
+                        )
                     continue
                 successful_response = True
                 last_result = data.get("result")
