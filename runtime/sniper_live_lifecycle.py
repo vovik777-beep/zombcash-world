@@ -22,6 +22,7 @@ from sniper_execution import (
     execute_pumpportal_local_trade,
     fetch_confirmed_transaction,
     fetch_signature_status,
+    fetch_wallet_signatures_since,
     get_wallet_sol_balance_lamports,
     get_wallet_token_balance,
     live_buy_enabled,
@@ -125,10 +126,80 @@ async def reconcile_unknown_live_orders(
         checked += 1
         order_id = str(order.get("order_id") or "")
         signature = str(order.get("signature") or "")
-        if not order_id or not signature:
+        if not order_id:
             errors += 1
             continue
         try:
+            if not signature:
+                # Recover only a positively identified confirmed SELL. An empty
+                # history is inconclusive and must never release the retry lock.
+                if str(order.get("side") or "").lower() != "sell":
+                    pending += 1
+                    continue
+                wallet = await supabase_request(
+                    "POST", "rpc/sniper_live_order_wallet_get",
+                    payload={"p_order_id": order_id},
+                )
+                if not isinstance(wallet, dict) or not wallet.get("publicKey") or not wallet.get("walletId"):
+                    pending += 1
+                    continue
+                created_at = order.get("created_at")
+                created_dt = None
+                if isinstance(created_at, str):
+                    try:
+                        created_dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                    except ValueError:
+                        pass
+                if created_dt is None:
+                    pending += 1
+                    continue
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                order_epoch = int(created_dt.timestamp())
+                history = await fetch_wallet_signatures_since(
+                    str(wallet["publicKey"]), max(1, order_epoch - 120),
+                )
+                candidates = []
+                for item in history:
+                    block_time = item.get("blockTime")
+                    if item.get("err") is not None or not isinstance(block_time, int):
+                        continue
+                    if not order_epoch - 120 <= block_time <= order_epoch + 900:
+                        continue
+                    tx = await transaction_fetcher(str(item["signature"]))
+                    if not isinstance(tx, dict) or not isinstance(tx.get("meta"), dict) or tx["meta"].get("err") is not None:
+                        continue
+                    fill = extract_live_fill(
+                        tx, wallet_public_key=str(wallet["publicKey"]),
+                        mint=str(order.get("mint") or ""), side="sell",
+                    )
+                    if fill and float(fill.get("tokenAmount") or 0) > 0:
+                        candidates.append(item)
+                if len(candidates) != 1:
+                    pending += 1
+                    continue
+                recovered = candidates[0]
+                recovered_signature = str(recovered["signature"])
+                recovered_slot = recovered.get("slot") if isinstance(recovered.get("slot"), int) else None
+                await _transition(
+                    supabase_request, order_id, "confirmed",
+                    signature=recovered_signature, chain_slot=recovered_slot,
+                )
+                applied = await _apply_confirmed_fill(
+                    supabase_request, order_id=order_id,
+                    telegram_id=int(order.get("telegram_id") or 0),
+                    wallet_id=str(wallet["walletId"]),
+                    wallet_public_key=str(wallet["publicKey"]),
+                    mint=str(order.get("mint") or ""), side="sell",
+                    signature=recovered_signature, chain_slot=recovered_slot,
+                    transaction_fetcher=transaction_fetcher,
+                )
+                if applied:
+                    confirmed += 1
+                else:
+                    pending += 1
+                continue
+
             chain_status = await signature_status_fetcher(signature)
             classified = classify_signature_status(chain_status)
             slot = chain_status.get("slot") if isinstance(chain_status, dict) and isinstance(chain_status.get("slot"), int) else None
