@@ -107,7 +107,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     log.warning(
                         "Solana RPC provider failed provider=%s method=%s http=%s rpc_code=%s rpc_message=%s",
                         provider_name, method, http_status, rpc_code,
-                        re.sub(r"\\s+", " ", rpc_message)[:180],
+                        re.sub(r"\s+", " ", rpc_message)[:180],
                     )
                     if http_status == 429 and provider_name == "quicknode":
                         log.warning(
