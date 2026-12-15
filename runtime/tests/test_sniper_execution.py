@@ -10,7 +10,12 @@ from sniper_execution import (
     live_execution_enabled,
     live_execution_ready,
     classify_signature_status,
+    _append_pump_v2_remaining_account,
 )
+from solders.hash import Hash
+from solders.instruction import CompiledInstruction
+from solders.message import MessageHeader, MessageV0
+from solders.pubkey import Pubkey
 
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
@@ -108,6 +113,48 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('"slippage": max_slippage_bps / 100', source)
         self.assertIn("pump_program_overflow_6024_after_fresh_quote", source)
         self.assertNotIn("solana_sell_quote_stale_after_retry", source)
+
+
+    def test_pump_v2_sell_adds_bonding_curve_v2_to_router_remaining_accounts(self):
+        payer = Pubkey.new_unique()
+        router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
+        pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        writable = Pubkey.new_unique()
+        readonly = Pubkey.new_unique()
+        mint = MINT
+        message = MessageV0(
+            MessageHeader(1, 0, 1),
+            [payer, router, pump, writable, readonly],
+            Hash.default(),
+            [CompiledInstruction(1, b"router-data", bytes([0, 2, 3]))],
+            [],
+        )
+        updated = _append_pump_v2_remaining_account(message, mint)
+        expected, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))], pump
+        )
+        self.assertEqual(str(updated.account_keys[-1]), str(expected))
+        self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
+        self.assertEqual(list(bytes(updated.instructions[0].accounts))[-1], len(updated.account_keys) - 1)
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3, 5]))
+
+    def test_pump_v2_addition_is_idempotent_when_pda_already_in_static_keys(self):
+        payer = Pubkey.new_unique()
+        router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
+        pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        pda, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
+        )
+        message = MessageV0(
+            MessageHeader(1, 0, 1),
+            [payer, router, pump, pda],
+            Hash.default(),
+            [CompiledInstruction(1, b"router-data", bytes([0, 2]))],
+            [],
+        )
+        updated = _append_pump_v2_remaining_account(message, MINT)
+        self.assertEqual(len(updated.account_keys), len(message.account_keys))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3]))
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
