@@ -92,7 +92,7 @@ import urllib.parse
 import io
 
 from google import genai
-from auto_post_schedule import AUTO_POST_CATEGORIES, AUTO_POST_INTERVAL_SECONDS, normalize_rotation_index
+from auto_post_schedule import AUTO_POST_CATEGORIES, AUTO_POST_ENABLED, AUTO_POST_INTERVAL_SECONDS, normalize_rotation_index
 from telegram import Update
 from telegram.request import HTTPXRequest
 from telegram.error import NetworkError
@@ -3251,9 +3251,12 @@ async def bluesky_retry_job(context):
         schedule_bluesky_retry(context.application, next_delay)
 
 def schedule_next_auto_post(application, delay=AUTO_POST_INTERVAL, series="rotation", image_style=None):
-    """Keep only one queued automatic editorial post."""
+    """Keep one queued editorial post, or none while automatic publishing is paused."""
     for job in application.job_queue.get_jobs_by_name("zombcash_auto_post_rotation"):
         job.schedule_removal()
+    if not AUTO_POST_ENABLED:
+        logging.info("AUTOMATIC CHANNEL PUBLICATIONS DISABLED; no rotation job scheduled")
+        return
     application.job_queue.run_once(
         auto_post_job,
         when=max(1, delay),
@@ -3285,6 +3288,9 @@ AUTO_POST_RETRY_DELAYS = (900, 1800, 3600)
 
 def schedule_auto_post_retry(application, reason):
     """Back off failed slots instead of hammering image providers every five minutes."""
+    if not AUTO_POST_ENABLED:
+        logging.info("Automatic-post retry suppressed because channel publishing is disabled")
+        return
     bot_data = application.bot_data
     attempt = int(bot_data.get("auto_post_retry_attempt", 0))
     delay = AUTO_POST_RETRY_DELAYS[min(attempt, len(AUTO_POST_RETRY_DELAYS) - 1)]
@@ -3581,6 +3587,9 @@ async def _auto_post_job_once(context):
 
 async def auto_post_job(context):
     """Run at most one visual publication across all bot processes."""
+    if not AUTO_POST_ENABLED:
+        logging.info("Automatic channel publication skipped: feature is disabled")
+        return
     lock_path = "/data/auto_post_rotation.lock"
     lock_file = None
     try:
@@ -4515,19 +4524,22 @@ def main():
     print("⚡ Команды готовы!")
     print("Ожидаю сообщения в Telegram...")
 
-# Restore one shared hourly weighted rotation; never schedule independent category streams.
-    last_post = load_last_auto_post_time("rotation")
-    if last_post is None:
-        last_post = time.time()
-        try:
-            save_rotation_success(last_post, load_next_rotation_index(), "INITIALIZED")
-        except OSError:
-            logging.exception("Could not initialize hourly rotation state")
-    elapsed = max(0, time.time() - last_post)
-    next_delay = max(1, AUTO_POST_INTERVAL - elapsed)
-    logging.info("Next ZOMBCASH hourly rotation post scheduled in %.0f seconds; next category index=%s",
-                 next_delay, load_next_rotation_index())
-    schedule_next_auto_post(application, next_delay)
+# Restore the shared hourly rotation only when automatic channel publishing is enabled.
+    if AUTO_POST_ENABLED:
+        last_post = load_last_auto_post_time("rotation")
+        if last_post is None:
+            last_post = time.time()
+            try:
+                save_rotation_success(last_post, load_next_rotation_index(), "INITIALIZED")
+            except OSError:
+                logging.exception("Could not initialize hourly rotation state")
+        elapsed = max(0, time.time() - last_post)
+        next_delay = max(1, AUTO_POST_INTERVAL - elapsed)
+        logging.info("Next ZOMBCASH hourly rotation post scheduled in %.0f seconds; next category index=%s",
+                     next_delay, load_next_rotation_index())
+        schedule_next_auto_post(application, next_delay)
+    else:
+        logging.warning("AUTOMATIC CHANNEL PUBLICATIONS ARE DISABLED; all hourly categories paused")
 
     # Separate website spotlights retain their existing cadence.
     register_website_showcase(application, ask_gemini)
