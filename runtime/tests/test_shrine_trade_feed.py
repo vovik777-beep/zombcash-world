@@ -177,7 +177,7 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
             "mint": MINT, "signature": "arbitrary-quote-buy", "is_buy": True,
             "token_amount": 1000, "quote_amount": 3.0,
             "timestamp": 1788976012,
-        }, quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        }, quote_mint="Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
            sol_usd_price=150.0, quote_usd_price=1.0)
         self.assertIsNotNone(event)
         self.assertAlmostEqual(event["solAmount"], 0.02)
@@ -188,7 +188,7 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
             "mint": MINT, "signature": "arbitrary-quote-no-rate", "is_buy": True,
             "token_amount": 1000, "quote_amount": 3.0,
             "timestamp": 1788976012,
-        }, quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        }, quote_mint="7xKXtg2CW87d97TXJSDpbD5jBkheT8bKxj5x8H7p7pump",
            sol_usd_price=150.0, quote_usd_price=None)
         self.assertIsNone(event)
 
