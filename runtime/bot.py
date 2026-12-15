@@ -4162,12 +4162,26 @@ async def publish_lab_command(update, context):
         )
 
 
+_TELEGRAM_NETWORK_ERROR_LOGGED_AT = 0.0
+
+
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    """Log unexpected handler errors without crashing the polling process."""
+    """Log unexpected handler errors without flooding logs during Telegram DNS outages."""
+    global _TELEGRAM_NETWORK_ERROR_LOGGED_AT
+    error = context.error
+    if isinstance(error, NetworkError):
+        now = time.monotonic()
+        if now - _TELEGRAM_NETWORK_ERROR_LOGGED_AT >= 60:
+            logging.warning(
+                "Telegram API connection unavailable (%s); polling will retry automatically",
+                type(error).__name__,
+            )
+            _TELEGRAM_NETWORK_ERROR_LOGGED_AT = now
+        return
+
     logging.error(
         "Unhandled Telegram update error",
-        exc_info=(type(context.error), context.error, context.error.__traceback__)
-        if context.error else None,
+        exc_info=(type(error), error, error.__traceback__) if error else None,
     )
     try:
         if isinstance(update, Update):
