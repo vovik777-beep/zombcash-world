@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from sniper_live_lifecycle import reconcile_confirmed_live_orders, reconcile_unknown_live_orders, submit_live_order
@@ -73,6 +74,34 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
         self.assertEqual(transition["p_status"], "failed")
         self.assertEqual(transition["p_error_code"], "chain_transaction_failed")
+
+    async def test_unknown_reconciler_releases_expired_recent_blockhash_after_null_chain_lookups(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{
+                    "order_id": "22222222-2222-4222-8222-222222222222",
+                    "signature": "sig",
+                    "created_at": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+                }]
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": payload["p_status"]}
+            if path == "rpc/sniper_live_order_unknown_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+        async def status_fetcher(signature):
+            return None
+        async def transaction_fetcher(signature):
+            return None
+        result = await reconcile_unknown_live_orders(
+            request, signature_status_fetcher=status_fetcher,
+            transaction_fetcher=transaction_fetcher,
+        )
+        self.assertEqual(result, {"checked": 1, "confirmed": 0, "failed": 1, "pending": 0, "errors": 0})
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_status"], "failed")
+        self.assertEqual(transition["p_error_code"], "signature_absent_after_blockhash_expiry")
 
     async def test_unknown_reconciler_keeps_processed_signature_pending(self):
         calls = []
