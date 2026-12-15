@@ -410,10 +410,27 @@ async def execute_pumpportal_local_trade(
                                 isinstance(line, str) and ("Error Number: 6024" in line or "custom program error: 0x1788" in line.lower())
                                 for line in retry_logs
                             )
+                            # Preserve enough sanitized simulation context to identify
+                            # the failing program/instruction. Never log transaction
+                            # bytes, wallet material, endpoint URLs, or request bodies.
+                            retry_safe_logs = []
+                            for line in retry_logs[-20:]:
+                                if isinstance(line, str):
+                                    line = re.sub(r"https?://\\S+", "[url]", line)
+                                    retry_safe_logs.append(" ".join(line.split())[:240])
+                            retry_failing_program = None
+                            for line in reversed(retry_logs):
+                                if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
+                                    retry_failing_program = line.split(" ", 2)[1][:64]
+                                    break
                             if retry_http == 429 or retry_code == -32003 or retry_http >= 500:
                                 log.warning("Pump sell fresh-quote retry outcome inconclusive http=%s rpc_code=%s; no second broadcast attempted", retry_http, retry_code)
                                 return {"signature": None, "status": "failed", "errorCode": "sell_retry_rpc_unavailable", "side": side, "mint": mint}
-                            log.warning("Pump sell fresh-quote retry rejected http=%s rpc_code=%s overflow_6024=%s", retry_http, retry_code, retry_overflow)
+                            log.warning(
+                                "Pump sell fresh-quote retry rejected http=%s rpc_code=%s overflow_6024=%s failing_program=%s logs=%r",
+                                retry_http, retry_code, retry_overflow,
+                                retry_failing_program or "unknown", retry_safe_logs,
+                            )
                             raise LiveExecutionError("solana_sell_quote_stale_after_retry" if retry_overflow else "solana_sell_retry_rejected_" + str(retry_code or ("http_" + str(retry_http))))
                     except LiveExecutionError:
                         raise
