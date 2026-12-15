@@ -171,6 +171,27 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
         self.assertIsNone(normalize_shrine_trade(base, quote_mint=pump, pump_usd_price=None, sol_usd_price=150))
         self.assertIsNone(normalize_shrine_trade(base, quote_mint=pump, pump_usd_price=0.003, sol_usd_price=None))
 
+    def test_normalizes_arbitrary_spl_quote_using_verified_usd_rate(self):
+        quote_mint = "So11111111111111111111111111111111111111112"
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "arbitrary-quote-buy", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 3.0,
+            "timestamp": 1788976012,
+        }, quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+           sol_usd_price=150.0, quote_usd_price=1.0)
+        self.assertIsNotNone(event)
+        self.assertAlmostEqual(event["solAmount"], 0.02)
+        self.assertAlmostEqual(event["priceSol"], 0.00002)
+
+    def test_rejects_arbitrary_quote_without_verified_usd_rate(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "arbitrary-quote-no-rate", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 3.0,
+            "timestamp": 1788976012,
+        }, quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+           sol_usd_price=150.0, quote_usd_price=None)
+        self.assertIsNone(event)
+
     def test_normalizes_sparse_sol_trade_using_metadata_quote(self):
         event = normalize_shrine_trade({
             "mint": MINT, "signature": "sparse-sol-buy", "is_buy": True,
