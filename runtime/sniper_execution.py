@@ -18,6 +18,9 @@ from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
 from solders.keypair import Keypair
+from solders.pubkey import Pubkey
+from solders.message import MessageV0, MessageHeader
+from solders.instruction import CompiledInstruction
 from solders.transaction import VersionedTransaction
 
 log = logging.getLogger("zombcash.sniper.execution")
@@ -274,6 +277,100 @@ def build_pumpportal_trade_request(
     }
 
 
+def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV0:
+    """Append the post-cashback-upgrade Pump/PumpSwap PDA to the venue CPI.
+
+    PumpPortal Local wraps the venue instruction in its router program. The
+    extra PDA must therefore be present in the router instruction's remaining
+    accounts, not merely in the transaction's address table.
+    """
+    if not isinstance(message, MessageV0):
+        raise LiveExecutionError("pump_v2_requires_versioned_transaction")
+    static_keys = list(message.account_keys)
+    key_strings = [str(key) for key in static_keys]
+    pump_program = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+    pumpswap_program = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+    router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"
+
+    if pump_program in key_strings:
+        venue_program = pump_program
+        seeds = [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))]
+    elif pumpswap_program in key_strings:
+        venue_program = pumpswap_program
+        seeds = [b"pool-v2", bytes(Pubkey.from_string(mint))]
+    else:
+        # Non-PumpPortal venues are left untouched. The caller still signs the
+        # exact transaction returned by the provider.
+        return message
+
+    pda, _bump = Pubkey.find_program_address(seeds, Pubkey.from_string(venue_program))
+    pda_string = str(pda)
+    if pda_string in key_strings:
+        pda_index = key_strings.index(pda_string)
+        new_keys = static_keys
+        index_shift = 0
+        new_header = message.header
+    else:
+        # Add a readonly, nonsigner static key. Existing ALT indexes move by
+        # one because loaded addresses follow all static account keys.
+        pda_index = len(static_keys)
+        new_keys = static_keys + [pda]
+        index_shift = 1
+        new_header = MessageHeader(
+            message.header.num_required_signatures,
+            message.header.num_readonly_signed_accounts,
+            message.header.num_readonly_unsigned_accounts + 1,
+        )
+
+    instructions = []
+    router_indexes = []
+    for instruction in message.instructions:
+        program_index = int(instruction.program_id_index)
+        if index_shift and program_index >= len(static_keys):
+            program_index += 1
+        account_indexes = [
+            (int(index) + index_shift if index_shift and int(index) >= len(static_keys) else int(index))
+            for index in bytes(instruction.accounts)
+        ]
+        if program_index < len(new_keys) and str(new_keys[program_index]) == router_program:
+            router_indexes.append(len(instructions))
+        instructions.append(CompiledInstruction(
+            program_index,
+            bytes(instruction.data),
+            bytes(account_indexes),
+        ))
+
+    # If the provider returned a direct venue instruction, append there;
+    # otherwise append to the PumpPortal router CPI's remaining-account list.
+    if router_indexes:
+        target_index = router_indexes[0]
+    else:
+        direct_indexes = [
+            i for i, instruction in enumerate(instructions)
+            if int(instruction.program_id_index) < len(new_keys)
+            and str(new_keys[int(instruction.program_id_index)]) == venue_program
+        ]
+        if not direct_indexes:
+            raise LiveExecutionError("pump_v2_venue_instruction_missing")
+        target_index = direct_indexes[0]
+
+    target = instructions[target_index]
+    target_accounts = list(bytes(target.accounts))
+    if pda_index not in target_accounts:
+        target_accounts.append(pda_index)
+        instructions[target_index] = CompiledInstruction(
+            int(target.program_id_index), bytes(target.data), bytes(target_accounts)
+        )
+
+    return MessageV0(
+        new_header,
+        new_keys,
+        message.recent_blockhash,
+        instructions,
+        list(message.address_table_lookups),
+    )
+
+
 async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
     """Fetch a fresh PumpPortal quote/transaction and sign it locally."""
     async with session.post(
@@ -289,7 +386,10 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
             raise LiveExecutionError("pumpportal_transaction_payload_invalid")
     try:
         unsigned = VersionedTransaction.from_bytes(raw)
-        signed = VersionedTransaction(unsigned.message, [keypair])
+        message = unsigned.message
+        if trade_request.get("action") in {"buy", "sell"}:
+            message = _append_pump_v2_remaining_account(message, str(trade_request.get("mint") or ""))
+        signed = VersionedTransaction(message, [keypair])
         # Diagnostic only: identify the venue instruction shape returned by
         # PumpPortal before preflight. Do not log account addresses or tx bytes.
         message = signed.message
