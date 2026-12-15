@@ -111,7 +111,10 @@ async def _apply_confirmed_fill(
     return isinstance(applied, dict)
 
 
-async def reconcile_unknown_live_orders(supabase_request, *, signature_status_fetcher=fetch_signature_status, limit=5) -> dict:
+async def reconcile_unknown_live_orders(
+    supabase_request, *, signature_status_fetcher=fetch_signature_status,
+    transaction_fetcher=fetch_confirmed_transaction, limit=5,
+) -> dict:
     rows = await supabase_request("POST", "rpc/sniper_live_unknown_orders", payload={})
     if not isinstance(rows, list):
         return {"checked": 0, "confirmed": 0, "failed": 0, "pending": 0, "errors": 1}
@@ -128,11 +131,29 @@ async def reconcile_unknown_live_orders(supabase_request, *, signature_status_fe
         try:
             chain_status = await signature_status_fetcher(signature)
             classified = classify_signature_status(chain_status)
+            slot = chain_status.get("slot") if isinstance(chain_status, dict) and isinstance(chain_status.get("slot"), int) else None
+
+            # Status history can be temporarily empty even when the transaction
+            # was accepted and committed. Fall back to getTransaction before
+            # leaving the order unknown. A null result is inconclusive, never a
+            # reason to mark the order failed or to broadcast it again.
+            if classified not in {"confirmed", "failed"}:
+                transaction = await transaction_fetcher(signature)
+                meta = transaction.get("meta") if isinstance(transaction, dict) else None
+                if isinstance(meta, dict) and "err" in meta:
+                    classified = "failed" if meta.get("err") is not None else "confirmed"
+                    tx_slot = transaction.get("slot")
+                    if isinstance(tx_slot, int) and not isinstance(tx_slot, bool):
+                        slot = tx_slot
+
             if classified not in {"confirmed", "failed"}:
                 pending += 1
                 continue
-            slot = chain_status.get("slot") if isinstance(chain_status.get("slot"), int) else None
-            await _transition(supabase_request, order_id, classified, signature=signature, error_code="chain_transaction_failed" if classified == "failed" else None, chain_slot=slot)
+            await _transition(
+                supabase_request, order_id, classified, signature=signature,
+                error_code="chain_transaction_failed" if classified == "failed" else None,
+                chain_slot=slot,
+            )
             if classified == "confirmed":
                 confirmed += 1
             else:
