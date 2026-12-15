@@ -63,23 +63,25 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
     if helius.startswith("https://"):
-        providers.append((helius, {}))
+        providers.append((helius, {}, "helius"))
     if quicknode.startswith("https://") and quicknode_token:
-        providers.append((quicknode, {"x-token": quicknode_token}))
-    if not providers:
-        raise LiveExecutionDisabled("solana_rpc_not_configured")
+        providers.append((quicknode, {"x-token": quicknode_token}, "quicknode"))
+    # Public Solana mainnet RPC is a read-only last resort for reconciliation
+    # and balance lookups. Transaction broadcasts use their separate, guarded
+    # path and can never fall back to this endpoint.
+    providers.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
     successful_response = False
     async with ClientSession(timeout=timeout) as session:
-        for index, (rpc_url, headers) in enumerate(providers):
+        for rpc_url, headers, provider_name in providers:
             try:
                 async with session.post(rpc_url, json=payload, headers=headers) as response:
                     data = await response.json(content_type=None)
                 if response.status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
                     log.warning("Solana RPC provider failed provider=%s method=%s http=%s",
-                                "helius" if index == 0 else "quicknode", method, response.status)
+                                provider_name, method, response.status)
                     continue
                 successful_response = True
                 last_result = data.get("result")
@@ -91,8 +93,8 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                 )
                 if last_result is None or empty_history:
                     continue
-                if index:
-                    log.info("Solana read RPC failover succeeded provider=quicknode method=%s", method)
+                if provider_name != "helius":
+                    log.info("Solana read RPC failover succeeded provider=%s method=%s", provider_name, method)
                 return last_result
             except Exception as exc:
                 log.warning("Solana RPC provider failed provider=%s method=%s error=%s",
