@@ -29,6 +29,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
             if path == "rpc/sniper_live_order_wallet_secret":
                 return DUMMY_KEY_MATERIAL
+            if path == "rpc/sniper_live_order_fail_if_prepared":
+                return True
             if path == "rpc/sniper_live_order_transition":
                 return {
                     "orderId": "22222222-2222-4222-8222-222222222222",
