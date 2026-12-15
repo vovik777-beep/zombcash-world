@@ -290,6 +290,30 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
     try:
         unsigned = VersionedTransaction.from_bytes(raw)
         signed = VersionedTransaction(unsigned.message, [keypair])
+        # Diagnostic only: identify the venue instruction shape returned by
+        # PumpPortal before preflight. Do not log account addresses or tx bytes.
+        message = signed.message
+        static_keys = list(message.account_keys)
+        lookups = list(getattr(message, "address_table_lookups", []) or [])
+        for instruction in message.instructions:
+            try:
+                program_index = int(instruction.program_id_index)
+                program_id = str(static_keys[program_index]) if program_index < len(static_keys) else "lookup_or_unknown"
+                data = bytes(instruction.data)
+                discriminator = data[:8].hex() if len(data) >= 8 else data.hex()
+                account_count = len(instruction.accounts)
+                if program_id in {
+                    "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+                    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+                }:
+                    log.info(
+                        "PumpPortal tx instruction side=%s mint=%s program=%s discriminator=%s accounts=%s static_keys=%s address_tables=%s",
+                        trade_request.get("action"), trade_request.get("mint"),
+                        program_id, discriminator, account_count,
+                        len(static_keys), len(lookups),
+                    )
+            except Exception:
+                log.info("PumpPortal tx instruction diagnostic unavailable")
         return bytes(signed)
     except Exception as exc:
         raise LiveExecutionError("transaction_signing_failed") from exc
