@@ -274,6 +274,27 @@ def build_pumpportal_trade_request(
     }
 
 
+async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
+    """Fetch a fresh PumpPortal quote/transaction and sign it locally."""
+    async with session.post(
+        PUMPPORTAL_LOCAL_URL,
+        json=trade_request,
+        headers={"Content-Type": "application/json"},
+    ) as response:
+        raw = await response.read()
+        if response.status != 200:
+            log.warning("PumpPortal Local transaction build failed: HTTP %s", response.status)
+            raise LiveExecutionError("pumpportal_transaction_build_failed")
+        if not raw or len(raw) > 1_000_000:
+            raise LiveExecutionError("pumpportal_transaction_payload_invalid")
+    try:
+        unsigned = VersionedTransaction.from_bytes(raw)
+        signed = VersionedTransaction(unsigned.message, [keypair])
+        return bytes(signed)
+    except Exception as exc:
+        raise LiveExecutionError("transaction_signing_failed") from exc
+
+
 async def execute_pumpportal_local_trade(
     *,
     public_key: str,
@@ -314,26 +335,7 @@ async def execute_pumpportal_local_trade(
 
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
-        async with session.post(
-            PUMPPORTAL_LOCAL_URL,
-            json=trade_request,
-            headers={"Content-Type": "application/json"},
-        ) as response:
-            raw = await response.read()
-            if response.status != 200:
-                # Do not echo provider response: it may contain request details.
-                log.warning("PumpPortal Local transaction build failed: HTTP %s", response.status)
-                raise LiveExecutionError("pumpportal_transaction_build_failed")
-            if not raw or len(raw) > 1_000_000:
-                raise LiveExecutionError("pumpportal_transaction_payload_invalid")
-
-        try:
-            unsigned = VersionedTransaction.from_bytes(raw)
-            signed = VersionedTransaction(unsigned.message, [keypair])
-            signed_bytes = bytes(signed)
-        except Exception as exc:
-            raise LiveExecutionError("transaction_signing_failed") from exc
-
+        signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
         encoded = base64.b64encode(signed_bytes).decode("ascii")
         rpc_payload = {
             "jsonrpc": "2.0",
@@ -365,6 +367,62 @@ async def execute_pumpportal_local_trade(
             if isinstance(rpc_error, dict) and str(rpc_error.get("code")) == "-32002":
                 details = rpc_error.get("data") if isinstance(rpc_error.get("data"), dict) else {}
                 sim_logs = details.get("logs") if isinstance(details.get("logs"), list) else []
+                # Pump 6024 is commonly a stale quote/minimum-output guard.
+                # The RPC definitively rejected this packet before relay, so it
+                # is safe to rebuild once from a fresh PumpPortal quote. Keep
+                # the user's configured slippage unchanged.
+                overflow_6024 = any(
+                    isinstance(line, str) and (
+                        "Error Number: 6024" in line
+                        or "custom program error: 0x1788" in line.lower()
+                    )
+                    for line in sim_logs
+                )
+                if side == "sell" and overflow_6024:
+                    log.warning("Pump sell preflight overflow 6024; rebuilding once with a fresh quote at unchanged slippage mint=%s", mint)
+                    try:
+                        retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                        retry_payload = {
+                            "jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
+                            "params": [
+                                base64.b64encode(retry_signed).decode("ascii"),
+                                {"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 3},
+                            ],
+                        }
+                        async with session.post(rpc_url, json=retry_payload) as retry_response:
+                            retry_http = retry_response.status
+                            try:
+                                retry_result = await retry_response.json(content_type=None)
+                            except Exception:
+                                retry_result = None
+                        retry_error = retry_result.get("error") if isinstance(retry_result, dict) else None
+                        if retry_http == 200 and not retry_error and isinstance(retry_result, dict) and retry_result.get("result"):
+                            rpc_result = retry_result
+                            response_status = retry_http
+                            log.info("Pump sell fresh-quote retry accepted mint=%s", mint)
+                        else:
+                            retry_code = retry_error.get("code") if isinstance(retry_error, dict) else None
+                            retry_data = retry_error.get("data") if isinstance(retry_error, dict) and isinstance(retry_error.get("data"), dict) else {}
+                            retry_logs = retry_data.get("logs") if isinstance(retry_data.get("logs"), list) else []
+                            retry_overflow = any(
+                                isinstance(line, str) and ("Error Number: 6024" in line or "custom program error: 0x1788" in line.lower())
+                                for line in retry_logs
+                            )
+                            if retry_http == 429 or retry_code == -32003 or retry_http >= 500:
+                                log.warning("Pump sell fresh-quote retry outcome inconclusive http=%s rpc_code=%s; no second broadcast attempted", retry_http, retry_code)
+                                return {"signature": None, "status": "failed", "errorCode": "sell_retry_rpc_unavailable", "side": side, "mint": mint}
+                            log.warning("Pump sell fresh-quote retry rejected http=%s rpc_code=%s overflow_6024=%s", retry_http, retry_code, retry_overflow)
+                            raise LiveExecutionError("solana_sell_quote_stale_after_retry" if retry_overflow else "solana_sell_retry_rejected_" + str(retry_code or ("http_" + str(retry_http))))
+                    except LiveExecutionError:
+                        raise
+                    except Exception as exc:
+                        log.warning("Pump sell fresh-quote retry inconclusive (%s); no duplicate broadcast attempted", type(exc).__name__)
+                        return {"signature": None, "status": "failed", "errorCode": "sell_retry_build_or_rpc_failed", "side": side, "mint": mint}
+                else:
+                    # For non-6024 simulation failures, retain the existing safe
+                    # failover policy; only a definite preflight rejection is
+                    # eligible for an alternate RPC relay.
+                    pass
                 safe_logs = []
                 for line in sim_logs[-20:]:
                     if isinstance(line, str):
