@@ -2384,11 +2384,22 @@ def _read_survivor_session(request):
         return None
 
 
+_SUPABASE_DNS_RETRY_AFTER = 0.0
+_SUPABASE_DNS_BACKOFF_SECONDS = 1.0
+
+
 async def _supabase_request(method, path, *, payload=None, params=None):
+    """Call Supabase with bounded DNS/network retries and a shared outage backoff."""
+    global _SUPABASE_DNS_RETRY_AFTER, _SUPABASE_DNS_BACKOFF_SECONDS
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url or not service_key:
         raise RuntimeError("Supabase is not configured")
+
+    now = time.monotonic()
+    if now < _SUPABASE_DNS_RETRY_AFTER:
+        raise RuntimeError("Supabase network backoff active")
+
     headers = {
         "apikey": service_key,
         "Authorization": "Bearer " + service_key,
@@ -2396,15 +2407,37 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
     timeout = ClientTimeout(total=12, connect=5)
-    async with ClientSession(timeout=timeout) as session:
-        async with session.request(
-            method, base_url + "/rest/v1/" + path, headers=headers, json=payload, params=params
-        ) as response:
-            raw = await response.text()
-            if response.status >= 300:
-                log.warning("Supabase request failed: HTTP %s body=%s", response.status, raw[:500])
-                raise RuntimeError("Supabase request failed")
-            return json.loads(raw) if raw else None
+    last_error = None
+    for attempt in range(3):
+        try:
+            async with ClientSession(timeout=timeout) as session:
+                async with session.request(
+                    method, base_url + "/rest/v1/" + path,
+                    headers=headers, json=payload, params=params
+                ) as response:
+                    raw = await response.text()
+                    if response.status >= 300:
+                        log.warning("Supabase request failed: HTTP %s body=%s", response.status, raw[:500])
+                        raise RuntimeError("Supabase request failed")
+                    _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
+                    _SUPABASE_DNS_RETRY_AFTER = 0.0
+                    return json.loads(raw) if raw else None
+        except (aiohttp.ClientConnectorError, aiohttp.ClientOSError, asyncio.TimeoutError) as exc:
+            last_error = exc
+            if attempt < 2:
+                await asyncio.sleep(0.35 * (2 ** attempt))
+                continue
+
+    # Shared circuit breaker: avoid every 5-second worker hammering DNS while
+    # the hosting resolver is unavailable. Requests resume automatically.
+    delay = min(30.0, max(2.0, _SUPABASE_DNS_BACKOFF_SECONDS))
+    _SUPABASE_DNS_RETRY_AFTER = time.monotonic() + delay
+    _SUPABASE_DNS_BACKOFF_SECONDS = min(30.0, delay * 2.0)
+    log.warning(
+        "Supabase temporarily unreachable (%s); retrying automatically in %.0fs",
+        type(last_error).__name__ if last_error else "network_error", delay,
+    )
+    raise RuntimeError("Supabase temporarily unavailable") from last_error
 
 
 def _sniper_parse_paper_position(payload):
