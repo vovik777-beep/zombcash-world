@@ -720,15 +720,19 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_sells_immediately_when_net_take_profit_is_reached(self):
         calls = []
         async def request(method, path, payload=None):
-            return [{
-                "position_id": "11111111-1111-4111-8111-111111111111",
-                "telegram_id": 7, "mint": MINT, "quantity": "1000",
-                "net_pnl_pct": "42", "take_profit_pct": "12", "stop_loss_pct": "15",
-                "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
-                "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
-                "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
-                "last_exit_order_id": None,
-            }]
+            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "net_pnl_pct": "42", "take_profit_pct": "12", "stop_loss_pct": "15",
+                    "peak_net_pnl_pct": "42", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
+                    "last_exit_order_id": None,
+                }]
+            raise AssertionError(path)
         async def submit_order(**kwargs):
             calls.append(kwargs)
             return {"status": "confirmed"}
