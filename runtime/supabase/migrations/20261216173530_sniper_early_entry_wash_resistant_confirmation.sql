@@ -105,6 +105,7 @@ AS $function$
     AND stats.last_event_at <= pg_catalog.now() + interval '5 seconds'
     -- Do not chase a first-buy signal after a sharp launch-price expansion.
     AND first_buy.first_buy_price IS NOT NULL
+    AND stats.last_price >= first_buy.first_buy_price * 0.90
     AND stats.last_price <= first_buy.first_buy_price * 1.12
     AND (
       NOT s.require_socials
