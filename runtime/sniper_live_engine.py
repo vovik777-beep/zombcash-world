@@ -122,6 +122,18 @@ LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
 
 
+def _configured_live_sell_chunk_limit() -> Decimal:
+    try:
+        value = Decimal(os.getenv(
+            "SNIPER_LIVE_SELL_CHUNK_TOKENS", str(LIVE_SELL_CHUNK_DEFAULT)
+        ))
+    except (TypeError, ValueError, InvalidOperation) as exc:
+        raise RuntimeError("invalid_live_sell_chunk_configuration") from exc
+    if not value.is_finite() or value < 1 or value > Decimal("1000000"):
+        raise RuntimeError("invalid_live_sell_chunk_configuration")
+    return value
+
+
 def _sell_overflow_6024(simulation: dict) -> bool:
     detail = str(simulation.get("error") or "") + " " + " ".join(
         str(item) for item in simulation.get("logs", []) if item is not None
@@ -212,6 +224,7 @@ async def _submit_live_sell_in_chunks(
     mint: str,
     initial_quantity: Decimal,
     submit_order: Callable[..., Awaitable[dict]],
+    simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
 ) -> dict:
     """Close a large position as sequential, freshly simulated and confirmed partial sells."""
     remaining = initial_quantity
@@ -227,6 +240,7 @@ async def _submit_live_sell_in_chunks(
             telegram_id=telegram_id,
             mint=mint,
             remaining=remaining,
+            simulator=simulator,
         )
         result = await submit_order(
             telegram_id=telegram_id,
@@ -321,6 +335,7 @@ async def manual_close_live_position(
     telegram_id: int,
     position_id: str,
     submit_order: Callable[..., Awaitable[dict]] = submit_live_order,
+    simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
 ) -> dict:
     """Close the authenticated user's position, chunking large sells safely."""
     if not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0:
@@ -365,10 +380,7 @@ async def manual_close_live_position(
     # Small positions keep the existing one-transaction path. Larger positions
     # are split into fresh-quote chunks; every chunk must simulate successfully
     # and its fill must be applied before the next one is submitted.
-    chunk_limit = Decimal(os.getenv(
-        "SNIPER_LIVE_SELL_CHUNK_TOKENS", str(LIVE_SELL_CHUNK_DEFAULT)
-    ))
-    if quantity > chunk_limit:
+    if quantity > _configured_live_sell_chunk_limit():
         return await _submit_live_sell_in_chunks(
             supabase_request,
             telegram_id=telegram_id,
@@ -376,6 +388,7 @@ async def manual_close_live_position(
             mint=mint,
             initial_quantity=quantity,
             submit_order=submit_order,
+            simulator=simulate_sell,
         )
 
     result = await submit_order(
@@ -428,6 +441,7 @@ async def process_live_exit_positions(
     submit_order: Callable[..., Awaitable[dict]] = submit_live_order,
     now: datetime | None = None,
     limit: int = 50,
+    simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
 ) -> dict:
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
@@ -507,24 +521,35 @@ async def process_live_exit_positions(
                     if not await _verified_expired_unknown_sell_retry(supabase_request, previous_exit, mint):
                         continue
 
-            client_order_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"zombcash-live-exit:{position_id}:{reason}:{previous_exit}",
-            ))
-            result = await submit_order(
-                telegram_id=telegram_id,
-                client_order_id=client_order_id,
-                mint=mint,
-                side="sell",
-                amount=quantity,
-                supabase_request=supabase_request,
-            )
-            if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
-                await supabase_request(
-                    "POST",
-                    "rpc/sniper_live_position_note_exit_attempt",
-                    payload={"p_position_id": position_id, "p_order_id": str(result["orderId"])},
+            if Decimal(str(quantity)) > _configured_live_sell_chunk_limit():
+                result = await _submit_live_sell_in_chunks(
+                    supabase_request,
+                    telegram_id=telegram_id,
+                    position_id=position_id,
+                    mint=mint,
+                    initial_quantity=Decimal(str(quantity)),
+                    submit_order=submit_order,
+                    simulator=simulate_sell,
                 )
+            else:
+                client_order_id = str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"zombcash-live-exit:{position_id}:{reason}:{previous_exit}",
+                ))
+                result = await submit_order(
+                    telegram_id=telegram_id,
+                    client_order_id=client_order_id,
+                    mint=mint,
+                    side="sell",
+                    amount=quantity,
+                    supabase_request=supabase_request,
+                )
+                if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
+                    await supabase_request(
+                        "POST",
+                        "rpc/sniper_live_position_note_exit_attempt",
+                        payload={"p_position_id": position_id, "p_order_id": str(result["orderId"])},
+                    )
             triggered += 1
         except Exception as exc:
             errors += 1
