@@ -23,7 +23,7 @@ class SniperLiveFastEntryAndSellRetryMigrationTests(unittest.TestCase):
         self.assertIn("IF v_status = 'failed' AND v_error_code", normalized)
         self.assertIn("v_status = 'unknown'", self.migration)
         self.assertIn("interval '180 seconds'", self.migration)
-        self.assertIn("fresh balance and quote preflight", self.migration)
+        self.assertIn("fresh balance/quote preflight", self.migration)
 
     def test_immediate_6024_retry_guard_migration_preserves_manual_override(self):
         migration = (
