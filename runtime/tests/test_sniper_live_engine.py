@@ -316,11 +316,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                     "take_profit_pct": "12", "stop_loss_pct": "20",
                     "peak_net_pnl_pct": "5", "trailing_distance_pct": "8",
                     "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
-                    "last_exit_order_id": old_order_id,
+                    "last_exit_order_id": None,
                 }]
             if path == "rpc/sniper_live_unknown_orders":
                 return [{
-                    "order_id": old_order_id, "side": "sell",
+                    "order_id": old_order_id, "side": "sell", "mint": MINT,
+                    "telegram_id": 7,
                     "created_at": (NOW - timedelta(minutes=10)).isoformat(),
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
