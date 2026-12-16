@@ -121,6 +121,23 @@ async def process_live_entry_candidates(
 
 LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
+LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 300
+_LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
+
+
+def _live_sell_preflight_cooldown_active(telegram_id: int, mint: str) -> bool:
+    key = (int(telegram_id), str(mint))
+    until = _LIVE_SELL_PREFLIGHT_COOLDOWNS.get(key, 0.0)
+    if until <= time.monotonic():
+        _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop(key, None)
+        return False
+    return True
+
+
+def _record_live_sell_preflight_failure(telegram_id: int, mint: str) -> None:
+    _LIVE_SELL_PREFLIGHT_COOLDOWNS[(int(telegram_id), str(mint))] = (
+        time.monotonic() + LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS
+    )
 
 
 def _configured_live_sell_chunk_limit() -> Decimal:
@@ -151,6 +168,8 @@ async def _prepare_safe_live_sell_chunk(
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
 ) -> tuple[Decimal, Decimal]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
+    if _live_sell_preflight_cooldown_active(telegram_id, mint):
+        raise RuntimeError("live_sell_preflight_cooldown")
     settings = await supabase_request(
         "POST", "rpc/sniper_user_settings_get",
         payload={"p_telegram_id": telegram_id},
@@ -205,6 +224,7 @@ async def _prepare_safe_live_sell_chunk(
             max_slippage_bps=slippage_bps,
         )
         if isinstance(simulation, dict) and simulation.get("ok") is True:
+            _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
             return candidate, unit
         if not isinstance(simulation, dict) or not _sell_overflow_6024(simulation):
             simulation_error = (
@@ -218,9 +238,15 @@ async def _prepare_safe_live_sell_chunk(
                 mint, str(candidate), str(simulation_error)[:500],
                 [str(line)[:300] for line in simulation_logs[-12:]],
             )
+            _record_live_sell_preflight_failure(telegram_id, mint)
             raise RuntimeError("live_sell_preflight_failed")
         candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
 
+    _record_live_sell_preflight_failure(telegram_id, mint)
+    log.warning(
+        "Live SELL preflight found no safe chunk; backing off mint=%s cooldown_s=%s",
+        mint, LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
+    )
     raise RuntimeError("live_sell_no_safe_chunk")
 
 
@@ -707,6 +733,8 @@ async def process_live_exit_positions(
                 continue
 
             mint_for_recovery = str(row.get("mint") or "")
+            if _live_sell_preflight_cooldown_active(telegram_id, mint_for_recovery):
+                continue
             await _expire_verified_stale_unknown_sells_for_mint(
                 supabase_request,
                 telegram_id=telegram_id,
