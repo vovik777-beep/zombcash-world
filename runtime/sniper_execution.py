@@ -633,6 +633,7 @@ def _token_amount_to_base_units(amount: float | Decimal, decimals: int) -> str:
 
 async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
+    priority_fee_sol: float | None = None,
 ) -> dict:
     """Get one fresh Jupiter v2 order; this function never signs or broadcasts."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -644,6 +645,10 @@ async def _jupiter_get_order(
     api_key = _jupiter_api_key()
     decimals = await _get_mint_decimals(mint)
     amount_raw = _token_amount_to_base_units(amount, decimals)
+    fee_sol = 0.000001 if priority_fee_sol is None else float(priority_fee_sol)
+    if not math.isfinite(fee_sol) or fee_sol < 0 or fee_sol > 0.000001:
+        raise LiveExecutionError("invalid_jupiter_priority_fee")
+    fee_lamports = int(fee_sol * 1_000_000_000)
     params = {
         "inputMint": mint,
         "outputMint": SOL_MINT,
@@ -651,6 +656,9 @@ async def _jupiter_get_order(
         "taker": public_key,
         "slippageBps": str(int(max_slippage_bps)),
     }
+    if fee_lamports > 0:
+        params["priorityFeeLamports"] = str(fee_lamports)
+        params["broadcastFeeType"] = "maxCap"
     timeout = ClientTimeout(total=18, connect=5)
     async with ClientSession(timeout=timeout) as session:
         async with session.get(
@@ -666,6 +674,18 @@ async def _jupiter_get_order(
         raise LiveExecutionError("jupiter_order_response_invalid")
     transaction = payload.get("transaction")
     request_id = payload.get("requestId")
+    if (
+        str(payload.get("inputMint") or "") != mint
+        or str(payload.get("outputMint") or "") != SOL_MINT
+        or str(payload.get("taker") or "") != public_key
+        or str(payload.get("inAmount") or "") != amount_raw
+    ):
+        raise LiveExecutionError("jupiter_order_quote_mismatch")
+    try:
+        if int(str(payload.get("outAmount") or "0")) <= 0:
+            raise ValueError("non-positive output")
+    except (TypeError, ValueError) as exc:
+        raise LiveExecutionError("jupiter_order_output_amount_invalid") from exc
     if not isinstance(transaction, str) or not transaction or not isinstance(request_id, str) or not request_id:
         # Do not log provider text: it can contain request metadata.
         raise LiveExecutionError("jupiter_order_transaction_unavailable")
@@ -736,6 +756,7 @@ async def simulate_jupiter_sell(
         mint=mint,
         amount=amount,
         max_slippage_bps=max_slippage_bps,
+        priority_fee_sol=priority_fee_sol,
     )
     return await _simulate_jupiter_order(order)
 
@@ -794,6 +815,7 @@ async def execute_jupiter_local_trade(
         mint=mint,
         amount=amount,
         max_slippage_bps=max_slippage_bps,
+        priority_fee_sol=priority_fee_sol,
     )
     simulation = await _simulate_jupiter_order(order)
     if simulation.get("ok") is not True:
