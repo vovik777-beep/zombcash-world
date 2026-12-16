@@ -476,7 +476,14 @@ async def manual_close_live_position(
             payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
         )
         if retry_allowed is not True:
-            if not await _verified_expired_unknown_sell_retry(
+            manual_6024_retry = await supabase_request(
+                "POST", "rpc/sniper_live_manual_exit_retry_allowed",
+                payload={
+                    "p_telegram_id": telegram_id,
+                    "p_position_id": normalized_position_id,
+                },
+            )
+            if manual_6024_retry is not True and not await _verified_expired_unknown_sell_retry(
                 supabase_request, previous_exit, mint
             ):
                 raise RuntimeError("live_exit_already_pending_or_cooldown")
