@@ -4,16 +4,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import time
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from sniper_execution import (
     classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    get_wallet_token_balance,
+    get_wallet_token_balance, simulate_pumpportal_sell,
 )
 from sniper_live_lifecycle import submit_live_order
 
@@ -117,6 +118,203 @@ async def process_live_entry_candidates(
     }
 
 
+LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
+LIVE_SELL_MAX_CHUNKS = 12
+
+
+def _sell_overflow_6024(simulation: dict) -> bool:
+    detail = str(simulation.get("error") or "") + " " + " ".join(
+        str(item) for item in simulation.get("logs", []) if item is not None
+    )
+    return "6024" in detail or "0x1788" in detail
+
+
+async def _prepare_safe_live_sell_chunk(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    telegram_id: int,
+    mint: str,
+    remaining: Decimal,
+    simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
+) -> tuple[Decimal, Decimal]:
+    """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
+    settings = await supabase_request(
+        "POST", "rpc/sniper_user_settings_get",
+        payload={"p_telegram_id": telegram_id},
+    )
+    wallet = await supabase_request(
+        "POST", "rpc/sniper_wallet_get",
+        payload={"p_telegram_id": telegram_id},
+    )
+    if (
+        not isinstance(settings, dict)
+        or not isinstance(wallet, dict)
+        or not wallet.get("publicKey")
+        or wallet.get("status") != "active"
+        or wallet.get("custodyMode") != "managed"
+    ):
+        raise RuntimeError("active_managed_wallet_required")
+
+    balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    if not isinstance(balance, dict):
+        raise RuntimeError("wallet_token_balance_unavailable")
+    try:
+        available = Decimal(str(balance.get("amount", "0")))
+        decimals = int(balance.get("decimals", -1))
+        slippage_bps = int(settings.get("max_slippage_bps", 300))
+    except (TypeError, ValueError, InvalidOperation) as exc:
+        raise RuntimeError("wallet_token_balance_invalid") from exc
+    if (
+        not available.is_finite() or available <= 0
+        or not 0 <= decimals <= 18
+        or not 1 <= slippage_bps <= 5000
+    ):
+        raise RuntimeError("wallet_token_balance_invalid")
+
+    unit = Decimal(1).scaleb(-decimals)
+    try:
+        configured_chunk = Decimal(os.getenv(
+            "SNIPER_LIVE_SELL_CHUNK_TOKENS", str(LIVE_SELL_CHUNK_DEFAULT)
+        ))
+    except (TypeError, ValueError, InvalidOperation) as exc:
+        raise RuntimeError("invalid_live_sell_chunk_configuration") from exc
+    if not configured_chunk.is_finite() or configured_chunk < 1 or configured_chunk > Decimal("1000000"):
+        raise RuntimeError("invalid_live_sell_chunk_configuration")
+
+    candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
+    for _ in range(8):
+        if candidate < unit:
+            break
+        simulation = await simulator(
+            public_key=str(wallet["publicKey"]),
+            mint=mint,
+            amount=float(candidate),
+            max_slippage_bps=slippage_bps,
+        )
+        if isinstance(simulation, dict) and simulation.get("ok") is True:
+            return candidate, unit
+        if not isinstance(simulation, dict) or not _sell_overflow_6024(simulation):
+            log.warning(
+                "Live SELL preflight rejected mint=%s amount=%s",
+                mint, str(candidate),
+            )
+            raise RuntimeError("live_sell_preflight_failed")
+        candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+
+    raise RuntimeError("live_sell_no_safe_chunk")
+
+
+async def _submit_live_sell_in_chunks(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    telegram_id: int,
+    position_id: str,
+    mint: str,
+    initial_quantity: Decimal,
+    submit_order: Callable[..., Awaitable[dict]],
+) -> dict:
+    """Close a large position as sequential, freshly simulated and confirmed partial sells."""
+    remaining = initial_quantity
+    orders: list[dict] = []
+    for _ in range(LIVE_SELL_MAX_CHUNKS):
+        if remaining <= 0:
+            return {
+                "status": "confirmed", "closed": True,
+                "remainingAmount": 0, "orders": orders,
+            }
+        chunk, unit = await _prepare_safe_live_sell_chunk(
+            supabase_request,
+            telegram_id=telegram_id,
+            mint=mint,
+            remaining=remaining,
+        )
+        result = await submit_order(
+            telegram_id=telegram_id,
+            client_order_id=str(uuid.uuid4()),
+            mint=mint,
+            side="sell",
+            amount=float(chunk),
+            supabase_request=supabase_request,
+        )
+        if not isinstance(result, dict):
+            result = {"status": "unknown", "errorCode": "invalid_execution_result"}
+        orders.append(result)
+        status = str(result.get("status") or "unknown")
+
+        if status == "failed" and result.get("orderId"):
+            await supabase_request(
+                "POST", "rpc/sniper_live_position_note_exit_attempt",
+                payload={
+                    "p_position_id": position_id,
+                    "p_order_id": str(result["orderId"]),
+                },
+            )
+            return {
+                "status": "failed", "closed": False,
+                "remainingAmount": float(remaining), "orders": orders,
+                "errorCode": result.get("errorCode"),
+            }
+        if status != "confirmed":
+            return {
+                "status": status, "closed": False,
+                "remainingAmount": float(remaining), "orders": orders,
+                "errorCode": result.get("errorCode"),
+            }
+        if result.get("fillApplied") is False:
+            return {
+                "status": "unknown", "closed": False,
+                "remainingAmount": float(remaining), "orders": orders,
+                "errorCode": "confirmed_fill_not_yet_applied",
+            }
+
+        refreshed = await supabase_request(
+            "POST", "rpc/sniper_live_open_positions", payload={}
+        )
+        updated = next((
+            row for row in refreshed
+            if isinstance(row, dict)
+            and str(row.get("position_id") or "") == position_id
+            and int(row.get("telegram_id") or 0) == telegram_id
+        ), None) if isinstance(refreshed, list) else None
+        if updated is None:
+            return {
+                "status": "confirmed", "closed": True,
+                "remainingAmount": 0, "orders": orders,
+            }
+        try:
+            next_remaining = Decimal(str(updated.get("quantity") or "0"))
+        except (TypeError, ValueError, InvalidOperation):
+            return {
+                "status": "unknown", "closed": False,
+                "remainingAmount": float(remaining), "orders": orders,
+                "errorCode": "updated_position_quantity_invalid",
+            }
+        if not next_remaining.is_finite() or next_remaining < 0:
+            return {
+                "status": "unknown", "closed": False,
+                "remainingAmount": float(remaining), "orders": orders,
+                "errorCode": "updated_position_quantity_invalid",
+            }
+        if next_remaining <= unit:
+            return {
+                "status": "confirmed", "closed": True,
+                "remainingAmount": 0, "orders": orders,
+            }
+        if next_remaining >= remaining:
+            return {
+                "status": "unknown", "closed": False,
+                "remainingAmount": float(next_remaining), "orders": orders,
+                "errorCode": "sell_fill_did_not_reduce_position",
+            }
+        remaining = next_remaining
+
+    return {
+        "status": "partial", "closed": False,
+        "remainingAmount": float(remaining), "orders": orders,
+        "errorCode": "live_sell_chunk_limit_reached",
+    }
+
+
 async def manual_close_live_position(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -124,11 +322,7 @@ async def manual_close_live_position(
     position_id: str,
     submit_order: Callable[..., Awaitable[dict]] = submit_live_order,
 ) -> dict:
-    """Close the full remaining quantity of one authenticated user's Live position.
-
-    The position is resolved server-side by its UUID and owner. The existing
-    order-prepare RPC serializes sells and rejects duplicate/pending exits.
-    """
+    """Close the authenticated user's position, chunking large sells safely."""
     if not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0:
         raise ValueError("invalid_telegram_id")
     try:
@@ -146,38 +340,55 @@ async def manual_close_live_position(
         and int(row.get("telegram_id") or 0) == telegram_id
     ), None)
     if position is None:
-        raise LookupError("live_position_not_found")
+        raise LookupError("live_position_not_open")
 
     mint = str(position.get("mint") or "")
     try:
-        quantity = float(position.get("quantity") or 0)
-    except (TypeError, ValueError) as exc:
+        quantity = Decimal(str(position.get("quantity") or "0"))
+    except (TypeError, ValueError, InvalidOperation) as exc:
         raise ValueError("invalid_live_position_quantity") from exc
-    if not mint or not math.isfinite(quantity) or quantity <= 0:
+    if not mint or not quantity.is_finite() or quantity <= 0:
         raise ValueError("invalid_live_position_quantity")
 
     previous_exit = str(position.get("last_exit_order_id") or "")
     if previous_exit:
         retry_allowed = await supabase_request(
-            "POST",
-            "rpc/sniper_live_exit_retry_allowed",
+            "POST", "rpc/sniper_live_exit_retry_allowed",
             payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
         )
         if retry_allowed is not True:
-            raise RuntimeError("live_exit_already_pending_or_cooldown")
+            if not await _verified_expired_unknown_sell_retry(
+                supabase_request, previous_exit, mint
+            ):
+                raise RuntimeError("live_exit_already_pending_or_cooldown")
+
+    # Small positions keep the existing one-transaction path. Larger positions
+    # are split into fresh-quote chunks; every chunk must simulate successfully
+    # and its fill must be applied before the next one is submitted.
+    chunk_limit = Decimal(os.getenv(
+        "SNIPER_LIVE_SELL_CHUNK_TOKENS", str(LIVE_SELL_CHUNK_DEFAULT)
+    ))
+    if quantity > chunk_limit:
+        return await _submit_live_sell_in_chunks(
+            supabase_request,
+            telegram_id=telegram_id,
+            position_id=normalized_position_id,
+            mint=mint,
+            initial_quantity=quantity,
+            submit_order=submit_order,
+        )
 
     result = await submit_order(
         telegram_id=telegram_id,
         client_order_id=str(uuid.uuid4()),
         mint=mint,
         side="sell",
-        amount=quantity,
+        amount=float(quantity),
         supabase_request=supabase_request,
     )
     if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
         await supabase_request(
-            "POST",
-            "rpc/sniper_live_position_note_exit_attempt",
+            "POST", "rpc/sniper_live_position_note_exit_attempt",
             payload={
                 "p_position_id": normalized_position_id,
                 "p_order_id": str(result["orderId"]),
