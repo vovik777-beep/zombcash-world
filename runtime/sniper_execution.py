@@ -483,6 +483,44 @@ def _append_pump_v2_remaining_account(
         instructions, list(message.address_table_lookups),
     )
 
+async def _prepare_local_trade_order_v2_accounts(
+    order: dict, *, mint: str, public_key: str, provider: str,
+) -> dict:
+    """Normalize Pump/PumpSwap cashback remaining accounts before simulation/signing."""
+    if not isinstance(order, dict) or not isinstance(order.get("tx"), str):
+        raise LiveExecutionError(provider + "_order_transaction_unavailable")
+    try:
+        raw = base64.b64decode(order["tx"], validate=True)
+        unsigned = VersionedTransaction.from_bytes(raw)
+        message = unsigned.message
+        if not isinstance(message, MessageV0):
+            raise LiveExecutionError(provider + "_requires_v0_transaction")
+        resolved = await _resolve_message_v0_account_keys(message)
+        updated = _append_pump_v2_remaining_account(
+            message, mint, resolved, user=Pubkey.from_string(public_key)
+        )
+        if bytes(updated) == bytes(message):
+            return order
+        if any(signature != Signature.default() for signature in unsigned.signatures):
+            raise LiveExecutionError(provider + "_cannot_rewrite_partially_signed_transaction")
+        normalized = VersionedTransaction.populate(
+            updated, [Signature.default() for _ in range(updated.header.num_required_signatures)]
+        )
+        result = dict(order)
+        result["tx"] = base64.b64encode(bytes(normalized)).decode("ascii")
+        log.info(
+            "%s trade account tail normalized mint=%s original_accounts=%s normalized_accounts=%s",
+            provider, mint,
+            sum(len(bytes(ix.accounts)) for ix in message.instructions),
+            sum(len(bytes(ix.accounts)) for ix in updated.instructions),
+        )
+        return result
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError(provider + "_v2_account_normalization_failed") from exc
+
+
 def _expand_message_v0_account_keys(message: MessageV0, lookup_addresses: dict[str, list[Pubkey]]) -> list[Pubkey]:
     """Resolve compiled account indexes using Solana v0 loaded-address ordering."""
     writable_loaded: list[Pubkey] = []
@@ -1117,6 +1155,9 @@ async def simulate_shrine_sell(
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
     )
+    order = await _prepare_local_trade_order_v2_accounts(
+        order, mint=mint, public_key=public_key, provider="shrine"
+    )
     result = await _simulate_shrine_order(order)
     result.setdefault("router", "shrine")
     return result
@@ -1151,6 +1192,9 @@ async def execute_shrine_local_trade(
         amount=amount,
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
+    )
+    order = await _prepare_local_trade_order_v2_accounts(
+        order, mint=mint, public_key=public_key, provider="shrine"
     )
     simulation = await _simulate_shrine_order(order)
     if simulation.get("ok") is not True:
