@@ -668,7 +668,18 @@ async def _jupiter_get_order(
         ) as response:
             payload = await response.json(content_type=None)
             if response.status != 200:
-                log.warning("Jupiter v2 order rejected http=%s", response.status)
+                # Log only provider error fields (never headers, API keys, or transaction data).
+                if isinstance(payload, dict):
+                    provider_error = payload.get("error") or payload.get("message") or payload.get("code")
+                    if isinstance(provider_error, (dict, list)):
+                        provider_error = json.dumps(provider_error, ensure_ascii=True, separators=(",", ":"))
+                    provider_error = str(provider_error or "unspecified")[:320]
+                else:
+                    provider_error = "non_json_error_response"
+                log.warning(
+                    "Jupiter v2 order rejected http=%s provider_error=%s",
+                    response.status, provider_error,
+                )
                 raise LiveExecutionError("jupiter_order_http_" + str(response.status))
     if not isinstance(payload, dict):
         raise LiveExecutionError("jupiter_order_response_invalid")
