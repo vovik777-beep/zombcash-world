@@ -112,11 +112,12 @@ DECLARE
   v_status text;
   v_side text;
   v_created_at timestamptz;
+  v_error_code text;
 BEGIN
   IF p_order_id IS NULL THEN RETURN true; END IF;
 
-  SELECT o.status, o.side, o.created_at
-    INTO v_status, v_side, v_created_at
+  SELECT o.status, o.side, o.created_at, o.error_code
+    INTO v_status, v_side, v_created_at, v_error_code
     FROM sniper.live_orders o
    WHERE o.id = p_order_id;
 
@@ -127,8 +128,16 @@ BEGIN
     RETURN EXISTS (SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id = p_order_id);
   END IF;
 
-  -- A failed order did not execute. Allow a new attempt; the caller must
-  -- re-read chain balance and obtain a fresh quote before broadcasting.
+  -- Pump 6024 is deterministic for this route/position and previously caused
+  -- repeated failed SELL creation. Keep automation paused for this error.
+  -- Owner-requested manual close has a separate, tightly scoped RPC gate and
+  -- must pass a new unsigned simulation before any transaction can be sent.
+  IF v_status = 'failed'
+     AND v_error_code = 'pump_program_overflow_6024_after_fresh_quote' THEN
+    RETURN false;
+  END IF;
+
+  -- Other terminal failed orders may retry after fresh balance and quote checks.
   IF v_status = 'failed' THEN RETURN true; END IF;
 
   -- Unknown/in-flight transactions remain protected against duplicate sells.
