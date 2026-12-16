@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from sniper_live_engine import (
     LIVE_ENTRY_DATABASE_CHECKS,
     LIVE_EXIT_DATABASE_CHECKS,
+    _EXPIRED_UNKNOWN_SELL_MINT_CHECKS,
     _live_database_missing_checks,
     live_entry_worker,
     live_exit_worker,
@@ -301,6 +302,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current_quantity, 0)
 
     async def test_expired_unknown_exit_resumes_without_a_current_price_trigger(self):
+        _EXPIRED_UNKNOWN_SELL_MINT_CHECKS.pop((7, MINT), None)
         position_id = "11111111-1111-4111-8111-111111111111"
         old_order_id = "22222222-2222-4222-8222-222222222222"
         current_quantity = Decimal("130000")
@@ -316,11 +318,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                     "take_profit_pct": "12", "stop_loss_pct": "20",
                     "peak_net_pnl_pct": "5", "trailing_distance_pct": "8",
                     "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
-                    "last_exit_order_id": old_order_id,
+                    "last_exit_order_id": None,
                 }]
             if path == "rpc/sniper_live_unknown_orders":
                 return [{
-                    "order_id": old_order_id, "side": "sell",
+                    "order_id": old_order_id, "side": "sell", "mint": MINT,
+                    "telegram_id": 7,
                     "created_at": (NOW - timedelta(minutes=10)).isoformat(),
                 }]
             if path == "rpc/sniper_live_order_wallet_get":

@@ -435,6 +435,66 @@ async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, 
         return False
 
 
+_EXPIRED_UNKNOWN_SELL_MINT_CHECKS: dict[tuple[int, str], float] = {}
+
+
+async def _verified_expired_unknown_sell_for_position(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    telegram_id: int,
+    mint: str,
+) -> bool:
+    """Recover an old unknown SELL even if the position row lost its exit-order link."""
+    key = (telegram_id, mint)
+    now_monotonic = time.monotonic()
+    if now_monotonic - _EXPIRED_UNKNOWN_SELL_MINT_CHECKS.get(key, 0.0) < 15.0:
+        return False
+    _EXPIRED_UNKNOWN_SELL_MINT_CHECKS[key] = now_monotonic
+    try:
+        unknown_rows = await supabase_request(
+            "POST", "rpc/sniper_live_unknown_orders", payload={}
+        )
+        candidates = [
+            item for item in unknown_rows
+            if isinstance(item, dict)
+            and str(item.get("side") or "").lower() == "sell"
+            and str(item.get("mint") or "") == mint
+            and int(item.get("telegram_id") or 0) == telegram_id
+        ] if isinstance(unknown_rows, list) else []
+        candidates.sort(
+            key=lambda item: _parse_datetime(item.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)
+        )
+        for order in candidates:
+            order_id = str(order.get("order_id") or "")
+            created_at = _parse_datetime(order.get("created_at"))
+            if not order_id or created_at is None:
+                continue
+            age_seconds = (datetime.now(timezone.utc) - created_at).total_seconds()
+            if age_seconds < 180:
+                continue
+            wallet = await supabase_request(
+                "POST", "rpc/sniper_live_order_wallet_get",
+                payload={"p_order_id": order_id},
+            )
+            if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+                continue
+            balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+            amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
+            if amount.is_finite() and amount > 0:
+                log.info(
+                    "[Sniper] Expired unknown SELL recovery armed mint=%s order=%s age_s=%s balance=%s",
+                    mint, order_id, int(age_seconds), str(amount),
+                )
+                return True
+        return False
+    except (Exception, InvalidOperation) as exc:
+        log.warning(
+            "Expired unknown SELL recovery lookup failed mint=%s (%s)",
+            mint, type(exc).__name__,
+        )
+        return False
+
+
 async def process_live_exit_positions(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -468,6 +528,10 @@ async def process_live_exit_positions(
 
             quantity = float(row.get("quantity") or 0)
             if quantity <= 0:
+                continue
+            telegram_id = int(row.get("telegram_id") or 0)
+            if telegram_id <= 0:
+                errors += 1
                 continue
 
             reason = None
@@ -504,14 +568,22 @@ async def process_live_exit_positions(
                 # and current token balance, then resume the close even if the
                 # market mark has since recovered above the original trigger.
                 previous_exit_candidate = str(row.get("last_exit_order_id") or "")
-                if previous_exit_candidate and await _verified_expired_unknown_sell_retry(
-                    supabase_request, previous_exit_candidate, str(row.get("mint") or "")
-                ):
+                mint_for_recovery = str(row.get("mint") or "")
+                recovered = False
+                if previous_exit_candidate:
+                    recovered = await _verified_expired_unknown_sell_retry(
+                        supabase_request, previous_exit_candidate, mint_for_recovery
+                    )
+                else:
+                    recovered = await _verified_expired_unknown_sell_for_position(
+                        supabase_request,
+                        telegram_id=telegram_id,
+                        mint=mint_for_recovery,
+                    )
+                if recovered:
                     reason = "expired_unknown_sell_recovery"
             if reason is None:
                 continue
-
-            telegram_id = int(row.get("telegram_id"))
             position_id = str(row.get("position_id") or "")
             mint = str(row.get("mint") or "")
             if telegram_id <= 0 or not position_id or not mint:
