@@ -357,8 +357,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def executor(**kwargs):
             self.assertEqual(kwargs["side"], "sell")
             return {"status": "confirmed", "signature": "manual-sell-signature", "slot": 43}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False), \\
-             patch("sniper_live_lifecycle.get_wallet_token_balance", new=token_balance_checker):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False), patch("sniper_live_lifecycle.get_wallet_token_balance", new=token_balance_checker):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
                 amount=1000, supabase_request=request, executor=executor,
