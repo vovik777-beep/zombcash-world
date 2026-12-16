@@ -22,6 +22,7 @@ from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader
 from solders.instruction import CompiledInstruction
 from solders.transaction import VersionedTransaction
+from solders.signature import Signature
 from solders.address_lookup_table_account import AddressLookupTable, ID as ADDRESS_LOOKUP_TABLE_PROGRAM_ID
 
 log = logging.getLogger("zombcash.sniper.execution")
@@ -506,15 +507,13 @@ async def _resolve_message_v0_account_keys(message: MessageV0) -> list[Pubkey]:
     return _expand_message_v0_account_keys(message, lookup_addresses)
 
 
-async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
-    """Fetch a fresh PumpPortal quote/transaction and sign it locally."""
+async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: Pubkey):
+    """Fetch and safely amend an unsigned PumpPortal message; never signs or broadcasts."""
     trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
     if not trade_url.startswith("https://"):
         raise LiveExecutionError("pumpportal_trade_local_url_invalid")
     async with session.post(
-        trade_url,
-        json=trade_request,
-        headers={"Content-Type": "application/json"},
+        trade_url, json=trade_request, headers={"Content-Type": "application/json"},
     ) as response:
         raw = await response.read()
         if response.status != 200:
@@ -527,24 +526,14 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
         message = unsigned.message
         resolved_keys = None
         if isinstance(message, MessageV0):
-            # Resolve lookup tables before changing any compiled indexes. For
-            # Pump/PumpSwap SELLs this allows the required v2 PDA to reuse an
-            # existing ALT slot or be inserted as a new static readonly key.
             resolved_keys = await _resolve_message_v0_account_keys(message)
             if trade_request.get("action") == "sell":
                 original_message = message
                 message = _append_pump_v2_remaining_account(
-                    message, trade_request.get("mint"), resolved_keys, keypair.pubkey()
+                    message, trade_request.get("mint"), resolved_keys, user_pubkey
                 )
                 if message is not original_message:
-                    resolved_keys = (
-                        list(message.account_keys)
-                        + list(resolved_keys[len(original_message.account_keys):])
-                    )
-        # Sign only after the account list has been resolved and the required
-        # Pump/PumpSwap v2 remaining account has been added safely.
-        signed = VersionedTransaction(message, [keypair])
-        message = signed.message
+                    resolved_keys = list(message.account_keys) + list(resolved_keys[len(original_message.account_keys):])
         static_keys = list(message.account_keys)
         lookups = list(getattr(message, "address_table_lookups", []) or [])
         all_keys = resolved_keys if resolved_keys is not None else static_keys
@@ -581,11 +570,65 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
                     )
             except Exception:
                 log.info("PumpPortal tx instruction diagnostic unavailable")
-        return bytes(signed)
+        return message
     except LiveExecutionError:
         raise
     except Exception as exc:
-        raise LiveExecutionError("transaction_signing_failed") from exc
+        raise LiveExecutionError("transaction_build_failed") from exc
+
+
+async def _build_unsigned_pumpportal_transaction(session, trade_request: dict, user_pubkey: Pubkey) -> bytes:
+    """Return a zero-signature transaction suitable only for sigVerify=false simulation."""
+    message = await _build_pumpportal_message(session, trade_request, user_pubkey)
+    signatures = [Signature.default() for _ in range(message.header.num_required_signatures)]
+    return bytes(VersionedTransaction.populate(message, signatures))
+
+
+async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
+    """Fetch PumpPortal transaction and sign the amended message locally."""
+    message = await _build_pumpportal_message(session, trade_request, keypair.pubkey())
+    return bytes(VersionedTransaction(message, [keypair]))
+
+
+async def simulate_pumpportal_sell(
+    *, public_key: str, mint: str, amount: float,
+    max_slippage_bps: int, priority_fee_sol: float | None = None,
+) -> dict:
+    """Build and simulate a SELL without retrieving secrets, signing, or broadcasting."""
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
+        raise ValueError("invalid_wallet_public_key")
+    fee = priority_fee_sol
+    if fee is None:
+        fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001"))
+    trade_request = build_pumpportal_trade_request(
+        public_key=public_key, mint=mint, side="sell", amount=amount,
+        max_slippage_bps=max_slippage_bps, priority_fee_sol=fee,
+    )
+    timeout = ClientTimeout(total=18, connect=4)
+    async with ClientSession(timeout=timeout) as session:
+        unsigned_bytes = await _build_unsigned_pumpportal_transaction(
+            session, trade_request, Pubkey.from_string(public_key)
+        )
+    encoded = base64.b64encode(unsigned_bytes).decode("ascii")
+    result = await _solana_rpc_call(
+        "simulateTransaction",
+        [encoded, {
+            "encoding": "base64", "commitment": "confirmed",
+            "sigVerify": False, "replaceRecentBlockhash": True,
+            "innerInstructions": True,
+        }],
+    )
+    value = result.get("value") if isinstance(result, dict) else None
+    if not isinstance(value, dict):
+        raise LiveExecutionError("pumpportal_simulation_response_invalid")
+    logs = value.get("logs") if isinstance(value.get("logs"), list) else []
+    return {
+        "ok": value.get("err") is None,
+        "error": value.get("err"),
+        "logs": [str(line)[:500] for line in logs[:120]],
+        "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
+        "returnData": value.get("returnData") if isinstance(value.get("returnData"), dict) else None,
+    }
 
 
 async def execute_pumpportal_local_trade(

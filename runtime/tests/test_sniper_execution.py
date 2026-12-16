@@ -12,6 +12,7 @@ from sniper_execution import (
     classify_signature_status,
     _append_pump_v2_remaining_account,
     _expand_message_v0_account_keys,
+    simulate_pumpportal_sell,
 )
 from solders.hash import Hash
 from solders.instruction import CompiledInstruction
@@ -137,8 +138,9 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"', source)
         self.assertIn("PumpPortal router instruction side=%s mint=%s discriminator=%s accounts=%s account_map=%s", source)
         self.assertIn("_append_pump_v2_remaining_account(", source)
-        self.assertLess(source.index("_append_pump_v2_remaining_account(", source.index("async def _build_signed_pumpportal_transaction")), source.index("VersionedTransaction(message, [keypair])", source.index("async def _build_signed_pumpportal_transaction")))
+        self.assertLess(source.index("_append_pump_v2_remaining_account(", source.index("async def _build_pumpportal_message")), source.index("return message", source.index("async def _build_pumpportal_message")))
         self.assertIn("await _resolve_message_v0_account_keys(message)", source)
+        self.assertIn("message = await _build_pumpportal_message(session, trade_request, keypair.pubkey())", source)
 
     def test_pumpportal_uses_configured_https_trade_local_endpoint(self):
         from pathlib import Path
@@ -146,6 +148,36 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL)', source)
         self.assertIn('raise LiveExecutionError("pumpportal_trade_local_url_invalid")', source)
 
+
+    def test_read_only_sell_simulation_uses_sigverify_false_and_never_broadcasts(self):
+        async def run():
+            with patch("sniper_execution._build_unsigned_pumpportal_transaction", new=AsyncMock(return_value=b"unsigned-tx")) as build:
+                with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={
+                    "value": {"err": {"InstructionError": [0, "Custom"]}, "logs": ["program log"], "unitsConsumed": 123}
+                })) as rpc:
+                    result = await simulate_pumpportal_sell(
+                        public_key=WALLET, mint=MINT, amount=12.5,
+                        max_slippage_bps=300, priority_fee_sol=0.000001,
+                    )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["logs"], ["program log"])
+            build.assert_awaited_once()
+            args = rpc.await_args.args
+            self.assertEqual(args[0], "simulateTransaction")
+            config = args[1][1]
+            self.assertFalse(config["sigVerify"])
+            self.assertTrue(config["replaceRecentBlockhash"])
+            self.assertNotIn("sendTransaction", str(args))
+        asyncio.run(run())
+
+    def test_unsigned_transaction_builder_uses_zero_signature_slots(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        builder = source[source.index("async def _build_unsigned_pumpportal_transaction"):source.index("async def _build_signed_pumpportal_transaction")]
+        self.assertIn("Signature.default()", builder)
+        self.assertIn("VersionedTransaction.populate(message, signatures)", builder)
+        self.assertNotIn("Keypair", builder)
+        self.assertNotIn("sendTransaction", builder)
 
     def test_pump_sell_appends_user_volume_accumulator_before_bonding_curve_v2(self):
         payer = Pubkey.new_unique()
