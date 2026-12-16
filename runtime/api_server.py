@@ -2884,6 +2884,134 @@ async def sniper_pumpportal_sell_diagnostic(request):
         return web.json_response({"error": "Read-only PumpPortal simulation failed."}, status=502)
 
 
+async def _recover_stale_parked_signatureless_sell(position, wallet):
+    """Resolve a stale signatureless parked SELL only from chain history and wallet balance."""
+    from decimal import Decimal, InvalidOperation
+    from sniper_execution import (
+        fetch_wallet_signatures_since, fetch_confirmed_transaction,
+        get_wallet_token_balance,
+    )
+    from sniper_live_transaction import extract_live_fill
+    from sniper_live_lifecycle import _transition, _apply_confirmed_fill
+
+    order_id = str(position.get("last_exit_order_id") or "")
+    mint = str(position.get("mint") or "")
+    signature = str(position.get("latest_sell_signature") or "").strip()
+    if (
+        not order_id or not mint or signature
+        or str(position.get("latest_sell_status") or "").lower() != "broadcasting"
+    ):
+        return "not_applicable"
+
+    created_raw = position.get("latest_sell_created_at")
+    try:
+        created = datetime.fromisoformat(str(created_raw).replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        order_epoch = int(created.timestamp())
+        ledger_quantity = Decimal(str(position.get("quantity") or "0"))
+    except (TypeError, ValueError, InvalidOperation):
+        return "inconclusive"
+    if (datetime.now(timezone.utc) - created.astimezone(timezone.utc)).total_seconds() < 180:
+        return "too_young"
+    if not ledger_quantity.is_finite() or ledger_quantity <= 0:
+        return "invalid_ledger_quantity"
+
+    public_key = str(wallet.get("publicKey") or "")
+    wallet_id = str(wallet.get("walletId") or position.get("wallet_id") or "")
+    telegram_id = int(position.get("telegram_id") or 0)
+    if not public_key or not wallet_id or telegram_id <= 0:
+        return "wallet_unavailable"
+
+    # Search the complete recent signature window. A successful matching SELL
+    # must be reconciled, never discarded. Any missing transaction keeps the
+    # order locked because the history result is then inconclusive.
+    history = await fetch_wallet_signatures_since(public_key, max(1, order_epoch - 120), max_pages=10)
+    if len(history) >= 10000:
+        return "history_window_incomplete"
+
+    candidates = []
+    inconclusive = False
+    for item in history:
+        block_time = item.get("blockTime")
+        if not isinstance(block_time, int) or not order_epoch - 120 <= block_time <= order_epoch + 180:
+            continue
+        if item.get("err") is not None:
+            continue
+        tx_signature = str(item.get("signature") or "")
+        transaction = await fetch_confirmed_transaction(tx_signature, attempts=1)
+        if not isinstance(transaction, dict) or not isinstance(transaction.get("meta"), dict):
+            inconclusive = True
+            continue
+        if transaction["meta"].get("err") is not None:
+            continue
+        fill = extract_live_fill(
+            transaction, wallet_public_key=public_key, mint=mint, side="sell",
+        )
+        if isinstance(fill, dict):
+            try:
+                token_amount = Decimal(str(fill.get("tokenAmount") or "0"))
+            except (InvalidOperation, TypeError, ValueError):
+                inconclusive = True
+                continue
+            if token_amount.is_finite() and token_amount > 0:
+                candidates.append((tx_signature, item.get("slot"), transaction))
+
+    if len(candidates) > 1 or inconclusive:
+        return "ambiguous_chain_history"
+    if len(candidates) == 1:
+        tx_signature, slot, transaction = candidates[0]
+        chain_slot = slot if isinstance(slot, int) and not isinstance(slot, bool) else None
+        await _transition(
+            _supabase_request, order_id, "submitted",
+            signature=tx_signature, chain_slot=chain_slot,
+        )
+        await _transition(
+            _supabase_request, order_id, "confirmed",
+            signature=tx_signature, chain_slot=chain_slot,
+        )
+        async def cached_transaction(_signature):
+            return transaction
+        applied = await _apply_confirmed_fill(
+            _supabase_request,
+            order_id=order_id,
+            telegram_id=telegram_id,
+            wallet_id=wallet_id,
+            wallet_public_key=public_key,
+            mint=mint,
+            side="sell",
+            signature=tx_signature,
+            chain_slot=chain_slot,
+            transaction_fetcher=cached_transaction,
+        )
+        return "confirmed_fill_applied" if applied else "confirmed_fill_pending"
+
+    # No matching successful SELL was found. Release the stale lock only if
+    # the complete wallet balance still covers the full parked ledger quantity.
+    balance = await get_wallet_token_balance(public_key, mint)
+    if not isinstance(balance, dict):
+        return "wallet_balance_unavailable"
+    try:
+        onchain_amount = Decimal(str(balance.get("amount") or "0"))
+        decimals = int(balance.get("decimals", 0))
+    except (InvalidOperation, TypeError, ValueError):
+        return "wallet_balance_invalid"
+    if (
+        not onchain_amount.is_finite() or onchain_amount <= 0
+        or not 0 <= decimals <= 18
+        or onchain_amount + Decimal(1).scaleb(-decimals) < ledger_quantity
+    ):
+        return "wallet_balance_does_not_prove_sell_absent"
+
+    await _transition(
+        _supabase_request,
+        order_id,
+        "failed",
+        error_code="expired_signatureless_parked_sell_no_chain_fill_balance_unchanged",
+    )
+    return "stale_sell_cleared"
+
+
 async def sniper_wallet_parked_sell(request):
     """Explicitly sell a parked ledger position after chain-balance and fresh simulation checks."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -2934,15 +3062,6 @@ async def sniper_wallet_parked_sell(request):
         if not position:
             return web.json_response({"error":"Parked position not found for this account."},status=404)
 
-        latest_status = str(position.get("latest_sell_status") or "").lower()
-        fill_exists = position.get("latest_sell_fill_exists") is True
-        if latest_status in {"prepared","broadcasting","submitted","unknown"} or (latest_status=="confirmed" and not fill_exists):
-            return web.json_response({
-                "error":"A previous SELL is still awaiting chain/fill reconciliation. Do not send another transaction.",
-                "previousSellStatus":latest_status,
-                "previousSignature":position.get("latest_sell_signature"),
-            },status=409)
-
         mint = str(position.get("mint") or "")
         try:
             ledger_quantity = Decimal(str(position.get("quantity") or "0"))
@@ -2956,7 +3075,42 @@ async def sniper_wallet_parked_sell(request):
         if not isinstance(wallet,dict) or wallet.get("status")!="active" or wallet.get("custodyMode")!="managed" or not wallet.get("publicKey"):
             return web.json_response({"error":"An active managed wallet is required."},status=409)
 
+        # Reconcile before enforcing the per-mint SELL lock. The old ordering
+        # returned 409 first and therefore never gave stale parked SELLs a
+        # chance to recover.
         await reconcile_unknown_live_orders(_supabase_request,limit=20)
+        parked = await _supabase_request(
+            "POST","rpc/sniper_live_parked_positions",
+            payload={"p_telegram_id":int(telegram_id)},
+        )
+        position = next((p for p in parked if isinstance(p,dict)
+                         and str(p.get("position_id") or "")==position_id
+                         and int(p.get("telegram_id") or 0)==int(telegram_id)),None) if isinstance(parked,list) else None
+        if not position:
+            return web.json_response({"error":"Parked position not found for this account."},status=404)
+
+        recovery = await _recover_stale_parked_signatureless_sell(position,wallet)
+        if recovery in {"stale_sell_cleared","confirmed_fill_applied","confirmed_fill_pending"}:
+            parked = await _supabase_request(
+                "POST","rpc/sniper_live_parked_positions",
+                payload={"p_telegram_id":int(telegram_id)},
+            )
+            position = next((p for p in parked if isinstance(p,dict)
+                             and str(p.get("position_id") or "")==position_id
+                             and int(p.get("telegram_id") or 0)==int(telegram_id)),None) if isinstance(parked,list) else None
+            if not position:
+                return web.json_response({"error":"Parked position not found after reconciliation."},status=404)
+
+        latest_status = str(position.get("latest_sell_status") or "").lower()
+        fill_exists = position.get("latest_sell_fill_exists") is True
+        if latest_status in {"prepared","broadcasting","submitted","unknown"} or (latest_status=="confirmed" and not fill_exists):
+            return web.json_response({
+                "error":"A previous SELL is still awaiting chain/fill reconciliation. Do not send another transaction.",
+                "previousSellStatus":latest_status,
+                "previousSignature":position.get("latest_sell_signature"),
+                "recoveryStatus":recovery,
+            },status=409)
+
         chain_balance = await get_wallet_token_balance(str(wallet["publicKey"]),mint)
         onchain_amount = Decimal(str(chain_balance.get("amount") or "0"))
         decimals = int(chain_balance.get("decimals",0))
