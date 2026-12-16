@@ -309,7 +309,7 @@ async def _submit_live_sell_in_chunks(
                 "remainingAmount": float(remaining), "orders": orders,
                 "errorCode": "updated_position_quantity_invalid",
             }
-        if next_remaining <= unit:
+        if next_remaining <= 0:
             return {
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
