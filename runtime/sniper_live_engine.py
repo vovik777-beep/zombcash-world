@@ -241,6 +241,13 @@ def _sell_overflow_6024(simulation: dict) -> bool:
     return "6024" in detail or "0x1788" in detail
 
 
+def _sell_too_little_sol_6003(simulation: dict) -> bool:
+    detail = str(simulation.get("error") or "") + " " + " ".join(
+        str(item) for item in simulation.get("logs", []) if item is not None
+    )
+    return "6003" in detail or "0x1773" in detail or "TooLittleSolReceived" in detail or "Too little SOL received" in detail
+
+
 async def _prepare_safe_live_sell_chunk(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -302,6 +309,8 @@ async def _prepare_safe_live_sell_chunk(
     route_attempts.append(("jupiter", 2))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
+        overflow_upper_bound: Decimal | None = None
+        slippage_lower_bound: Decimal | None = None
         for _ in range(attempts):
             if candidate < unit:
                 break
@@ -350,6 +359,7 @@ async def _prepare_safe_live_sell_chunk(
             )
             simulation_logs = simulation.get("logs", []) if isinstance(simulation, dict) else []
             overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
+            too_little_sol = isinstance(simulation, dict) and _sell_too_little_sol_6003(simulation)
             saw_overflow_6024 = saw_overflow_6024 or overflow_6024
             if isinstance(simulation, dict) and simulation.get("ok") is True:
                 _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
@@ -359,11 +369,36 @@ async def _prepare_safe_live_sell_chunk(
                 )
                 return candidate, unit, pool
             log.warning(
-                "Live SELL preflight rejected mint=%s pool=%s amount=%s overflow_6024=%s error=%s logs=%s",
-                mint, pool, str(candidate), overflow_6024, str(simulation_error)[:500],
-                [str(line)[:300] for line in simulation_logs[-12:]],
+                "Live SELL preflight rejected mint=%s pool=%s amount=%s overflow_6024=%s too_little_sol_6003=%s error=%s logs=%s",
+                mint, pool, str(candidate), overflow_6024, too_little_sol,
+                str(simulation_error)[:500], [str(line)[:300] for line in simulation_logs[-12:]],
             )
-            candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+            if overflow_6024:
+                overflow_upper_bound = (
+                    candidate if overflow_upper_bound is None
+                    else min(overflow_upper_bound, candidate)
+                )
+                if slippage_lower_bound is not None and slippage_lower_bound < overflow_upper_bound:
+                    next_candidate = (
+                        (slippage_lower_bound + overflow_upper_bound) / 2
+                    ).quantize(unit, rounding=ROUND_DOWN)
+                else:
+                    next_candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+            elif too_little_sol and overflow_upper_bound is not None:
+                slippage_lower_bound = (
+                    candidate if slippage_lower_bound is None
+                    else max(slippage_lower_bound, candidate)
+                )
+                if slippage_lower_bound >= overflow_upper_bound:
+                    break
+                next_candidate = (
+                    (slippage_lower_bound + overflow_upper_bound) / 2
+                ).quantize(unit, rounding=ROUND_DOWN)
+            else:
+                next_candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+            if next_candidate <= 0 or next_candidate == candidate:
+                break
+            candidate = next_candidate
 
     _record_live_sell_preflight_failure(telegram_id, mint)
     log.warning(
