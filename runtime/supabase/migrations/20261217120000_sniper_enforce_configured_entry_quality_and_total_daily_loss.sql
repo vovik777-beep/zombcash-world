@@ -1,5 +1,5 @@
 -- Honor the configured minimum BUY count and require multiple distinct buyers.
--- Include open/parked unrealized losses in the daily entry circuit breaker.
+-- Daily loss circuit breaker intentionally disabled per user strategy.
 CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates()
 RETURNS TABLE(
   telegram_id bigint,
