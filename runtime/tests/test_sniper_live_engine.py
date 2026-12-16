@@ -318,6 +318,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 }]
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return False
+            if path == "rpc/sniper_live_manual_exit_retry_allowed":
+                return False
             raise AssertionError(path)
         async def submit_order(**kwargs):
             raise AssertionError("must not duplicate an active exit")
@@ -329,6 +331,31 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             )
         retry_call = next(item for item in calls if item[0] == "rpc/sniper_live_exit_retry_allowed")
         self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
+
+    async def test_manual_close_allows_explicit_unsigned_6024_retry_after_database_approval(self):
+        calls = []
+        position_id = "11111111-1111-4111-8111-111111111111"
+        async def request(method, path, payload=None):
+            calls.append((path, payload))
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                    "quantity": "1000", "last_exit_order_id": "22222222-2222-4222-8222-222222222222",
+                }]
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return False
+            if path == "rpc/sniper_live_manual_exit_retry_allowed":
+                self.assertEqual(payload, {"p_telegram_id": 7, "p_position_id": position_id})
+                return True
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            self.assertTrue(kwargs["allow_manual_exit"])
+            return {"status": "confirmed", "orderId": "33333333-3333-4333-8333-333333333333"}
+        result = await manual_close_live_position(
+            request, telegram_id=7, position_id=position_id, submit_order=submit_order,
+        )
+        self.assertEqual(result["status"], "confirmed")
+        self.assertIn("rpc/sniper_live_manual_exit_retry_allowed", [path for path, _ in calls])
 
     async def test_manual_close_records_failed_sell_for_retry_cooldown(self):
         calls = []
