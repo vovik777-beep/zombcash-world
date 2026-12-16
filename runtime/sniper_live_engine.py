@@ -169,6 +169,22 @@ async def process_live_entry_candidates(
     }
 
 
+def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int) -> float:
+    """Trigger the stop early enough to reserve room for execution drift.
+
+    The ledger P/L is mark-based; realized SELL proceeds can be worse while a
+    multi-chunk exit is executing. Reserve up to 2.5 percentage points, capped
+    at 20% of the configured stop and by the configured on-chain slippage.
+    """
+    stop = max(0.0, float(stop_loss_pct))
+    try:
+        slippage_pct = max(0.0, float(max_slippage_bps) / 100.0)
+    except (TypeError, ValueError):
+        slippage_pct = 0.0
+    buffer_pct = min(2.5, stop * 0.20, slippage_pct)
+    return max(0.1, stop - buffer_pct)
+
+
 LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
@@ -850,10 +866,17 @@ async def process_live_exit_positions(
                 net_pct = float(row.get("net_pnl_pct"))
                 take_profit = float(row.get("take_profit_pct") or 0)
                 stop_loss = float(row.get("stop_loss_pct") or 0)
+                max_slippage_bps = int(row.get("max_slippage_bps") or 0)
+                effective_stop_loss = _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)
                 peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
                 trailing_distance = float(row.get("trailing_distance_pct") or 0)
-                if stop_loss > 0 and net_pct <= -stop_loss:
+                if stop_loss > 0 and net_pct <= -effective_stop_loss:
                     reason = "stop"
+                    log.info(
+                        "[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%.3f configured_stop_pct=%.3f trigger_pct=%.3f slippage_bps=%s",
+                        str(row.get("mint") or ""), net_pct, stop_loss,
+                        effective_stop_loss, max_slippage_bps,
+                    )
                 elif take_profit > 0 and net_pct >= take_profit:
                     # Take the configured net profit as soon as a fresh mark confirms it.
                     # Do not wait for a pullback that can erase the profit.
