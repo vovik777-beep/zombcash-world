@@ -56,5 +56,20 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
         self.assertIn('"limit": 25', source)
 
 
+    def test_wallet_balance_endpoint_includes_both_spl_token_programs(self):
+        self.assertIn("sniper_wallet_balance", FUNCTIONS)
+        source = ast.get_source_segment(API, FUNCTIONS["sniper_wallet_balance"])
+        self.assertIn('request.headers.get("Origin", "") != ALLOWED_ORIGIN', source)
+        self.assertIn("_read_survivor_session(request)", source)
+        self.assertIn('"getTokenAccountsByOwner"', source)
+        self.assertIn('"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"', source)
+        self.assertIn('"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"', source)
+        self.assertIn('"jsonParsed"', source)
+        self.assertIn('"tokens": tokens', source)
+        self.assertIn('"rawAmount": raw', source)
+        self.assertIn('"commitment": "confirmed"', source)
+        self.assertNotIn("secret", source.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
