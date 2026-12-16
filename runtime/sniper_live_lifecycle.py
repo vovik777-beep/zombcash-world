@@ -33,6 +33,48 @@ from sniper_live_transaction import extract_live_fill
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
+def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
+    """Return a safe structural reason when a confirmed transaction has no parsed fill."""
+    if not isinstance(transaction, dict):
+        return "transaction_missing_or_invalid"
+    meta = transaction.get("meta")
+    tx = transaction.get("transaction")
+    if not isinstance(meta, dict):
+        return "transaction_meta_missing"
+    if meta.get("err") is not None:
+        return "transaction_chain_error"
+    if not isinstance(tx, dict) or not isinstance(tx.get("message"), dict):
+        return "transaction_message_missing"
+    message = tx["message"]
+    keys = message.get("accountKeys") or []
+    normalized_keys = [
+        item if isinstance(item, str) else item.get("pubkey")
+        for item in keys if isinstance(item, (str, dict))
+    ]
+    loaded = meta.get("loadedAddresses") or {}
+    if isinstance(loaded, dict):
+        normalized_keys.extend(
+            item for group in ("writable", "readonly")
+            for item in (loaded.get(group) or []) if isinstance(item, str)
+        )
+    if wallet_public_key not in normalized_keys:
+        return "wallet_not_in_transaction_account_keys"
+    pre = meta.get("preTokenBalances") or []
+    post = meta.get("postTokenBalances") or []
+    if not isinstance(pre, list) or not isinstance(post, list):
+        return "token_balance_arrays_invalid"
+    matching = [
+        item for item in pre + post
+        if isinstance(item, dict) and item.get("mint") == mint
+    ]
+    if not matching:
+        return "mint_absent_from_transaction_token_balances"
+    owned = [item for item in matching if item.get("owner") == wallet_public_key]
+    if not owned:
+        return "mint_token_balance_owner_missing_or_mismatched"
+    return "token_delta_or_sol_delta_not_reconcilable"
+
+
 
 async def _transition(
     supabase_request: Callable[..., Awaitable[Any]],
@@ -68,6 +110,13 @@ async def _apply_confirmed_fill(
         return False
     fill = extract_live_fill(transaction, wallet_public_key=wallet_public_key, mint=mint, side=side)
     if not fill:
+        reason = _fill_rejection_reason(
+            transaction, wallet_public_key=wallet_public_key, mint=mint, side=side,
+        )
+        log.warning(
+            "[Sniper] Confirmed fill not reconciled order=%s side=%s mint=%s reason=%s",
+            order_id, side, mint, reason,
+        )
         return False
     block_time = fill.get('blockTime')
     block_time_iso = datetime.fromtimestamp(block_time, tz=timezone.utc).isoformat() if isinstance(block_time, int) else None
