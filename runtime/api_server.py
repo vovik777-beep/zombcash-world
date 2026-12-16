@@ -35,6 +35,8 @@ SOI_DATA_DIR = os.getenv("SOI_DATA_DIR", os.path.join(DATA_DIR, "soi"))
 SOI_PUBLIC_REPORT_FILE = os.getenv("SOI_PUBLIC_REPORT_PATH", os.path.join(SOI_DATA_DIR, "daily-report.json"))
 COMMUNITY_LOCK = asyncio.Lock()
 
+_PUMPPORTAL_DIAGNOSTIC_LAST = {}
+
 
 # In-memory presence and abuse controls. No IP addresses are collected or persisted.
 VISITOR_HEARTBEAT_COOLDOWN_SECONDS = 8.0
@@ -2750,6 +2752,75 @@ async def sniper_live_status(request):
         return web.json_response({"error": "Could not check Live execution readiness."}, status=502)
 
 
+async def sniper_pumpportal_sell_diagnostic(request):
+    """Authenticated, read-only PumpPortal SELL simulation. Never signs or broadcasts."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    now = time.monotonic()
+    previous = _PUMPPORTAL_DIAGNOSTIC_LAST.get(int(telegram_id), 0.0)
+    if now - previous < 20.0:
+        return web.json_response({"error": "Diagnostic cooldown active. Try again shortly."}, status=429)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Expected JSON object"}, status=400)
+    mint = str(body.get("mint") or "").strip()
+    amount = _safe_float(body.get("amount"))
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint) or amount is None or amount <= 0:
+        return web.json_response({"error": "A valid mint and positive token amount are required."}, status=400)
+
+    try:
+        from sniper_execution import get_wallet_token_balance, simulate_pumpportal_sell
+        wallet = await _supabase_request(
+            "POST", "rpc/sniper_wallet_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if (
+            not isinstance(wallet, dict) or not wallet.get("publicKey")
+            or wallet.get("status") != "active"
+            or wallet.get("custodyMode") != "managed"
+        ):
+            return web.json_response({"error": "An active managed wallet is required."}, status=409)
+        settings = await _supabase_request(
+            "POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        settings = settings if isinstance(settings, dict) else {}
+        token_balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        available = _safe_float(token_balance.get("amount")) if isinstance(token_balance, dict) else None
+        if available is None or available <= 0 or amount > available * 1.000000001:
+            return web.json_response({
+                "error": "Requested diagnostic amount exceeds the wallet's confirmed token balance.",
+                "availableAmount": available,
+            }, status=409)
+        _PUMPPORTAL_DIAGNOSTIC_LAST[int(telegram_id)] = now
+        result = await simulate_pumpportal_sell(
+            public_key=str(wallet["publicKey"]),
+            mint=mint,
+            amount=amount,
+            max_slippage_bps=int(settings.get("max_slippage_bps") or 300),
+        )
+        return web.json_response({
+            "ok": True,
+            "mode": "read_only_simulation",
+            "signed": False,
+            "broadcast": False,
+            "mint": mint,
+            "amount": amount,
+            "simulation": result,
+        }, headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)[:120]}, status=400)
+    except Exception as exc:
+        log.warning("PumpPortal read-only SELL diagnostic failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Read-only PumpPortal simulation failed."}, status=502)
+
+
 async def sniper_live_manual_close(request):
     """Manually sell the full remaining quantity of one owner's Live position."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4738,6 +4809,7 @@ app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
+app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
