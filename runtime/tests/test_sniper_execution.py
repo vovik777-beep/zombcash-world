@@ -171,35 +171,23 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertEqual([str(updated.account_keys[index]) for index in accounts[-2:]], [str(uva), str(curve_v2)])
         self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
 
-    def test_pumpswap_sell_appends_cashback_accounts_before_pool_v2(self):
+    def test_pumpswap_sell_appends_pool_v2_without_guessing_cashback_accounts(self):
         payer = Pubkey.new_unique()
         router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
         amm = Pubkey.from_string("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA")
-        wsol = Pubkey.from_string("So11111111111111111111111111111111111111112")
-        token = Pubkey.from_string("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
-        ata_program = Pubkey.from_string("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
         message = MessageV0(
             MessageHeader(1, 0, 0),
-            [payer, router, amm, Pubkey.from_string(wsol), token, ata_program],
+            [payer, router, amm],
             Hash.default(),
-            [CompiledInstruction(1, b"router-data", bytes([0, 2, 3, 4, 5]))],
+            [CompiledInstruction(1, b"router-data", bytes([0, 2]))],
             [],
         )
         updated = _append_pump_v2_remaining_account(message, MINT, user=payer)
-        uva, _ = Pubkey.find_program_address(
-            [b"user_volume_accumulator", bytes(payer)], amm
-        )
-        uva_ata, _ = Pubkey.find_program_address(
-            [bytes(uva), bytes(token), bytes(Pubkey.from_string(wsol))], ata_program
-        )
         pool_v2, _ = Pubkey.find_program_address(
             [b"pool-v2", bytes(Pubkey.from_string(MINT))], amm
         )
         accounts = list(bytes(updated.instructions[0].accounts))
-        self.assertEqual(
-            [str(updated.account_keys[index]) for index in accounts[-3:]],
-            [str(uva_ata), str(uva), str(pool_v2)],
-        )
+        self.assertEqual(str(updated.account_keys[accounts[-1]]), str(pool_v2))
         self.assertEqual(updated.header.num_readonly_unsigned_accounts, 1)
 
     def test_pump_v2_addition_is_idempotent_when_pda_already_in_static_keys(self):
