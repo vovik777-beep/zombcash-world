@@ -290,6 +290,7 @@ async def reconcile_unknown_live_orders(
                     "telegram_id": item.get("telegram_id"),
                     "mint": item.get("mint"),
                     "created_at": item.get("created_at"),
+                    "signature_present": bool(str(item.get("signature") or "").strip()),
                 }
                 for item in unknown_sell_orders
             ],

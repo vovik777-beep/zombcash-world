@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import math
 import os
 import time
@@ -582,8 +583,16 @@ async def _expire_verified_stale_unknown_sells_for_mint(
                         signature_status.get("confirmationStatus") or ""
                     ).lower() if isinstance(signature_status, dict) else ""
                     if classified in {"confirmed", "failed"}:
+                        log.info(
+                            "[Sniper] Keeping unknown SELL for signature reconciliation order=%s status=%s",
+                            order_id, classified,
+                        )
                         continue
                     if confirmation_status not in {"processed", "receivedsignature"}:
+                        log.info(
+                            "[Sniper] Keeping unknown SELL with unresolved signature status order=%s status=%s",
+                            order_id, confirmation_status or "unknown",
+                        )
                         continue
                 transaction = await _solana_rpc_call(
                     "getTransaction",
@@ -594,6 +603,10 @@ async def _expire_verified_stale_unknown_sells_for_mint(
                     }],
                 )
                 if transaction is not None:
+                    log.info(
+                        "[Sniper] Keeping unknown SELL because transaction is present order=%s",
+                        order_id,
+                    )
                     continue
             except Exception as exc:
                 log.warning(
@@ -855,7 +868,12 @@ async def process_live_exit_positions(
             triggered += 1
         except Exception as exc:
             errors += 1
-            log.warning("Live exit position check failed (%s)", type(exc).__name__)
+            detail = str(exc).strip()
+            safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
+            log.warning(
+                "Live exit position check failed (%s) code=%s",
+                type(exc).__name__, safe_code,
+            )
     return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors}
 
 
