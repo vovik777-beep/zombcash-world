@@ -499,6 +499,16 @@ async def process_live_exit_positions(
                 if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
                     reason = "stagnant"
             if reason is None:
+                # A previous unknown SELL whose recent-blockhash window expired
+                # is itself an outstanding exit intent. Reconcile its chain age
+                # and current token balance, then resume the close even if the
+                # market mark has since recovered above the original trigger.
+                previous_exit_candidate = str(row.get("last_exit_order_id") or "")
+                if previous_exit_candidate and await _verified_expired_unknown_sell_retry(
+                    supabase_request, previous_exit_candidate, str(row.get("mint") or "")
+                ):
+                    reason = "expired_unknown_sell_recovery"
+            if reason is None:
                 continue
 
             telegram_id = int(row.get("telegram_id"))
