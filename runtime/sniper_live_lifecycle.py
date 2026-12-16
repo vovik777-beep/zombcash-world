@@ -154,7 +154,7 @@ def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
     wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
     trade_delta = wallet_delta + token_lamports + fee
     other_positive_lamports = [
-        f"{i}:{post_balances[i]-pre_balances[i]}"
+        f"{i}:{normalized_keys[i] if i < len(normalized_keys) else 'unknown'}:{post_balances[i]-pre_balances[i]}"
         for i in range(min(len(pre_balances), len(post_balances)))
         if i != wallet_index and post_balances[i] - pre_balances[i] > 0
     ][:8]
