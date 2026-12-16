@@ -165,34 +165,20 @@ class HeliusStandardWsTests(unittest.TestCase):
 
 
 class HeliusBudgetFallbackTests(unittest.IsolatedAsyncioTestCase):
-    async def test_lookup_cap_skips_optional_lookup_but_keeps_frame(self):
+    async def test_application_does_not_cap_helius_frames_or_lookups(self):
         from unittest.mock import AsyncMock
-        request = AsyncMock(side_effect=[
-            {"allowed": False, "reason": "lookup_budget_exhausted"},
-            {"allowed": True, "messagesDay": 12, "bytesDay": 2048, "lookupsDay": 250},
-        ])
-        result = await _consume_helius_frame_budget(request, 512, True)
+        request = AsyncMock()
+        result = await _consume_helius_frame_budget(request, 262144, True)
         self.assertTrue(result["allowed"])
-        self.assertTrue(result["lookupSkippedDueToBudget"])
-        self.assertEqual(request.await_count, 2)
-        self.assertEqual(request.await_args_list[0].args, ("POST", "rpc/sniper_helius_budget_consume"))
-        self.assertEqual(request.await_args_list[0].kwargs["payload"], {"p_bytes": 512, "p_lookup": True})
-        self.assertEqual(request.await_args_list[1].kwargs["payload"], {"p_bytes": 512, "p_lookup": False})
+        self.assertTrue(result["providerQuotaEnforcedRemotely"])
+        request.assert_not_awaited()
 
-    async def test_message_or_byte_budget_still_blocks_stream(self):
+    async def test_application_does_not_stop_stream_when_local_counters_are_exhausted(self):
         from unittest.mock import AsyncMock
         request = AsyncMock(return_value={"allowed": False, "reason": "byte_budget_exhausted"})
-        result = await _consume_helius_frame_budget(request, 512, True)
-        self.assertFalse(result["allowed"])
-        self.assertEqual(request.await_count, 1)
-
-    async def test_normal_lookup_uses_one_budget_call(self):
-        from unittest.mock import AsyncMock
-        request = AsyncMock(return_value={"allowed": True, "lookupsDay": 10})
-        result = await _consume_helius_frame_budget(request, 512, True)
+        result = await _consume_helius_frame_budget(request, 262144, True)
         self.assertTrue(result["allowed"])
-        self.assertNotIn("lookupSkippedDueToBudget", result)
-        self.assertEqual(request.await_count, 1)
+        request.assert_not_awaited()
 
 
 if __name__ == "__main__":
