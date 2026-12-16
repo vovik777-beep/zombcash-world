@@ -703,11 +703,26 @@ async def process_live_exit_positions(
                         supabase_request, previous_exit, mint
                     )
                     if not retry_verified:
-                        candidates = [
+                        same_mint_rows = [
                             order for order in (unknown_sell_orders or [])
                             if isinstance(order, dict)
-                            and str(order.get("side") or "").lower() == "sell"
                             and str(order.get("mint") or "") == mint
+                        ]
+                        log.info(
+                            "[Sniper] Locked exit fallback scan mint=%s position_owner=%s previous_order=%s same_mint_candidates=%s",
+                            mint, telegram_id, previous_exit,
+                            [
+                                {
+                                    "order_id": item.get("order_id"),
+                                    "telegram_id": item.get("telegram_id"),
+                                    "side": item.get("side"),
+                                }
+                                for item in same_mint_rows
+                            ],
+                        )
+                        candidates = [
+                            order for order in same_mint_rows
+                            if str(order.get("side") or "").lower() == "sell"
                             and int(order.get("telegram_id") or 0) == telegram_id
                             and order.get("order_id")
                             and str(order.get("order_id")) != previous_exit
