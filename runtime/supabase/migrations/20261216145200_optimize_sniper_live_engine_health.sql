@@ -1,6 +1,6 @@
 -- Keep the Live database preflight cheap. The previous implementation
 -- repeatedly scanned information_schema and deparsed large function bodies
--- through pg_get_functiondef on every worker readiness cycle.
+-- by repeatedly deparsing full function definitions on every worker readiness cycle.
 CREATE OR REPLACE FUNCTION public.sniper_live_engine_health()
 RETURNS jsonb
 LANGUAGE sql
