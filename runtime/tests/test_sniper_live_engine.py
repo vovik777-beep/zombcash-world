@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+import time
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -8,6 +9,8 @@ from sniper_live_engine import (
     LIVE_ENTRY_DATABASE_CHECKS,
     LIVE_EXIT_DATABASE_CHECKS,
     _EXPIRED_UNKNOWN_SELL_MINT_CHECKS,
+    _LIVE_SELL_PREFLIGHT_COOLDOWNS,
+    _live_sell_preflight_cooldown_active,
     _live_database_missing_checks,
     live_entry_worker,
     live_exit_worker,
@@ -22,6 +25,16 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
+        key = (7, MINT)
+        _LIVE_SELL_PREFLIGHT_COOLDOWNS[key] = time.monotonic() + 60
+        try:
+            self.assertTrue(_live_sell_preflight_cooldown_active(7, MINT))
+            _LIVE_SELL_PREFLIGHT_COOLDOWNS[key] = time.monotonic() - 1
+            self.assertFalse(_live_sell_preflight_cooldown_active(7, MINT))
+        finally:
+            _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop(key, None)
+
     async def test_database_readiness_requires_all_entry_migrations(self):
         async def request(method, path, payload=None):
             self.assertEqual(path, "rpc/sniper_live_engine_health")
