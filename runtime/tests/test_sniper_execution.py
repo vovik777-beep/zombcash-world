@@ -220,7 +220,7 @@ class SniperExecutionTests(unittest.TestCase):
         uva, _ = Pubkey.find_program_address(
             [b"user_volume_accumulator", bytes(payer)], pump
         )
-        self.assertEqual(str(updated.account_keys[-1]), str(uva))
+        self.assertEqual(str(updated.account_keys[-1]), str(pda))
         self.assertIn(str(pda), [str(key) for key in updated.account_keys])
         self.assertEqual(list(bytes(updated.instructions[0].accounts))[-2:], [
             [str(key) for key in updated.account_keys].index(str(uva)),
@@ -265,17 +265,22 @@ class SniperExecutionTests(unittest.TestCase):
         pda, _ = Pubkey.find_program_address(
             [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
         )
+        uva, _ = Pubkey.find_program_address(
+            [b"user_volume_accumulator", bytes(payer)], pump
+        )
         table_key = Pubkey.new_unique()
         message = MessageV0(
             MessageHeader(1, 0, 1),
             [payer, router, pump],
             Hash.default(),
             [CompiledInstruction(1, b"router-data", bytes([0, 2]))],
-            [MessageAddressTableLookup(table_key, bytes([]), bytes([0]))],
+            [MessageAddressTableLookup(table_key, bytes([0]), bytes([1]))],
         )
-        updated = _append_pump_v2_remaining_account(message, MINT, [payer, router, pump, pda])
+        updated = _append_pump_v2_remaining_account(
+            message, MINT, [payer, router, pump, uva, pda], user=payer
+        )
         self.assertEqual(len(updated.account_keys), len(message.account_keys))
-        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3]))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3, 4]))
 
     def test_pump_v2_insertion_shifts_alt_indexes_without_corrupting_order(self):
         payer = Pubkey.new_unique()
@@ -291,13 +296,16 @@ class SniperExecutionTests(unittest.TestCase):
             [CompiledInstruction(1, b"router-data", bytes([0, 3, 4]))],
             [MessageAddressTableLookup(table_key, bytes([0]), bytes([1]))],
         )
+        uva, _ = Pubkey.find_program_address(
+            [b"user_volume_accumulator", bytes(payer)], pump
+        )
         resolved = [payer, router, pump, writable, readonly]
-        updated = _append_pump_v2_remaining_account(message, MINT, resolved)
+        updated = _append_pump_v2_remaining_account(message, MINT, resolved, user=payer)
         expected, _ = Pubkey.find_program_address(
             [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
         )
         self.assertEqual(str(updated.account_keys[-1]), str(expected))
-        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 4, 5, 3]))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 5, 6, 2, 4]))
         self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
