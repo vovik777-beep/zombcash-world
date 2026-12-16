@@ -134,14 +134,15 @@ def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
         if index >= len(pre_balances) or index >= len(post_balances):
             return "wrapped_sol_account_balance_index_out_of_range"
         token_lamports += post_balances[index] - pre_balances[index]
-    token_lamports -= int((post_wsol - pre_wsol) * Decimal("1000000000"))
+    wsol_delta_lamports = int((post_wsol - pre_wsol) * Decimal("1000000000"))
+    token_lamports -= wsol_delta_lamports
 
     wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
     trade_delta = wallet_delta + token_lamports + fee
     if side == "buy" and trade_delta >= 0:
-        return "sol_delta_nonnegative_for_buy"
+        return f"sol_delta_nonnegative_for_buy:native={trade_delta}:wsol={wsol_delta_lamports}:wallet={wallet_delta}:token_accounts={token_lamports}"
     if side == "sell" and trade_delta <= 0:
-        return "sol_delta_nonpositive_for_sell"
+        return f"sol_delta_nonpositive_for_sell:native={trade_delta}:wsol={wsol_delta_lamports}:wallet={wallet_delta}:token_accounts={token_lamports}"
     return "fill_parser_rejected_unclassified_condition"
 
 
