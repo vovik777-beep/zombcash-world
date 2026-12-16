@@ -926,7 +926,7 @@ async def process_live_exit_positions(
                         mint, previous_exit, reason,
                     )
 
-                    if Decimal(str(quantity)) > _configured_live_sell_chunk_limit():
+            if Decimal(str(quantity)) > _configured_live_sell_chunk_limit():
                 result = await _submit_live_sell_in_chunks(
                     supabase_request,
                     telegram_id=telegram_id,
