@@ -980,7 +980,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             "side": "sell", "created_at": (NOW - timedelta(minutes=10)).isoformat(),
             "signature": "5ignatureExample",
         }]
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker), \
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker), \
              patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value=None)), \
              patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(return_value=None)):
             result = await process_live_exit_positions(
