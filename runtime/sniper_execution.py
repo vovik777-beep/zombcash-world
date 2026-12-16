@@ -328,9 +328,9 @@ def _append_pump_v2_remaining_account(
     """Append Pump/PumpSwap cashback and v2 accounts in protocol order.
 
     Pump sell remaining accounts: user_volume_accumulator, bonding_curve_v2.
-    PumpSwap sell remaining accounts: user_volume_accumulator quote ATA,
-    user_volume_accumulator, pool_v2. All loaded-address indexes are resolved
-    before editing the router account list.
+    PumpSwap currently receives only pool_v2; its cashback v1 route is not
+    modified until the inner route version and quote mint can be identified.
+    All loaded-address indexes are resolved before editing the router account list.
     """
     if not isinstance(message, MessageV0):
         raise LiveExecutionError("pump_v2_requires_versioned_transaction")
@@ -420,6 +420,8 @@ def _append_pump_v2_remaining_account(
     new_resolved_keys = (
         new_static_keys + list(resolved_account_keys[len(static_keys):])
     )
+    if len(new_resolved_keys) > 256:
+        raise LiveExecutionError("pump_v2_account_index_limit")
     instructions = []
     router_indexes = []
     direct_indexes = []
