@@ -20,7 +20,7 @@ class SniperLiveFastEntryAndSellRetryMigrationTests(unittest.TestCase):
         self.assertIn("IF v_status = 'failed' THEN RETURN true", self.migration)
         self.assertIn("v_status = 'unknown'", self.migration)
         self.assertIn("interval '180 seconds'", self.migration)
-        self.assertIn("fresh chain-balance + quote preflight", self.migration)
+        self.assertIn("fresh balance/quote preflight", self.migration)
 
     def test_creator_and_duplicate_position_guards_remain(self):
         self.assertIn("t.trader IS DISTINCT FROM l.creator", self.migration)
