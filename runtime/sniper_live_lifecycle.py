@@ -261,7 +261,25 @@ async def reconcile_unknown_live_orders(
                 await supabase_request("POST", "rpc/sniper_live_order_unknown_reconciliation_touch", payload={"p_order_id": order_id})
             except Exception:
                 pass
-    return {"checked": checked, "confirmed": confirmed, "failed": failed, "pending": pending, "errors": errors}
+    unknown_sell_orders = [
+        {
+            "order_id": str(order.get("order_id") or ""),
+            "telegram_id": int(order.get("telegram_id") or 0),
+            "mint": str(order.get("mint") or ""),
+            "side": str(order.get("side") or "").lower(),
+            "created_at": order.get("created_at"),
+            "signature": order.get("signature"),
+        }
+        for order in rows
+        if isinstance(order, dict)
+        and str(order.get("side") or "").lower() == "sell"
+        and order.get("order_id")
+    ]
+    return {
+        "checked": checked, "confirmed": confirmed, "failed": failed,
+        "pending": pending, "errors": errors,
+        "unknown_sell_orders": unknown_sell_orders,
+    }
 
 async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetcher=fetch_confirmed_transaction, limit=5):
     rows = await supabase_request("POST", "rpc/sniper_live_unfilled_confirmed_orders", payload={})
