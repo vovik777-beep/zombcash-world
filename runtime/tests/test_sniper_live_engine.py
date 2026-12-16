@@ -826,7 +826,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_sells_immediately_when_net_take_profit_is_reached(self):
         calls = []
         async def request(method, path, payload=None):
-            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
+            if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
                 return []
             if path == "rpc/sniper_live_open_positions":
                 return [{
@@ -849,7 +849,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_locks_profit_after_fast_peak_reverses(self):
         calls = []
         async def request(method, path, payload=None):
-            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
+            if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
                 return []
             if path == "rpc/sniper_live_open_positions":
                 return [{
@@ -873,7 +873,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_does_not_trigger_profit_lock_above_floor(self):
         calls = []
         async def request(method, path, payload=None):
-            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
+            if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
                 return []
             if path == "rpc/sniper_live_open_positions":
                 return [{
@@ -1001,13 +1001,13 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["side"], "sell")
 
 
-    async def test_blocked_sell_mint_is_skipped_and_6024_parking_sweep_runs(self):
+    async def test_blocked_sell_mint_is_skipped_without_parking_positions(self):
         calls = []
         position_id = "11111111-1111-4111-8111-111111111111"
 
         async def request(method, path, payload=None):
             calls.append(path)
-            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_auto_park_stale_pending_sells"}:
+            if path == "rpc/sniper_live_sell_blocked_mints":
                 return 0
             if path == "rpc/sniper_live_sell_blocked_mints":
                 return [{"telegram_id": 7, "mint": MINT}]
@@ -1033,7 +1033,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["triggered"], 0)
         self.assertEqual(result["errors"], 0)
-        self.assertIn("rpc/sniper_live_auto_park_repeated_6024", calls)
+        self.assertNotIn("rpc/sniper_live_auto_park_repeated_6024", calls)
+        self.assertNotIn("rpc/sniper_live_auto_park_stale_pending_sells", calls)
         self.assertIn("rpc/sniper_live_sell_blocked_mints", calls)
 
 
