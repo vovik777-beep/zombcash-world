@@ -328,6 +328,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"publicKey": "11111111111111111111111111111111"}
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": "failed"}
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_user_settings_get":
