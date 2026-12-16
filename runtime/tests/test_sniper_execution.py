@@ -29,7 +29,7 @@ from solders.transaction import VersionedTransaction
 from solders.signature import Signature
 from solders.keypair import Keypair
 import base64
-from solders.message import MessageAddressTableLookup, MessageHeader, MessageV0
+from solders.message import MessageAddressTableLookup, MessageHeader, MessageV0, to_bytes_versioned
 from solders.pubkey import Pubkey
 
 
