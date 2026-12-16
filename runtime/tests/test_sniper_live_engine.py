@@ -47,9 +47,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         finally:
             _LIVE_SELL_PROVIDER_COOLDOWNS.pop(key, None)
 
-    def test_default_live_sell_chunk_limit_is_ten_thousand_tokens(self):
+    def test_default_live_sell_chunk_limit_allows_a_whole_position_preflight(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("10000"))
+            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("1000000"))
 
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
         self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 60)
