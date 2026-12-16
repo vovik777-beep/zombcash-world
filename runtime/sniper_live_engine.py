@@ -808,7 +808,13 @@ async def process_live_exit_positions(
                     # Take the configured net profit as soon as a fresh mark confirms it.
                     # Do not wait for a pullback that can erase the profit.
                     reason = "take_profit"
-                else:
+                elif take_profit > 0 and peak_net_pct >= take_profit:
+                    # Fallback profit lock: if a fast pump peaks between sweeps and
+                    # reverses, protect at least +7% net and cap peak giveback at 5pp.
+                    profit_lock_floor = max(take_profit - 5.0, peak_net_pct - 5.0)
+                    if net_pct <= profit_lock_floor:
+                        reason = "profit_lock"
+                if reason is None:
                     idle_seconds = int(row.get("idle_exit_seconds") or 0)
                     last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                     if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
