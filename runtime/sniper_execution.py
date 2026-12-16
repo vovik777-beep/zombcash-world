@@ -765,6 +765,7 @@ async def _simulate_jupiter_order(order: dict) -> dict:
         "logs": [str(line)[:500] for line in logs[:120]],
         "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
         "outAmount": str(order.get("outAmount") or ""),
+        "minAmountOut": str(order.get("otherAmountThreshold") or ""),
         "router": str(order.get("router") or ""),
         "priceImpact": order.get("priceImpact"),
     }
@@ -1073,6 +1074,7 @@ async def _simulate_shrine_order(order: dict) -> dict:
         "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
         "router": "shrine",
         "expectedOut": str(order.get("expectedOut") or order.get("amountOut") or ""),
+        "minAmountOut": str(order.get("minAmountOut") or ""),
     }
 
 
