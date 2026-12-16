@@ -137,12 +137,26 @@ def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
     wsol_delta_lamports = int((post_wsol - pre_wsol) * Decimal("1000000000"))
     token_lamports -= wsol_delta_lamports
 
+    # Diagnostics only: check whether a quote movement exists in any WSOL
+    # balance (even if the RPC omitted owner metadata), and list other
+    # wallet-owned token deltas without exposing wallet/account addresses.
+    all_pre_wsol = sum((amount(x) or Decimal(0)) for x in pre if isinstance(x, dict) and x.get("mint") == "So11111111111111111111111111111111111111112")
+    all_post_wsol = sum((amount(x) or Decimal(0)) for x in post if isinstance(x, dict) and x.get("mint") == "So11111111111111111111111111111111111111112")
+    all_wsol_delta = int((all_post_wsol - all_pre_wsol) * Decimal("1000000000"))
+    other_mints = {x.get("mint") for x in pre + post if isinstance(x, dict) and x.get("owner") == wallet_public_key and x.get("mint") not in {mint, "So11111111111111111111111111111111111111112"}}
+    other_deltas = []
+    for other_mint in sorted(x for x in other_mints if isinstance(x, str)):
+        before, _ = total(pre, other_mint)
+        after, _ = total(post, other_mint)
+        if before is not None and after is not None and after != before:
+            other_deltas.append(f"{other_mint}:{after-before}")
+
     wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
     trade_delta = wallet_delta + token_lamports + fee
     if side == "buy" and trade_delta >= 0:
-        return f"sol_delta_nonnegative_for_buy:native={trade_delta}:wsol={wsol_delta_lamports}:wallet={wallet_delta}:token_accounts={token_lamports}"
+        return f"sol_delta_nonnegative_for_buy:native={trade_delta}:wsol_owned={wsol_delta_lamports}:wsol_all={all_wsol_delta}:wallet={wallet_delta}:other={other_deltas}"
     if side == "sell" and trade_delta <= 0:
-        return f"sol_delta_nonpositive_for_sell:native={trade_delta}:wsol={wsol_delta_lamports}:wallet={wallet_delta}:token_accounts={token_lamports}"
+        return f"sol_delta_nonpositive_for_sell:native={trade_delta}:wsol_owned={wsol_delta_lamports}:wsol_all={all_wsol_delta}:wallet={wallet_delta}:other={other_deltas}"
     return "fill_parser_rejected_unclassified_condition"
 
 
