@@ -85,20 +85,18 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shrine_sell_preflight_gets_order_and_simulates_without_signing(self):
         order = {"tx": "dGVzdA==", "expectedOut": "1000000"}
-        async def run():
-            with patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)) as get_order, \
-                 patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock(return_value=order)) as normalize, \
-                 patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={"ok": True})) as simulate:
-                result = await simulate_shrine_sell(
-                    public_key=WALLET, mint=MINT, amount=123.456789,
-                    max_slippage_bps=300,
-                )
-            self.assertTrue(result["ok"])
-            self.assertEqual(result["router"], "shrine")
-            get_order.assert_awaited_once()
-            normalize.assert_awaited_once()
-            simulate.assert_awaited_once_with(order)
-        asyncio.run(run())
+        with patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)) as get_order, \
+             patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock(return_value=order)) as normalize, \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={"ok": True})) as simulate:
+            result = await simulate_shrine_sell(
+                public_key=WALLET, mint=MINT, amount=123.456789,
+                max_slippage_bps=300,
+            )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["router"], "shrine")
+        get_order.assert_awaited_once()
+        normalize.assert_awaited_once()
+        simulate.assert_awaited_once_with(order)
 
     async def test_shrine_executor_stays_disabled_when_global_live_switch_is_off(self):
         with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "false"}):
