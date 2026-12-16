@@ -134,7 +134,7 @@ class SniperExecutionTests(unittest.TestCase):
     def test_pump_sell_6024_requotes_once_without_widening_slippage(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
-        self.assertIn("Pump sell preflight overflow 6024; rebuilding once with a fresh quote at unchanged slippage", source)
+        self.assertIn("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage", source)
         self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)", source)
         self.assertIn("fresh_quote_retry_accepted", source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
