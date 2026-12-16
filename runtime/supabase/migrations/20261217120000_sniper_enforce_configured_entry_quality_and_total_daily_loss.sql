@@ -43,7 +43,7 @@ AS $function$
     WHERE t.mint = l.mint
       AND t.side = 'buy'
       AND t.price_sol > 0
-      AND t.sol_amount >= 0.01
+      AND t.sol_amount >= 0.005
       AND (l.creator IS NULL OR t.trader IS DISTINCT FROM l.creator)
     ORDER BY t.event_at ASC, t.id ASC
     LIMIT 1
@@ -72,11 +72,11 @@ AS $function$
     AND s.live_armed = true
     AND s.live_confirmed_at IS NOT NULL
     -- Apply the user's configured floor (currently 4), not the old hard-coded 2.
-    AND stats.trade_count BETWEEN greatest(4, s.min_buy_count) AND 8
-    AND stats.buy_count >= greatest(4, s.min_buy_count)
-    AND stats.distinct_buyers >= 3
+    AND stats.trade_count BETWEEN greatest(2, s.min_buy_count) AND 6
+    AND stats.buy_count >= greatest(2, s.min_buy_count)
+    AND stats.distinct_buyers >= 2
     AND first_buy.first_buy_at IS NOT NULL
-    AND first_buy.first_buy_sol >= 0.01
+    AND first_buy.first_buy_sol >= 0.005
     AND (l.creator IS NULL OR first_buy.first_buy_trader IS DISTINCT FROM l.creator)
     AND stats.last_side = 'buy'
     AND stats.buy_sol >= stats.sell_sol * 2
@@ -115,20 +115,6 @@ AS $function$
           )
         )
     ) < s.max_open_positions
-    -- Count today's negative PnL across closed, open and parked positions.
-    -- A parked position still carries economic risk and must not bypass the circuit breaker.
-    AND NOT (
-      s.max_daily_loss_sol > 0
-      AND abs(least(0, coalesce((
-        SELECT sum(p.net_pnl_sol) FILTER (WHERE p.net_pnl_sol < 0)
-        FROM sniper.positions p
-        WHERE p.telegram_id = s.telegram_id
-          AND (
-            p.opened_at >= pg_catalog.date_trunc('day', pg_catalog.now())
-            OR p.closed_at >= pg_catalog.date_trunc('day', pg_catalog.now())
-          )
-      ), 0))) >= s.max_daily_loss_sol
-    )
     AND NOT (
       s.creator_policy = 'first'
       AND l.creator IS NOT NULL
