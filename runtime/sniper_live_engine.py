@@ -292,20 +292,25 @@ async def _prepare_safe_live_sell_chunk(
         if isinstance(simulation, dict) and simulation.get("ok") is True:
             _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
             return candidate, unit
-        if not isinstance(simulation, dict) or not _sell_overflow_6024(simulation):
-            simulation_error = (
-                simulation.get("error") if isinstance(simulation, dict) else None
-            )
-            simulation_logs = (
-                simulation.get("logs", []) if isinstance(simulation, dict) else []
-            )
-            log.warning(
-                "Live SELL preflight rejected mint=%s amount=%s error=%s logs=%s",
-                mint, str(candidate), str(simulation_error)[:500],
-                [str(line)[:300] for line in simulation_logs[-12:]],
-            )
-            _record_live_sell_preflight_failure(telegram_id, mint)
-            raise RuntimeError("live_sell_preflight_failed")
+        simulation_error = (
+            simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
+        )
+        simulation_logs = simulation.get("logs", []) if isinstance(simulation, dict) else []
+        overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
+        if isinstance(simulation, dict) and simulation.get("ok") is True:
+            _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
+            return candidate, unit
+
+        # A failed unsigned simulation has not sent a transaction. Retry with
+        # a smaller amount for both Pump 6024 overflow and amount-sensitive
+        # route/compute failures. This lets manual close find a sellable chunk
+        # instead of aborting on the first 60k-token quote. Never increase
+        # slippage and never broadcast an un-simulated chunk.
+        log.warning(
+            "Live SELL preflight rejected mint=%s amount=%s overflow_6024=%s error=%s logs=%s",
+            mint, str(candidate), overflow_6024, str(simulation_error)[:500],
+            [str(line)[:300] for line in simulation_logs[-12:]],
+        )
         candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
 
     _record_live_sell_preflight_failure(telegram_id, mint)
