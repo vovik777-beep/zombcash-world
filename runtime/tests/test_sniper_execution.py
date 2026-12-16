@@ -302,7 +302,7 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertEqual(len(updated.account_keys), len(message.account_keys))
         self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3, 4]))
 
-    def test_pump_v2_existing_alt_accounts_are_moved_to_ordered_tail(self):
+    def test_pump_v2_existing_alt_accounts_keep_router_positions_and_append_ordered_tail(self):
         payer = Pubkey.new_unique()
         router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
         pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
@@ -326,7 +326,7 @@ class SniperExecutionTests(unittest.TestCase):
             message, MINT, resolved, user=payer
         )
         accounts = list(bytes(updated.instructions[0].accounts))
-        self.assertEqual(accounts, [0, 2, 5, 3, 4])
+        self.assertEqual(accounts, [0, 3, 2, 4, 5, 3, 4])
         self.assertEqual(
             [str(resolved[index]) for index in accounts[-2:]],
             [str(uva), str(curve_v2)],
@@ -362,7 +362,7 @@ class SniperExecutionTests(unittest.TestCase):
             [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
         )
         self.assertEqual(str(updated.account_keys[-1]), str(expected))
-        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 5, 6, 2, 4]))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 4, 5, 2, 5]))
         self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
