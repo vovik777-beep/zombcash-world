@@ -207,9 +207,14 @@ async def _prepare_safe_live_sell_chunk(
         if isinstance(simulation, dict) and simulation.get("ok") is True:
             return candidate, unit
         if not isinstance(simulation, dict) or not _sell_overflow_6024(simulation):
+            simulation_error = simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
+            simulation_logs = simulation.get("logs") if isinstance(simulation, dict) else []
+            safe_logs = [
+                str(line)[:300] for line in simulation_logs[:12]
+            ] if isinstance(simulation_logs, list) else []
             log.warning(
-                "Live SELL preflight rejected mint=%s amount=%s",
-                mint, str(candidate),
+                "Live SELL preflight rejected mint=%s amount=%s error=%s logs=%s",
+                mint, str(candidate), str(simulation_error)[:240], safe_logs,
             )
             raise RuntimeError("live_sell_preflight_failed")
         candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
