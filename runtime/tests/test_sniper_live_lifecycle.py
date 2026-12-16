@@ -42,6 +42,65 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError("unexpected RPC: " + path)
         return request, calls
 
+
+    async def test_signatureless_buy_reconciler_recovers_unique_confirmed_wallet_transaction(self):
+        calls = []
+        created = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{
+                    "order_id": "22222222-2222-4222-8222-222222222222",
+                    "telegram_id": 123456789, "mint": MINT, "side": "buy",
+                    "signature": None, "created_at": created,
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {"walletId": "33333333-3333-4333-8333-333333333333",
+                        "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": payload["p_status"], "signature": payload.get("p_signature")}
+            if path == "rpc/sniper_wallet_transaction_upsert":
+                return None
+            if path == "rpc/sniper_live_position_apply_fill":
+                return {"positionId": "44444444-4444-4444-8444-444444444444", "status": "open"}
+            if path == "rpc/sniper_live_order_unknown_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        tx = {
+            "slot": 123, "blockTime": int(datetime.now(timezone.utc).timestamp()),
+            "transaction": {"message": {"accountKeys": [WALLET, "22222222222222222222222222222222"]}},
+            "meta": {
+                "err": None, "fee": 5000,
+                "preBalances": [10_000_000_000, 0],
+                "postBalances": [8_997_955_720, 2_039_280],
+                "preTokenBalances": [],
+                "postTokenBalances": [{
+                    "accountIndex": 1, "mint": MINT, "owner": WALLET,
+                    "uiTokenAmount": {"amount": "1000", "decimals": 0, "uiAmountString": "1000"},
+                }],
+            },
+        }
+        async def history_fetcher(public_key, since):
+            self.assertEqual(public_key, WALLET)
+            return [{"signature": "recovered-buy-signature", "slot": 123,
+                     "blockTime": int(datetime.now(timezone.utc).timestamp()), "err": None}]
+        async def transaction_fetcher(signature):
+            self.assertEqual(signature, "recovered-buy-signature")
+            return tx
+
+        with patch("sniper_live_lifecycle.fetch_wallet_signatures_since", new=history_fetcher):
+            result = await reconcile_unknown_live_orders(
+                request, transaction_fetcher=transaction_fetcher,
+            )
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(result["pending"], 0)
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_status"], "confirmed")
+        self.assertEqual(transition["p_signature"], "recovered-buy-signature")
+        applied = next(payload for path, payload in calls if path == "rpc/sniper_live_position_apply_fill")
+        self.assertEqual(applied["p_sol_amount"], "1.00204428")
+
     async def test_unknown_reconciler_promotes_confirmed_signature_without_resending(self):
         calls = []
         async def request(method, path, payload=None):
