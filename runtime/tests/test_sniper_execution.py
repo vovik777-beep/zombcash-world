@@ -14,15 +14,69 @@ from sniper_execution import (
     _append_pump_v2_remaining_account,
     _expand_message_v0_account_keys,
     simulate_pumpportal_sell,
+    simulate_jupiter_sell,
+    _token_amount_to_base_units,
+    _sign_jupiter_transaction,
+    execute_jupiter_local_trade,
 )
 from solders.hash import Hash
 from solders.instruction import CompiledInstruction
+from solders.transaction import VersionedTransaction
+from solders.signature import Signature
+from solders.keypair import Keypair
+import base64
 from solders.message import MessageAddressTableLookup, MessageHeader, MessageV0
 from solders.pubkey import Pubkey
 
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 WALLET = "11111111111111111111111111111111"
+
+
+
+class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
+    def test_token_amount_is_converted_to_exact_base_units(self):
+        self.assertEqual(_token_amount_to_base_units("123.456789", 6), "123456789")
+        self.assertEqual(_token_amount_to_base_units("0.000001", 6), "1")
+
+    def test_jupiter_transaction_is_partially_signed_by_wallet(self):
+        keypair = Keypair()
+        message = MessageV0.try_compile(keypair.pubkey(), [], [], Hash.default())
+        unsigned = VersionedTransaction.populate(message, [Signature.default()])
+        encoded = base64.b64encode(bytes(unsigned)).decode("ascii")
+        signed = VersionedTransaction.from_bytes(_sign_jupiter_transaction(encoded, keypair))
+        self.assertNotEqual(signed.signatures[0], Signature.default())
+
+    async def test_jupiter_sell_preflight_gets_order_and_simulates_without_signing(self):
+        order = {
+            "transaction": "dGVzdA==",
+            "requestId": "request-123",
+            "inAmount": "123456789",
+            "outAmount": "1000000",
+            "router": "metis",
+        }
+        with patch("sniper_execution._get_mint_decimals", new=AsyncMock(return_value=6)), \
+             patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)) as get_order, \
+             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})) as simulate:
+            result = await simulate_jupiter_sell(
+                public_key=WALLET, mint=MINT, amount=123.456789,
+                max_slippage_bps=300,
+            )
+        self.assertTrue(result["ok"])
+        get_order.assert_awaited_once_with(
+            public_key=WALLET, mint=MINT, amount=123.456789,
+            max_slippage_bps=300,
+        )
+        simulate.assert_awaited_once_with(order)
+
+    async def test_jupiter_executor_stays_disabled_when_global_live_switch_is_off(self):
+        with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "false"}):
+            with self.assertRaises(LiveExecutionDisabled):
+                await execute_jupiter_local_trade(
+                    public_key=WALLET, secret_key_base58="invalid",
+                    mint=MINT, side="sell", amount=1,
+                    max_slippage_bps=300,
+                )
 
 
 class SniperExecutionTests(unittest.TestCase):
