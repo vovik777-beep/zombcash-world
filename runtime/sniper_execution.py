@@ -235,6 +235,12 @@ async def fetch_wallet_signatures_since_with_status(public_key: str, since_times
             complete = True
             break
         reached_boundary = False
+        page_timestamps_complete = all(
+            isinstance(item, dict)
+            and isinstance(item.get("blockTime"), int)
+            and not isinstance(item.get("blockTime"), bool)
+            for item in result
+        )
         for item in result:
             if not isinstance(item, dict):
                 continue
@@ -249,8 +255,11 @@ async def fetch_wallet_signatures_since_with_status(public_key: str, since_times
                 continue
             if isinstance(signature, str) and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
                 found.append({"signature": signature, "slot": item.get("slot"), "blockTime": block_time, "err": item.get("err")})
-        if reached_boundary or len(result) < 1000:
-            complete = True
+        if reached_boundary:
+            complete = page_timestamps_complete
+            break
+        if len(result) < 1000:
+            complete = page_timestamps_complete
             break
         last = result[-1] if result else None
         before = last.get("signature") if isinstance(last, dict) else None
