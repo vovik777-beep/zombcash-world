@@ -371,6 +371,44 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             ["broadcasting", "submitted", "confirmed"],
         )
 
+
+    async def test_sell_preflight_selects_explicit_pool_before_broadcast(self):
+        request, calls = self.make_supabase()
+        simulated = []
+        executed = []
+
+        async def token_balance_checker(public_key, mint):
+            return {"amount": "1000", "decimals": 0}
+
+        async def simulator(**kwargs):
+            simulated.append(kwargs["pool"])
+            if kwargs["pool"] == "auto":
+                return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
+            if kwargs["pool"] == "pump-amm":
+                return {"ok": True, "error": None, "logs": []}
+            return {"ok": False, "error": "pool unavailable", "logs": []}
+
+        async def executor(**kwargs):
+            executed.append(kwargs)
+            return {"status": "confirmed", "signature": "manual-sell-signature", "slot": 43}
+
+        result = await submit_live_order(
+            telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
+            amount=1000, supabase_request=request, executor=executor,
+            token_balance_checker=token_balance_checker,
+            balance_checker=self.balance_ok, allow_manual_exit=True,
+            preflight_simulator=simulator,
+        )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(simulated[:2], ["auto", "pump-amm"])
+        self.assertEqual(executed[0]["pool"], "pump-amm")
+        self.assertEqual(executed[0]["amount"], 1000)
+        self.assertLess(
+            [path for path, _ in calls].index("rpc/sniper_live_order_prepare"),
+            [path for path, _ in calls].index("rpc/sniper_live_order_transition"),
+        )
+
     async def test_manual_sell_override_does_not_allow_buy_when_global_switch_is_off(self):
         request, calls = self.make_supabase()
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False):
