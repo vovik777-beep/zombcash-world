@@ -27,7 +27,7 @@ class SniperEarlyEntryWashResistantTests(unittest.TestCase):
 
     def test_rejects_single_wallet_trade_dominance(self):
         self.assertIn("stats.max_trader_trade_count <= ceil(stats.trade_count * 0.60)", MIGRATION)
-        self.assertIn("trader_trade.trader IS NOT DISTINCT FROM t.trader", MIGRATION)
+        self.assertIn("GROUP BY trader_trade.trader", MIGRATION)
 
     def test_preserves_existing_live_safety_and_exposure_gates(self):
         self.assertIn("s.live_armed = true", MIGRATION)
