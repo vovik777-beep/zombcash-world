@@ -761,8 +761,9 @@ async def live_exit_worker(supabase_request, state) -> None:
                     now_monotonic = time.monotonic()
                     if result["triggered"] or now_monotonic - last_log_at >= 30.0:
                         log.info(
-                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s",
+                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s",
                             result["checked"], result["triggered"], result["stale"], result["errors"],
+                            len(state.get("liveUnknownSellOrders") or []),
                         )
                         last_log_at = now_monotonic
             now_monotonic = time.monotonic()
