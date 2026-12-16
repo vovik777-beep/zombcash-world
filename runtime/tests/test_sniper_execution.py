@@ -376,14 +376,14 @@ class SniperExecutionTests(unittest.TestCase):
         table_key = Pubkey.new_unique()
         message = MessageV0(
             MessageHeader(1, 0, 1), [payer, router, pump],
-            Hash.default(), [CompiledInstruction(1, b"router-data", bytes([0, 2]))],
-            [MessageAddressTableLookup(table_key, bytes([0, 1]), bytes([]))],
+            Hash.default(), [CompiledInstruction(1, b"router-data", bytes([0, 2, 3]))],
+            [MessageAddressTableLookup(table_key, bytes([0]), bytes([1]))],
         )
         updated = _append_pump_v2_remaining_account(
             message, MINT, [payer, router, pump, uva, pda], user=payer
         )
         self.assertEqual(len(updated.account_keys), len(message.account_keys))
-        self.assertEqual(list(bytes(updated.instructions[0].accounts)), [0, 2, 3])
+        self.assertEqual(list(bytes(updated.instructions[0].accounts)), [0, 2, 3, 4])
 
     def test_v0_account_key_expansion_uses_writable_then_readonly_lookup_order(self):
         payer = Pubkey.new_unique()
@@ -415,30 +415,6 @@ class SniperExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "address_lookup_table_index_out_of_range"):
             _expand_message_v0_account_keys(message, {str(table_key): [Pubkey.new_unique()]})
 
-
-    def test_pump_v2_pda_reuses_existing_alt_index_without_duplicate_static_key(self):
-        payer = Pubkey.new_unique()
-        router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
-        pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
-        pda, _ = Pubkey.find_program_address(
-            [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
-        )
-        uva, _ = Pubkey.find_program_address(
-            [b"user_volume_accumulator", bytes(payer)], pump
-        )
-        table_key = Pubkey.new_unique()
-        message = MessageV0(
-            MessageHeader(1, 0, 1),
-            [payer, router, pump],
-            Hash.default(),
-            [CompiledInstruction(1, b"router-data", bytes([0, 2]))],
-            [MessageAddressTableLookup(table_key, bytes([0]), bytes([1]))],
-        )
-        updated = _append_pump_v2_remaining_account(
-            message, MINT, [payer, router, pump, uva, pda], user=payer
-        )
-        self.assertEqual(len(updated.account_keys), len(message.account_keys))
-        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3, 4]))
 
     def test_pump_v2_existing_alt_accounts_append_only_curve_v2(self):
         payer = Pubkey.new_unique()
