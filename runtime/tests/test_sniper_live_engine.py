@@ -740,6 +740,53 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["triggered"], 1)
         self.assertEqual(len(calls), 1)
 
+    async def test_exit_worker_locks_profit_after_fast_peak_reverses(self):
+        calls = []
+        async def request(method, path, payload=None):
+            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "net_pnl_pct": "6.5", "take_profit_pct": "12", "stop_loss_pct": "15",
+                    "peak_net_pnl_pct": "12", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
+                    "last_exit_order_id": None,
+                }]
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 1)
+        self.assertEqual(calls[0]["side"], "sell")
+        self.assertEqual(calls[0]["amount"], 1000.0)
+
+    async def test_exit_worker_does_not_trigger_profit_lock_above_floor(self):
+        calls = []
+        async def request(method, path, payload=None):
+            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": "11111111-1111-4111-8111-111111111111",
+                    "telegram_id": 7, "mint": MINT, "quantity": "1000",
+                    "net_pnl_pct": "8", "take_profit_pct": "12", "stop_loss_pct": "15",
+                    "peak_net_pnl_pct": "12", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
+                    "last_exit_order_id": None,
+                }]
+            raise AssertionError(path)
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(calls, [])
+
     async def test_exit_worker_uses_tighter_trail_after_sixty_percent_peak(self):
         calls = []
         async def request(method, path, payload=None):
