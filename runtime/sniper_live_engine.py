@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from sniper_execution import (
-    classify_signature_status, fetch_signature_status,
+    _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
     get_wallet_token_balance, simulate_pumpportal_sell,
 )
@@ -540,14 +540,15 @@ async def _verified_expired_unknown_sell_for_position(
         return False
 
 
-async def _expire_verified_unsigned_unknown_sells_for_mint(
+async def _expire_verified_stale_unknown_sells_for_mint(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
     telegram_id: int,
     mint: str,
+    expected_quantity: Decimal,
     unknown_sell_orders: list[dict] | None,
 ) -> list[str]:
-    """Mark only expired unsigned unknown SELLs failed after DB + wallet verification."""
+    """Clear only old unknown SELLs proven not to have landed and with unchanged token balance."""
     expired_order_ids: list[str] = []
     current = datetime.now(timezone.utc)
     candidates = [
@@ -557,7 +558,6 @@ async def _expire_verified_unsigned_unknown_sells_for_mint(
         and str(item.get("mint") or "") == mint
         and int(item.get("telegram_id") or 0) == telegram_id
         and item.get("order_id")
-        and not str(item.get("signature") or "").strip()
     ]
     candidates.sort(
         key=lambda item: _parse_datetime(item.get("created_at"))
@@ -566,25 +566,82 @@ async def _expire_verified_unsigned_unknown_sells_for_mint(
     for item in candidates:
         order_id = str(item["order_id"])
         created_at = _parse_datetime(item.get("created_at"))
-        if created_at is None or (current - created_at).total_seconds() < 180:
+        if created_at is None:
             continue
-        if not await _verified_retryable_exit_balance(
-            supabase_request, order_id, mint
-        ):
+        age_seconds = (current - created_at).total_seconds()
+        if age_seconds < 180:
             continue
-        result = await supabase_request(
-            "POST", "rpc/sniper_live_order_transition",
-            payload={
-                "p_order_id": order_id,
-                "p_status": "failed",
-                "p_error_code": "expired_unknown_sell_recovered",
-            },
-        )
-        if isinstance(result, dict) and result.get("status") == "failed":
-            expired_order_ids.append(order_id)
-            log.info(
-                "[Sniper] Expired unsigned unknown SELL cleared order=%s mint=%s age_s=%s",
-                order_id, mint, int((current - created_at).total_seconds()),
+
+        signature = str(item.get("signature") or "").strip()
+        if signature:
+            try:
+                signature_status = await fetch_signature_status(signature)
+                if signature_status is not None:
+                    classified = classify_signature_status(signature_status)
+                    confirmation_status = str(
+                        signature_status.get("confirmationStatus") or ""
+                    ).lower() if isinstance(signature_status, dict) else ""
+                    if classified in {"confirmed", "failed"}:
+                        continue
+                    if confirmation_status not in {"processed", "receivedsignature"}:
+                        continue
+                transaction = await _solana_rpc_call(
+                    "getTransaction",
+                    [signature, {
+                        "encoding": "json",
+                        "commitment": "confirmed",
+                        "maxSupportedTransactionVersion": 0,
+                    }],
+                )
+                if transaction is not None:
+                    continue
+            except Exception as exc:
+                log.warning(
+                    "Expired unknown SELL chain lookup failed order=%s (%s)",
+                    order_id, type(exc).__name__,
+                )
+                continue
+
+        try:
+            allowed = await supabase_request(
+                "POST", "rpc/sniper_live_exit_retry_allowed",
+                payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
+            )
+            if allowed is not True:
+                continue
+            wallet = await supabase_request(
+                "POST", "rpc/sniper_live_order_wallet_get",
+                payload={"p_order_id": order_id},
+            )
+            if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+                continue
+            balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+            amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
+            tolerance = Decimal("0.000001")
+            if not amount.is_finite() or amount <= 0 or amount + tolerance < expected_quantity:
+                log.info(
+                    "[Sniper] Keeping unknown SELL for reconciliation order=%s mint=%s wallet_balance=%s position_quantity=%s",
+                    order_id, mint, str(amount), str(expected_quantity),
+                )
+                continue
+            transition = await supabase_request(
+                "POST", "rpc/sniper_live_order_transition",
+                payload={
+                    "p_order_id": order_id,
+                    "p_status": "failed",
+                    "p_error_code": "expired_unknown_sell_recovered",
+                },
+            )
+            if isinstance(transition, dict) and transition.get("status") == "failed":
+                expired_order_ids.append(order_id)
+                log.info(
+                    "[Sniper] Expired unknown SELL cleared order=%s mint=%s age_s=%s signature_present=%s",
+                    order_id, mint, int(age_seconds), bool(signature),
+                )
+        except (Exception, InvalidOperation) as exc:
+            log.warning(
+                "Expired unknown SELL verification failed order=%s (%s)",
+                order_id, type(exc).__name__,
             )
     return expired_order_ids
 
@@ -630,10 +687,11 @@ async def process_live_exit_positions(
                 continue
 
             mint_for_recovery = str(row.get("mint") or "")
-            await _expire_verified_unsigned_unknown_sells_for_mint(
+            await _expire_verified_stale_unknown_sells_for_mint(
                 supabase_request,
                 telegram_id=telegram_id,
                 mint=mint_for_recovery,
+                expected_quantity=Decimal(str(row.get("quantity") or "0")),
                 unknown_sell_orders=unknown_sell_orders,
             )
 
