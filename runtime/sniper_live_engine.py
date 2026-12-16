@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 from sniper_execution import (
     _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    get_wallet_token_balance, simulate_pumpportal_sell,
+    get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell,
 )
 from sniper_live_lifecycle import submit_live_order
 
@@ -287,6 +287,7 @@ async def _prepare_safe_live_sell_chunk(
     # selected pool has passed simulation.
     for pool in ("pump-amm", "raydium", "raydium-cpmm"):
         route_attempts.append((pool, 4))
+    route_attempts.append(("jupiter", 1))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         if pool != "auto" and not saw_overflow_6024:
@@ -295,7 +296,12 @@ async def _prepare_safe_live_sell_chunk(
             if candidate < unit:
                 break
             try:
-                simulation = await simulator(
+                route_simulator = (
+                    simulate_jupiter_sell
+                    if pool == "jupiter" and simulator is simulate_pumpportal_sell
+                    else simulator
+                )
+                simulation = await route_simulator(
                     public_key=str(wallet["publicKey"]),
                     mint=mint,
                     amount=float(candidate),
