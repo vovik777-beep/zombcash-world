@@ -294,13 +294,23 @@ async def _prepare_safe_live_sell_chunk(
         for _ in range(attempts):
             if candidate < unit:
                 break
-            simulation = await simulator(
-                public_key=str(wallet["publicKey"]),
-                mint=mint,
-                amount=float(candidate),
-                max_slippage_bps=slippage_bps,
-                pool=pool,
-            )
+            try:
+                simulation = await simulator(
+                    public_key=str(wallet["publicKey"]),
+                    mint=mint,
+                    amount=float(candidate),
+                    max_slippage_bps=slippage_bps,
+                    pool=pool,
+                )
+            except Exception as exc:
+                # A pool-specific HTTP 400/build error must not abort the
+                # remaining route candidates. Keep the order unsigned and
+                # continue to the next explicit pool after a known 6024.
+                log.warning(
+                    "Live SELL preflight route unavailable mint=%s pool=%s error=%s",
+                    mint, pool, type(exc).__name__,
+                )
+                break
             simulation_error = (
                 simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
             )
