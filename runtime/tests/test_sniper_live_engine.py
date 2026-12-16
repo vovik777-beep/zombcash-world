@@ -12,6 +12,7 @@ from sniper_live_engine import (
     _LIVE_SELL_PREFLIGHT_COOLDOWNS,
     _live_sell_preflight_cooldown_active,
     _prepare_safe_live_sell_chunk,
+    _effective_stop_loss_trigger_pct,
     _live_database_missing_checks,
     live_entry_worker,
     live_exit_worker,
@@ -26,6 +27,11 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def test_stop_loss_trigger_reserves_execution_drift(self):
+        self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 300), 12.5)
+        self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 100), 14.0)
+        self.assertAlmostEqual(_effective_stop_loss_trigger_pct(5.0, 300), 4.0)
+        self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 0), 15.0)
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
         key = (7, MINT)
         _LIVE_SELL_PREFLIGHT_COOLDOWNS[key] = time.monotonic() + 60
