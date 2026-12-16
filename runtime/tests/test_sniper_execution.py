@@ -11,10 +11,11 @@ from sniper_execution import (
     live_execution_ready,
     classify_signature_status,
     _append_pump_v2_remaining_account,
+    _expand_message_v0_account_keys,
 )
 from solders.hash import Hash
 from solders.instruction import CompiledInstruction
-from solders.message import MessageHeader, MessageV0
+from solders.message import MessageAddressTableLookup, MessageHeader, MessageV0
 from solders.pubkey import Pubkey
 
 
@@ -185,6 +186,36 @@ class SniperExecutionTests(unittest.TestCase):
         updated = _append_pump_v2_remaining_account(message, MINT)
         self.assertEqual(len(updated.account_keys), len(message.account_keys))
         self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3]))
+
+    def test_v0_account_key_expansion_uses_writable_then_readonly_lookup_order(self):
+        payer = Pubkey.new_unique()
+        table_key = Pubkey.new_unique()
+        addresses = [Pubkey.new_unique() for _ in range(3)]
+        message = MessageV0(
+            MessageHeader(1, 0, 0),
+            [payer],
+            Hash.default(),
+            [CompiledInstruction(0, b"router-data", bytes([0, 1, 2, 3]))],
+            [MessageAddressTableLookup(table_key, bytes([2, 0]), bytes([1]))],
+        )
+        expanded = _expand_message_v0_account_keys(message, {str(table_key): addresses})
+        self.assertEqual(expanded, [payer, addresses[2], addresses[0], addresses[1]])
+        self.assertEqual(
+            [str(expanded[index]) for index in bytes(message.instructions[0].accounts)],
+            [str(payer), str(addresses[2]), str(addresses[0]), str(addresses[1])],
+        )
+
+    def test_v0_account_key_expansion_rejects_missing_or_invalid_lookup_indexes(self):
+        payer = Pubkey.new_unique()
+        table_key = Pubkey.new_unique()
+        message = MessageV0(
+            MessageHeader(1, 0, 0), [payer], Hash.default(), [],
+            [MessageAddressTableLookup(table_key, bytes([2]), bytes([]))],
+        )
+        with self.assertRaisesRegex(Exception, "address_lookup_table_unavailable"):
+            _expand_message_v0_account_keys(message, {})
+        with self.assertRaisesRegex(Exception, "address_lookup_table_index_out_of_range"):
+            _expand_message_v0_account_keys(message, {str(table_key): [Pubkey.new_unique()]})
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
