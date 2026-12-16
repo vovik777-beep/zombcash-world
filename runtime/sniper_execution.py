@@ -726,8 +726,18 @@ async def execute_pumpportal_local_trade(
                     )
                     for line in sim_logs
                 )
-                if side == "sell" and overflow_6024:
-                    log.warning("Pump sell preflight overflow 6024; rebuilding once with a fresh quote at unchanged slippage mint=%s", mint)
+                too_much_sol_6002 = any(
+                    isinstance(line, str) and (
+                        "Error Number: 6002" in line
+                        or "custom program error: 0x1772" in line.lower()
+                        or "TooMuchSolRequired" in line
+                    )
+                    for line in sim_logs
+                )
+                retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)
+                if retry_stale_quote:
+                    retry_reason = "buy quote moved (6002)" if side == "buy" else "sell overflow (6024)"
+                    log.warning("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage mint=%s", retry_reason, mint)
                     try:
                         retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
                         retry_transaction = VersionedTransaction.from_bytes(retry_signed)
@@ -792,7 +802,9 @@ async def execute_pumpportal_local_trade(
                                 retry_http, retry_code, retry_overflow,
                                 retry_failing_program or "unknown", retry_safe_logs,
                             )
-                            raise LiveExecutionError("pump_program_overflow_6024_after_fresh_quote" if retry_overflow else "solana_sell_retry_rejected_" + str(retry_code or ("http_" + str(retry_http))))
+                            if side == "sell" and retry_overflow:
+                                raise LiveExecutionError("pump_program_overflow_6024_after_fresh_quote")
+                            raise LiveExecutionError("solana_" + side + "_fresh_quote_retry_rejected_" + str(retry_code or ("http_" + str(retry_http))))
                     except LiveExecutionError:
                         raise
                     except Exception as exc:
