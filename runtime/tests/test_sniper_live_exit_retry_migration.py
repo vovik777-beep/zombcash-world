@@ -32,6 +32,25 @@ class SniperLiveExitRetryMigrationTests(unittest.TestCase):
         self.assertIn("o.wallet_id=p.wallet_id", migration)
         self.assertIn("o.mint=p.mint", migration)
 
+    def test_manual_retry_after_unsigned_6024_is_owner_scoped_and_never_automated(self):
+        root = Path(__file__).resolve().parents[1]
+        migration = (
+            root / "supabase" / "migrations"
+            / "20261216215000_sniper_live_manual_exit_retry_after_6024.sql"
+        ).read_text(encoding="utf-8")
+        engine = (root / "sniper_live_engine.py").read_text(encoding="utf-8")
+
+        self.assertIn("public.sniper_live_manual_exit_retry_allowed", migration)
+        self.assertIn("p.telegram_id = p_telegram_id", migration)
+        self.assertIn("p.status = 'open'", migration)
+        self.assertIn("o.status = 'failed'", migration)
+        self.assertIn("o.signature IS NULL", migration)
+        self.assertIn("o.error_code = 'pump_program_overflow_6024_after_fresh_quote'", migration)
+        self.assertIn("w.custody_mode = 'managed'", migration)
+        self.assertIn("pending.status IN ('prepared','broadcasting','submitted','unknown')", migration)
+        self.assertIn("rpc/sniper_live_manual_exit_retry_allowed", engine)
+        self.assertIn("allow_manual_exit=True", engine)
+
     def test_live_health_requires_retry_support_before_arming(self):
         migration = (
             Path(__file__).resolve().parents[1]
