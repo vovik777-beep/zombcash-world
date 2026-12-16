@@ -12,6 +12,7 @@ from sniper_execution import (
     live_execution_ready,
     classify_signature_status,
     _append_pump_v2_remaining_account,
+    _prepare_local_trade_order_v2_accounts,
     _expand_message_v0_account_keys,
     simulate_pumpportal_sell,
     simulate_jupiter_sell,
@@ -300,6 +301,30 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn("VersionedTransaction.populate(message, signatures)", builder)
         self.assertNotIn("Keypair", builder)
         self.assertNotIn("sendTransaction", builder)
+
+    async def test_shrine_unsigned_sell_order_gets_only_bonding_curve_v2_tail(self):
+        payer = Pubkey.new_unique()
+        pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        token_account = Pubkey.new_unique()
+        uva, _ = Pubkey.find_program_address([b"user_volume_accumulator", bytes(payer)], pump)
+        message = MessageV0(
+            MessageHeader(1, 0, 0), [payer, pump, token_account, uva],
+            Hash.default(), [CompiledInstruction(1, b"sell-v3", bytes([0, 2, 3]))], [],
+        )
+        unsigned = VersionedTransaction.populate(message, [Signature.default()])
+        order = {"tx": base64.b64encode(bytes(unsigned)).decode("ascii")}
+        with patch("sniper_execution._resolve_message_v0_account_keys", new=AsyncMock(return_value=list(message.account_keys))):
+            updated_order = await _prepare_local_trade_order_v2_accounts(
+                order, mint=MINT, public_key=str(payer), provider="shrine",
+            )
+        updated_tx = VersionedTransaction.from_bytes(base64.b64decode(updated_order["tx"]))
+        accounts = list(bytes(updated_tx.message.instructions[0].accounts))
+        curve_v2, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
+        )
+        self.assertEqual(str(updated_tx.message.account_keys[accounts[-1]]), str(curve_v2))
+        self.assertEqual(accounts.count(3), 1)
+        self.assertEqual(updated_tx.signatures, [Signature.default()])
 
     def test_pump_sell_appends_only_bonding_curve_v2_after_fixed_user_volume_accumulator(self):
         payer = Pubkey.new_unique()
