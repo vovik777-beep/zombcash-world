@@ -861,6 +861,23 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     log.warning("[Sniper] Paper position watchdog failed (%s)", type(exc).__name__)
             await asyncio.sleep(5)
 
+    async def trade_history_pruner() -> None:
+        """Prune the bounded trade-history table in small batches, outside trade ingestion."""
+        while True:
+            try:
+                result = await supabase_request(
+                    "POST", "rpc/sniper_trade_prune", payload={"p_batch_size": 2000}
+                )
+                if isinstance(result, dict):
+                    deleted = int(result.get("deleted") or 0)
+                    if deleted:
+                        log.info("[Sniper] Trade history pruned in background: deleted=%s", deleted)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("[Sniper] Trade history pruning failed (%s)", type(exc).__name__)
+            await asyncio.sleep(300)
+
     async def startup(application: web.Application) -> None:
         application["sniper_launch_feed_set_enabled"] = set_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
@@ -876,6 +893,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
         )
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
+        application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
         application["sniper_paper_price_feed_task"] = asyncio.create_task(
             paper_price_mark_worker(supabase_request, FEED_STATE)
         )
@@ -902,13 +920,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         shrine_task = application.get("shrine_trade_feed_task")
         shrine_paper_task = application.get("shrine_paper_subscription_task")
         watchdog_task = application.get("sniper_paper_watchdog_task")
+        trade_pruner_task = application.get("sniper_trade_pruner_task")
         helius_task = application.get("helius_trade_feed_task")
         price_task = application.get("sniper_paper_price_feed_task")
         live_price_task = application.get("sniper_live_price_feed_task")
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
