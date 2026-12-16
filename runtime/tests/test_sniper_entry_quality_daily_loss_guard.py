@@ -19,16 +19,15 @@ class SniperEntryQualityDailyLossGuardTests(unittest.TestCase):
         self.assertIn("count(DISTINCT t.trader) FILTER (WHERE t.side = 'buy' AND t.trader IS NOT NULL)", MIGRATION)
         self.assertIn("stats.distinct_buyers >= 2", MIGRATION)
 
-    def test_entry_guard_includes_open_and_parked_positions(self):
-        self.assertIn("p.opened_at >= pg_catalog.date_trunc('day', pg_catalog.now())", MIGRATION)
-        self.assertIn("p.closed_at >= pg_catalog.date_trunc('day', pg_catalog.now())", MIGRATION)
-        self.assertNotIn("p.status = 'closed'", MIGRATION)
+    def test_entry_guard_has_no_daily_loss_circuit_breaker(self):
+        self.assertNotIn("max_daily_loss_sol", MIGRATION)
+        self.assertNotIn("daily_loss", MIGRATION.lower())
 
     def test_existing_social_creator_and_exposure_gates_remain(self):
         self.assertIn("s.require_socials", MIGRATION)
         self.assertIn("s.creator_policy = 'first'", MIGRATION)
         self.assertIn("s.max_open_positions", MIGRATION)
-        self.assertIn("s.max_daily_loss_sol", MIGRATION)
+        self.assertNotIn("s.max_daily_loss_sol", MIGRATION)
 
 
 if __name__ == "__main__":
