@@ -423,6 +423,26 @@ def _append_pump_v2_remaining_account(
     )
 
 
+def _expand_message_v0_account_keys(message: MessageV0, lookup_addresses: dict[str, list[Pubkey]]) -> list[Pubkey]:
+    """Resolve compiled account indexes using Solana v0 loaded-address ordering."""
+    writable_loaded: list[Pubkey] = []
+    readonly_loaded: list[Pubkey] = []
+    for lookup in message.address_table_lookups:
+        table_key = str(lookup.account_key)
+        addresses = lookup_addresses.get(table_key)
+        if addresses is None:
+            raise LiveExecutionError("address_lookup_table_unavailable")
+        for index in bytes(lookup.writable_indexes):
+            if index >= len(addresses):
+                raise LiveExecutionError("address_lookup_table_index_out_of_range")
+            writable_loaded.append(addresses[index])
+        for index in bytes(lookup.readonly_indexes):
+            if index >= len(addresses):
+                raise LiveExecutionError("address_lookup_table_index_out_of_range")
+            readonly_loaded.append(addresses[index])
+    return list(message.account_keys) + writable_loaded + readonly_loaded
+
+
 async def _resolve_message_v0_account_keys(message: MessageV0) -> list[Pubkey]:
     """Resolve every ALT used by a v0 message through read-only Solana RPC."""
     lookup_addresses: dict[str, list[Pubkey]] = {}
