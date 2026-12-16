@@ -240,7 +240,11 @@ async def fetch_wallet_signatures_since_with_status(public_key: str, since_times
                 continue
             block_time = item.get("blockTime")
             signature = item.get("signature")
-            if isinstance(block_time, int) and block_time < since_timestamp:
+            # A missing timestamp makes the scan inconclusive: do not claim
+            # completeness and never release an order based on this page.
+            if not isinstance(block_time, int) or isinstance(block_time, bool):
+                continue
+            if block_time < since_timestamp:
                 reached_boundary = True
                 continue
             if isinstance(signature, str) and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
