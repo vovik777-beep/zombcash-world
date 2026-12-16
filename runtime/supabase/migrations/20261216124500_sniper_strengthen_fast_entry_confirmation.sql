@@ -99,4 +99,4 @@ $function$;
 
 UPDATE sniper.user_settings
 SET min_buy_count = 4, updated_at = pg_catalog.now()
-WHERE min_buy_count < 4;
+WHERE telegram_id = 8461681081;
