@@ -357,6 +357,55 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
         self.assertEqual(current_quantity, 0)
 
+    async def test_expired_unknown_exit_uses_db_retry_gate_without_reconciliation_list(self):
+        position_id = "11111111-1111-4111-8111-111111111111"
+        old_order_id = "22222222-2222-4222-8222-222222222222"
+        current_quantity = Decimal("130000")
+        submitted = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
+            if path == "rpc/sniper_live_open_positions":
+                return [] if current_quantity <= 0 else [{
+                    "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                    "quantity": str(current_quantity), "net_pnl_pct": "5",
+                    "take_profit_pct": "12", "stop_loss_pct": "20",
+                    "peak_net_pnl_pct": "5", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_exit_order_id": old_order_id,
+                }]
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111"}
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def balance_checker(public_key, mint):
+            return {"amount": str(current_quantity), "decimals": 6}
+
+        async def simulator(**kwargs):
+            return {"ok": True, "error": None, "logs": []}
+
+        async def submit_order(**kwargs):
+            nonlocal current_quantity
+            submitted.append(kwargs)
+            current_quantity -= Decimal(str(kwargs["amount"]))
+            return {"status": "confirmed", "fillApplied": True, "orderId": str(len(submitted))}
+
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            result = await process_live_exit_positions(
+                request, submit_order=submit_order, now=NOW, simulate_sell=simulator,
+            )
+
+        self.assertEqual(result["triggered"], 1)
+        self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
+        self.assertEqual(current_quantity, 0)
+
     async def test_exit_worker_records_failed_order_and_waits_for_retry_cooldown(self):
         calls = []
         async def request(method, path, payload=None):
