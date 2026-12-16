@@ -829,3 +829,39 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    async def test_blocked_sell_mint_is_skipped_and_6024_parking_sweep_runs(self):
+        calls = []
+        position_id = "11111111-1111-4111-8111-111111111111"
+
+        async def request(method, path, payload=None):
+            calls.append(path)
+            if path == "rpc/sniper_live_auto_park_repeated_6024":
+                return 0
+            if path == "rpc/sniper_live_sell_blocked_mints":
+                return [{"telegram_id": 7, "mint": MINT}]
+            if path == "rpc/sniper_live_open_positions":
+                return [{
+                    "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                    "quantity": "1000", "net_pnl_pct": "-30",
+                    "take_profit_pct": "12", "stop_loss_pct": "20",
+                    "peak_net_pnl_pct": "0", "trailing_distance_pct": "8",
+                    "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+                    "last_exit_order_id": None,
+                }]
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
+            raise AssertionError(path)
+
+        async def submit_order(**kwargs):
+            self.fail("A mint with a pending/unreconciled SELL must not be submitted again")
+
+        result = await process_live_exit_positions(
+            request, submit_order=submit_order, now=NOW,
+        )
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(result["errors"], 0)
+        self.assertIn("rpc/sniper_live_auto_park_repeated_6024", calls)
+        self.assertIn("rpc/sniper_live_sell_blocked_mints", calls)
