@@ -163,6 +163,7 @@ async def _prepare_safe_live_sell_chunk(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
     telegram_id: int,
+    position_id: str,
     mint: str,
     remaining: Decimal,
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
@@ -224,6 +225,34 @@ async def _prepare_safe_live_sell_chunk(
             max_slippage_bps=slippage_bps,
         )
         if isinstance(simulation, dict) and simulation.get("ok") is True:
+            proceeds = simulation.get("expectedProceedsLamports")
+            full_fee = simulation.get("transactionFeeLamports")
+            if (
+                simulation.get("economicCheckAvailable") is not True
+                or not isinstance(proceeds, int)
+                or not isinstance(full_fee, int)
+                or proceeds < 0
+                or full_fee < 0
+            ):
+                _record_live_sell_preflight_failure(telegram_id, mint)
+                raise RuntimeError("live_sell_economic_preflight_unavailable")
+            if proceeds <= full_fee:
+                parked = await supabase_request(
+                    "POST", "rpc/sniper_live_position_park_unprofitable",
+                    payload={
+                        "p_position_id": position_id,
+                        "p_expected_proceeds_lamports": proceeds,
+                        "p_transaction_fee_lamports": full_fee,
+                    },
+                )
+                if parked is not True:
+                    raise RuntimeError("live_sell_park_failed")
+                _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
+                log.warning(
+                    "[Sniper] Position parked: simulated proceeds do not exceed transaction fee mint=%s proceeds_lamports=%s fee_lamports=%s",
+                    mint, proceeds, full_fee,
+                )
+                raise RuntimeError("live_sell_parked_unprofitable")
             _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
             return candidate, unit
         if not isinstance(simulation, dict) or not _sell_overflow_6024(simulation):
@@ -272,6 +301,7 @@ async def _submit_live_sell_in_chunks(
         chunk, unit = await _prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=telegram_id,
+            position_id=position_id,
             mint=mint,
             remaining=remaining,
             simulator=simulator,
@@ -425,12 +455,20 @@ async def manual_close_live_position(
             simulator=simulate_sell,
         )
 
+    safe_amount, _unit = await _prepare_safe_live_sell_chunk(
+        supabase_request,
+        telegram_id=telegram_id,
+        position_id=normalized_position_id,
+        mint=mint,
+        remaining=quantity,
+        simulator=simulate_sell,
+    )
     result = await submit_order(
         telegram_id=telegram_id,
         client_order_id=str(uuid.uuid4()),
         mint=mint,
         side="sell",
-        amount=float(quantity),
+        amount=float(safe_amount),
         supabase_request=supabase_request,
     )
     if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
@@ -882,6 +920,14 @@ async def process_live_exit_positions(
                     simulator=simulate_sell,
                 )
             else:
+                safe_amount, _unit = await _prepare_safe_live_sell_chunk(
+                    supabase_request,
+                    telegram_id=telegram_id,
+                    position_id=position_id,
+                    mint=mint,
+                    remaining=Decimal(str(quantity)),
+                    simulator=simulate_sell,
+                )
                 client_order_id = str(uuid.uuid5(
                     uuid.NAMESPACE_URL,
                     f"zombcash-live-exit:{position_id}:{reason}:{previous_exit}",
@@ -891,7 +937,7 @@ async def process_live_exit_positions(
                     client_order_id=client_order_id,
                     mint=mint,
                     side="sell",
-                    amount=quantity,
+                    amount=float(safe_amount),
                     supabase_request=supabase_request,
                 )
                 if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):

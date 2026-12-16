@@ -599,7 +599,7 @@ async def simulate_pumpportal_sell(
     *, public_key: str, mint: str, amount: float,
     max_slippage_bps: int, priority_fee_sol: float | None = None,
 ) -> dict:
-    """Build and simulate a SELL without retrieving secrets, signing, or broadcasting."""
+    """Build and simulate an unsigned SELL; report wallet proceeds and full fee."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
         raise ValueError("invalid_wallet_public_key")
     fee = priority_fee_sol
@@ -615,24 +615,55 @@ async def simulate_pumpportal_sell(
             session, trade_request, Pubkey.from_string(public_key)
         )
     encoded = base64.b64encode(unsigned_bytes).decode("ascii")
+    message = VersionedTransaction.from_bytes(unsigned_bytes).message
+    encoded_message = base64.b64encode(bytes(message)).decode("ascii")
+
+    before = await _solana_rpc_call("getBalance", [public_key, {"commitment": "confirmed"}])
+    before_value = before.get("value") if isinstance(before, dict) else None
+    if not isinstance(before_value, int) or before_value < 0:
+        raise LiveExecutionError("sell_preflight_wallet_balance_unavailable")
+
+    fee_result = await _solana_rpc_call(
+        "getFeeForMessage", [encoded_message, {"commitment": "confirmed"}]
+    )
+    fee_value = fee_result.get("value") if isinstance(fee_result, dict) else None
+    if not isinstance(fee_value, int) or fee_value < 0:
+        raise LiveExecutionError("sell_preflight_transaction_fee_unavailable")
+
     result = await _solana_rpc_call(
         "simulateTransaction",
         [encoded, {
             "encoding": "base64", "commitment": "confirmed",
             "sigVerify": False, "replaceRecentBlockhash": True,
             "innerInstructions": True,
+            "accounts": {"encoding": "base64", "addresses": [public_key]},
         }],
     )
     value = result.get("value") if isinstance(result, dict) else None
     if not isinstance(value, dict):
         raise LiveExecutionError("pumpportal_simulation_response_invalid")
     logs = value.get("logs") if isinstance(value.get("logs"), list) else []
+    accounts = value.get("accounts") if isinstance(value.get("accounts"), list) else []
+    post_lamports = (
+        accounts[0].get("lamports")
+        if accounts and isinstance(accounts[0], dict) else None
+    )
+    expected_proceeds_lamports = None
+    if isinstance(post_lamports, int) and post_lamports >= 0:
+        # Simulated wallet delta includes the transaction fee. Add it back to
+        # obtain gross SOL proceeds, then compare gross proceeds with full fee.
+        expected_proceeds_lamports = post_lamports - before_value + fee_value
+        if expected_proceeds_lamports < 0:
+            expected_proceeds_lamports = 0
     return {
         "ok": value.get("err") is None,
         "error": value.get("err"),
         "logs": [str(line)[:500] for line in logs[:120]],
         "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
         "returnData": value.get("returnData") if isinstance(value.get("returnData"), dict) else None,
+        "expectedProceedsLamports": expected_proceeds_lamports,
+        "transactionFeeLamports": fee_value,
+        "economicCheckAvailable": expected_proceeds_lamports is not None,
     }
 
 
