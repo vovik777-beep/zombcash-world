@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import time
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from aiohttp import ClientSession, ClientTimeout, web
@@ -3128,61 +3129,195 @@ async def sniper_live_manual_close(request):
         return web.json_response({"error": "Could not submit the manual Live close."}, status=502)
 
 
+async def _sniper_realtime_dashboard_socket(telegram_id):
+    """Open a server-side, user-filtered Supabase Realtime subscription."""
+    base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not base_url.startswith("https://") or not service_key:
+        raise RuntimeError("supabase_realtime_not_configured")
+    ws_url = "wss://" + base_url[len("https://"):] + "/realtime/v1/websocket"
+    session = ClientSession(timeout=ClientTimeout(total=None, connect=6, sock_read=70))
+    try:
+        ws = await session.ws_connect(
+            ws_url, params={"apikey": service_key, "vsn": "1.0.0"},
+            headers={"Authorization": "Bearer " + service_key},
+            heartbeat=20, receive_timeout=65,
+        )
+        topic = "realtime:sniper-dashboard:" + str(int(telegram_id))
+        changes = [
+            {"event": "*", "schema": "sniper", "table": table,
+             "filter": "telegram_id=eq." + str(int(telegram_id))}
+            for table in ("positions", "live_orders", "live_order_fills",
+                          "wallet_transactions", "user_settings")
+        ]
+        await ws.send_json({
+            "topic": topic, "event": "phx_join",
+            "payload": {
+                "config": {
+                    "broadcast": {"ack": False, "self": False},
+                    "presence": {"key": ""},
+                    "postgres_changes": changes,
+                },
+                "access_token": service_key,
+            },
+            "ref": "1",
+        })
+        for _ in range(8):
+            message = await asyncio.wait_for(ws.receive(), timeout=8)
+            if message.type != aiohttp.WSMsgType.TEXT:
+                continue
+            payload = json.loads(message.data)
+            if payload.get("event") == "phx_reply" and payload.get("ref") == "1":
+                if payload.get("payload", {}).get("status") != "ok":
+                    raise RuntimeError("supabase_realtime_join_rejected")
+                return session, ws
+        raise RuntimeError("supabase_realtime_join_timeout")
+    except Exception:
+        await session.close()
+        raise
+
+
 async def sniper_live_dashboard_stream(request):
-    """Push changed Live ledger snapshots to the authenticated browser over SSE."""
+    """Push ledger changes from Supabase Realtime with a 60s snapshot safety net."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
     telegram_id = _read_survivor_session(request)
     if not telegram_id:
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
-
     response = web.StreamResponse(headers={
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-store, no-transform",
-        "Connection": "keep-alive",
-        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive", "X-Accel-Buffering": "no",
     })
     await response.prepare(request)
     last_digest = None
-    last_heartbeat = time.monotonic()
+    last_heartbeat = 0.0
+    last_snapshot = 0.0
+    realtime_session = realtime_ws = None
+
+    async def send_snapshot():
+        nonlocal last_digest, last_snapshot
+        snapshot = await _supabase_request(
+            "POST", "rpc/sniper_live_dashboard_snapshot",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(snapshot, dict):
+            raise RuntimeError("Live dashboard snapshot is unavailable")
+        encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        if digest != last_digest:
+            await response.write(("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8"))
+            last_digest = digest
+        last_snapshot = time.monotonic()
+
     try:
-        # Keep each stream bounded; the browser reconnects with its current
-        # Telegram bearer token. This avoids stale sessions staying subscribed.
+        await send_snapshot()
+        try:
+            realtime_session, realtime_ws = await _sniper_realtime_dashboard_socket(telegram_id)
+            log.info("Sniper Live dashboard Realtime subscribed telegram=%s", telegram_id)
+        except Exception as exc:
+            log.warning("Sniper Live Realtime unavailable; 30s fallback enabled (%s)", type(exc).__name__)
+
         deadline = time.monotonic() + 300
-        while time.monotonic() < deadline and not request.transport.is_closing():
-            try:
-                snapshot = await _supabase_request(
-                    "POST", "rpc/sniper_live_dashboard_snapshot",
-                    payload={"p_telegram_id": int(telegram_id)},
-                )
-                if not isinstance(snapshot, dict):
-                    raise RuntimeError("Live dashboard snapshot is unavailable")
-                encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
-                digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-                if digest != last_digest:
-                    await response.write(
-                        ("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8")
-                    )
-                    last_digest = digest
-                now = time.monotonic()
-                if now - last_heartbeat >= 15:
-                    await response.write(b": keep-alive\n\n")
-                    last_heartbeat = now
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log.warning("Sniper Live event stream snapshot failed (%s)", type(exc).__name__)
-                await response.write(b"event: degraded\ndata: {}\n\n")
-            await asyncio.sleep(2)
+        while time.monotonic() < deadline and request.transport and not request.transport.is_closing():
+            now = time.monotonic()
+            if now - last_heartbeat >= 15:
+                await response.write(b": keep-alive\n\n")
+                last_heartbeat = now
+            changed = False
+            if realtime_ws is not None and not realtime_ws.closed:
+                try:
+                    message = await asyncio.wait_for(realtime_ws.receive(), timeout=1.0)
+                    if message.type == aiohttp.WSMsgType.TEXT:
+                        event = json.loads(message.data)
+                        changed = event.get("event") in {"postgres_changes", "INSERT", "UPDATE", "DELETE"}
+                    elif message.type in {aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR}:
+                        await realtime_ws.close()
+                        realtime_ws = None
+                except asyncio.TimeoutError:
+                    pass
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("Sniper Live Realtime receive failed (%s)", type(exc).__name__)
+                    realtime_ws = None
+            elif now - last_snapshot >= 30:
+                changed = True
+            if changed or now - last_snapshot >= 60:
+                try:
+                    await send_snapshot()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
+                    await response.write(b"event: degraded\ndata: {}\n\n")
+                    if realtime_ws is not None:
+                        await realtime_ws.close()
+                        realtime_ws = None
+            await asyncio.sleep(0.1)
     except (ConnectionResetError, asyncio.CancelledError):
         pass
     finally:
+        if realtime_ws is not None:
+            await realtime_ws.close()
+        if realtime_session is not None:
+            await realtime_session.close()
         try:
             await response.write_eof()
         except (ConnectionResetError, RuntimeError):
             pass
     return response
 
+
+async def sniper_parked_wallet_balances(request):
+    """Read-only on-chain reconciliation of parked token amounts for the authenticated wallet."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        from sniper_execution import get_wallet_token_balance
+        parked = await _supabase_request(
+            "POST", "rpc/sniper_live_parked_positions",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        wallet = await _supabase_request(
+            "POST", "rpc/sniper_wallet_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(parked, list) or not isinstance(wallet, dict) or not wallet.get("publicKey"):
+            raise RuntimeError("parked_wallet_lookup_unavailable")
+        balances = []
+        for position in parked:
+            if not isinstance(position, dict) or not position.get("mint"):
+                continue
+            try:
+                chain = await get_wallet_token_balance(str(wallet["publicKey"]), str(position["mint"]))
+                chain_amount = Decimal(str(chain["amount"]))
+                db_amount = Decimal(str(position.get("quantity") or "0"))
+                balances.append({
+                    "positionId": position.get("position_id"), "mint": position["mint"],
+                    "databaseAmount": str(db_amount), "chainAmount": str(chain_amount),
+                    "difference": str(chain_amount - db_amount), "decimals": chain.get("decimals"),
+                    "match": chain_amount == db_amount, "parkedReason": position.get("parked_reason"),
+                    "lastSellStatus": position.get("latest_sell_status"),
+                    "lastSellSignature": position.get("latest_sell_signature"),
+                })
+            except Exception as exc:
+                balances.append({
+                    "positionId": position.get("position_id"), "mint": position.get("mint"),
+                    "databaseAmount": str(position.get("quantity") or "0"),
+                    "chainAmount": None, "difference": None, "match": None,
+                    "error": type(exc).__name__,
+                })
+        return web.json_response(
+            {"ok": True, "wallet": str(wallet["publicKey"]), "count": len(balances), "balances": balances},
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
+        log.warning("Sniper parked wallet reconciliation failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not reconcile parked wallet balances."}, status=502)
 
 async def sniper_live_dashboard(request):
     """Return the authenticated user's read-only Live ledger and SOL balance history."""
@@ -5214,6 +5349,7 @@ app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
 app.router.add_get("/api/sniper/live-dashboard/events", sniper_live_dashboard_stream)
+app.router.add_get("/api/sniper/wallet/parked-balances", sniper_parked_wallet_balances)
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
 app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
