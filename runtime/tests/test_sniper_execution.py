@@ -66,6 +66,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         get_order.assert_awaited_once_with(
             public_key=WALLET, mint=MINT, amount=123.456789,
             max_slippage_bps=300,
+            priority_fee_sol=None,
         )
         simulate.assert_awaited_once_with(order)
 
