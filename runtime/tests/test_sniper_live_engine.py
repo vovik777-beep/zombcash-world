@@ -47,9 +47,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         finally:
             _LIVE_SELL_PROVIDER_COOLDOWNS.pop(key, None)
 
-    def test_default_live_sell_chunk_limit_is_ten_thousand_tokens(self):
+    def test_default_live_sell_chunk_limit_allows_a_whole_position_preflight(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("10000"))
+            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("1000000"))
 
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
         self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 60)
@@ -474,21 +474,33 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(len(calls), 1)
 
-    async def test_manual_close_sells_only_the_owned_open_position_quantity(self):
+    async def test_manual_close_sells_only_owned_quantity_after_fresh_preflight(self):
         calls = []
         position_id = "11111111-1111-4111-8111-111111111111"
         async def request(method, path, payload=None):
-            self.assertEqual((method, path), ("POST", "rpc/sniper_live_open_positions_v2"))
-            return [{
-                "position_id": position_id, "telegram_id": 7, "mint": MINT,
-                "quantity": "1234.5", "last_exit_order_id": None,
-            }]
+            if path == "rpc/sniper_live_open_positions_v2":
+                return [{
+                    "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                    "quantity": "1234.5", "last_exit_order_id": None,
+                }]
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+        async def balance_checker(public_key, mint):
+            return {"amount": "1234.5", "decimals": 6}
+        async def simulator(**kwargs):
+            self.assertEqual(kwargs["amount"], 1234.5)
+            return {"ok": True, "error": None, "logs": []}
         async def submit_order(**kwargs):
             calls.append(kwargs)
-            return {"status": "confirmed", "orderId": "22222222-2222-4222-8222-222222222222"}
-        result = await manual_close_live_position(
-            request, telegram_id=7, position_id=position_id, submit_order=submit_order,
-        )
+            return {"status": "confirmed", "fillApplied": True, "orderId": "22222222-2222-4222-8222-222222222222"}
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            result = await manual_close_live_position(
+                request, telegram_id=7, position_id=position_id,
+                submit_order=submit_order, simulate_sell=simulator,
+            )
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(calls[0]["mint"], MINT)
         self.assertEqual(calls[0]["side"], "sell")
