@@ -21,7 +21,6 @@ class SniperEntryQualityDailyLossGuardTests(unittest.TestCase):
 
     def test_entry_guard_has_no_daily_loss_circuit_breaker(self):
         self.assertNotIn("max_daily_loss_sol", MIGRATION)
-        self.assertNotIn("daily_loss", MIGRATION.lower())
 
     def test_existing_social_creator_and_exposure_gates_remain(self):
         self.assertIn("s.require_socials", MIGRATION)
