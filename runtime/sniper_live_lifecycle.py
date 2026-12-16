@@ -322,6 +322,14 @@ async def reconcile_unknown_live_orders(
                 recovered = candidates[0]
                 recovered_signature = str(recovered["signature"])
                 recovered_slot = recovered.get("slot") if isinstance(recovered.get("slot"), int) else None
+                # A signatureless broadcast is still in the broadcasting
+                # state. Move it through submitted before confirmed; the DB
+                # transition graph intentionally forbids broadcasting->confirmed.
+                if str(order.get("status") or "").lower() == "broadcasting":
+                    await _transition(
+                        supabase_request, order_id, "submitted",
+                        signature=recovered_signature, chain_slot=recovered_slot,
+                    )
                 await _transition(
                     supabase_request, order_id, "confirmed",
                     signature=recovered_signature, chain_slot=recovered_slot,
