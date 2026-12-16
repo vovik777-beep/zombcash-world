@@ -946,7 +946,6 @@ async def execute_pumpportal_local_trade(
 ) -> dict:
     """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
     if side == "sell" and pool == "jupiter":
-if side == "sell" and pool == "jupiter":
         return await execute_jupiter_local_trade(
             public_key=public_key,
             secret_key_base58=secret_key_base58,
