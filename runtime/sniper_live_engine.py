@@ -623,9 +623,14 @@ async def process_live_exit_positions(
                         and int(order.get("telegram_id") or 0) == telegram_id
                         and order.get("order_id")
                     ]
+                    candidates.sort(
+                        key=lambda item: _parse_datetime(item.get("created_at"))
+                        or datetime.min.replace(tzinfo=timezone.utc),
+                        reverse=True,
+                    )
                     recovered = False
-                    for candidate in candidates:
-                        candidate_id = str(candidate["order_id"])
+                    if candidates:
+                        candidate_id = str(candidates[0]["order_id"])
                         recovered = await _verified_retryable_exit_balance(
                             supabase_request, candidate_id, mint_for_recovery
                         )
@@ -634,7 +639,6 @@ async def process_live_exit_positions(
                                 "[Sniper] Expired unknown SELL recovery armed mint=%s order=%s",
                                 mint_for_recovery, candidate_id,
                             )
-                            break
 
                 if recovered:
                     reason = "expired_unknown_sell_recovery"
