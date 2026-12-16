@@ -19,7 +19,8 @@ class SniperLiveFastEntryAndSellRetryMigrationTests(unittest.TestCase):
     def test_failed_sell_retries_except_pump_6024_and_unknown_waits_for_expiry(self):
         self.assertIn("IF v_status = 'failed' THEN RETURN true", self.migration)
         self.assertIn("v_error_code = 'pump_program_overflow_6024_after_fresh_quote'", self.migration)
-        self.assertIn("IF v_status = 'failed' AND v_error_code", self.migration)
+        normalized = " ".join(self.migration.split())
+        self.assertIn("IF v_status = 'failed' AND v_error_code", normalized)
         self.assertIn("v_status = 'unknown'", self.migration)
         self.assertIn("interval '180 seconds'", self.migration)
         self.assertIn("fresh balance and quote preflight", self.migration)
