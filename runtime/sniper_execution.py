@@ -499,6 +499,31 @@ async def _prepare_local_trade_order_v2_accounts(
         updated = _append_pump_v2_remaining_account(
             message, mint, resolved, user=Pubkey.from_string(public_key)
         )
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        user_volume_accumulator, _ = Pubkey.find_program_address(
+            [b"user_volume_accumulator", bytes(Pubkey.from_string(public_key))], pump_program
+        )
+        bonding_curve_v2, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))], pump_program
+        )
+        updated_resolved = list(updated.account_keys) + list(resolved[len(message.account_keys):])
+        for instruction in updated.instructions:
+            program_index = int(instruction.program_id_index)
+            if program_index >= len(updated_resolved) or updated_resolved[program_index] != pump_program:
+                continue
+            account_indexes = list(bytes(instruction.accounts))
+            account_keys = [
+                str(updated_resolved[index]) if index < len(updated_resolved) else "out_of_range"
+                for index in account_indexes
+            ]
+            tail_start = max(0, len(account_keys) - 12)
+            log.info(
+                "%s Pump SellV3 account diagnostic mint=%s discriminator=%s account_count=%s uva_positions=%s curve_v2_positions=%s tail=%s",
+                provider, mint, bytes(instruction.data)[:8].hex(), len(account_keys),
+                [i for i, key in enumerate(account_keys) if key == str(user_volume_accumulator)],
+                [i for i, key in enumerate(account_keys) if key == str(bonding_curve_v2)],
+                [f"{i}:{key}" for i, key in enumerate(account_keys[tail_start:], start=tail_start)],
+            )
         if bytes(updated) == bytes(message):
             return order
         if any(signature != Signature.default() for signature in unsigned.signatures):
