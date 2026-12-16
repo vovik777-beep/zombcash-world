@@ -959,7 +959,7 @@ async def live_entry_worker(supabase_request, state) -> None:
             state["liveEntryStatus"] = "error"
             state["liveEntryLastError"] = type(exc).__name__
             log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
-        await asyncio.sleep(5)
+        await asyncio.sleep(1)
 
 
 async def live_exit_worker(supabase_request, state) -> None:
