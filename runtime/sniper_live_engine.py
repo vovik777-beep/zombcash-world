@@ -438,6 +438,36 @@ async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, 
 _EXPIRED_UNKNOWN_SELL_MINT_CHECKS: dict[tuple[int, str], float] = {}
 
 
+async def _verified_retryable_exit_balance(
+    supabase_request: Callable[..., Awaitable[Any]],
+    order_id: str,
+    mint: str,
+) -> bool:
+    """Use the database retry gate, then require a positive on-chain token balance."""
+    try:
+        allowed = await supabase_request(
+            "POST", "rpc/sniper_live_exit_retry_allowed",
+            payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
+        )
+        if allowed is not True:
+            return False
+        wallet = await supabase_request(
+            "POST", "rpc/sniper_live_order_wallet_get",
+            payload={"p_order_id": order_id},
+        )
+        if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+            return False
+        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
+        return amount.is_finite() and amount > 0
+    except (Exception, InvalidOperation) as exc:
+        log.warning(
+            "Retryable Live exit balance verification failed mint=%s (%s)",
+            mint, type(exc).__name__,
+        )
+        return False
+
+
 async def _verified_expired_unknown_sell_for_position(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -571,7 +601,9 @@ async def process_live_exit_positions(
                 mint_for_recovery = str(row.get("mint") or "")
                 recovered = False
                 if previous_exit_candidate:
-                    recovered = await _verified_expired_unknown_sell_retry(
+                    # The DB retry gate is not subject to the unknown-order
+                    # reconciliation throttle. It still blocks the 6024 lock.
+                    recovered = await _verified_retryable_exit_balance(
                         supabase_request, previous_exit_candidate, mint_for_recovery
                     )
                 else:
