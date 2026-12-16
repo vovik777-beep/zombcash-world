@@ -325,6 +325,7 @@ async def _submit_live_sell_in_chunks(
     initial_quantity: Decimal,
     submit_order: Callable[..., Awaitable[dict]],
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
+    allow_manual_exit: bool = False,
 ) -> dict:
     """Close a large position as sequential, freshly simulated and confirmed partial sells."""
     remaining = initial_quantity
@@ -349,6 +350,7 @@ async def _submit_live_sell_in_chunks(
             side="sell",
             amount=float(chunk),
             supabase_request=supabase_request,
+            allow_manual_exit=allow_manual_exit,
         )
         if not isinstance(result, dict):
             result = {"status": "unknown", "errorCode": "invalid_execution_result"}
@@ -489,6 +491,7 @@ async def manual_close_live_position(
             initial_quantity=quantity,
             submit_order=submit_order,
             simulator=simulate_sell,
+            allow_manual_exit=True,
         )
 
     result = await submit_order(
@@ -498,6 +501,7 @@ async def manual_close_live_position(
         side="sell",
         amount=float(quantity),
         supabase_request=supabase_request,
+        allow_manual_exit=True,
     )
     if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
         await supabase_request(
