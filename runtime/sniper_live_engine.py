@@ -728,6 +728,21 @@ async def process_live_exit_positions(
     except Exception as exc:
         log.warning("[Sniper] Pending SELL guard lookup unavailable (%s)", type(exc).__name__)
 
+    # Only query the stale-intent quarantine when the guard has found blocked mints.
+    if blocked_mints:
+        try:
+            stale_parked_count = await supabase_request(
+                "POST", "rpc/sniper_live_auto_park_stale_pending_sells",
+                payload={"p_min_age_seconds": 300},
+            )
+            if isinstance(stale_parked_count, int) and stale_parked_count > 0:
+                log.warning(
+                    "[Sniper] Automatically parked stale unresolved SELL positions count=%s",
+                    stale_parked_count,
+                )
+        except Exception as exc:
+            log.warning("[Sniper] Stale SELL parking check unavailable (%s)", type(exc).__name__)
+
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
     flash_dump_mints = {
@@ -939,7 +954,8 @@ async def process_live_exit_positions(
             triggered += 1
         except Exception as exc:
             detail = str(exc).strip()
-            if "live_sell_already_pending" in detail:
+            normalized_detail = detail.lower()
+            if "already_pending" in normalized_detail or "cooldown" in normalized_detail:
                 log.info(
                     "[Sniper] Existing SELL lock detected; waiting for reconciliation mint=%s",
                     str(row.get("mint") or ""),
