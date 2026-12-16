@@ -736,6 +736,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_uses_tighter_trail_after_sixty_percent_peak(self):
         calls = []
         async def request(method, path, payload=None):
+            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints"}:
+                return []
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
                 "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -812,6 +814,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_worker_triggers_stagnation_exit(self):
         calls = []
         async def request(method, path, payload=None):
+            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints"}:
+                return []
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
                 "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -825,10 +829,6 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
         self.assertEqual(result["triggered"], 1)
         self.assertEqual(calls[0]["side"], "sell")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
     async def test_blocked_sell_mint_is_skipped_and_6024_parking_sweep_runs(self):
@@ -865,3 +865,8 @@ if __name__ == "__main__":
         self.assertEqual(result["errors"], 0)
         self.assertIn("rpc/sniper_live_auto_park_repeated_6024", calls)
         self.assertIn("rpc/sniper_live_sell_blocked_mints", calls)
+
+
+
+if __name__ == "__main__":
+    unittest.main()
