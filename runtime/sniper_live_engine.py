@@ -429,7 +429,13 @@ async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, 
             return False
         balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
-        return amount.is_finite() and amount > 0
+        allowed_balance = amount.is_finite() and amount > 0
+        if not allowed_balance:
+            log.info(
+                "[Sniper] Live exit retry has no token balance order=%s mint=%s",
+                order_id, mint,
+            )
+        return allowed_balance
     except (Exception, InvalidOperation) as exc:
         log.warning("Expired unknown SELL retry preflight failed (%s)", type(exc).__name__)
         return False
@@ -450,6 +456,10 @@ async def _verified_retryable_exit_balance(
             payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
         )
         if allowed is not True:
+            log.info(
+                "[Sniper] Live exit retry gate blocked order=%s mint=%s",
+                order_id, mint,
+            )
             return False
         wallet = await supabase_request(
             "POST", "rpc/sniper_live_order_wallet_get",
@@ -761,8 +771,9 @@ async def live_exit_worker(supabase_request, state) -> None:
                     now_monotonic = time.monotonic()
                     if result["triggered"] or now_monotonic - last_log_at >= 30.0:
                         log.info(
-                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s",
+                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s",
                             result["checked"], result["triggered"], result["stale"], result["errors"],
+                            len(state.get("liveUnknownSellOrders") or []),
                         )
                         last_log_at = now_monotonic
             now_monotonic = time.monotonic()
