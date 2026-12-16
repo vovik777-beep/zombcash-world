@@ -307,7 +307,7 @@ class SniperExecutionTests(unittest.TestCase):
         pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
         uva, _ = Pubkey.find_program_address([b"user_volume_accumulator", bytes(payer)], pump)
         message = MessageV0(
-            MessageHeader(1, 0, 1),
+            MessageHeader(1, 0, 0),
             [payer, router, pump, uva],
             Hash.default(),
             [CompiledInstruction(1, b"router-data", bytes([0, 2, 3]))],
@@ -320,7 +320,7 @@ class SniperExecutionTests(unittest.TestCase):
         accounts = list(bytes(updated.instructions[0].accounts))
         self.assertEqual(str(updated.account_keys[accounts[-1]]), str(curve_v2))
         self.assertEqual(accounts.count(3), 1)
-        self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
+        self.assertEqual(updated.header.num_readonly_unsigned_accounts, 1)
 
     def test_pump_sell_fails_closed_when_fixed_user_volume_accumulator_is_missing(self):
         payer = Pubkey.new_unique()
