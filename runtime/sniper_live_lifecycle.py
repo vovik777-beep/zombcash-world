@@ -25,7 +25,7 @@ from sniper_execution import (
     simulate_shrine_sell,
     fetch_confirmed_transaction,
     fetch_signature_status,
-    fetch_wallet_signatures_since,
+    fetch_wallet_signatures_since_with_status,
     get_wallet_sol_balance_lamports,
     get_wallet_token_balance,
     live_buy_enabled,
@@ -300,9 +300,10 @@ async def reconcile_unknown_live_orders(
                 if created_dt.tzinfo is None:
                     created_dt = created_dt.replace(tzinfo=timezone.utc)
                 order_epoch = int(created_dt.timestamp())
-                history = await fetch_wallet_signatures_since(
+                history_scan = await fetch_wallet_signatures_since_with_status(
                     str(wallet["publicKey"]), max(1, order_epoch - 120),
                 )
+                history = history_scan.get("signatures", []) if isinstance(history_scan, dict) else []
                 candidates = []
                 for item in history:
                     block_time = item.get("blockTime")
@@ -320,7 +321,29 @@ async def reconcile_unknown_live_orders(
                     if fill and float(fill.get("tokenAmount") or 0) > 0:
                         candidates.append(item)
                 if len(candidates) != 1:
-                    pending += 1
+                    # Release only when the RPC confirms a complete scan through
+                    # the order's time boundary AND there was no successful wallet
+                    # transaction in the bounded broadcast window. Any unrelated
+                    # successful transaction or incomplete scan keeps the order
+                    # locked, preventing a duplicate BUY on ambiguous evidence.
+                    window_activity = [
+                        item for item in history
+                        if item.get("err") is None
+                        and isinstance(item.get("blockTime"), int)
+                        and order_epoch - 120 <= item["blockTime"] <= order_epoch + 180
+                    ]
+                    if (
+                        not candidates
+                        and history_scan.get("complete") is True
+                        and not window_activity
+                    ):
+                        await _transition(
+                            supabase_request, order_id, "failed",
+                            error_code="signatureless_order_absent_from_complete_wallet_history",
+                        )
+                        failed += 1
+                    else:
+                        pending += 1
                     continue
                 recovered = candidates[0]
                 recovered_signature = str(recovered["signature"])
