@@ -456,7 +456,8 @@ def _append_pump_v2_remaining_account(
     # makes the router reject the transaction as "Invalid fee account".
     # Append a second index reference for Pump's ordered remaining-account
     # tail instead of moving/removing the original fixed account occurrence.
-    target_accounts.extend(desired_indexes)
+    if target_accounts[-len(desired_indexes):] != desired_indexes:
+        target_accounts.extend(desired_indexes)
     instructions[target_index] = CompiledInstruction(
         int(target.program_id_index), bytes(target.data), bytes(target_accounts)
     )
