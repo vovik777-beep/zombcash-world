@@ -718,6 +718,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
 
     async def test_exit_worker_sells_immediately_when_net_take_profit_is_reached(self):
+        calls = []
         async def request(method, path, payload=None):
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
@@ -732,7 +733,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             calls.append(kwargs)
             return {"status": "confirmed"}
         result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
-        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(result["triggered"], 1)
+        self.assertEqual(len(calls), 1)
 
     async def test_exit_worker_uses_tighter_trail_after_sixty_percent_peak(self):
         calls = []
