@@ -20,6 +20,7 @@ from sniper_execution import (
     LiveExecutionDisabled,
     LiveExecutionError,
     execute_pumpportal_local_trade,
+    simulate_pumpportal_sell,
     fetch_confirmed_transaction,
     fetch_signature_status,
     fetch_wallet_signatures_since,
@@ -556,6 +557,8 @@ async def submit_live_order(
     token_balance_checker: Callable[..., Awaitable[dict]] = get_wallet_token_balance,
     priority_fee_sol: float | None = None,
     allow_manual_exit: bool = False,
+    pool: str = "auto",
+    preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -696,6 +699,45 @@ async def submit_live_order(
         log.warning("Live wallet balance check failed (%s)", type(exc).__name__)
         return await _fail_prepared_order_result(supabase_request, order_id, "solana_balance_lookup_failed")
 
+    # Every production SELL must pass an unsigned simulation before signing.
+    # If PumpPortal's automatic route hits Pump 6024, try explicit supported
+    # pools; only the exact pool that passed simulation may be broadcast.
+    if side == "sell":
+        simulator = preflight_simulator
+        if simulator is None and executor is execute_pumpportal_local_trade:
+            simulator = simulate_pumpportal_sell
+        if simulator is not None:
+            route_candidates = []
+            for candidate_pool in (pool, "auto", "pump-amm", "raydium", "raydium-cpmm", "pump", "launchlab", "bonk"):
+                if candidate_pool not in route_candidates:
+                    route_candidates.append(candidate_pool)
+            selected_pool = None
+            saw_overflow_6024 = False
+            for candidate_pool in route_candidates:
+                try:
+                    simulation = await simulator(
+                        public_key=str(wallet["publicKey"]), mint=mint,
+                        amount=numeric_amount, max_slippage_bps=max_slippage_bps,
+                        priority_fee_sol=float(execution_fee), pool=candidate_pool,
+                    )
+                except Exception as exc:
+                    log.warning("Live SELL preflight inconclusive mint=%s pool=%s error=%s", mint, candidate_pool, type(exc).__name__)
+                    continue
+                if isinstance(simulation, dict) and simulation.get("ok") is True:
+                    selected_pool = candidate_pool
+                    break
+                detail = str(simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response")
+                sim_logs = simulation.get("logs", []) if isinstance(simulation, dict) else []
+                detail += " " + " ".join(str(item) for item in sim_logs if item is not None)
+                if "6024" in detail or "0x1788" in detail.lower():
+                    saw_overflow_6024 = True
+                log.warning("Live SELL preflight rejected mint=%s pool=%s overflow_6024=%s", mint, candidate_pool, "6024" in detail or "0x1788" in detail.lower())
+            if selected_pool is None:
+                code = "pump_program_overflow_6024_after_fresh_quote" if saw_overflow_6024 else "live_sell_preflight_failed"
+                return await _fail_prepared_order_result(supabase_request, order_id, code)
+            pool = selected_pool
+            log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
+
     secret = await supabase_request(
         "POST",
         "rpc/sniper_live_order_wallet_secret",
@@ -722,6 +764,7 @@ async def submit_live_order(
             amount=numeric_amount,
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
+            pool=pool,
         )
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"

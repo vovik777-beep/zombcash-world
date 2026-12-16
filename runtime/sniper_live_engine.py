@@ -232,7 +232,7 @@ async def _prepare_safe_live_sell_chunk(
     mint: str,
     remaining: Decimal,
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
-) -> tuple[Decimal, Decimal]:
+) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if _live_sell_preflight_cooldown_active(telegram_id, mint):
         raise RuntimeError("live_sell_preflight_cooldown")
@@ -279,36 +279,43 @@ async def _prepare_safe_live_sell_chunk(
     if not configured_chunk.is_finite() or configured_chunk < 1 or configured_chunk > Decimal("1000000"):
         raise RuntimeError("invalid_live_sell_chunk_configuration")
 
-    candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
-    for _ in range(8):
-        if candidate < unit:
+    initial_candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
+    saw_overflow_6024 = False
+    route_attempts = [("auto", 8)]
+    # If the automatic PumpPortal route deterministically overflows, try
+    # explicit supported pools. Every candidate remains unsigned until the
+    # selected pool has passed simulation.
+    for pool in ("pump-amm", "raydium", "raydium-cpmm"):
+        route_attempts.append((pool, 4))
+    for pool, attempts in route_attempts:
+        candidate = initial_candidate
+        if pool != "auto" and not saw_overflow_6024:
             break
-        simulation = await simulator(
-            public_key=str(wallet["publicKey"]),
-            mint=mint,
-            amount=float(candidate),
-            max_slippage_bps=slippage_bps,
-        )
-        simulation_error = (
-            simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
-        )
-        simulation_logs = simulation.get("logs", []) if isinstance(simulation, dict) else []
-        overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
-        if isinstance(simulation, dict) and simulation.get("ok") is True:
-            _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
-            return candidate, unit
-
-        # A failed unsigned simulation has not sent a transaction. Retry with
-        # a smaller amount for both Pump 6024 overflow and amount-sensitive
-        # route/compute failures. This lets manual close find a sellable chunk
-        # instead of aborting on the first 60k-token quote. Never increase
-        # slippage and never broadcast an un-simulated chunk.
-        log.warning(
-            "Live SELL preflight rejected mint=%s amount=%s overflow_6024=%s error=%s logs=%s",
-            mint, str(candidate), overflow_6024, str(simulation_error)[:500],
-            [str(line)[:300] for line in simulation_logs[-12:]],
-        )
-        candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+        for _ in range(attempts):
+            if candidate < unit:
+                break
+            simulation = await simulator(
+                public_key=str(wallet["publicKey"]),
+                mint=mint,
+                amount=float(candidate),
+                max_slippage_bps=slippage_bps,
+                pool=pool,
+            )
+            simulation_error = (
+                simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
+            )
+            simulation_logs = simulation.get("logs", []) if isinstance(simulation, dict) else []
+            overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
+            saw_overflow_6024 = saw_overflow_6024 or overflow_6024
+            if isinstance(simulation, dict) and simulation.get("ok") is True:
+                _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
+                return candidate, unit, pool
+            log.warning(
+                "Live SELL preflight rejected mint=%s pool=%s amount=%s overflow_6024=%s error=%s logs=%s",
+                mint, pool, str(candidate), overflow_6024, str(simulation_error)[:500],
+                [str(line)[:300] for line in simulation_logs[-12:]],
+            )
+            candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
 
     _record_live_sell_preflight_failure(telegram_id, mint)
     log.warning(
@@ -338,7 +345,7 @@ async def _submit_live_sell_in_chunks(
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
             }
-        chunk, unit = await _prepare_safe_live_sell_chunk(
+        chunk, unit, pool = await _prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=telegram_id,
             mint=mint,
@@ -353,6 +360,7 @@ async def _submit_live_sell_in_chunks(
             amount=float(chunk),
             supabase_request=supabase_request,
             allow_manual_exit=allow_manual_exit,
+            pool=pool,
         )
         if not isinstance(result, dict):
             result = {"status": "unknown", "errorCode": "invalid_execution_result"}

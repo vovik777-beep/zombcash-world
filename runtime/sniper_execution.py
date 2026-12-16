@@ -597,7 +597,7 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
 
 async def simulate_pumpportal_sell(
     *, public_key: str, mint: str, amount: float,
-    max_slippage_bps: int, priority_fee_sol: float | None = None,
+    max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "auto",
 ) -> dict:
     """Build and simulate a SELL without retrieving secrets, signing, or broadcasting."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -607,7 +607,7 @@ async def simulate_pumpportal_sell(
         fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001"))
     trade_request = build_pumpportal_trade_request(
         public_key=public_key, mint=mint, side="sell", amount=amount,
-        max_slippage_bps=max_slippage_bps, priority_fee_sol=fee,
+        max_slippage_bps=max_slippage_bps, priority_fee_sol=fee, pool=pool,
     )
     timeout = ClientTimeout(total=18, connect=4)
     async with ClientSession(timeout=timeout) as session:
@@ -645,6 +645,7 @@ async def execute_pumpportal_local_trade(
     amount: float,
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
+    pool: str = "auto",
 ) -> dict:
     """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
     if not live_execution_enabled():
@@ -672,6 +673,7 @@ async def execute_pumpportal_local_trade(
         amount=amount,
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=fee,
+        pool=pool,
     )
 
     timeout = ClientTimeout(total=12, connect=4)
