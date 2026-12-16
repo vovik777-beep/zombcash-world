@@ -482,7 +482,7 @@ async def _verified_expired_unknown_sell_for_position(
     _EXPIRED_UNKNOWN_SELL_MINT_CHECKS[key] = now_monotonic
     try:
         unknown_rows = await supabase_request(
-            "POST", "rpc/sniper_live_unknown_orders", payload={"p_limit": 5}
+            "POST", "rpc/sniper_live_unknown_orders", payload={}
         )
         candidates = [
             item for item in unknown_rows
