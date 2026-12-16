@@ -2905,8 +2905,9 @@ async def sniper_wallet_parked_sell(request):
         from decimal import Decimal, InvalidOperation
         from sniper_execution import (
             check_execution_rpc, live_execution_enabled, live_execution_ready,
-            get_wallet_token_balance, simulate_pumpportal_sell,
+            get_wallet_token_balance, simulate_pumpportal_sell, fetch_confirmed_transaction,
         )
+        from sniper_live_transaction import extract_live_fill
         from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
         from sniper_live_engine import _prepare_safe_live_sell_chunk, LIVE_SELL_MAX_CHUNKS
         if not live_execution_ready() or not live_execution_enabled():
@@ -2972,6 +2973,10 @@ async def sniper_wallet_parked_sell(request):
         original_quantity = sell_amount
         remaining = sell_amount
         orders = []
+        # Sum only SOL proceeds parsed from confirmed on-chain transactions.
+        # Never substitute a quote or estimated output for an actual fill.
+        received_sol = Decimal("0")
+        received_sol_complete = True
         for chunk_index in range(LIVE_SELL_MAX_CHUNKS):
             if remaining <= 0:
                 break
@@ -2997,12 +3002,34 @@ async def sniper_wallet_parked_sell(request):
                 result = {"status":"unknown","errorCode":"invalid_execution_result"}
             orders.append(result)
             status = str(result.get("status") or "unknown")
+            if status == "confirmed":
+                signature = str(result.get("signature") or "")
+                transaction = await fetch_confirmed_transaction(signature, attempts=2) if signature else None
+                fill = extract_live_fill(
+                    transaction,
+                    wallet_public_key=str(wallet["publicKey"]),
+                    mint=mint,
+                    side="sell",
+                ) if transaction else None
+                if isinstance(fill, dict):
+                    try:
+                        chunk_proceeds = Decimal(str(fill.get("solAmount")))
+                        if chunk_proceeds.is_finite() and chunk_proceeds >= 0:
+                            received_sol += chunk_proceeds
+                        else:
+                            received_sol_complete = False
+                    except (InvalidOperation, TypeError, ValueError):
+                        received_sol_complete = False
+                else:
+                    received_sol_complete = False
             if status != "confirmed":
                 response_status = 502 if status == "failed" else 202
                 return web.json_response({
                     "ok":status!="failed","status":status,"orders":orders,
                     "positionId":position_id,"mint":mint,"requestedAmount":str(original_quantity),
                     "submittedChunk":str(chunk),"remainingAmount":str(remaining),
+                    "receivedSol":str(received_sol) if received_sol_complete else None,
+                    "receivedSolComplete":received_sol_complete,
                     "signed":status in {"prepared","broadcasting","submitted","unknown"},
                     "broadcast":status in {"broadcasting","submitted","unknown"},
                     "note":"Wait for chain reconciliation before retrying. No duplicate SELL will be sent.",
@@ -3031,6 +3058,8 @@ async def sniper_wallet_parked_sell(request):
                     "ok":True,"status":"confirmed_pending_reconciliation","orders":orders,
                     "positionId":position_id,"mint":mint,"soldAmount":str(original_quantity-next_remaining),
                     "remainingAmount":str(next_remaining),
+                    "receivedSol":str(received_sol) if received_sol_complete else None,
+                    "receivedSolComplete":received_sol_complete,
                     "note":"The transaction is confirmed, but the ledger has not yet applied the fill. Do not retry.",
                 },status=202,headers={"Cache-Control":"no-store"})
             remaining = next_remaining
@@ -3042,6 +3071,8 @@ async def sniper_wallet_parked_sell(request):
             "closed":closed,"orders":orders,"positionId":position_id,"mint":mint,
             "requestedAmount":str(original_quantity),"soldAmount":str(total_sold),
             "remainingAmount":str(remaining),"onchainBalanceBefore":str(onchain_amount),
+            "receivedSol":str(received_sol) if received_sol_complete else None,
+            "receivedSolComplete":received_sol_complete,
             "note":"Every submitted chunk was freshly quoted, simulated, signed, broadcast and reconciled before the next chunk.",
         },status=200 if closed else 202,headers={"Cache-Control":"no-store"})
     except LookupError:
