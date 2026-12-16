@@ -34,7 +34,10 @@ BEGIN
 
   IF v_status = 'failed'
      AND v_error_code = 'pump_program_overflow_6024_after_fresh_quote' THEN
-    RETURN false;
+    -- Automatic retries are allowed only after the caller's full cooldown;
+    -- PR #176 adds fresh multi-pool simulation before any new broadcast.
+    RETURN v_created_at <= pg_catalog.now()
+      - pg_catalog.make_interval(secs => v_cooldown_seconds);
   END IF;
 
   IF v_status = 'failed' THEN
