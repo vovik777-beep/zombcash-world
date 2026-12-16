@@ -121,7 +121,7 @@ async def process_live_entry_candidates(
 
 LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
-LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 300
+LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
 
 
@@ -926,35 +926,16 @@ async def process_live_exit_positions(
                         mint, previous_exit, reason,
                     )
 
-            if Decimal(str(quantity)) > _configured_live_sell_chunk_limit():
-                result = await _submit_live_sell_in_chunks(
-                    supabase_request,
-                    telegram_id=telegram_id,
-                    position_id=position_id,
-                    mint=mint,
-                    initial_quantity=Decimal(str(quantity)),
-                    submit_order=submit_order,
-                    simulator=simulate_sell,
-                )
-            else:
-                client_order_id = str(uuid.uuid5(
-                    uuid.NAMESPACE_URL,
-                    f"zombcash-live-exit:{position_id}:{reason}:{previous_exit}",
-                ))
-                result = await submit_order(
-                    telegram_id=telegram_id,
-                    client_order_id=client_order_id,
-                    mint=mint,
-                    side="sell",
-                    amount=quantity,
-                    supabase_request=supabase_request,
-                )
-                if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
-                    await supabase_request(
-                        "POST",
-                        "rpc/sniper_live_position_note_exit_attempt",
-                        payload={"p_position_id": position_id, "p_order_id": str(result["orderId"])},
-                    )
+            # Always preflight and adapt every exit amount, including small positions.
+            result = await _submit_live_sell_in_chunks(
+                supabase_request,
+                telegram_id=telegram_id,
+                position_id=position_id,
+                mint=mint,
+                initial_quantity=Decimal(str(quantity)),
+                submit_order=submit_order,
+                simulator=simulate_sell,
+            )
             triggered += 1
         except Exception as exc:
             detail = str(exc).strip()
