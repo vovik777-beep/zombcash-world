@@ -91,11 +91,10 @@ AS $function$
     AND first_buy.first_buy_received_at - first_buy.first_buy_at <= interval '5 seconds'
     AND first_buy.first_buy_sol >= 0.001
     AND (l.creator IS NULL OR first_buy.first_buy_trader IS DISTINCT FROM l.creator)
-    -- Require independent demand without waiting for a long momentum window.
-    AND stats.trade_count >= 3
-    AND stats.buy_count >= 2
-    AND stats.distinct_buyers >= 2
-    AND stats.buy_sol >= greatest(0.001, stats.sell_sol * 1.10)
+    -- Require several independent buyers without waiting for a long momentum window.
+    AND stats.trade_count >= 4
+    AND stats.buy_count >= 3
+    AND stats.distinct_buyers >= 3
     -- Reject a burst dominated by one wallet repeatedly trading with itself.
     AND stats.max_trader_trade_count <= ceil(stats.trade_count * 0.60)
     AND stats.last_side = 'buy'
@@ -105,7 +104,7 @@ AS $function$
     AND stats.last_event_at <= pg_catalog.now() + interval '5 seconds'
     -- Do not chase a first-buy signal after a sharp launch-price expansion.
     AND first_buy.first_buy_price IS NOT NULL
-    AND stats.last_price >= first_buy.first_buy_price * 0.90
+    AND stats.last_price >= first_buy.first_buy_price * 0.85
     AND stats.last_price <= first_buy.first_buy_price * 1.12
     AND (
       NOT s.require_socials
