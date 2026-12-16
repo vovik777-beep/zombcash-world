@@ -362,7 +362,7 @@ class SniperExecutionTests(unittest.TestCase):
             [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
         )
         self.assertEqual(str(updated.account_keys[-1]), str(expected))
-        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 4, 5, 2, 5]))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 5, 6, 2, 4]))
         self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
