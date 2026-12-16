@@ -323,13 +323,14 @@ def build_pumpportal_trade_request(
 
 def _append_pump_v2_remaining_account(
     message: MessageV0, mint: str, resolved_account_keys: list[Pubkey] | None = None,
+    user: Pubkey | None = None,
 ) -> MessageV0:
-    """Append the Pump/PumpSwap v2 PDA to the router's forwarded account list.
+    """Append Pump/PumpSwap cashback and v2 accounts in protocol order.
 
-    resolved_account_keys must contain static keys followed by all ALT-loaded
-    writable keys and then all ALT-loaded readonly keys. If the PDA is already
-    present in an ALT, its existing compiled index is reused. Otherwise a new
-    readonly static key is inserted and all ALT indexes are shifted safely.
+    Pump sell remaining accounts: user_volume_accumulator, bonding_curve_v2.
+    PumpSwap currently receives only pool_v2; its cashback v1 route is not
+    modified until the inner route version and quote mint can be identified.
+    All loaded-address indexes are resolved before editing the router account list.
     """
     if not isinstance(message, MessageV0):
         raise LiveExecutionError("pump_v2_requires_versioned_transaction")
@@ -340,86 +341,124 @@ def _append_pump_v2_remaining_account(
         resolved_account_keys = list(static_keys)
     if len(resolved_account_keys) < len(static_keys) or resolved_account_keys[:len(static_keys)] != static_keys:
         raise LiveExecutionError("pump_v2_resolved_account_keys_invalid")
+    if user is None:
+        raise LiveExecutionError("pump_v2_user_key_required")
 
     key_strings = [str(key) for key in resolved_account_keys]
     pump_program = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
     pumpswap_program = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
     router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"
-
-    if pump_program in key_strings:
-        venue_program = pump_program
-        seeds = [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))]
-    elif pumpswap_program in key_strings:
-        venue_program = pumpswap_program
-        seeds = [b"pool-v2", bytes(Pubkey.from_string(mint))]
-    else:
+    has_pump = pump_program in key_strings
+    has_pumpswap = pumpswap_program in key_strings
+    if has_pump and has_pumpswap:
+        raise LiveExecutionError("pump_v2_venue_ambiguous")
+    if not has_pump and not has_pumpswap:
         return message
 
-    pda, _bump = Pubkey.find_program_address(seeds, Pubkey.from_string(venue_program))
-    pda_string = str(pda)
-    if pda_string in key_strings:
-        pda_index = key_strings.index(pda_string)
-        index_shift = 0
-        new_keys = static_keys
-        new_resolved_keys = list(resolved_account_keys)
-        new_header = message.header
-    else:
-        if len(resolved_account_keys) >= 256:
-            raise LiveExecutionError("pump_v2_account_index_limit")
-        pda_index = len(static_keys)
-        index_shift = 1
-        new_keys = static_keys + [pda]
-        new_resolved_keys = static_keys + [pda] + list(resolved_account_keys[len(static_keys):])
-        new_header = MessageHeader(
-            message.header.num_required_signatures,
-            message.header.num_readonly_signed_accounts,
-            message.header.num_readonly_unsigned_accounts + 1,
+    if has_pumpswap:
+        # PumpSwap's cashback v1 route has a separate quote-token ATA layout.
+        # Do not guess it from the router's outer account list. Keep the
+        # protocol-required pool_v2 tail account only until the inner route
+        # version and quote mint are positively identified.
+        pool_v2, _ = Pubkey.find_program_address(
+            [b"pool-v2", bytes(Pubkey.from_string(mint))], Pubkey.from_string(pumpswap_program)
         )
+        required_accounts = [(pool_v2, False)]
+    else:
+        user_volume_accumulator, _ = Pubkey.find_program_address(
+            [b"user_volume_accumulator", bytes(user)], Pubkey.from_string(pump_program)
+        )
+        bonding_curve_v2, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))], Pubkey.from_string(pump_program)
+        )
+        required_accounts = [
+            (user_volume_accumulator, True),
+            (bonding_curve_v2, False),
+        ]
 
+    # Reuse existing keys only if they already have the required writable
+    # privilege. A readonly ALT entry cannot be promoted by an instruction.
+    loaded_writable_count = sum(len(bytes(lookup.writable_indexes)) for lookup in message.address_table_lookups)
+    static_writable_end = len(static_keys) - int(message.header.num_readonly_unsigned_accounts)
+    for pubkey, writable in required_accounts:
+        value = str(pubkey)
+        if value not in key_strings:
+            continue
+        index = key_strings.index(value)
+        if writable:
+            if index < len(static_keys):
+                is_writable = index < static_writable_end
+            else:
+                is_writable = index < len(static_keys) + loaded_writable_count
+            if not is_writable:
+                raise LiveExecutionError("pump_v2_required_account_readonly")
+
+    missing_writable = [key for key, writable in required_accounts if writable and str(key) not in key_strings]
+    missing_readonly = [key for key, writable in required_accounts if not writable and str(key) not in key_strings]
+    insert_writable_at = static_writable_end
+    new_static_keys = (
+        static_keys[:insert_writable_at]
+        + missing_writable
+        + static_keys[insert_writable_at:]
+        + missing_readonly
+    )
+    writable_shift = len(missing_writable)
+    readonly_shift = len(missing_readonly)
+    new_header = MessageHeader(
+        message.header.num_required_signatures,
+        message.header.num_readonly_signed_accounts,
+        message.header.num_readonly_unsigned_accounts + readonly_shift,
+    )
+
+    def remap_index(index: int) -> int:
+        if index < insert_writable_at:
+            return index
+        if index < len(static_keys):
+            return index + writable_shift
+        return index + writable_shift + readonly_shift
+
+    new_resolved_keys = (
+        new_static_keys + list(resolved_account_keys[len(static_keys):])
+    )
+    if len(new_resolved_keys) > 256:
+        raise LiveExecutionError("pump_v2_account_index_limit")
     instructions = []
     router_indexes = []
+    direct_indexes = []
     for instruction in message.instructions:
-        program_index = int(instruction.program_id_index)
-        if index_shift and program_index >= len(static_keys):
-            program_index += 1
-        account_indexes = [
-            (int(index) + index_shift if index_shift and int(index) >= len(static_keys) else int(index))
-            for index in bytes(instruction.accounts)
-        ]
-        if program_index < len(new_resolved_keys) and str(new_resolved_keys[program_index]) == router_program:
-            router_indexes.append(len(instructions))
+        old_program_index = int(instruction.program_id_index)
+        program_index = remap_index(old_program_index)
+        account_indexes = [remap_index(int(index)) for index in bytes(instruction.accounts)]
+        if program_index < len(new_resolved_keys):
+            program_id = str(new_resolved_keys[program_index])
+            if program_id == router_program:
+                router_indexes.append(len(instructions))
+            elif program_id in {pump_program, pumpswap_program}:
+                direct_indexes.append(len(instructions))
         instructions.append(CompiledInstruction(
-            program_index,
-            bytes(instruction.data),
-            bytes(account_indexes),
+            program_index, bytes(instruction.data), bytes(account_indexes)
         ))
 
     if router_indexes:
         target_index = router_indexes[0]
-    else:
-        direct_indexes = [
-            i for i, instruction in enumerate(instructions)
-            if int(instruction.program_id_index) < len(new_resolved_keys)
-            and str(new_resolved_keys[int(instruction.program_id_index)]) == venue_program
-        ]
-        if not direct_indexes:
-            raise LiveExecutionError("pump_v2_venue_instruction_missing")
+    elif direct_indexes:
         target_index = direct_indexes[0]
+    else:
+        raise LiveExecutionError("pump_v2_venue_instruction_missing")
 
     target = instructions[target_index]
+    desired_indexes = [new_resolved_keys.index(key) for key, _writable in required_accounts]
     target_accounts = list(bytes(target.accounts))
-    if pda_index not in target_accounts:
-        target_accounts.append(pda_index)
-        instructions[target_index] = CompiledInstruction(
-            int(target.program_id_index), bytes(target.data), bytes(target_accounts)
-        )
+    for account_index in desired_indexes:
+        if account_index not in target_accounts:
+            target_accounts.append(account_index)
+    instructions[target_index] = CompiledInstruction(
+        int(target.program_id_index), bytes(target.data), bytes(target_accounts)
+    )
 
     return MessageV0(
-        new_header,
-        new_keys,
-        message.recent_blockhash,
-        instructions,
-        list(message.address_table_lookups),
+        new_header, new_static_keys, message.recent_blockhash,
+        instructions, list(message.address_table_lookups),
     )
 
 
@@ -495,7 +534,7 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
             if trade_request.get("action") == "sell":
                 original_message = message
                 message = _append_pump_v2_remaining_account(
-                    message, trade_request.get("mint"), resolved_keys
+                    message, trade_request.get("mint"), resolved_keys, keypair.pubkey()
                 )
                 if message is not original_message:
                     resolved_keys = (
