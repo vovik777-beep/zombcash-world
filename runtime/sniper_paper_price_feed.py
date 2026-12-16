@@ -26,7 +26,7 @@ DEXSCREENER_TOKEN_BATCH_URL = "https://api.dexscreener.com/tokens/v1/solana/{}"
 MIN_LIQUIDITY_USD = 1.0  # Paper marks need a valid quote, not an entry-liquidity gate.
 MAX_MINTS_PER_CYCLE = 60  # Covers three Paper profiles with 20 open positions each.
 PAPER_POLL_INTERVAL_SECONDS = 30.0
-POLL_INTERVAL_SECONDS = 60.0  # Keep the Live price worker on its existing cadence.
+LIVE_POLL_INTERVAL_SECONDS = 10.0  # Live positions need a much fresher fallback mark.
 REQUEST_SPACING_SECONDS = 1.1
 
 
@@ -609,7 +609,7 @@ async def live_price_mark_worker(supabase_request, state):
                 log.debug("[Sniper] Live price feed paused by shared Supabase circuit breaker")
             else:
                 log.warning("[Sniper] Live price feed cycle failed (%s)", type(exc).__name__)
-        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+        await asyncio.sleep(LIVE_POLL_INTERVAL_SECONDS)
 
 
 async def paper_price_mark_worker(supabase_request, state):

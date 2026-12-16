@@ -36,8 +36,17 @@ LIVE_EXIT_DATABASE_CHECKS = (
 )
 
 
+_LIVE_DB_READINESS_CACHE: dict[tuple[str, ...], tuple[float, list[str]]] = {}
+_LIVE_DB_READINESS_TTL_SECONDS = 5.0
+
+
 async def _live_database_missing_checks(supabase_request, required_checks):
-    """Fail closed unless the deployed database supports the required Live lifecycle."""
+    """Fail closed, but briefly cache lifecycle health to avoid hammering Supabase."""
+    cache_key = tuple(sorted(str(name) for name in required_checks))
+    now = time.monotonic()
+    cached = _LIVE_DB_READINESS_CACHE.get(cache_key)
+    if cached and now - cached[0] < _LIVE_DB_READINESS_TTL_SECONDS:
+        return list(cached[1])
     try:
         health = await supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
     except Exception as exc:
@@ -45,9 +54,13 @@ async def _live_database_missing_checks(supabase_request, required_checks):
             log.debug("[Sniper] Live database readiness paused by shared Supabase circuit breaker")
         else:
             log.warning("[Sniper] Live database readiness lookup failed (%s)", type(exc).__name__)
-        return list(required_checks)
+        missing = list(required_checks)
+        _LIVE_DB_READINESS_CACHE[cache_key] = (now, missing)
+        return missing
     checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
-    return [name for name in required_checks if checks.get(name) is not True]
+    missing = [name for name in required_checks if checks.get(name) is not True]
+    _LIVE_DB_READINESS_CACHE[cache_key] = (now, missing)
+    return missing
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -1054,4 +1067,8 @@ async def live_exit_worker(supabase_request, state) -> None:
             state["liveExitStatus"] = "error"
             state["liveExitLastError"] = type(exc).__name__
             log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
-        await asyncio.sleep(5)
+        try:
+            interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "1.0"))
+        except (TypeError, ValueError):
+            interval = 1.0
+        await asyncio.sleep(min(2.0, max(0.5, interval)))
