@@ -792,7 +792,10 @@ async def process_live_exit_positions(
                     reason = "stop"
                 elif trailing_activated and trailing_distance > 0 and net_pct <= peak_net_pct - trailing_distance:
                     reason = "trailing_stop"
-                elif not trailing_activated:
+                else:
+                    # Stagnation is an independent safety exit, not a substitute
+                    # for trailing logic. Keep it active after take-profit arms
+                    # the trailing stop so a dead market cannot pin a slot forever.
                     idle_seconds = int(row.get("idle_exit_seconds") or 0)
                     last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                     if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
