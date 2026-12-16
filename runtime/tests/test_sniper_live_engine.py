@@ -847,7 +847,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         async def request(method, path, payload=None):
             calls.append(path)
-            if path == "rpc/sniper_live_auto_park_repeated_6024":
+            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_auto_park_stale_pending_sells"}:
                 return 0
             if path == "rpc/sniper_live_sell_blocked_mints":
                 return [{"telegram_id": 7, "mint": MINT}]
