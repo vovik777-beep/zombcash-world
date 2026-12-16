@@ -45,7 +45,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signatureless_buy_reconciler_recovers_unique_confirmed_wallet_transaction(self):
         calls = []
-        created = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        created = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
         async def request(method, path, payload=None):
             calls.append((path, payload or {}))
             if path == "rpc/sniper_live_unknown_orders":
