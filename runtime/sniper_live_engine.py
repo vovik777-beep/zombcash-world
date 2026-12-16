@@ -289,9 +289,6 @@ async def _prepare_safe_live_sell_chunk(
             amount=float(candidate),
             max_slippage_bps=slippage_bps,
         )
-        if isinstance(simulation, dict) and simulation.get("ok") is True:
-            _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
-            return candidate, unit
         simulation_error = (
             simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
         )
