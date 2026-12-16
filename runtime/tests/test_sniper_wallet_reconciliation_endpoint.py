@@ -71,5 +71,30 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
         self.assertNotIn("secret", source.lower())
 
 
+    def test_parked_position_sell_is_owner_scoped_confirmed_and_reconciled(self):
+        self.assertIn("sniper_wallet_parked_sell", FUNCTIONS)
+        source = ast.get_source_segment(API, FUNCTIONS["sniper_wallet_parked_sell"])
+        self.assertIn('request.headers.get("Origin", "") != ALLOWED_ORIGIN', source)
+        self.assertIn("_read_survivor_session(request)", source)
+        self.assertIn('"SELL PARKED TOKEN"', source)
+        self.assertIn('"rpc/sniper_live_parked_positions"', source)
+        self.assertIn('latest_status in {"prepared","broadcasting","submitted","unknown"}', source)
+        self.assertIn('latest_status=="confirmed" and not fill_exists', source)
+        self.assertIn("get_wallet_token_balance", source)
+        self.assertIn("simulate_pumpportal_sell", source)
+        self.assertIn("submit_live_order", source)
+        self.assertIn('"broadcast":False', source)
+        self.assertIn('app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)', API)
+
+    def test_parked_position_sell_migration_is_service_role_only(self):
+        migration = (ROOT / "supabase/migrations/20261217090000_sniper_manual_sell_parked_wallet_assets.sql").read_text(encoding="utf-8").lower()
+        self.assertIn("p.status='parked'", migration)
+        self.assertIn("status in ('open','parked')", migration)
+        self.assertIn("live_sell_already_pending", migration)
+        self.assertIn("revoke all on function public.sniper_live_parked_positions(bigint) from public, anon, authenticated", migration)
+        self.assertIn("grant execute on function public.sniper_live_parked_positions(bigint) to service_role", migration)
+        self.assertIn("grant execute on function public.sniper_live_order_prepare(bigint,uuid,text,text,numeric,text) to service_role", migration)
+
+
 if __name__ == "__main__":
     unittest.main()
