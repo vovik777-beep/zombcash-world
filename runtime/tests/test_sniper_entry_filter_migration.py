@@ -3,6 +3,24 @@ import unittest
 
 
 class SniperEntryFilterMigrationTests(unittest.TestCase):
+
+    def test_live_entry_candidates_trigger_on_first_external_buy(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase"
+            / "migrations"
+            / "20261217130000_sniper_enter_on_first_external_buy.sql"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("ORDER BY t.event_at ASC, t.id ASC", migration)
+        self.assertIn("t.side = 'buy'", migration)
+        self.assertIn("t.sol_amount >= 0.005", migration)
+        self.assertIn("first_buy.first_buy_received_at >= pg_catalog.now() - interval '40 seconds'", migration)
+        self.assertNotIn("distinct_buyers", migration)
+        self.assertNotIn("trade_count BETWEEN", migration)
+        self.assertNotIn("buy_sol >= stats.sell_sol", migration)
+        self.assertIn("SET min_buy_count = 1", migration)
+
     def test_paper_and_live_entry_gates_enforce_buy_count_and_socials(self):
         migration = (
             Path(__file__).resolve().parents[1]

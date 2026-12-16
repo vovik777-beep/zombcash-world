@@ -82,8 +82,12 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
         self.assertIn('latest_status=="confirmed" and not fill_exists', source)
         self.assertIn("get_wallet_token_balance", source)
         self.assertIn("simulate_pumpportal_sell", source)
+        self.assertIn("_prepare_safe_live_sell_chunk", source)
+        self.assertIn("LIVE_SELL_MAX_CHUNKS", source)
         self.assertIn("submit_live_order", source)
-        self.assertIn('"broadcast":False', source)
+        self.assertIn("reconcile_unknown_live_orders", source)
+        self.assertIn('"remainingAmount"', source)
+        self.assertIn('"broadcast":status in', source)
         self.assertIn('app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)', API)
 
     def test_parked_position_sell_migration_is_service_role_only(self):

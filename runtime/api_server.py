@@ -2845,6 +2845,7 @@ async def sniper_wallet_parked_sell(request):
             get_wallet_token_balance, simulate_pumpportal_sell,
         )
         from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
+        from sniper_live_engine import _prepare_safe_live_sell_chunk, LIVE_SELL_MAX_CHUNKS
         if not live_execution_ready() or not live_execution_enabled():
             return web.json_response({"error": "Live SELL execution is not armed or configured."}, status=503)
         if not await check_execution_rpc():
@@ -2905,37 +2906,94 @@ async def sniper_wallet_parked_sell(request):
         if sell_amount<=0:
             return web.json_response({"error":"Confirmed token balance is below sell precision."},status=409)
 
-        settings = await _supabase_request("POST","rpc/sniper_user_settings_get",
-            payload={"p_telegram_id":int(telegram_id)})
-        settings = settings if isinstance(settings,dict) else {}
-        slippage_bps = int(settings.get("max_slippage_bps") or 300)
-        simulation = await simulate_pumpportal_sell(
-            public_key=str(wallet["publicKey"]),mint=mint,amount=float(sell_amount),
-            max_slippage_bps=slippage_bps,
-        )
-        if not isinstance(simulation,dict) or simulation.get("ok") is not True:
-            return web.json_response({
-                "error":"Fresh SELL simulation failed. No transaction was sent.",
-                "simulation":simulation if isinstance(simulation,dict) else {},
-                "signed":False,"broadcast":False,
-            },status=409)
+        original_quantity = sell_amount
+        remaining = sell_amount
+        orders = []
+        for chunk_index in range(LIVE_SELL_MAX_CHUNKS):
+            if remaining <= 0:
+                break
+            # Every chunk gets a fresh quote and unsigned simulation. Pump 6024
+            # overflow is handled by reducing the chunk, never by increasing
+            # slippage or sending an unverified transaction.
+            chunk, unit = await _prepare_safe_live_sell_chunk(
+                _supabase_request,
+                telegram_id=int(telegram_id),
+                mint=mint,
+                remaining=remaining,
+                simulator=simulate_pumpportal_sell,
+            )
+            result = await submit_live_order(
+                telegram_id=int(telegram_id),
+                client_order_id=str(__import__("uuid").uuid4()),
+                mint=mint,
+                side="sell",
+                amount=float(chunk),
+                supabase_request=_supabase_request,
+            )
+            if not isinstance(result,dict):
+                result = {"status":"unknown","errorCode":"invalid_execution_result"}
+            orders.append(result)
+            status = str(result.get("status") or "unknown")
+            if status != "confirmed":
+                response_status = 502 if status == "failed" else 202
+                return web.json_response({
+                    "ok":status!="failed","status":status,"orders":orders,
+                    "positionId":position_id,"mint":mint,"requestedAmount":str(original_quantity),
+                    "submittedChunk":str(chunk),"remainingAmount":str(remaining),
+                    "signed":status in {"prepared","broadcasting","submitted","unknown"},
+                    "broadcast":status in {"broadcasting","submitted","unknown"},
+                    "note":"Wait for chain reconciliation before retrying. No duplicate SELL will be sent.",
+                },status=response_status,headers={"Cache-Control":"no-store"})
 
-        result = await submit_live_order(
-            telegram_id=int(telegram_id),client_order_id=str(__import__("uuid").uuid4()),
-            mint=mint,side="sell",amount=float(sell_amount),supabase_request=_supabase_request,
-        )
-        status = str(result.get("status") or "unknown") if isinstance(result,dict) else "unknown"
-        response_status = 502 if status=="failed" else (202 if status in {"prepared","broadcasting","submitted","unknown"} else 200)
+            # A confirmed transaction is not enough: wait until the fill ledger
+            # has reduced the parked quantity before preparing another chunk.
+            await reconcile_unknown_live_orders(_supabase_request,limit=20)
+            parked_after = await _supabase_request(
+                "POST","rpc/sniper_live_parked_positions",
+                payload={"p_telegram_id":int(telegram_id)},
+            )
+            updated_position = next((p for p in parked_after if isinstance(p,dict)
+                and str(p.get("position_id") or "")==position_id),None) if isinstance(parked_after,list) else None
+            if updated_position is None:
+                remaining = Decimal("0")
+                break
+            next_remaining = Decimal(str(updated_position.get("quantity") or "0"))
+            if not next_remaining.is_finite() or next_remaining < 0:
+                return web.json_response({
+                    "ok":False,"error":"The chain confirmed a SELL but the remaining ledger quantity is invalid.",
+                    "orders":orders,"positionId":position_id,
+                },status=502)
+            if next_remaining >= remaining:
+                return web.json_response({
+                    "ok":True,"status":"confirmed_pending_reconciliation","orders":orders,
+                    "positionId":position_id,"mint":mint,"soldAmount":str(original_quantity-next_remaining),
+                    "remainingAmount":str(next_remaining),
+                    "note":"The transaction is confirmed, but the ledger has not yet applied the fill. Do not retry.",
+                },status=202,headers={"Cache-Control":"no-store"})
+            remaining = next_remaining
+
+        closed = remaining <= 0
+        total_sold = original_quantity - remaining
         return web.json_response({
-            "ok":status!="failed","order":result,"positionId":position_id,
-            "mint":mint,"amount":str(sell_amount),"onchainBalanceBefore":str(onchain_amount),
-            "simulation":{"ok":True,"logs":simulation.get("logs",[])[:20],"unitsConsumed":simulation.get("unitsConsumed")},
-            "note":"The transaction is signed and broadcast only after fresh simulation and explicit confirmation. Wait for reconciliation before retrying.",
-        },status=response_status,headers={"Cache-Control":"no-store"})
+            "ok":True,"status":"confirmed" if closed else "partial",
+            "closed":closed,"orders":orders,"positionId":position_id,"mint":mint,
+            "requestedAmount":str(original_quantity),"soldAmount":str(total_sold),
+            "remainingAmount":str(remaining),"onchainBalanceBefore":str(onchain_amount),
+            "note":"Every submitted chunk was freshly quoted, simulated, signed, broadcast and reconciled before the next chunk.",
+        },status=200 if closed else 202,headers={"Cache-Control":"no-store"})
     except LookupError:
         return web.json_response({"error":"Parked position not found."},status=404)
     except ValueError as exc:
         return web.json_response({"error":str(exc)[:120]},status=400)
+    except RuntimeError as exc:
+        code = str(exc)[:120]
+        log.warning("Manual parked-token SELL preflight failed code=%s",code)
+        return web.json_response({
+            "error":"SELL preflight could not find a safe executable chunk.",
+            "errorCode":code,
+            "signed":False,"broadcast":False,
+            "note":"No transaction was sent. The token balance and parked ledger remain unchanged.",
+        },status=409)
     except Exception as exc:
         log.warning("Manual parked-token SELL failed (%s)",type(exc).__name__)
         return web.json_response({"error":"Could not safely submit parked-token SELL."},status=502)
