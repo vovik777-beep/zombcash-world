@@ -142,7 +142,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool, "jupiter")
         self.assertEqual(simulated[-1], "jupiter")
 
-    async def test_sell_preflight_falls_back_to_shrine_after_pump_6024(self):
+    async def test_sell_preflight_falls_back_to_shrine_after_auto_route_error(self):
         simulated = []
 
         async def request(method, path, payload=None):
@@ -159,7 +159,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             pool = kwargs["pool"]
             simulated.append(pool)
             if pool == "auto":
-                return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
+                return {"ok": False, "error": "automatic route unavailable", "logs": []}
             if pool == "shrine":
                 return {"ok": True, "error": None, "logs": [], "router": "shrine"}
             return {"ok": False, "error": "route unavailable", "logs": []}
