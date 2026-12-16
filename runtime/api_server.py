@@ -3099,18 +3099,18 @@ async def sniper_live_dashboard_stream(request):
                 digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
                 if digest != last_digest:
                     await response.write(
-                        ("event: snapshot\\ndata: " + encoded + "\\n\\n").encode("utf-8")
+                        ("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8")
                     )
                     last_digest = digest
                 now = time.monotonic()
                 if now - last_heartbeat >= 15:
-                    await response.write(b": keep-alive\\n\\n")
+                    await response.write(b": keep-alive\n\n")
                     last_heartbeat = now
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log.warning("Sniper Live event stream snapshot failed (%s)", type(exc).__name__)
-                await response.write(b"event: degraded\\ndata: {}\\n\\n")
+                await response.write(b"event: degraded\ndata: {}\n\n")
             await asyncio.sleep(2)
     except (ConnectionResetError, asyncio.CancelledError):
         pass
