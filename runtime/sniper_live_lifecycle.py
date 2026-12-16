@@ -275,11 +275,13 @@ async def reconcile_unknown_live_orders(
         and str(order.get("side") or "").lower() == "sell"
         and order.get("order_id")
     ]
-    return {
+    result = {
         "checked": checked, "confirmed": confirmed, "failed": failed,
         "pending": pending, "errors": errors,
-        "unknown_sell_orders": unknown_sell_orders,
     }
+    if unknown_sell_orders:
+        result["unknown_sell_orders"] = unknown_sell_orders
+    return result
 
 async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetcher=fetch_confirmed_transaction, limit=5):
     rows = await supabase_request("POST", "rpc/sniper_live_unfilled_confirmed_orders", payload={})
