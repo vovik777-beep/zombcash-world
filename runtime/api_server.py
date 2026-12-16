@@ -3023,6 +3023,7 @@ async def sniper_wallet_parked_sell(request):
                 else:
                     received_sol_complete = False
             if status != "confirmed":
+                received_sol_complete = False
                 response_status = 502 if status == "failed" else 202
                 return web.json_response({
                     "ok":status!="failed","status":status,"orders":orders,
