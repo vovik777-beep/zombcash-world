@@ -24,6 +24,8 @@ class SniperEarlyEntryWashResistantTests(unittest.TestCase):
         self.assertIn("stats.buy_count >= 2", MIGRATION)
         self.assertIn("stats.distinct_buyers >= 2", MIGRATION)
         self.assertIn("stats.buy_sol >= greatest(0.001, stats.sell_sol * 1.10)", MIGRATION)
+        self.assertIn("stats.last_price >= first_buy.first_buy_price * 0.90", MIGRATION)
+        self.assertIn("stats.last_price <= first_buy.first_buy_price * 1.12", MIGRATION)
 
     def test_rejects_single_wallet_trade_dominance(self):
         self.assertIn("stats.max_trader_trade_count <= ceil(stats.trade_count * 0.60)", MIGRATION)
