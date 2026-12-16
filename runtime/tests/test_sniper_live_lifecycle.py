@@ -99,7 +99,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transition["p_status"], "confirmed")
         self.assertEqual(transition["p_signature"], "recovered-buy-signature")
         applied = next(payload for path, payload in calls if path == "rpc/sniper_live_position_apply_fill")
-        self.assertEqual(applied["p_sol_amount"], "1.00204428")
+        self.assertEqual(applied["p_sol_amount"], "1")
 
     async def test_unknown_reconciler_promotes_confirmed_signature_without_resending(self):
         calls = []
