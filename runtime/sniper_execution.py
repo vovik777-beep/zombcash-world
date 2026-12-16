@@ -348,10 +348,6 @@ def _append_pump_v2_remaining_account(
     pump_program = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
     pumpswap_program = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
     router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"
-    associated_token_program = Pubkey.from_string("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
-    spl_token_program = Pubkey.from_string("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
-    wsol_mint = Pubkey.from_string("So11111111111111111111111111111111111111112")
-
     has_pump = pump_program in key_strings
     has_pumpswap = pumpswap_program in key_strings
     if has_pump and has_pumpswap:
@@ -360,23 +356,14 @@ def _append_pump_v2_remaining_account(
         return message
 
     if has_pumpswap:
-        if str(wsol_mint) not in key_strings or str(spl_token_program) not in key_strings:
-            raise LiveExecutionError("pumpswap_cashback_quote_accounts_unresolved")
-        user_volume_accumulator, _ = Pubkey.find_program_address(
-            [b"user_volume_accumulator", bytes(user)], Pubkey.from_string(pumpswap_program)
-        )
-        user_volume_ata, _ = Pubkey.find_program_address(
-            [bytes(user_volume_accumulator), bytes(spl_token_program), bytes(wsol_mint)],
-            associated_token_program,
-        )
+        # PumpSwap's cashback v1 route has a separate quote-token ATA layout.
+        # Do not guess it from the router's outer account list. Keep the
+        # protocol-required pool_v2 tail account only until the inner route
+        # version and quote mint are positively identified.
         pool_v2, _ = Pubkey.find_program_address(
             [b"pool-v2", bytes(Pubkey.from_string(mint))], Pubkey.from_string(pumpswap_program)
         )
-        required_accounts = [
-            (user_volume_ata, True),
-            (user_volume_accumulator, True),
-            (pool_v2, False),
-        ]
+        required_accounts = [(pool_v2, False)]
     else:
         user_volume_accumulator, _ = Pubkey.find_program_address(
             [b"user_volume_accumulator", bytes(user)], Pubkey.from_string(pump_program)
@@ -459,9 +446,10 @@ def _append_pump_v2_remaining_account(
 
     target = instructions[target_index]
     desired_indexes = [new_resolved_keys.index(key) for key, _writable in required_accounts]
-    desired_set = set(desired_indexes)
-    target_accounts = [index for index in bytes(target.accounts) if index not in desired_set]
-    target_accounts.extend(desired_indexes)
+    target_accounts = list(bytes(target.accounts))
+    for account_index in desired_indexes:
+        if account_index not in target_accounts:
+            target_accounts.append(account_index)
     instructions[target_index] = CompiledInstruction(
         int(target.program_id_index), bytes(target.data), bytes(target_accounts)
     )
