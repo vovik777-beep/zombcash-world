@@ -359,7 +359,7 @@ class SniperExecutionTests(unittest.TestCase):
         uva, _ = Pubkey.find_program_address([b"user_volume_accumulator", bytes(payer)], pump)
         pda, _ = Pubkey.find_program_address([b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump)
         message = MessageV0(
-            MessageHeader(1, 0, 2), [payer, router, pump, uva, pda],
+            MessageHeader(1, 0, 1), [payer, router, pump, uva, pda],
             Hash.default(), [CompiledInstruction(1, b"router-data", bytes([0, 2, 3]))], [],
         )
         updated = _append_pump_v2_remaining_account(message, MINT, user=payer)
