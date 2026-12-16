@@ -187,7 +187,7 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
 
 LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
-LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
+LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
 
 
@@ -294,13 +294,23 @@ async def _prepare_safe_live_sell_chunk(
         for _ in range(attempts):
             if candidate < unit:
                 break
-            simulation = await simulator(
-                public_key=str(wallet["publicKey"]),
-                mint=mint,
-                amount=float(candidate),
-                max_slippage_bps=slippage_bps,
-                pool=pool,
-            )
+            try:
+                simulation = await simulator(
+                    public_key=str(wallet["publicKey"]),
+                    mint=mint,
+                    amount=float(candidate),
+                    max_slippage_bps=slippage_bps,
+                    pool=pool,
+                )
+            except Exception as exc:
+                # A pool-specific HTTP 400/build error must not abort the
+                # remaining route candidates. Keep the order unsigned and
+                # continue to the next explicit pool after a known 6024.
+                log.warning(
+                    "Live SELL preflight route unavailable mint=%s pool=%s error=%s",
+                    mint, pool, type(exc).__name__,
+                )
+                break
             simulation_error = (
                 simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
             )
