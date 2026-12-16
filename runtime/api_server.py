@@ -4692,13 +4692,24 @@ async def _sniper_live_reconciliation_worker(state):
             unknown = await reconcile_unknown_live_orders(_supabase_request, limit=20)
             confirmed = await reconcile_confirmed_live_orders(_supabase_request, limit=20)
             signed_candidates = unknown.get("unknown_sell_orders")
-            unsigned_candidates = await _supabase_request(
-                "POST", "rpc/sniper_live_unsigned_unknown_sell_candidates", payload={}
-            )
+            unsigned_candidates = []
+            try:
+                result = await _supabase_request(
+                    "POST", "rpc/sniper_live_unsigned_unknown_sell_candidates", payload={}
+                )
+                unsigned_candidates = result if isinstance(result, list) else []
+            except Exception as exc:
+                # The RPC is deployed by a separate Supabase migration. Keep
+                # signed-order reconciliation and confirmed-fill accounting
+                # alive if that migration has not yet been applied.
+                log.warning(
+                    "[Sniper] Unsigned unknown SELL recovery RPC unavailable (%s); signed reconciliation continues",
+                    type(exc).__name__,
+                )
             combined_candidates = [
                 item for item in (
                     (signed_candidates if isinstance(signed_candidates, list) else [])
-                    + (unsigned_candidates if isinstance(unsigned_candidates, list) else [])
+                    + unsigned_candidates
                 )
                 if isinstance(item, dict)
                 and str(item.get("side") or "").lower() == "sell"
