@@ -282,9 +282,9 @@ async def _prepare_safe_live_sell_chunk(
     initial_candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
     saw_overflow_6024 = False
     route_attempts = [("auto", 8)]
-    # On a deterministic Pump overflow, probe each explicitly supported venue.
-    # Include the bonding-curve pool explicitly: auto may select a router path
-    # whose v2 remaining-account layout differs from the direct Pump route.
+    # If PumpPortal's automatic route cannot be built or simulated, probe
+    # explicit venues and independent providers. A non-6024 build error must
+    # not suppress the other SELL routes.
     for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
@@ -293,8 +293,6 @@ async def _prepare_safe_live_sell_chunk(
     route_attempts.append(("jupiter", 8))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
-        if pool != "auto" and not saw_overflow_6024:
-            break
         for _ in range(attempts):
             if candidate < unit:
                 break
