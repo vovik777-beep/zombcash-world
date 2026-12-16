@@ -64,6 +64,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(signed.signatures[0], Signature.default())
         self.assertNotEqual(signed.signatures[1], Signature.default())
+        self.assertTrue(signed.signatures[1].verify(wallet.pubkey(), to_bytes_versioned(message))
 
     async def test_pumpportal_builder_signs_wallet_only_transaction(self):
         wallet = Keypair()
