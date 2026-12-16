@@ -7,6 +7,16 @@ ALTER TABLE sniper.positions
   ADD COLUMN IF NOT EXISTS parked_expected_proceeds_lamports bigint,
   ADD COLUMN IF NOT EXISTS parked_transaction_fee_lamports bigint;
 
+ALTER TABLE sniper.positions
+  DROP CONSTRAINT IF EXISTS positions_status_check;
+ALTER TABLE sniper.positions
+  ADD CONSTRAINT positions_status_check
+  CHECK (status = ANY (ARRAY[
+    'watching'::text, 'buy_pending'::text, 'open'::text,
+    'sell_pending'::text, 'closed'::text, 'failed'::text,
+    'blocked'::text, 'parked'::text
+  ]));
+
 CREATE OR REPLACE FUNCTION public.sniper_live_position_park_unprofitable(
   p_position_id uuid,
   p_expected_proceeds_lamports bigint,
