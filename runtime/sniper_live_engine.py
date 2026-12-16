@@ -185,7 +185,7 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
     return max(0.1, stop - buffer_pct)
 
 
-LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
+LIVE_SELL_CHUNK_DEFAULT = Decimal("10000")
 LIVE_SELL_MAX_CHUNKS = 12
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
@@ -286,14 +286,7 @@ async def _prepare_safe_live_sell_chunk(
         raise RuntimeError("wallet_token_balance_invalid")
 
     unit = Decimal(1).scaleb(-decimals)
-    try:
-        configured_chunk = Decimal(os.getenv(
-            "SNIPER_LIVE_SELL_CHUNK_TOKENS", str(LIVE_SELL_CHUNK_DEFAULT)
-        ))
-    except (TypeError, ValueError, InvalidOperation) as exc:
-        raise RuntimeError("invalid_live_sell_chunk_configuration") from exc
-    if not configured_chunk.is_finite() or configured_chunk < 1 or configured_chunk > Decimal("1000000"):
-        raise RuntimeError("invalid_live_sell_chunk_configuration")
+    configured_chunk = _configured_live_sell_chunk_limit()
 
     initial_candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
     saw_overflow_6024 = False
@@ -305,7 +298,7 @@ async def _prepare_safe_live_sell_chunk(
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
-    route_attempts.append(("shrine", 1))
+    route_attempts.append(("shrine", 8))
     route_attempts.append(("jupiter", 2))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
@@ -360,6 +353,10 @@ async def _prepare_safe_live_sell_chunk(
             saw_overflow_6024 = saw_overflow_6024 or overflow_6024
             if isinstance(simulation, dict) and simulation.get("ok") is True:
                 _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
+                log.info(
+                    "Live SELL preflight accepted mint=%s pool=%s amount=%s",
+                    mint, pool, str(candidate),
+                )
                 return candidate, unit, pool
             log.warning(
                 "Live SELL preflight rejected mint=%s pool=%s amount=%s overflow_6024=%s error=%s logs=%s",
