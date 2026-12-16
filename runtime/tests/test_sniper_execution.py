@@ -1,6 +1,7 @@
 import os
 import unittest
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from sniper_execution import (
@@ -122,10 +123,19 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('if retry_code == -32003:', source)
         self.assertNotIn('"signature": None, "status": "failed", "errorCode": "sell_retry_rpc_unavailable"', source)
 
+    def test_pump_buy_6002_requotes_once_without_widening_slippage(self):
+        source = Path(__file__).resolve().parents[1].joinpath("sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn('"Error Number: 6002"', source)
+        self.assertIn('"custom program error: 0x1772"', source)
+        self.assertIn('retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)', source)
+        self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)', source)
+        self.assertIn('"slippage": max_slippage_bps / 100', source)
+        self.assertIn('solana_" + side + "_fresh_quote_retry_rejected_', source)
+
     def test_pump_sell_6024_requotes_once_without_widening_slippage(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
-        self.assertIn("Pump sell preflight overflow 6024; rebuilding once with a fresh quote at unchanged slippage", source)
+        self.assertIn("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage", source)
         self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)", source)
         self.assertIn("fresh_quote_retry_accepted", source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
