@@ -352,12 +352,12 @@ def _append_pump_v2_remaining_account(
     message: MessageV0, mint: str, resolved_account_keys: list[Pubkey] | None = None,
     user: Pubkey | None = None,
 ) -> MessageV0:
-    """Append Pump/PumpSwap cashback and v2 accounts in protocol order.
+    """Append only the new Pump/PumpSwap v2 remaining account.
 
-    Pump sell remaining accounts: user_volume_accumulator, bonding_curve_v2.
-    PumpSwap currently receives only pool_v2; its cashback v1 route is not
-    modified until the inner route version and quote mint can be identified.
-    All loaded-address indexes are resolved before editing the router account list.
+    Pump SellV3 already has userVolumeAccumulator in its fixed account list.
+    The cashback upgrade adds bonding_curve_v2 as the final remaining account;
+    duplicating userVolumeAccumulator at the tail shifts the remaining-account
+    layout and can trigger Pump's on-chain Overflow (6024).
     """
     if not isinstance(message, MessageV0):
         raise LiveExecutionError("pump_v2_requires_versioned_transaction")
@@ -383,14 +383,11 @@ def _append_pump_v2_remaining_account(
         return message
 
     if has_pumpswap:
-        # PumpSwap's cashback v1 route has a separate quote-token ATA layout.
-        # Do not guess it from the router's outer account list. Keep the
-        # protocol-required pool_v2 tail account only until the inner route
-        # version and quote mint are positively identified.
         pool_v2, _ = Pubkey.find_program_address(
             [b"pool-v2", bytes(Pubkey.from_string(mint))], Pubkey.from_string(pumpswap_program)
         )
         required_accounts = [(pool_v2, False)]
+        fixed_accounts: list[tuple[Pubkey, bool]] = []
     else:
         user_volume_accumulator, _ = Pubkey.find_program_address(
             [b"user_volume_accumulator", bytes(user)], Pubkey.from_string(pump_program)
@@ -398,18 +395,18 @@ def _append_pump_v2_remaining_account(
         bonding_curve_v2, _ = Pubkey.find_program_address(
             [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))], Pubkey.from_string(pump_program)
         )
-        required_accounts = [
-            (user_volume_accumulator, True),
-            (bonding_curve_v2, False),
-        ]
+        # SellV3's IDL declares userVolumeAccumulator as a fixed writable
+        # account. It must already be present in PumpPortal's route account set.
+        fixed_accounts = [(user_volume_accumulator, True)]
+        required_accounts = [(bonding_curve_v2, False)]
 
-    # Reuse existing keys only if they already have the required writable
-    # privilege. A readonly ALT entry cannot be promoted by an instruction.
     loaded_writable_count = sum(len(bytes(lookup.writable_indexes)) for lookup in message.address_table_lookups)
     static_writable_end = len(static_keys) - int(message.header.num_readonly_unsigned_accounts)
-    for pubkey, writable in required_accounts:
+    for pubkey, writable in fixed_accounts + required_accounts:
         value = str(pubkey)
         if value not in key_strings:
+            if (pubkey, writable) in fixed_accounts:
+                raise LiveExecutionError("pump_v2_user_volume_accumulator_missing")
             continue
         index = key_strings.index(value)
         if writable:
@@ -444,17 +441,14 @@ def _append_pump_v2_remaining_account(
             return index + writable_shift
         return index + writable_shift + readonly_shift
 
-    new_resolved_keys = (
-        new_static_keys + list(resolved_account_keys[len(static_keys):])
-    )
+    new_resolved_keys = new_static_keys + list(resolved_account_keys[len(static_keys):])
     if len(new_resolved_keys) > 256:
         raise LiveExecutionError("pump_v2_account_index_limit")
     instructions = []
     router_indexes = []
     direct_indexes = []
     for instruction in message.instructions:
-        old_program_index = int(instruction.program_id_index)
-        program_index = remap_index(old_program_index)
+        program_index = remap_index(int(instruction.program_id_index))
         account_indexes = [remap_index(int(index)) for index in bytes(instruction.accounts)]
         if program_index < len(new_resolved_keys):
             program_id = str(new_resolved_keys[program_index])
@@ -462,9 +456,7 @@ def _append_pump_v2_remaining_account(
                 router_indexes.append(len(instructions))
             elif program_id in {pump_program, pumpswap_program}:
                 direct_indexes.append(len(instructions))
-        instructions.append(CompiledInstruction(
-            program_index, bytes(instruction.data), bytes(account_indexes)
-        ))
+        instructions.append(CompiledInstruction(program_index, bytes(instruction.data), bytes(account_indexes)))
 
     if router_indexes:
         target_index = router_indexes[0]
@@ -474,24 +466,59 @@ def _append_pump_v2_remaining_account(
         raise LiveExecutionError("pump_v2_venue_instruction_missing")
 
     target = instructions[target_index]
-    desired_indexes = [new_resolved_keys.index(key) for key, _writable in required_accounts]
     target_accounts = list(bytes(target.accounts))
-    # Keep PumpPortal Router's fixed account layout byte-for-byte intact.
-    # A PDA may already occur in the router's fixed accounts (for example
-    # bonding_curve_v2); removing it shifts fee/buyback account positions and
-    # makes the router reject the transaction as "Invalid fee account".
-    # Append a second index reference for Pump's ordered remaining-account
-    # tail instead of moving/removing the original fixed account occurrence.
+    if fixed_accounts:
+        fixed_index = new_resolved_keys.index(fixed_accounts[0][0])
+        if fixed_index not in target_accounts:
+            raise LiveExecutionError("pump_v2_user_volume_accumulator_not_in_route")
+    desired_indexes = [new_resolved_keys.index(key) for key, _writable in required_accounts]
+    # Preserve the route's fixed account layout; append only the v2 tail PDA.
     if target_accounts[-len(desired_indexes):] != desired_indexes:
         target_accounts.extend(desired_indexes)
     instructions[target_index] = CompiledInstruction(
         int(target.program_id_index), bytes(target.data), bytes(target_accounts)
     )
-
     return MessageV0(
         new_header, new_static_keys, message.recent_blockhash,
         instructions, list(message.address_table_lookups),
     )
+
+async def _prepare_local_trade_order_v2_accounts(
+    order: dict, *, mint: str, public_key: str, provider: str,
+) -> dict:
+    """Normalize Pump/PumpSwap cashback remaining accounts before simulation/signing."""
+    if not isinstance(order, dict) or not isinstance(order.get("tx"), str):
+        raise LiveExecutionError(provider + "_order_transaction_unavailable")
+    try:
+        raw = base64.b64decode(order["tx"], validate=True)
+        unsigned = VersionedTransaction.from_bytes(raw)
+        message = unsigned.message
+        if not isinstance(message, MessageV0):
+            raise LiveExecutionError(provider + "_requires_v0_transaction")
+        resolved = await _resolve_message_v0_account_keys(message)
+        updated = _append_pump_v2_remaining_account(
+            message, mint, resolved, user=Pubkey.from_string(public_key)
+        )
+        if bytes(updated) == bytes(message):
+            return order
+        if any(signature != Signature.default() for signature in unsigned.signatures):
+            raise LiveExecutionError(provider + "_cannot_rewrite_partially_signed_transaction")
+        normalized = VersionedTransaction.populate(
+            updated, [Signature.default() for _ in range(updated.header.num_required_signatures)]
+        )
+        result = dict(order)
+        result["tx"] = base64.b64encode(bytes(normalized)).decode("ascii")
+        log.info(
+            "%s trade account tail normalized mint=%s original_accounts=%s normalized_accounts=%s",
+            provider, mint,
+            sum(len(bytes(ix.accounts)) for ix in message.instructions),
+            sum(len(bytes(ix.accounts)) for ix in updated.instructions),
+        )
+        return result
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError(provider + "_v2_account_normalization_failed") from exc
 
 
 def _expand_message_v0_account_keys(message: MessageV0, lookup_addresses: dict[str, list[Pubkey]]) -> list[Pubkey]:
@@ -1128,6 +1155,9 @@ async def simulate_shrine_sell(
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
     )
+    order = await _prepare_local_trade_order_v2_accounts(
+        order, mint=mint, public_key=public_key, provider="shrine"
+    )
     result = await _simulate_shrine_order(order)
     result.setdefault("router", "shrine")
     return result
@@ -1162,6 +1192,9 @@ async def execute_shrine_local_trade(
         amount=amount,
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
+    )
+    order = await _prepare_local_trade_order_v2_accounts(
+        order, mint=mint, public_key=public_key, provider="shrine"
     )
     simulation = await _simulate_shrine_order(order)
     if simulation.get("ok") is not True:

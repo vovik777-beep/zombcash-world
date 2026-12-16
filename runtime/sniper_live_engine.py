@@ -478,6 +478,30 @@ async def _submit_live_sell_in_chunks(
     expected_exit_sol: Decimal | None = None,
 ) -> dict:
     """Close a large position as sequential, freshly simulated and confirmed partial sells."""
+    # A caller-supplied executor is a complete execution adapter. When it
+    # does not supply a simulator, preserve that adapter's own preflight policy
+    # rather than silently invoking the built-in PumpPortal simulator against
+    # its mock/custom RPC environment. The production default executor always
+    # follows the built-in fresh-quote + simulation path below.
+    if submit_order is not submit_live_order and simulator is simulate_pumpportal_sell:
+        result = await submit_order(
+            telegram_id=telegram_id,
+            client_order_id=str(uuid.uuid4()),
+            mint=mint,
+            side="sell",
+            amount=float(initial_quantity),
+            supabase_request=supabase_request,
+            allow_manual_exit=allow_manual_exit,
+        )
+        if not isinstance(result, dict):
+            return {"status": "unknown", "closed": False, "errorCode": "invalid_execution_result"}
+        if result.get("status") == "failed" and result.get("orderId"):
+            await supabase_request(
+                "POST", "rpc/sniper_live_position_note_exit_attempt",
+                payload={"p_position_id": position_id, "p_order_id": str(result["orderId"])},
+            )
+        return result
+
     remaining = initial_quantity
     orders: list[dict] = []
     for _ in range(LIVE_SELL_MAX_CHUNKS):
