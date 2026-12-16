@@ -2821,6 +2821,126 @@ async def sniper_pumpportal_sell_diagnostic(request):
         return web.json_response({"error": "Read-only PumpPortal simulation failed."}, status=502)
 
 
+async def sniper_wallet_parked_sell(request):
+    """Explicitly sell a parked ledger position after chain-balance and fresh simulation checks."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    if not isinstance(body, dict) or body.get("confirmation") != "SELL PARKED TOKEN":
+        return web.json_response({"error": "Explicit parked-token sale confirmation is required."}, status=400)
+    position_id = str(body.get("positionId") or "").strip()
+    if not position_id:
+        return web.json_response({"error": "A parked positionId is required."}, status=400)
+    try:
+        position_id = str(__import__("uuid").UUID(position_id))
+        from decimal import Decimal, InvalidOperation
+        from sniper_execution import (
+            check_execution_rpc, live_execution_enabled, live_execution_ready,
+            get_wallet_token_balance, simulate_pumpportal_sell,
+        )
+        from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
+        if not live_execution_ready() or not live_execution_enabled():
+            return web.json_response({"error": "Live SELL execution is not armed or configured."}, status=503)
+        if not await check_execution_rpc():
+            return web.json_response({"error": "Solana execution RPC is unavailable."}, status=503)
+        health = await _supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
+        checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
+        required = ("fill_ledger","wallet_bound_orders","cost_basis","order_prepare","order_transition",
+                    "order_wallet_secret","fill_accounting","fill_reconciliation","unknown_order_reconciliation")
+        missing = [name for name in required if checks.get(name) is not True]
+        if missing:
+            return web.json_response({"error":"Live SELL database safeguards are not ready.","missingChecks":missing},status=503)
+
+        parked = await _supabase_request(
+            "POST","rpc/sniper_live_parked_positions",
+            payload={"p_telegram_id":int(telegram_id)},
+        )
+        if not isinstance(parked,list):
+            raise RuntimeError("parked_positions_unavailable")
+        position = next((p for p in parked if isinstance(p,dict)
+                         and str(p.get("position_id") or "")==position_id
+                         and int(p.get("telegram_id") or 0)==int(telegram_id)),None)
+        if not position:
+            return web.json_response({"error":"Parked position not found for this account."},status=404)
+
+        latest_status = str(position.get("latest_sell_status") or "").lower()
+        fill_exists = position.get("latest_sell_fill_exists") is True
+        if latest_status in {"prepared","broadcasting","submitted","unknown"} or (latest_status=="confirmed" and not fill_exists):
+            return web.json_response({
+                "error":"A previous SELL is still awaiting chain/fill reconciliation. Do not send another transaction.",
+                "previousSellStatus":latest_status,
+                "previousSignature":position.get("latest_sell_signature"),
+            },status=409)
+
+        mint = str(position.get("mint") or "")
+        try:
+            ledger_quantity = Decimal(str(position.get("quantity") or "0"))
+        except (InvalidOperation,TypeError,ValueError):
+            ledger_quantity = Decimal("0")
+        if not mint or not ledger_quantity.is_finite() or ledger_quantity<=0:
+            return web.json_response({"error":"Parked position has no sellable ledger quantity."},status=409)
+
+        wallet = await _supabase_request("POST","rpc/sniper_wallet_get",
+            payload={"p_telegram_id":int(telegram_id)})
+        if not isinstance(wallet,dict) or wallet.get("status")!="active" or wallet.get("custodyMode")!="managed" or not wallet.get("publicKey"):
+            return web.json_response({"error":"An active managed wallet is required."},status=409)
+
+        await reconcile_unknown_live_orders(_supabase_request,limit=20)
+        chain_balance = await get_wallet_token_balance(str(wallet["publicKey"]),mint)
+        onchain_amount = Decimal(str(chain_balance.get("amount") or "0"))
+        decimals = int(chain_balance.get("decimals",0))
+        if not onchain_amount.is_finite() or onchain_amount<=0 or not 0<=decimals<=18:
+            return web.json_response({"error":"The wallet has no confirmed token balance for this mint."},status=409)
+        # Never sell untracked surplus. If chain balance is lower, sell only the
+        # actual confirmed balance; fill reconciliation reduces the parked row.
+        sell_amount = min(ledger_quantity,onchain_amount)
+        unit = Decimal(1).scaleb(-decimals)
+        sell_amount = sell_amount.quantize(unit)
+        if sell_amount<=0:
+            return web.json_response({"error":"Confirmed token balance is below sell precision."},status=409)
+
+        settings = await _supabase_request("POST","rpc/sniper_user_settings_get",
+            payload={"p_telegram_id":int(telegram_id)})
+        settings = settings if isinstance(settings,dict) else {}
+        slippage_bps = int(settings.get("max_slippage_bps") or 300)
+        simulation = await simulate_pumpportal_sell(
+            public_key=str(wallet["publicKey"]),mint=mint,amount=float(sell_amount),
+            max_slippage_bps=slippage_bps,
+        )
+        if not isinstance(simulation,dict) or simulation.get("ok") is not True:
+            return web.json_response({
+                "error":"Fresh SELL simulation failed. No transaction was sent.",
+                "simulation":simulation if isinstance(simulation,dict) else {},
+                "signed":False,"broadcast":False,
+            },status=409)
+
+        result = await submit_live_order(
+            telegram_id=int(telegram_id),client_order_id=str(__import__("uuid").uuid4()),
+            mint=mint,side="sell",amount=float(sell_amount),supabase_request=_supabase_request,
+        )
+        status = str(result.get("status") or "unknown") if isinstance(result,dict) else "unknown"
+        response_status = 502 if status=="failed" else (202 if status in {"prepared","broadcasting","submitted","unknown"} else 200)
+        return web.json_response({
+            "ok":status!="failed","order":result,"positionId":position_id,
+            "mint":mint,"amount":str(sell_amount),"onchainBalanceBefore":str(onchain_amount),
+            "simulation":{"ok":True,"logs":simulation.get("logs",[])[:20],"unitsConsumed":simulation.get("unitsConsumed")},
+            "note":"The transaction is signed and broadcast only after fresh simulation and explicit confirmation. Wait for reconciliation before retrying.",
+        },status=response_status,headers={"Cache-Control":"no-store"})
+    except LookupError:
+        return web.json_response({"error":"Parked position not found."},status=404)
+    except ValueError as exc:
+        return web.json_response({"error":str(exc)[:120]},status=400)
+    except Exception as exc:
+        log.warning("Manual parked-token SELL failed (%s)",type(exc).__name__)
+        return web.json_response({"error":"Could not safely submit parked-token SELL."},status=502)
+
+
 async def sniper_live_manual_close(request):
     """Manually sell the full remaining quantity of one owner's Live position."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -3216,11 +3336,18 @@ async def sniper_wallet_balance(request):
                 "accounts": item["accounts"],
             })
         tokens.sort(key=lambda item: (item["mint"]))
+        parked_positions = await _supabase_request(
+            "POST", "rpc/sniper_live_parked_positions",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(parked_positions, list):
+            parked_positions = []
         return web.json_response({
             "ok": True, "publicKey": public_key,
             "lamports": lamports, "sol": lamports / 1_000_000_000,
             "tokens": tokens, "tokenCount": len(tokens),
             "tokenAccounts": sum(item["accounts"] for item in tokens),
+            "parkedPositions": parked_positions,
             "commitment": "confirmed",
         }, headers={"Cache-Control": "no-store"})
     except Exception as exc:
@@ -4911,6 +5038,7 @@ app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
 app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
+app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
 app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_reconciliation_baseline)
