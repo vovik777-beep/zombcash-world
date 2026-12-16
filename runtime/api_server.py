@@ -3066,6 +3066,62 @@ async def sniper_live_manual_close(request):
         return web.json_response({"error": "Could not submit the manual Live close."}, status=502)
 
 
+async def sniper_live_dashboard_stream(request):
+    """Push changed Live ledger snapshots to the authenticated browser over SSE."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+
+    response = web.StreamResponse(headers={
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
+    await response.prepare(request)
+    last_digest = None
+    last_heartbeat = time.monotonic()
+    try:
+        # Keep each stream bounded; the browser reconnects with its current
+        # Telegram bearer token. This avoids stale sessions staying subscribed.
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline and not request.transport.is_closing():
+            try:
+                snapshot = await _supabase_request(
+                    "POST", "rpc/sniper_live_dashboard_snapshot",
+                    payload={"p_telegram_id": int(telegram_id)},
+                )
+                if not isinstance(snapshot, dict):
+                    raise RuntimeError("Live dashboard snapshot is unavailable")
+                encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
+                digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+                if digest != last_digest:
+                    await response.write(
+                        ("event: snapshot\\ndata: " + encoded + "\\n\\n").encode("utf-8")
+                    )
+                    last_digest = digest
+                now = time.monotonic()
+                if now - last_heartbeat >= 15:
+                    await response.write(b": keep-alive\\n\\n")
+                    last_heartbeat = now
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Sniper Live event stream snapshot failed (%s)", type(exc).__name__)
+                await response.write(b"event: degraded\\ndata: {}\\n\\n")
+            await asyncio.sleep(2)
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    finally:
+        try:
+            await response.write_eof()
+        except (ConnectionResetError, RuntimeError):
+            pass
+    return response
+
+
 async def sniper_live_dashboard(request):
     """Return the authenticated user's read-only Live ledger and SOL balance history."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -5093,6 +5149,7 @@ app.router.add_get("/api/sniper/trades", sniper_trade_latest)
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
+app.router.add_get("/api/sniper/live-dashboard/events", sniper_live_dashboard_stream)
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
 app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
