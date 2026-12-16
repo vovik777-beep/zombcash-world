@@ -668,22 +668,40 @@ async def live_entry_worker(supabase_request, state) -> None:
 
 
 async def live_exit_worker(supabase_request, state) -> None:
+    last_log_at = 0.0
+    last_gate = None
     while True:
         try:
-            if not live_execution_ready() or not live_execution_enabled():
-                state["liveExitStatus"] = "locked"
+            if not live_execution_ready():
+                gate = "locked_execution_config"
+                state["liveExitStatus"] = gate
+            elif not live_execution_enabled():
+                gate = "locked_global_switch"
+                state["liveExitStatus"] = gate
             else:
                 missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
                 state["liveExitMissingDatabaseChecks"] = missing
                 if missing:
-                    state["liveExitStatus"] = "locked_database_migrations"
+                    gate = "locked_database_migrations"
+                    state["liveExitStatus"] = gate
                 else:
                     result = await process_live_exit_positions(supabase_request)
-                    state["liveExitStatus"] = "active"
+                    gate = "active"
+                    state["liveExitStatus"] = gate
                     state["liveExitLastAt"] = int(time.time() * 1000)
                     state["liveExitLastSweep"] = result
-                    if result["triggered"]:
-                        log.info("[Sniper] Live exit sweep checked=%s triggered=%s stale=%s errors=%s", result["checked"], result["triggered"], result["stale"], result["errors"])
+                    now_monotonic = time.monotonic()
+                    if result["triggered"] or now_monotonic - last_log_at >= 30.0:
+                        log.info(
+                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s",
+                            result["checked"], result["triggered"], result["stale"], result["errors"],
+                        )
+                        last_log_at = now_monotonic
+            now_monotonic = time.monotonic()
+            if gate != last_gate or now_monotonic - last_log_at >= 30.0:
+                log.info("[Sniper] Live exit worker gate=%s", gate)
+                last_gate = gate
+                last_log_at = now_monotonic
         except asyncio.CancelledError:
             raise
         except Exception as exc:
