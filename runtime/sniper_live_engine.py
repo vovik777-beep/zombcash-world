@@ -189,6 +189,22 @@ LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
+_LIVE_SELL_PROVIDER_COOLDOWNS: dict[str, float] = {}
+LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
+
+
+def _live_sell_provider_rate_limited(provider: str) -> bool:
+    until = _LIVE_SELL_PROVIDER_COOLDOWNS.get(str(provider), 0.0)
+    if until <= time.monotonic():
+        _LIVE_SELL_PROVIDER_COOLDOWNS.pop(str(provider), None)
+        return False
+    return True
+
+
+def _record_live_sell_provider_rate_limit(provider: str) -> None:
+    _LIVE_SELL_PROVIDER_COOLDOWNS[str(provider)] = (
+        time.monotonic() + LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
+    )
 
 
 def _live_sell_preflight_cooldown_active(telegram_id: int, mint: str) -> bool:
@@ -289,14 +305,17 @@ async def _prepare_safe_live_sell_chunk(
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
-    route_attempts.append(("shrine", 3))
-    route_attempts.append(("jupiter", 8))
+    route_attempts.append(("shrine", 1))
+    route_attempts.append(("jupiter", 2))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         for _ in range(attempts):
             if candidate < unit:
                 break
             try:
+                if pool in {"jupiter", "shrine"} and _live_sell_provider_rate_limited(pool):
+                    log.info("Live SELL provider cooldown active pool=%s mint=%s", pool, mint)
+                    break
                 route_simulator = (
                     simulate_jupiter_sell if pool == "jupiter" and simulator is simulate_pumpportal_sell
                     else simulate_shrine_sell if pool == "shrine" and simulator is simulate_pumpportal_sell
@@ -313,6 +332,14 @@ async def _prepare_safe_live_sell_chunk(
                 # Jupiter can have no route for a large lot but quote a smaller
                 # one. Retry with a fresh order after halving only that unsigned
                 # candidate. Other venue errors move to the next route.
+                error_text = str(exc).lower()
+                if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:
+                    _record_live_sell_provider_rate_limit(pool)
+                    log.warning(
+                        "%s SELL provider rate-limited; pausing this provider for %.0fs",
+                        pool, LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS,
+                    )
+                    break
                 if pool in {"jupiter", "shrine"} and candidate > unit:
                     log.warning(
                         "%s SELL quote unavailable; retrying smaller unsigned lot mint=%s amount=%s error=%s",
@@ -385,6 +412,7 @@ async def _submit_live_sell_in_chunks(
             supabase_request=supabase_request,
             allow_manual_exit=allow_manual_exit,
             pool=pool,
+            preflight_verified=True,
         )
         if not isinstance(result, dict):
             result = {"status": "unknown", "errorCode": "invalid_execution_result"}
