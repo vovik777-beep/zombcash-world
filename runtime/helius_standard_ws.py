@@ -248,26 +248,12 @@ def _normalize_pumpfun_log_trade(event, mint: str, signature: str, event_index: 
 
 
 async def _consume_helius_frame_budget(supabase_request, frame_bytes: int, lookup: bool):
-    """Count every WSS frame, but skip optional PumpSwap RPC lookups after their cap."""
-    budget = await supabase_request(
-        "POST", "rpc/sniper_helius_budget_consume",
-        payload={"p_bytes": frame_bytes, "p_lookup": bool(lookup)},
-    )
-    if (
-        lookup
-        and isinstance(budget, dict)
-        and budget.get("allowed") is not True
-        and budget.get("reason") == "lookup_budget_exhausted"
-    ):
-        # The lookup cap applies only to optional getTransaction calls. Do not
-        # tear down logsSubscribe: direct Pump.fun TradeEvent decoding is free.
-        budget = await supabase_request(
-            "POST", "rpc/sniper_helius_budget_consume",
-            payload={"p_bytes": frame_bytes, "p_lookup": False},
-        )
-        if isinstance(budget, dict) and budget.get("allowed") is True:
-            budget["lookupSkippedDueToBudget"] = True
-    return budget
+    """Do not impose a ZombieCash-side cap; let the configured Helius plan be used.
+
+    Provider-side plan limits still apply. The worker may fall back to QuickNode
+    if Helius itself returns a quota or rate-limit error.
+    """
+    return {"allowed": True, "providerQuotaEnforcedRemotely": True}
 
 
 async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state):
@@ -280,8 +266,6 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
         helius_ws_url = _helius_ws_url_from_rpc(helius_rpc_url)
         quicknode_rpc_url, quicknode_ws_url, provider_headers = _quicknode_rpc_config_from_env()
         provider = "helius" if helius_ws_url else "quicknode"
-        if helius_ws_url and state.get("heliusBudgetBlockedUntil", 0) > time.time():
-            provider = "quicknode"
         if provider == "quicknode":
             rpc_url, ws_url = quicknode_rpc_url, quicknode_ws_url
             if not ws_url:
