@@ -773,16 +773,9 @@ async def process_live_exit_positions(
     simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     unknown_sell_orders: list[dict] | None = None,
 ) -> dict:
-    # Quarantine only repeatedly failed deterministic Pump 6024 positions.
-    # The DB routine preserves balances/cost basis and refuses to park unresolved sells.
-    try:
-        parked_count = await supabase_request(
-            "POST", "rpc/sniper_live_auto_park_repeated_6024", payload={}
-        )
-        if isinstance(parked_count, int) and parked_count > 0:
-            log.warning("[Sniper] Automatically parked repeated Pump 6024 positions count=%s", parked_count)
-    except Exception as exc:
-        log.warning("[Sniper] Automatic 6024 parking check unavailable (%s)", type(exc).__name__)
+    # Never auto-park an open position after a failed SELL. Failed orders are
+    # terminal and can be retried after a fresh chain-balance + quote preflight.
+    # In-flight/unknown sells remain guarded separately to prevent double-selling.
 
     # Do not keep rebuilding SELL transactions while an earlier sell is still
     # prepared/broadcasting/submitted/unknown or a confirmed fill is awaiting accounting.
@@ -800,20 +793,9 @@ async def process_live_exit_positions(
     except Exception as exc:
         log.warning("[Sniper] Pending SELL guard lookup unavailable (%s)", type(exc).__name__)
 
-    # Only query the stale-intent quarantine when the guard has found blocked mints.
-    if blocked_mints:
-        try:
-            stale_parked_count = await supabase_request(
-                "POST", "rpc/sniper_live_auto_park_stale_pending_sells",
-                payload={"p_min_age_seconds": 300},
-            )
-            if isinstance(stale_parked_count, int) and stale_parked_count > 0:
-                log.warning(
-                    "[Sniper] Automatically parked stale unresolved SELL positions count=%s",
-                    stale_parked_count,
-                )
-        except Exception as exc:
-            log.warning("[Sniper] Stale SELL parking check unavailable (%s)", type(exc).__name__)
+    # Do not move unresolved positions to "parked": reconcile the transaction,
+    # then retry the exit when it is safe. Parking used to hide positions from
+    # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
