@@ -187,7 +187,7 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
 
 LIVE_SELL_CHUNK_DEFAULT = Decimal("60000")
 LIVE_SELL_MAX_CHUNKS = 12
-LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
+LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
 
 
