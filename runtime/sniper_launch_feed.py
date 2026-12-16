@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
+from corto_trade_feed import corto_shadow_trade_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker
@@ -91,6 +92,22 @@ FEED_STATE = {
     "pumpportalTradeEventsSeen": 0,
     "pumpportalTradePersistErrors": 0,
     "pumpportalTradeLastError": None,
+    "cortoEnabled": True,
+    "cortoConnected": False,
+    "cortoStatus": "waiting",
+    "cortoLastError": None,
+    "cortoTradesSeen": 0,
+    "cortoTradesPersisted": 0,
+    "cortoTradesIgnored": 0,
+    "cortoCreatesSeen": 0,
+    "cortoMalformedMessages": 0,
+    "cortoPersistErrors": 0,
+    "cortoLastTradeAt": None,
+    "cortoLastTradeMint": None,
+    "cortoLastProviderDelayMs": None,
+    "cortoLastPersistAt": None,
+    "cortoAvailablePools": [],
+    "cortoAvailableEvents": [],
     "shrineTradeEnabled": True,
     "shrineTradeConnected": False,
     "shrineTradeStatus": "waiting",
@@ -889,6 +906,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["shrine_trade_feed_task"] = asyncio.create_task(
             shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue)
         )
+        application["corto_shadow_trade_feed_task"] = asyncio.create_task(
+            corto_shadow_trade_worker(launch_enabled, supabase_request, FEED_STATE)
+        )
         application["helius_trade_feed_task"] = asyncio.create_task(
             helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
         )
@@ -922,12 +942,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         watchdog_task = application.get("sniper_paper_watchdog_task")
         trade_pruner_task = application.get("sniper_trade_pruner_task")
         helius_task = application.get("helius_trade_feed_task")
+        corto_task = application.get("corto_shadow_trade_feed_task")
         price_task = application.get("sniper_paper_price_feed_task")
         live_price_task = application.get("sniper_live_price_feed_task")
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, corto_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
