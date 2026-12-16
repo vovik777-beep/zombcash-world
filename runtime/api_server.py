@@ -4681,7 +4681,7 @@ async def website_assistant_status(request):
 
 
 
-async def _sniper_live_reconciliation_worker():
+async def _sniper_live_reconciliation_worker(state):
     """Continuously reconcile ambiguous orders and confirmed fills without broadcasting."""
     from sniper_live_lifecycle import (
         reconcile_confirmed_live_orders,
@@ -4691,6 +4691,12 @@ async def _sniper_live_reconciliation_worker():
         try:
             unknown = await reconcile_unknown_live_orders(_supabase_request, limit=20)
             confirmed = await reconcile_confirmed_live_orders(_supabase_request, limit=20)
+            if unknown.get("checked"):
+                candidates = unknown.get("unknown_sell_orders")
+                state["liveUnknownSellOrders"] = candidates if isinstance(candidates, list) else []
+                state["liveUnknownSellOrdersAt"] = time.monotonic()
+            elif time.monotonic() - float(state.get("liveUnknownSellOrdersAt") or 0.0) > 30.0:
+                state["liveUnknownSellOrders"] = []
             if any((unknown.get("checked"), confirmed.get("checked"), unknown.get("errors"), confirmed.get("errors"))):
                 log.info(
                     "Sniper Live reconciliation unknown=%s confirmed=%s fills_applied=%s pending=%s errors=%s",
@@ -4717,7 +4723,7 @@ async def _start_sniper_live_workers(application):
     application["sniper_live_tasks"] = [
         asyncio.create_task(live_entry_worker(_supabase_request, state), name="sniper-live-entry-worker"),
         asyncio.create_task(live_exit_worker(_supabase_request, state), name="sniper-live-exit-worker"),
-        asyncio.create_task(_sniper_live_reconciliation_worker(), name="sniper-live-reconciliation-worker"),
+        asyncio.create_task(_sniper_live_reconciliation_worker(state), name="sniper-live-reconciliation-worker"),
     ]
     log.info("Sniper Live entry, automatic exit and reconciliation workers scheduled; per-user live arming and database risk gates remain enforced")
 
