@@ -146,9 +146,16 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     token_accounts_lamport_delta += wsol_lamport_delta - wsol_token_delta_lamports
 
     wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
-    # wallet_delta includes tx fee and ATA rent. Add those back to isolate the
-    # SOL transfer exchanged for the token; fees are stored separately.
+    # Native SOL proceeds/spend are reflected in the wallet delta. When a swap
+    # settles in wrapped SOL instead, the wallet delta can contain only the
+    # network fee while the quote movement lives in the WSOL token balance.
+    # Prefer the native-SOL calculation when it has the expected direction;
+    # fall back to the confirmed WSOL token delta only when native SOL does not.
     trade_delta_lamports = wallet_delta + token_accounts_lamport_delta + fee_lamports
+    if side == "buy" and trade_delta_lamports >= 0 and wsol_token_delta_lamports < 0:
+        trade_delta_lamports = wsol_token_delta_lamports
+    elif side == "sell" and trade_delta_lamports <= 0 and wsol_token_delta_lamports > 0:
+        trade_delta_lamports = wsol_token_delta_lamports
     if side == "buy" and trade_delta_lamports >= 0:
         return None
     if side == "sell" and trade_delta_lamports <= 0:
