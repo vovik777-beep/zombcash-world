@@ -701,6 +701,33 @@ async def process_live_exit_positions(
     simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     unknown_sell_orders: list[dict] | None = None,
 ) -> dict:
+    # Quarantine only repeatedly failed deterministic Pump 6024 positions.
+    # The DB routine preserves balances/cost basis and refuses to park unresolved sells.
+    try:
+        parked_count = await supabase_request(
+            "POST", "rpc/sniper_live_auto_park_repeated_6024", payload={}
+        )
+        if isinstance(parked_count, int) and parked_count > 0:
+            log.warning("[Sniper] Automatically parked repeated Pump 6024 positions count=%s", parked_count)
+    except Exception as exc:
+        log.warning("[Sniper] Automatic 6024 parking check unavailable (%s)", type(exc).__name__)
+
+    # Do not keep rebuilding SELL transactions while an earlier sell is still
+    # prepared/broadcasting/submitted/unknown or a confirmed fill is awaiting accounting.
+    blocked_mints = set()
+    try:
+        blocked_rows = await supabase_request(
+            "POST", "rpc/sniper_live_sell_blocked_mints", payload={}
+        )
+        if isinstance(blocked_rows, list):
+            blocked_mints = {
+                (int(item.get("telegram_id") or 0), str(item.get("mint") or ""))
+                for item in blocked_rows
+                if isinstance(item, dict) and item.get("mint")
+            }
+    except Exception as exc:
+        log.warning("[Sniper] Pending SELL guard lookup unavailable (%s)", type(exc).__name__)
+
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
     flash_dump_mints = {
@@ -733,6 +760,12 @@ async def process_live_exit_positions(
                 continue
 
             mint_for_recovery = str(row.get("mint") or "")
+            if (telegram_id, mint_for_recovery) in blocked_mints:
+                log.info(
+                    "[Sniper] SELL already pending/reconciliation; holding position slot mint=%s telegram=%s",
+                    mint_for_recovery, telegram_id,
+                )
+                continue
             if _live_sell_preflight_cooldown_active(telegram_id, mint_for_recovery):
                 continue
             await _expire_verified_stale_unknown_sells_for_mint(
@@ -902,8 +935,14 @@ async def process_live_exit_positions(
                     )
             triggered += 1
         except Exception as exc:
-            errors += 1
             detail = str(exc).strip()
+            if "live_sell_already_pending" in detail:
+                log.info(
+                    "[Sniper] Existing SELL lock detected; waiting for reconciliation mint=%s",
+                    str(row.get("mint") or ""),
+                )
+                continue
+            errors += 1
             safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
             log.warning(
                 "Live exit position check failed (%s) code=%s",
