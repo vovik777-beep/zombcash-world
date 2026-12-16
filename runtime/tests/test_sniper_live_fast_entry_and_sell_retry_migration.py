@@ -16,9 +16,9 @@ class SniperLiveFastEntryAndSellRetryMigrationTests(unittest.TestCase):
         self.assertIn("make_interval(secs => greatest(1, least(coalesce(s.buy_window_seconds, 60), 120)))", self.migration)
         self.assertNotIn("interval '15 seconds'", self.migration)
 
-    def test_live_entry_keeps_minimum_first_external_buy_and_health_contract(self):
-        self.assertIn("t.sol_amount AS first_buy_sol", self.migration)
-        self.assertIn("first_buy.first_buy_sol >= 0.001", self.migration)
+    def test_live_entry_has_no_minimum_first_buy_amount_gate(self):
+        self.assertNotIn("first_buy_sol", self.migration)
+        self.assertNotIn("t.sol_amount >=", self.migration)
         self.assertIn("s.buy_window_seconds", self.migration)
 
     def test_failed_sell_retries_except_pump_6024_and_unknown_waits_for_expiry(self):
