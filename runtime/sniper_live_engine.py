@@ -248,6 +248,38 @@ def _sell_too_little_sol_6003(simulation: dict) -> bool:
     return "6003" in detail or "0x1773" in detail or "TooLittleSolReceived" in detail or "Too little SOL received" in detail
 
 
+def _sell_expected_out_lamports(
+    simulation: dict, *, expected_exit_sol: Decimal | None,
+    candidate: Decimal, remaining: Decimal,
+) -> Decimal | None:
+    estimates: list[Decimal] = []
+    for field in ("expectedOut", "outAmount"):
+        raw = simulation.get(field) if isinstance(simulation, dict) else None
+        if raw is None:
+            continue
+        try:
+            value = Decimal(str(raw))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if value.is_finite() and value > 0:
+            estimates.append(value)
+    if expected_exit_sol is not None and expected_exit_sol.is_finite() and expected_exit_sol > 0 and remaining > 0:
+        estimates.append(expected_exit_sol * candidate / remaining * Decimal("1000000000"))
+    return min(estimates) if estimates else None
+
+
+def _sell_min_fee_lamports() -> Decimal:
+    # One base signature fee plus the configured priority-fee cap (currently 1,000 lamports).
+    try:
+        priority = Decimal(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001"))
+    except (InvalidOperation, TypeError, ValueError):
+        priority = Decimal("0.000001")
+    if not priority.is_finite() or priority < 0:
+        priority = Decimal("0.000001")
+    priority = min(priority, Decimal("0.000001"))
+    return Decimal("5000") + priority * Decimal("1000000000")
+
+
 async def _prepare_safe_live_sell_chunk(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -255,6 +287,7 @@ async def _prepare_safe_live_sell_chunk(
     mint: str,
     remaining: Decimal,
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
+    expected_exit_sol: Decimal | None = None,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -362,10 +395,32 @@ async def _prepare_safe_live_sell_chunk(
             too_little_sol = isinstance(simulation, dict) and _sell_too_little_sol_6003(simulation)
             saw_overflow_6024 = saw_overflow_6024 or overflow_6024
             if isinstance(simulation, dict) and simulation.get("ok") is True:
+                estimated_out = _sell_expected_out_lamports(
+                    simulation, expected_exit_sol=expected_exit_sol,
+                    candidate=candidate, remaining=remaining,
+                )
+                minimum_out = _sell_min_fee_lamports()
+                if estimated_out is not None and estimated_out < minimum_out:
+                    log.warning(
+                        "Live SELL chunk rejected as uneconomic mint=%s pool=%s amount=%s expected_out_lamports=%s minimum_fee_lamports=%s",
+                        mint, pool, str(candidate), str(estimated_out), str(minimum_out),
+                    )
+                    if overflow_upper_bound is not None and candidate < overflow_upper_bound:
+                        slippage_lower_bound = (
+                            candidate if slippage_lower_bound is None
+                            else max(slippage_lower_bound, candidate)
+                        )
+                        next_candidate = (
+                            (slippage_lower_bound + overflow_upper_bound) / 2
+                        ).quantize(unit, rounding=ROUND_DOWN)
+                        if next_candidate > 0 and next_candidate != candidate:
+                            candidate = next_candidate
+                            continue
+                    break
                 _LIVE_SELL_PREFLIGHT_COOLDOWNS.pop((telegram_id, mint), None)
                 log.info(
-                    "Live SELL preflight accepted mint=%s pool=%s amount=%s",
-                    mint, pool, str(candidate),
+                    "Live SELL preflight accepted mint=%s pool=%s amount=%s expected_out_lamports=%s",
+                    mint, pool, str(candidate), str(estimated_out) if estimated_out is not None else "unknown",
                 )
                 return candidate, unit, pool
             log.warning(
@@ -418,6 +473,7 @@ async def _submit_live_sell_in_chunks(
     submit_order: Callable[..., Awaitable[dict]],
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     allow_manual_exit: bool = False,
+    expected_exit_sol: Decimal | None = None,
 ) -> dict:
     """Close a large position as sequential, freshly simulated and confirmed partial sells."""
     remaining = initial_quantity
@@ -434,6 +490,7 @@ async def _submit_live_sell_in_chunks(
             mint=mint,
             remaining=remaining,
             simulator=simulator,
+            expected_exit_sol=expected_exit_sol,
         )
         result = await submit_order(
             telegram_id=telegram_id,
@@ -593,6 +650,7 @@ async def manual_close_live_position(
             submit_order=submit_order,
             simulator=simulate_sell,
             allow_manual_exit=True,
+            expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
         )
 
     result = await submit_order(
@@ -1095,6 +1153,7 @@ async def process_live_exit_positions(
                     initial_quantity=Decimal(str(quantity)),
                     submit_order=submit_order,
                     simulator=simulate_sell,
+                    expected_exit_sol=Decimal(str(row.get("expected_exit_sol") or "0")),
                 )
             else:
                 client_order_id = str(uuid.uuid5(
