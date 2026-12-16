@@ -537,7 +537,7 @@ async def _submit_live_sell_in_chunks(
             }
 
         refreshed = await supabase_request(
-            "POST", "rpc/sniper_live_open_positions", payload={}
+            "POST", "rpc/sniper_live_open_positions_v2", payload={}
         )
         updated = next((
             row for row in refreshed
@@ -600,7 +600,7 @@ async def manual_close_live_position(
     except (TypeError, ValueError, AttributeError) as exc:
         raise ValueError("invalid_live_position_id") from exc
 
-    rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
+    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
     if not isinstance(rows, list):
         raise RuntimeError("live_positions_unavailable")
     position = next((
@@ -956,7 +956,7 @@ async def process_live_exit_positions(
     # then retry the exit when it is safe. Parking used to hide positions from
     # the automatic exit worker and could strand profitable assets.
 
-    rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
+    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
     flash_dump_mints = {
         str(item.get("mint")) for item in flash_dump_rows

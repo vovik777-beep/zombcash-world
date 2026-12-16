@@ -427,7 +427,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 checks = {name: True for name in LIVE_EXIT_DATABASE_CHECKS}
                 checks.update({"entry_buy_count_filter": False, "entry_social_filter": False})
                 return {"ready": False, "checks": checks}
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return []
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
@@ -478,7 +478,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         position_id = "11111111-1111-4111-8111-111111111111"
         async def request(method, path, payload=None):
-            self.assertEqual((method, path), ("POST", "rpc/sniper_live_open_positions"))
+            self.assertEqual((method, path), ("POST", "rpc/sniper_live_open_positions_v2"))
             return [{
                 "position_id": position_id, "telegram_id": 7, "mint": MINT,
                 "quantity": "1234.5", "last_exit_order_id": None,
@@ -503,7 +503,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         simulated = []
 
         async def request(method, path, payload=None):
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "last_exit_order_id": None,
@@ -559,7 +559,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def request(method, path, payload=None):
             calls.append((path, payload))
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -586,7 +586,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         position_id = "11111111-1111-4111-8111-111111111111"
         async def request(method, path, payload=None):
             calls.append((path, payload))
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": "1000", "last_exit_order_id": "22222222-2222-4222-8222-222222222222",
@@ -612,7 +612,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         order_id = "22222222-2222-4222-8222-222222222222"
         async def request(method, path, payload=None):
             calls.append((path, payload))
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": "1000", "last_exit_order_id": None,
@@ -634,7 +634,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            self.assertEqual(path, "rpc/sniper_live_open_positions")
+            self.assertEqual(path, "rpc/sniper_live_open_positions_v2")
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
                 "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -660,7 +660,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "net_pnl_pct": "-30",
@@ -707,7 +707,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "net_pnl_pct": "5",
@@ -770,7 +770,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "net_pnl_pct": "5",
@@ -820,7 +820,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "net_pnl_pct": "5",
@@ -879,7 +879,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": str(current_quantity),
@@ -933,7 +933,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "net_pnl_pct": "-30",
@@ -995,7 +995,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": str(current_quantity), "net_pnl_pct": "-30",
@@ -1055,7 +1055,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             calls.append((path, payload))
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1085,7 +1085,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             calls.append((path, payload))
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1111,7 +1111,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1134,7 +1134,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1158,7 +1158,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_flash_dump_mints"}:
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1202,7 +1202,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints"}:
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1243,7 +1243,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": "11111111-1111-4111-8111-111111111111",
                     "telegram_id": 7, "mint": MINT, "quantity": "1000",
@@ -1292,7 +1292,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             calls.append(path)
             if path == "rpc/sniper_live_sell_blocked_mints":
                 return [{"telegram_id": 7, "mint": MINT}]
-            if path == "rpc/sniper_live_open_positions":
+            if path == "rpc/sniper_live_open_positions_v2":
                 return [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
                     "quantity": "1000", "net_pnl_pct": "-30",
