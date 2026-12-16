@@ -188,12 +188,34 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=14, mint=MINT, remaining=Decimal("10000"), simulator=simulator,
+                expected_exit_sol=Decimal("0.0001"),
             )
 
         self.assertEqual(chunk, Decimal("937.500000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "auto")
         self.assertEqual(simulated, [10000.0, 5000.0, 2500.0, 1250.0, 625.0, 937.5])
+
+    async def test_sell_preflight_rejects_chunk_when_proceeds_do_not_cover_network_fee(self):
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "10000", "decimals": 6}
+
+        async def simulator(**kwargs):
+            return {"ok": True, "error": None, "logs": [], "expectedOut": "1000"}
+
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            with self.assertRaisesRegex(RuntimeError, "live_sell_no_safe_chunk"):
+                await _prepare_safe_live_sell_chunk(
+                    request, telegram_id=15, mint=MINT, remaining=Decimal("10000"),
+                    simulator=simulator, expected_exit_sol=Decimal("0.000001"),
+                )
 
     async def test_sell_preflight_falls_back_to_shrine_after_auto_route_error(self):
         simulated = []
