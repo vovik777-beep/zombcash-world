@@ -435,6 +435,11 @@ async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, 
                 "[Sniper] Live exit retry has no token balance order=%s mint=%s",
                 order_id, mint,
             )
+        else:
+            log.info(
+                "[Sniper] Live exit retry balance verified order=%s mint=%s amount=%s",
+                order_id, mint, str(amount),
+            )
         return allowed_balance
     except (Exception, InvalidOperation) as exc:
         log.warning("Expired unknown SELL retry preflight failed (%s)", type(exc).__name__)
@@ -658,6 +663,19 @@ async def process_live_exit_positions(
                         mint_for_recovery, previous_exit_candidate,
                     )
             if reason is None:
+                if str(row.get("last_exit_order_id") or "") or unknown_sell_orders:
+                    matching = [
+                        str(item.get("order_id") or "")
+                        for item in (unknown_sell_orders or [])
+                        if isinstance(item, dict)
+                        and str(item.get("mint") or "") == str(row.get("mint") or "")
+                        and int(item.get("telegram_id") or 0) == telegram_id
+                    ]
+                    log.info(
+                        "[Sniper] Live exit recovery probe mint=%s telegram=%s last_exit=%s matching_unknown=%s",
+                        str(row.get("mint") or ""), telegram_id,
+                        str(row.get("last_exit_order_id") or "none"), matching,
+                    )
                 continue
             position_id = str(row.get("position_id") or "")
             mint = str(row.get("mint") or "")
@@ -675,8 +693,17 @@ async def process_live_exit_positions(
                     payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
                 )
                 if retry_allowed is not True:
+                    log.info(
+                        "[Sniper] Live exit trigger held by retry gate mint=%s order=%s reason=%s",
+                        mint, previous_exit, reason,
+                    )
                     if not await _verified_expired_unknown_sell_retry(supabase_request, previous_exit, mint):
                         continue
+                else:
+                    log.info(
+                        "[Sniper] Live exit trigger accepted mint=%s order=%s reason=%s",
+                        mint, previous_exit, reason,
+                    )
 
             if Decimal(str(quantity)) > _configured_live_sell_chunk_limit():
                 result = await _submit_live_sell_in_chunks(
