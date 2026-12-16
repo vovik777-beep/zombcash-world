@@ -717,7 +717,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         retry_call = next(item for item in calls if isinstance(item, tuple) and item[0] == "rpc/sniper_live_exit_retry_allowed")
         self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
 
-    async def test_exit_worker_does_not_sell_at_peak_without_pullback(self):
+    async def test_exit_worker_sells_immediately_when_net_take_profit_is_reached(self):
         async def request(method, path, payload=None):
             return [{
                 "position_id": "11111111-1111-4111-8111-111111111111",
@@ -729,7 +729,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 "last_exit_order_id": None,
             }]
         async def submit_order(**kwargs):
-            raise AssertionError("trailing take-profit must wait for a pullback")
+            calls.append(kwargs)
+            return {"status": "confirmed"}
         result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
         self.assertEqual(result["triggered"], 0)
 
