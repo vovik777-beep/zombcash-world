@@ -216,6 +216,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["side"], "sell")
         self.assertEqual(calls[0]["amount"], 1234.5)
         self.assertEqual(calls[0]["telegram_id"], 7)
+        self.assertTrue(calls[0]["allow_manual_exit"])
 
     async def test_manual_close_splits_large_position_into_simulated_confirmed_chunks(self):
         position_id = "11111111-1111-4111-8111-111111111111"
