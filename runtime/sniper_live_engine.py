@@ -282,12 +282,14 @@ async def _prepare_safe_live_sell_chunk(
     initial_candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
     saw_overflow_6024 = False
     route_attempts = [("auto", 8)]
-    # If the automatic PumpPortal route deterministically overflows, try
-    # explicit supported pools. Every candidate remains unsigned until the
-    # selected pool has passed simulation.
-    for pool in ("pump-amm", "raydium", "raydium-cpmm"):
+    # On a deterministic Pump overflow, probe each explicitly supported venue.
+    # Include the bonding-curve pool explicitly: auto may select a router path
+    # whose v2 remaining-account layout differs from the direct Pump route.
+    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm"):
         route_attempts.append((pool, 4))
-    route_attempts.append(("jupiter", 1))
+    # Jupiter may reject a large order while a smaller lot is routable. Keep
+    # obtaining a fresh quote for each smaller candidate; never sign in preflight.
+    route_attempts.append(("jupiter", 8))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         if pool != "auto" and not saw_overflow_6024:
@@ -309,9 +311,16 @@ async def _prepare_safe_live_sell_chunk(
                     pool=pool,
                 )
             except Exception as exc:
-                # A pool-specific HTTP 400/build error must not abort the
-                # remaining route candidates. Keep the order unsigned and
-                # continue to the next explicit pool after a known 6024.
+                # Jupiter can have no route for a large lot but quote a smaller
+                # one. Retry with a fresh order after halving only that unsigned
+                # candidate. Other venue errors move to the next route.
+                if pool == "jupiter" and candidate > unit:
+                    log.warning(
+                        "Jupiter SELL quote unavailable; retrying smaller unsigned lot mint=%s amount=%s error=%s",
+                        mint, str(candidate), str(exc)[:100],
+                    )
+                    candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+                    continue
                 log.warning(
                     "Live SELL preflight route unavailable mint=%s pool=%s error=%s",
                     mint, pool, type(exc).__name__,
