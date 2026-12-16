@@ -22,6 +22,7 @@ from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader
 from solders.instruction import CompiledInstruction
 from solders.transaction import VersionedTransaction
+from solders.address_lookup_table_account import AddressLookupTable, ID as ADDRESS_LOOKUP_TABLE_PROGRAM_ID
 
 log = logging.getLogger("zombcash.sniper.execution")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -320,17 +321,27 @@ def build_pumpportal_trade_request(
     }
 
 
-def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV0:
-    """Append the post-cashback-upgrade Pump/PumpSwap PDA to the venue CPI.
+def _append_pump_v2_remaining_account(
+    message: MessageV0, mint: str, resolved_account_keys: list[Pubkey] | None = None,
+) -> MessageV0:
+    """Append the Pump/PumpSwap v2 PDA to the router's forwarded account list.
 
-    PumpPortal Local wraps the venue instruction in its router program. The
-    extra PDA must therefore be present in the router instruction's remaining
-    accounts, not merely in the transaction's address table.
+    resolved_account_keys must contain static keys followed by all ALT-loaded
+    writable keys and then all ALT-loaded readonly keys. If the PDA is already
+    present in an ALT, its existing compiled index is reused. Otherwise a new
+    readonly static key is inserted and all ALT indexes are shifted safely.
     """
     if not isinstance(message, MessageV0):
         raise LiveExecutionError("pump_v2_requires_versioned_transaction")
     static_keys = list(message.account_keys)
-    key_strings = [str(key) for key in static_keys]
+    if resolved_account_keys is None:
+        if message.address_table_lookups:
+            raise LiveExecutionError("pump_v2_lookup_resolution_required")
+        resolved_account_keys = list(static_keys)
+    if len(resolved_account_keys) < len(static_keys) or resolved_account_keys[:len(static_keys)] != static_keys:
+        raise LiveExecutionError("pump_v2_resolved_account_keys_invalid")
+
+    key_strings = [str(key) for key in resolved_account_keys]
     pump_program = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
     pumpswap_program = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
     router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"
@@ -342,23 +353,23 @@ def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV
         venue_program = pumpswap_program
         seeds = [b"pool-v2", bytes(Pubkey.from_string(mint))]
     else:
-        # Non-PumpPortal venues are left untouched. The caller still signs the
-        # exact transaction returned by the provider.
         return message
 
     pda, _bump = Pubkey.find_program_address(seeds, Pubkey.from_string(venue_program))
     pda_string = str(pda)
     if pda_string in key_strings:
         pda_index = key_strings.index(pda_string)
-        new_keys = static_keys
         index_shift = 0
+        new_keys = static_keys
+        new_resolved_keys = list(resolved_account_keys)
         new_header = message.header
     else:
-        # Add a readonly, nonsigner static key. Existing ALT indexes move by
-        # one because loaded addresses follow all static account keys.
+        if len(resolved_account_keys) >= 256:
+            raise LiveExecutionError("pump_v2_account_index_limit")
         pda_index = len(static_keys)
-        new_keys = static_keys + [pda]
         index_shift = 1
+        new_keys = static_keys + [pda]
+        new_resolved_keys = static_keys + [pda] + list(resolved_account_keys[len(static_keys):])
         new_header = MessageHeader(
             message.header.num_required_signatures,
             message.header.num_readonly_signed_accounts,
@@ -375,7 +386,7 @@ def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV
             (int(index) + index_shift if index_shift and int(index) >= len(static_keys) else int(index))
             for index in bytes(instruction.accounts)
         ]
-        if program_index < len(new_keys) and str(new_keys[program_index]) == router_program:
+        if program_index < len(new_resolved_keys) and str(new_resolved_keys[program_index]) == router_program:
             router_indexes.append(len(instructions))
         instructions.append(CompiledInstruction(
             program_index,
@@ -383,15 +394,13 @@ def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV
             bytes(account_indexes),
         ))
 
-    # If the provider returned a direct venue instruction, append there;
-    # otherwise append to the PumpPortal router CPI's remaining-account list.
     if router_indexes:
         target_index = router_indexes[0]
     else:
         direct_indexes = [
             i for i, instruction in enumerate(instructions)
-            if int(instruction.program_id_index) < len(new_keys)
-            and str(new_keys[int(instruction.program_id_index)]) == venue_program
+            if int(instruction.program_id_index) < len(new_resolved_keys)
+            and str(new_resolved_keys[int(instruction.program_id_index)]) == venue_program
         ]
         if not direct_indexes:
             raise LiveExecutionError("pump_v2_venue_instruction_missing")
@@ -414,6 +423,50 @@ def _append_pump_v2_remaining_account(message: MessageV0, mint: str) -> MessageV
     )
 
 
+def _expand_message_v0_account_keys(message: MessageV0, lookup_addresses: dict[str, list[Pubkey]]) -> list[Pubkey]:
+    """Resolve compiled account indexes using Solana v0 loaded-address ordering."""
+    writable_loaded: list[Pubkey] = []
+    readonly_loaded: list[Pubkey] = []
+    for lookup in message.address_table_lookups:
+        table_key = str(lookup.account_key)
+        addresses = lookup_addresses.get(table_key)
+        if addresses is None:
+            raise LiveExecutionError("address_lookup_table_unavailable")
+        for index in bytes(lookup.writable_indexes):
+            if index >= len(addresses):
+                raise LiveExecutionError("address_lookup_table_index_out_of_range")
+            writable_loaded.append(addresses[index])
+        for index in bytes(lookup.readonly_indexes):
+            if index >= len(addresses):
+                raise LiveExecutionError("address_lookup_table_index_out_of_range")
+            readonly_loaded.append(addresses[index])
+    return list(message.account_keys) + writable_loaded + readonly_loaded
+
+
+async def _resolve_message_v0_account_keys(message: MessageV0) -> list[Pubkey]:
+    """Resolve every ALT used by a v0 message through read-only Solana RPC."""
+    lookup_addresses: dict[str, list[Pubkey]] = {}
+    for lookup in message.address_table_lookups:
+        table_key = str(lookup.account_key)
+        result = await _solana_rpc_call(
+            "getAccountInfo",
+            [table_key, {"encoding": "base64", "commitment": "confirmed"}],
+        )
+        value = result.get("value") if isinstance(result, dict) else None
+        if not isinstance(value, dict) or value.get("owner") != str(ADDRESS_LOOKUP_TABLE_PROGRAM_ID):
+            raise LiveExecutionError("address_lookup_table_account_invalid")
+        data = value.get("data")
+        if not isinstance(data, list) or len(data) < 2 or data[1] != "base64" or not isinstance(data[0], str):
+            raise LiveExecutionError("address_lookup_table_data_invalid")
+        try:
+            raw = base64.b64decode(data[0], validate=True)
+            table = AddressLookupTable.deserialize(raw)
+            lookup_addresses[table_key] = list(table.addresses)
+        except Exception as exc:
+            raise LiveExecutionError("address_lookup_table_decode_failed") from exc
+    return _expand_message_v0_account_keys(message, lookup_addresses)
+
+
 async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
     """Fetch a fresh PumpPortal quote/transaction and sign it locally."""
     trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
@@ -433,48 +486,65 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
     try:
         unsigned = VersionedTransaction.from_bytes(raw)
         message = unsigned.message
-        # Sign the exact transaction built by PumpPortal. Do not append guessed
-        # remaining accounts: Pump's IDL makes cashback accounts conditional,
-        # and a fabricated account list can corrupt router CPI account ordering.
+        resolved_keys = None
+        if isinstance(message, MessageV0):
+            # Resolve lookup tables before changing any compiled indexes. For
+            # Pump/PumpSwap SELLs this allows the required v2 PDA to reuse an
+            # existing ALT slot or be inserted as a new static readonly key.
+            resolved_keys = await _resolve_message_v0_account_keys(message)
+            if trade_request.get("action") == "sell":
+                original_message = message
+                message = _append_pump_v2_remaining_account(
+                    message, trade_request.get("mint"), resolved_keys
+                )
+                if message is not original_message:
+                    resolved_keys = (
+                        list(message.account_keys)
+                        + list(resolved_keys[len(original_message.account_keys):])
+                    )
+        # Sign only after the account list has been resolved and the required
+        # Pump/PumpSwap v2 remaining account has been added safely.
         signed = VersionedTransaction(message, [keypair])
-        # Diagnostic only: identify the venue instruction shape returned by
-        # PumpPortal before preflight. Do not log account addresses or tx bytes.
         message = signed.message
         static_keys = list(message.account_keys)
         lookups = list(getattr(message, "address_table_lookups", []) or [])
+        all_keys = resolved_keys if resolved_keys is not None else static_keys
+        lookup_state = "resolved" if len(all_keys) >= len(static_keys) else "unavailable"
         for instruction in message.instructions:
             try:
                 program_index = int(instruction.program_id_index)
-                program_id = str(static_keys[program_index]) if program_index < len(static_keys) else "lookup_or_unknown"
+                program_id = str(all_keys[program_index]) if program_index < len(all_keys) else "unknown"
                 data = bytes(instruction.data)
                 discriminator = data[:8].hex() if len(data) >= 8 else data.hex()
-                account_count = len(instruction.accounts)
+                account_indexes = list(bytes(instruction.accounts))
+                account_count = len(account_indexes)
                 router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"
                 if program_id == router_program:
-                    account_indexes = list(bytes(instruction.accounts))
                     account_map = [
-                        f"{index}:{static_keys[index]}" if index < len(static_keys) else f"{index}:lookup"
+                        f"{index}:{all_keys[index]}" if index < len(all_keys) else f"{index}:out_of_range"
                         for index in account_indexes[:64]
                     ]
                     log.info(
-                        "PumpPortal router instruction side=%s mint=%s discriminator=%s accounts=%s account_map=%s static_keys=%s address_tables=%s",
+                        "PumpPortal router instruction side=%s mint=%s discriminator=%s accounts=%s account_map=%s static_keys=%s address_tables=%s alt_resolution=%s",
                         trade_request.get("action"), trade_request.get("mint"),
                         discriminator, account_count, account_map,
-                        len(static_keys), len(lookups),
+                        len(static_keys), len(lookups), lookup_state,
                     )
                 elif program_id in {
                     "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
                     "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
                 }:
                     log.info(
-                        "PumpPortal tx instruction side=%s mint=%s program=%s discriminator=%s accounts=%s static_keys=%s address_tables=%s",
+                        "PumpPortal tx instruction side=%s mint=%s program=%s discriminator=%s accounts=%s static_keys=%s address_tables=%s alt_resolution=%s",
                         trade_request.get("action"), trade_request.get("mint"),
                         program_id, discriminator, account_count,
-                        len(static_keys), len(lookups),
+                        len(static_keys), len(lookups), lookup_state,
                     )
             except Exception:
                 log.info("PumpPortal tx instruction diagnostic unavailable")
         return bytes(signed)
+    except LiveExecutionError:
+        raise
     except Exception as exc:
         raise LiveExecutionError("transaction_signing_failed") from exc
 

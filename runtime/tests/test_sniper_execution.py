@@ -11,10 +11,11 @@ from sniper_execution import (
     live_execution_ready,
     classify_signature_status,
     _append_pump_v2_remaining_account,
+    _expand_message_v0_account_keys,
 )
 from solders.hash import Hash
 from solders.instruction import CompiledInstruction
-from solders.message import MessageHeader, MessageV0
+from solders.message import MessageAddressTableLookup, MessageHeader, MessageV0
 from solders.pubkey import Pubkey
 
 
@@ -130,13 +131,14 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn("pump_program_overflow_6024_after_fresh_quote", source)
         self.assertNotIn("solana_sell_quote_stale_after_retry", source)
 
-    def test_pumpportal_router_instruction_is_logged_without_mutating_signed_message(self):
+    def test_pumpportal_router_instruction_adds_v2_pda_before_signing(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         self.assertIn('router_program = "FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe"', source)
         self.assertIn("PumpPortal router instruction side=%s mint=%s discriminator=%s accounts=%s account_map=%s", source)
-        self.assertIn("VersionedTransaction(message, [keypair])", source)
-        self.assertNotIn("message = _append_pump_v2_remaining_account(message, trade_request.get(\"mint\"))", source)
+        self.assertIn("_append_pump_v2_remaining_account(", source)
+        self.assertLess(source.index("_append_pump_v2_remaining_account(", source.index("async def _build_signed_pumpportal_transaction")), source.index("VersionedTransaction(message, [keypair])", source.index("async def _build_signed_pumpportal_transaction")))
+        self.assertIn("await _resolve_message_v0_account_keys(message)", source)
 
     def test_pumpportal_uses_configured_https_trade_local_endpoint(self):
         from pathlib import Path
@@ -185,6 +187,79 @@ class SniperExecutionTests(unittest.TestCase):
         updated = _append_pump_v2_remaining_account(message, MINT)
         self.assertEqual(len(updated.account_keys), len(message.account_keys))
         self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3]))
+
+    def test_v0_account_key_expansion_uses_writable_then_readonly_lookup_order(self):
+        payer = Pubkey.new_unique()
+        table_key = Pubkey.new_unique()
+        addresses = [Pubkey.new_unique() for _ in range(3)]
+        message = MessageV0(
+            MessageHeader(1, 0, 0),
+            [payer],
+            Hash.default(),
+            [CompiledInstruction(0, b"router-data", bytes([0, 1, 2, 3]))],
+            [MessageAddressTableLookup(table_key, bytes([2, 0]), bytes([1]))],
+        )
+        expanded = _expand_message_v0_account_keys(message, {str(table_key): addresses})
+        self.assertEqual(expanded, [payer, addresses[2], addresses[0], addresses[1]])
+        self.assertEqual(
+            [str(expanded[index]) for index in bytes(message.instructions[0].accounts)],
+            [str(payer), str(addresses[2]), str(addresses[0]), str(addresses[1])],
+        )
+
+    def test_v0_account_key_expansion_rejects_missing_or_invalid_lookup_indexes(self):
+        payer = Pubkey.new_unique()
+        table_key = Pubkey.new_unique()
+        message = MessageV0(
+            MessageHeader(1, 0, 0), [payer], Hash.default(), [],
+            [MessageAddressTableLookup(table_key, bytes([2]), bytes([]))],
+        )
+        with self.assertRaisesRegex(Exception, "address_lookup_table_unavailable"):
+            _expand_message_v0_account_keys(message, {})
+        with self.assertRaisesRegex(Exception, "address_lookup_table_index_out_of_range"):
+            _expand_message_v0_account_keys(message, {str(table_key): [Pubkey.new_unique()]})
+
+
+    def test_pump_v2_pda_reuses_existing_alt_index_without_duplicate_static_key(self):
+        payer = Pubkey.new_unique()
+        router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
+        pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        pda, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
+        )
+        table_key = Pubkey.new_unique()
+        message = MessageV0(
+            MessageHeader(1, 0, 1),
+            [payer, router, pump],
+            Hash.default(),
+            [CompiledInstruction(1, b"router-data", bytes([0, 2]))],
+            [MessageAddressTableLookup(table_key, bytes([]), bytes([0]))],
+        )
+        updated = _append_pump_v2_remaining_account(message, MINT, [payer, router, pump, pda])
+        self.assertEqual(len(updated.account_keys), len(message.account_keys))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 2, 3]))
+
+    def test_pump_v2_insertion_shifts_alt_indexes_without_corrupting_order(self):
+        payer = Pubkey.new_unique()
+        router = Pubkey.from_string("FAdo9NCw1ssek6Z6yeWzWjhLVsr8uiCwcWNUnKgzTnHe")
+        pump = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        writable = Pubkey.new_unique()
+        readonly = Pubkey.new_unique()
+        table_key = Pubkey.new_unique()
+        message = MessageV0(
+            MessageHeader(1, 0, 1),
+            [payer, router, pump],
+            Hash.default(),
+            [CompiledInstruction(1, b"router-data", bytes([0, 3, 4]))],
+            [MessageAddressTableLookup(table_key, bytes([0]), bytes([1]))],
+        )
+        resolved = [payer, router, pump, writable, readonly]
+        updated = _append_pump_v2_remaining_account(message, MINT, resolved)
+        expected, _ = Pubkey.find_program_address(
+            [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
+        )
+        self.assertEqual(str(updated.account_keys[-1]), str(expected))
+        self.assertEqual(bytes(updated.instructions[0].accounts), bytes([0, 4, 5, 3]))
+        self.assertEqual(updated.header.num_readonly_unsigned_accounts, 2)
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
         with patch.dict(os.environ, {
