@@ -24,7 +24,7 @@ from sniper_execution import (
     execute_jupiter_local_trade,
 )
 from solders.hash import Hash
-from solders.instruction import CompiledInstruction
+from solders.instruction import AccountMeta, CompiledInstruction, Instruction
 from solders.transaction import VersionedTransaction
 from solders.signature import Signature
 from solders.keypair import Keypair
