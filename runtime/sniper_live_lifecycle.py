@@ -281,6 +281,19 @@ async def reconcile_unknown_live_orders(
     }
     if unknown_sell_orders:
         result["unknown_sell_orders"] = unknown_sell_orders
+        log.info(
+            "[Sniper] Unknown SELL rows shared count=%s candidates=%s",
+            len(unknown_sell_orders),
+            [
+                {
+                    "order": item.get("order_id"),
+                    "telegram_id": item.get("telegram_id"),
+                    "mint": item.get("mint"),
+                    "created_at": item.get("created_at"),
+                }
+                for item in unknown_sell_orders
+            ],
+        )
     return result
 
 async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetcher=fetch_confirmed_transaction, limit=5):
