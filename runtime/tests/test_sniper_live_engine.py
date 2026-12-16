@@ -128,7 +128,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             return {"ok": True, "error": None, "logs": []}
 
         with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
-            chunk, unit = await _prepare_safe_live_sell_chunk(
+            chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=8, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
 
