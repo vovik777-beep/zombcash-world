@@ -561,6 +561,7 @@ async def submit_live_order(
     allow_manual_exit: bool = False,
     pool: str = "auto",
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
+    preflight_verified: bool = False,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -704,7 +705,10 @@ async def submit_live_order(
     # Every production SELL must pass an unsigned simulation before signing.
     # If PumpPortal's automatic route hits Pump 6024, try explicit supported
     # pools; only the exact pool that passed simulation may be broadcast.
-    if side == "sell":
+    if side == "sell" and preflight_verified:
+        if pool not in {"auto", "pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk", "shrine", "jupiter"}:
+            return await _fail_prepared_order_result(supabase_request, order_id, "invalid_preflight_route")
+    elif side == "sell":
         simulator = preflight_simulator
         if simulator is None and executor is execute_pumpportal_local_trade:
             simulator = simulate_pumpportal_sell
