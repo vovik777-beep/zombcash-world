@@ -409,6 +409,43 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             [path for path, _ in calls].index("rpc/sniper_live_order_transition"),
         )
 
+
+    async def test_sell_uses_jupiter_after_all_pumpportal_routes_fail(self):
+        request, calls = self.make_supabase()
+        simulated = []
+        executed = []
+
+        async def token_balance_checker(public_key, mint):
+            return {"amount": "1000", "decimals": 0}
+
+        async def pumpportal_simulator(**kwargs):
+            simulated.append(kwargs["pool"])
+            if kwargs["pool"] == "auto":
+                return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
+            return {"ok": False, "error": "route unavailable", "logs": []}
+
+        async def jupiter_simulator(**kwargs):
+            simulated.append("jupiter")
+            return {"ok": True, "error": None, "logs": [], "router": "metis"}
+
+        async def executor(**kwargs):
+            executed.append(kwargs)
+            return {"status": "confirmed", "signature": "jupiter-sell-signature", "slot": 44}
+
+        with patch("sniper_live_lifecycle.simulate_jupiter_sell", new=jupiter_simulator):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
+                amount=1000, supabase_request=request, executor=executor,
+                token_balance_checker=token_balance_checker,
+                balance_checker=self.balance_ok, allow_manual_exit=True,
+                preflight_simulator=pumpportal_simulator,
+            )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(simulated[-1], "jupiter")
+        self.assertEqual(executed[0]["pool"], "jupiter")
+        self.assertEqual(executed[0]["amount"], 1000)
+
     async def test_manual_sell_override_does_not_allow_buy_when_global_switch_is_off(self):
         request, calls = self.make_supabase()
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False):
