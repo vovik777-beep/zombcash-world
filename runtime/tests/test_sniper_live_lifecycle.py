@@ -361,6 +361,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
                 amount=1000, supabase_request=request, executor=executor,
+                token_balance_checker=token_balance_checker,
                 allow_manual_exit=True,
             )
         self.assertEqual(result["status"], "confirmed")
