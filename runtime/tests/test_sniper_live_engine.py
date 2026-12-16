@@ -86,6 +86,43 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         missing = await _live_database_missing_checks(request, LIVE_EXIT_DATABASE_CHECKS)
         self.assertEqual(missing, [])
 
+    async def test_live_health_probe_is_shared_across_entry_and_exit_workers(self):
+        calls = 0
+
+        async def request(method, path, payload=None):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0)
+            all_checks = set(LIVE_ENTRY_DATABASE_CHECKS) | set(LIVE_EXIT_DATABASE_CHECKS)
+            return {"ready": True, "checks": {name: True for name in all_checks}}
+
+        entry_missing, exit_missing = await asyncio.gather(
+            _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS),
+            _live_database_missing_checks(request, LIVE_EXIT_DATABASE_CHECKS),
+        )
+        self.assertEqual(entry_missing, [])
+        self.assertEqual(exit_missing, [])
+        self.assertEqual(calls, 1)
+
+    async def test_failed_live_health_probe_is_shared_and_briefly_cached(self):
+        calls = 0
+
+        async def request(method, path, payload=None):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0)
+            raise TimeoutError("simulated Supabase timeout")
+
+        entry_missing, exit_missing = await asyncio.gather(
+            _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS),
+            _live_database_missing_checks(request, LIVE_EXIT_DATABASE_CHECKS),
+        )
+        self.assertEqual(entry_missing, list(LIVE_ENTRY_DATABASE_CHECKS))
+        self.assertEqual(exit_missing, list(LIVE_EXIT_DATABASE_CHECKS))
+        self.assertEqual(calls, 1)
+        await _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS)
+        self.assertEqual(calls, 1)
+
     async def test_live_entry_worker_stays_locked_when_migrations_are_missing(self):
         state = {}
         async def request(method, path, payload=None):
