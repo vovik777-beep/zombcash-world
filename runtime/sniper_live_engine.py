@@ -712,22 +712,6 @@ async def process_live_exit_positions(
     except Exception as exc:
         log.warning("[Sniper] Automatic 6024 parking check unavailable (%s)", type(exc).__name__)
 
-    # Stale unresolved SELL intents can otherwise occupy a trading slot forever.
-    # Park only after a bounded grace period; reconciliation continues and can
-    # still apply a later confirmed fill to the parked ledger row.
-    try:
-        stale_parked_count = await supabase_request(
-            "POST", "rpc/sniper_live_auto_park_stale_pending_sells",
-            payload={"p_min_age_seconds": 300},
-        )
-        if isinstance(stale_parked_count, int) and stale_parked_count > 0:
-            log.warning(
-                "[Sniper] Automatically parked stale unresolved SELL positions count=%s",
-                stale_parked_count,
-            )
-    except Exception as exc:
-        log.warning("[Sniper] Stale SELL parking check unavailable (%s)", type(exc).__name__)
-
     # Do not keep rebuilding SELL transactions while an earlier sell is still
     # prepared/broadcasting/submitted/unknown or a confirmed fill is awaiting accounting.
     blocked_mints = set()
@@ -743,6 +727,21 @@ async def process_live_exit_positions(
             }
     except Exception as exc:
         log.warning("[Sniper] Pending SELL guard lookup unavailable (%s)", type(exc).__name__)
+
+    # Only query the stale-intent quarantine when the guard has found blocked mints.
+    if blocked_mints:
+        try:
+            stale_parked_count = await supabase_request(
+                "POST", "rpc/sniper_live_auto_park_stale_pending_sells",
+                payload={"p_min_age_seconds": 300},
+            )
+            if isinstance(stale_parked_count, int) and stale_parked_count > 0:
+                log.warning(
+                    "[Sniper] Automatically parked stale unresolved SELL positions count=%s",
+                    stale_parked_count,
+                )
+        except Exception as exc:
+            log.warning("[Sniper] Stale SELL parking check unavailable (%s)", type(exc).__name__)
 
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
