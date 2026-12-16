@@ -351,6 +351,11 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW, simulate_sell=simulator,
+                unknown_sell_orders=[{
+                    "order_id": old_order_id, "telegram_id": 7, "mint": MINT,
+                    "side": "sell", "created_at": (NOW - timedelta(minutes=10)).isoformat(),
+                    "signature": None,
+                }],
             )
 
         self.assertEqual(result["triggered"], 1)
