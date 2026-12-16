@@ -461,7 +461,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": str(len(submitted))}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await manual_close_live_position(
                 request, telegram_id=7, position_id=position_id,
                 submit_order=submit_order, simulate_sell=simulator,
