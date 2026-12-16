@@ -411,37 +411,16 @@ async def manual_close_live_position(
             ):
                 raise RuntimeError("live_exit_already_pending_or_cooldown")
 
-    # Small positions keep the existing one-transaction path. Larger positions
-    # are split into fresh-quote chunks; every chunk must simulate successfully
-    # and its fill must be applied before the next one is submitted.
-    if quantity > _configured_live_sell_chunk_limit():
-        return await _submit_live_sell_in_chunks(
-            supabase_request,
-            telegram_id=telegram_id,
-            position_id=normalized_position_id,
-            mint=mint,
-            initial_quantity=quantity,
-            submit_order=submit_order,
-            simulator=simulate_sell,
-        )
-
-    result = await submit_order(
+    # Preflight and adapt the size for every manual exit, including small positions.
+    return await _submit_live_sell_in_chunks(
+        supabase_request,
         telegram_id=telegram_id,
-        client_order_id=str(uuid.uuid4()),
+        position_id=normalized_position_id,
         mint=mint,
-        side="sell",
-        amount=float(quantity),
-        supabase_request=supabase_request,
+        initial_quantity=quantity,
+        submit_order=submit_order,
+        simulator=simulate_sell,
     )
-    if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
-        await supabase_request(
-            "POST", "rpc/sniper_live_position_note_exit_attempt",
-            payload={
-                "p_position_id": normalized_position_id,
-                "p_order_id": str(result["orderId"]),
-            },
-        )
-    return result if isinstance(result, dict) else {"status": "unknown", "errorCode": "invalid_execution_result"}
 
 
 async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, mint: str) -> bool:
