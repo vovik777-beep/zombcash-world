@@ -410,6 +410,30 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_sell_skips_duplicate_preflight_when_engine_verified_route(self):
+        request, calls = self.make_supabase()
+        executed = []
+
+        async def token_balance_checker(public_key, mint):
+            return {"amount": "1000", "decimals": 0}
+
+        async def executor(**kwargs):
+            executed.append(kwargs)
+            return {"status": "confirmed", "signature": "shrine-sell-signature", "slot": 45}
+
+        with patch("sniper_live_lifecycle.simulate_shrine_sell", side_effect=AssertionError("duplicate preflight")):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
+                amount=1000, supabase_request=request, executor=executor,
+                token_balance_checker=token_balance_checker,
+                balance_checker=self.balance_ok, allow_manual_exit=True,
+                pool="shrine", preflight_verified=True,
+            )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(executed[0]["pool"], "shrine")
+        self.assertEqual(executed[0]["amount"], 1000)
+
     async def test_sell_uses_jupiter_after_all_pumpportal_routes_fail(self):
         request, calls = self.make_supabase()
         simulated = []
