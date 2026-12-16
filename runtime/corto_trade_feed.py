@@ -118,7 +118,11 @@ async def corto_shadow_trade_worker(launch_enabled, supabase_request, state):
                                             state["cortoHandshakeAt"] = int(time.time() * 1000)
                                             state["cortoAvailablePools"] = (payload.get("state") or {}).get("availablePools", [])
                                             state["cortoAvailableEvents"] = (payload.get("state") or {}).get("availableEvents", [])
-                                            log.info("[Sniper] Corto handshake received pools=%s events=%s",
+                                            # Re-apply after handshake as well: some stream deployments
+                                            # emit the greeting before processing the first client filter.
+                                            await ws.send_json(CORTO_SUBSCRIBE)
+                                            await ws.send_json({"type": "current_state"})
+                                            log.info("[Sniper] Corto handshake received; shadow filter re-applied pools=%s events=%s",
                                                 state["cortoAvailablePools"], state["cortoAvailableEvents"])
                                         elif name == "subscription_ack":
                                             state["cortoSubscriptionAckAt"] = int(time.time() * 1000)
