@@ -450,16 +450,14 @@ def _append_pump_v2_remaining_account(
     target = instructions[target_index]
     desired_indexes = [new_resolved_keys.index(key) for key, _writable in required_accounts]
     target_accounts = list(bytes(target.accounts))
-    # PumpPortal may already include these PDAs through an ALT, but the
-    # router can place them in the middle of its account list. Pump expects
-    # the remaining accounts as a strict ordered tail, so remove any existing
-    # occurrences and append them once in protocol order.
-    desired_set = set(desired_indexes)
-    target_accounts = [
-        account_index for account_index in target_accounts
-        if account_index not in desired_set
-    ]
-    target_accounts.extend(desired_indexes)
+    # Keep PumpPortal Router's fixed account layout byte-for-byte intact.
+    # A PDA may already occur in the router's fixed accounts (for example
+    # bonding_curve_v2); removing it shifts fee/buyback account positions and
+    # makes the router reject the transaction as "Invalid fee account".
+    # Append a second index reference for Pump's ordered remaining-account
+    # tail instead of moving/removing the original fixed account occurrence.
+    if target_accounts[-len(desired_indexes):] != desired_indexes:
+        target_accounts.extend(desired_indexes)
     instructions[target_index] = CompiledInstruction(
         int(target.program_id_index), bytes(target.data), bytes(target_accounts)
     )
