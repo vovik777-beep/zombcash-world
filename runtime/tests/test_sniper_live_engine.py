@@ -435,6 +435,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"publicKey": "11111111111111111111111111111111"}
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": "failed"}
             if path == "rpc/sniper_user_settings_get":
                 return {"max_slippage_bps": 300}
             if path == "rpc/sniper_wallet_get":
