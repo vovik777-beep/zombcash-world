@@ -855,7 +855,12 @@ async def process_live_exit_positions(
             triggered += 1
         except Exception as exc:
             errors += 1
-            log.warning("Live exit position check failed (%s)", type(exc).__name__)
+            detail = str(exc).strip()
+            safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
+            log.warning(
+                "Live exit position check failed (%s) code=%s",
+                type(exc).__name__, safe_code,
+            )
     return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors}
 
 
