@@ -13,13 +13,13 @@ import math
 import os
 import re
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
-from solders.message import MessageV0, MessageHeader
+from solders.message import MessageV0, MessageHeader, to_bytes_versioned
 from solders.instruction import CompiledInstruction
 from solders.transaction import VersionedTransaction
 from solders.signature import Signature
@@ -28,6 +28,8 @@ from solders.address_lookup_table_account import AddressLookupTable, ID as ADDRE
 log = logging.getLogger("zombcash.sniper.execution")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PUMPPORTAL_LOCAL_URL = "https://pumpportal.fun/api/trade-local"
+JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
+SOL_MINT = "So11111111111111111111111111111111111111112"
 
 # QuickNode can enforce endpoint-wide RPS, per-minute, and method limits.
 # After an HTTP 429, temporarily stop sending it more reads and let the
@@ -595,6 +597,301 @@ async def _build_signed_pumpportal_transaction(session, trade_request: dict, key
     return bytes(VersionedTransaction(message, [keypair]))
 
 
+
+def _jupiter_api_key() -> str:
+    key = os.getenv("JUPITER_API_KEY", "").strip()
+    if not key:
+        raise LiveExecutionDisabled("jupiter_api_key_not_configured")
+    return key
+
+
+async def _get_mint_decimals(mint: str) -> int:
+    if not MINT_RE.fullmatch(str(mint or "")):
+        raise LiveExecutionError("invalid_token_mint")
+    result = await _solana_rpc_call(
+        "getTokenSupply", [mint, {"commitment": "confirmed"}]
+    )
+    value = result.get("value") if isinstance(result, dict) else None
+    decimals = value.get("decimals") if isinstance(value, dict) else None
+    if not isinstance(decimals, int) or isinstance(decimals, bool) or not 0 <= decimals <= 18:
+        raise LiveExecutionError("token_decimals_unavailable")
+    return decimals
+
+
+def _token_amount_to_base_units(amount: float | Decimal, decimals: int) -> str:
+    try:
+        quantity = Decimal(str(amount))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise LiveExecutionError("invalid_jupiter_sell_amount") from exc
+    if not quantity.is_finite() or quantity <= 0 or not 0 <= decimals <= 18:
+        raise LiveExecutionError("invalid_jupiter_sell_amount")
+    raw = (quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN)
+    if raw <= 0:
+        raise LiveExecutionError("jupiter_sell_amount_below_token_precision")
+    return str(int(raw))
+
+
+async def _jupiter_get_order(
+    *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
+) -> dict:
+    """Get one fresh Jupiter v2 order; this function never signs or broadcasts."""
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
+        raise LiveExecutionError("invalid_wallet_public_key")
+    if not MINT_RE.fullmatch(str(mint or "")):
+        raise LiveExecutionError("invalid_token_mint")
+    if not 1 <= int(max_slippage_bps) <= 5000:
+        raise LiveExecutionError("invalid_stored_slippage")
+    api_key = _jupiter_api_key()
+    decimals = await _get_mint_decimals(mint)
+    amount_raw = _token_amount_to_base_units(amount, decimals)
+    params = {
+        "inputMint": mint,
+        "outputMint": SOL_MINT,
+        "amount": amount_raw,
+        "taker": public_key,
+        "slippageBps": str(int(max_slippage_bps)),
+    }
+    timeout = ClientTimeout(total=18, connect=5)
+    async with ClientSession(timeout=timeout) as session:
+        async with session.get(
+            JUPITER_SWAP_V2_URL + "/order",
+            params=params,
+            headers={"x-api-key": api_key},
+        ) as response:
+            payload = await response.json(content_type=None)
+            if response.status != 200:
+                log.warning("Jupiter v2 order rejected http=%s", response.status)
+                raise LiveExecutionError("jupiter_order_http_" + str(response.status))
+    if not isinstance(payload, dict):
+        raise LiveExecutionError("jupiter_order_response_invalid")
+    transaction = payload.get("transaction")
+    request_id = payload.get("requestId")
+    if not isinstance(transaction, str) or not transaction or not isinstance(request_id, str) or not request_id:
+        # Do not log provider text: it can contain request metadata.
+        raise LiveExecutionError("jupiter_order_transaction_unavailable")
+    try:
+        raw = base64.b64decode(transaction, validate=True)
+        if not raw or len(raw) > 1_000_000:
+            raise ValueError("invalid transaction length")
+        unsigned = VersionedTransaction.from_bytes(raw)
+        message = unsigned.message
+        required = int(message.header.num_required_signatures)
+        signer_keys = list(message.account_keys[:required])
+        if Pubkey.from_string(public_key) not in signer_keys:
+            raise LiveExecutionError("jupiter_order_wallet_not_required_signer")
+        expected_input = amount_raw
+        if str(payload.get("inAmount") or "") != expected_input:
+            raise LiveExecutionError("jupiter_order_input_amount_mismatch")
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError("jupiter_order_transaction_invalid") from exc
+    return payload
+
+
+async def _simulate_jupiter_order(order: dict) -> dict:
+    """Simulate the exact unsigned Jupiter v2 transaction through read-only RPC."""
+    encoded = order.get("transaction") if isinstance(order, dict) else None
+    if not isinstance(encoded, str) or not encoded:
+        raise LiveExecutionError("jupiter_order_transaction_unavailable")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        if not raw or len(raw) > 1_000_000:
+            raise ValueError("invalid transaction length")
+        VersionedTransaction.from_bytes(raw)
+    except Exception as exc:
+        raise LiveExecutionError("jupiter_order_transaction_invalid") from exc
+    result = await _solana_rpc_call(
+        "simulateTransaction",
+        [encoded, {
+            "encoding": "base64",
+            "commitment": "confirmed",
+            "sigVerify": False,
+            "replaceRecentBlockhash": True,
+            "innerInstructions": True,
+        }],
+    )
+    value = result.get("value") if isinstance(result, dict) else None
+    if not isinstance(value, dict):
+        raise LiveExecutionError("jupiter_simulation_response_invalid")
+    logs = value.get("logs") if isinstance(value.get("logs"), list) else []
+    return {
+        "ok": value.get("err") is None,
+        "error": value.get("err"),
+        "logs": [str(line)[:500] for line in logs[:120]],
+        "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
+        "outAmount": str(order.get("outAmount") or ""),
+        "router": str(order.get("router") or ""),
+        "priceImpact": order.get("priceImpact"),
+    }
+
+
+async def simulate_jupiter_sell(
+    *, public_key: str, mint: str, amount: float,
+    max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "jupiter",
+) -> dict:
+    """Obtain and simulate an unsigned Jupiter v2 SELL; never accesses wallet secrets."""
+    order = await _jupiter_get_order(
+        public_key=public_key,
+        mint=mint,
+        amount=amount,
+        max_slippage_bps=max_slippage_bps,
+    )
+    return await _simulate_jupiter_order(order)
+
+
+def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> bytes:
+    """Partially sign a Jupiter v2 v0 transaction, preserving any other signer slots."""
+    try:
+        raw = base64.b64decode(encoded_transaction, validate=True)
+        unsigned = VersionedTransaction.from_bytes(raw)
+        message = unsigned.message
+        required = int(message.header.num_required_signatures)
+        signer_keys = list(message.account_keys[:required])
+        try:
+            signer_index = signer_keys.index(keypair.pubkey())
+        except ValueError as exc:
+            raise LiveExecutionError("jupiter_order_wallet_not_required_signer") from exc
+        signatures = list(unsigned.signatures)
+        if len(signatures) != required:
+            raise LiveExecutionError("jupiter_transaction_signature_slots_invalid")
+        signatures[signer_index] = keypair.sign_message(to_bytes_versioned(message))
+        signed = VersionedTransaction.populate(message, signatures)
+        if signed.signatures[signer_index] == Signature.default():
+            raise LiveExecutionError("jupiter_wallet_signature_missing")
+        return bytes(signed)
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError("jupiter_transaction_signing_failed") from exc
+
+
+async def execute_jupiter_local_trade(
+    *,
+    public_key: str,
+    secret_key_base58: str,
+    mint: str,
+    side: str,
+    amount: float,
+    max_slippage_bps: int,
+    priority_fee_sol: float | None = None,
+    pool: str = "jupiter",
+) -> dict:
+    """Freshly quote, simulate, locally sign and execute one Jupiter v2 SELL."""
+    if not live_execution_enabled():
+        raise LiveExecutionDisabled("live_execution_globally_disabled")
+    if side != "sell":
+        raise LiveExecutionDisabled("jupiter_fallback_sell_only")
+    try:
+        keypair = Keypair.from_base58_string(secret_key_base58)
+    except Exception as exc:
+        raise LiveExecutionError("wallet_secret_invalid") from exc
+    if str(keypair.pubkey()) != public_key:
+        raise LiveExecutionError("wallet_key_mismatch")
+
+    order = await _jupiter_get_order(
+        public_key=public_key,
+        mint=mint,
+        amount=amount,
+        max_slippage_bps=max_slippage_bps,
+    )
+    simulation = await _simulate_jupiter_order(order)
+    if simulation.get("ok") is not True:
+        log.warning(
+            "Jupiter SELL unsigned simulation rejected mint=%s router=%s",
+            mint, str(order.get("router") or "unknown"),
+        )
+        raise LiveExecutionError("jupiter_sell_preflight_failed")
+
+    signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
+    signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
+    signature = None
+    if signed_transaction.signatures:
+        first_signature = signed_transaction.signatures[0]
+        if first_signature != Signature.default():
+            signature = str(first_signature)
+    if signature and not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
+        raise LiveExecutionError("jupiter_signed_signature_invalid")
+
+    execute_payload = {
+        "signedTransaction": base64.b64encode(signed_bytes).decode("ascii"),
+        "requestId": order["requestId"],
+    }
+    if order.get("lastValidBlockHeight") is not None:
+        execute_payload["lastValidBlockHeight"] = order["lastValidBlockHeight"]
+
+    timeout = ClientTimeout(total=35, connect=6)
+    try:
+        async with ClientSession(timeout=timeout) as session:
+            async with session.post(
+                JUPITER_SWAP_V2_URL + "/execute",
+                json=execute_payload,
+                headers={
+                    "x-api-key": _jupiter_api_key(),
+                    "Content-Type": "application/json",
+                },
+            ) as response:
+                payload = await response.json(content_type=None)
+                if response.status != 200:
+                    log.warning("Jupiter v2 execute returned http=%s; preserving unknown order", response.status)
+                    return {
+                        "signature": signature,
+                        "status": "unknown",
+                        "errorCode": "jupiter_execute_http_" + str(response.status),
+                        "side": side,
+                        "mint": mint,
+                    }
+    except Exception as exc:
+        # Once the signed transaction is handed to /execute, a timeout is
+        # ambiguous. Persist unknown and let the existing chain reconciler decide.
+        log.warning("Jupiter v2 execute outcome unknown mint=%s error=%s", mint, type(exc).__name__)
+        return {
+            "signature": signature,
+            "status": "unknown",
+            "errorCode": "jupiter_execute_outcome_unknown",
+            "side": side,
+            "mint": mint,
+        }
+
+    if not isinstance(payload, dict):
+        return {
+            "signature": signature,
+            "status": "unknown",
+            "errorCode": "jupiter_execute_response_invalid",
+            "side": side,
+            "mint": mint,
+        }
+    returned_signature = str(payload.get("signature") or signature or "") or None
+    status = str(payload.get("status") or "").lower()
+    code = payload.get("code")
+    if status == "success" and code == 0 and returned_signature:
+        return {
+            "signature": returned_signature,
+            "status": "confirmed",
+            "errorCode": None,
+            "side": side,
+            "mint": mint,
+            "inputAmount": str(payload.get("totalInputAmount") or ""),
+            "outputAmount": str(payload.get("totalOutputAmount") or ""),
+            "router": str(order.get("router") or ""),
+        }
+    if status == "failed":
+        return {
+            "signature": returned_signature,
+            "status": "failed",
+            "errorCode": "jupiter_execute_failed_" + str(code if code is not None else "unknown"),
+            "side": side,
+            "mint": mint,
+        }
+    return {
+        "signature": returned_signature,
+        "status": "unknown",
+        "errorCode": "jupiter_execute_status_unknown",
+        "side": side,
+        "mint": mint,
+    }
+
+
 async def simulate_pumpportal_sell(
     *, public_key: str, mint: str, amount: float,
     max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "auto",
@@ -648,6 +945,20 @@ async def execute_pumpportal_local_trade(
     pool: str = "auto",
 ) -> dict:
     """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
+    if side == "sell" and pool == "jupiter":
+if side == "sell" and pool == "jupiter":
+        return await execute_jupiter_local_trade(
+            public_key=public_key,
+            secret_key_base58=secret_key_base58,
+            mint=mint,
+            side=side,
+            amount=amount,
+            max_slippage_bps=max_slippage_bps,
+            priority_fee_sol=priority_fee_sol,
+            pool=pool,
+        )
+
+
     if not live_execution_enabled():
         raise LiveExecutionDisabled("live_execution_globally_disabled")
 
