@@ -11,7 +11,10 @@ from sniper_live_engine import (
     LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
     _EXPIRED_UNKNOWN_SELL_MINT_CHECKS,
     _LIVE_SELL_PREFLIGHT_COOLDOWNS,
+    _LIVE_SELL_PROVIDER_COOLDOWNS,
     _live_sell_preflight_cooldown_active,
+    _live_sell_provider_rate_limited,
+    _record_live_sell_provider_rate_limit,
     _prepare_safe_live_sell_chunk,
     _effective_stop_loss_trigger_pct,
     _live_database_missing_checks,
@@ -33,6 +36,16 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 100), 14.0)
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(5.0, 300), 4.0)
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 0), 15.0)
+    def test_sell_provider_rate_limit_sets_provider_wide_cooldown(self):
+        key = "shrine"
+        _LIVE_SELL_PROVIDER_COOLDOWNS.pop(key, None)
+        self.assertFalse(_live_sell_provider_rate_limited(key))
+        _record_live_sell_provider_rate_limit(key)
+        try:
+            self.assertTrue(_live_sell_provider_rate_limited(key))
+        finally:
+            _LIVE_SELL_PROVIDER_COOLDOWNS.pop(key, None)
+
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
         self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 60)
         key = (7, MINT)

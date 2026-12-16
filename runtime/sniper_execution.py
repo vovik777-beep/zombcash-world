@@ -14,6 +14,7 @@ import math
 import os
 import re
 import time
+import threading
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
@@ -939,6 +940,40 @@ async def execute_jupiter_local_trade(
 
 
 
+_SHRINE_RATE_LOCK = threading.Lock()
+_SHRINE_NEXT_REQUEST_AT = 0.0
+_SHRINE_RATE_LIMITED_UNTIL = 0.0
+SHRINE_REQUEST_MIN_INTERVAL_SECONDS = 0.4
+SHRINE_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
+
+
+def _reserve_shrine_request_slot() -> float:
+    global _SHRINE_NEXT_REQUEST_AT
+    with _SHRINE_RATE_LOCK:
+        now = time.monotonic()
+        if now < _SHRINE_RATE_LIMITED_UNTIL:
+            raise LiveExecutionError("shrine_rate_limited_cooldown")
+        scheduled = max(now, _SHRINE_NEXT_REQUEST_AT)
+        _SHRINE_NEXT_REQUEST_AT = scheduled + SHRINE_REQUEST_MIN_INTERVAL_SECONDS
+        return scheduled
+
+
+async def _wait_for_shrine_request_slot() -> None:
+    scheduled = _reserve_shrine_request_slot()
+    delay = scheduled - time.monotonic()
+    if delay > 0:
+        await asyncio.sleep(delay)
+    with _SHRINE_RATE_LOCK:
+        if time.monotonic() < _SHRINE_RATE_LIMITED_UNTIL:
+            raise LiveExecutionError("shrine_rate_limited_cooldown")
+
+
+def _note_shrine_rate_limit() -> None:
+    global _SHRINE_RATE_LIMITED_UNTIL
+    with _SHRINE_RATE_LOCK:
+        _SHRINE_RATE_LIMITED_UNTIL = time.monotonic() + SHRINE_RATE_LIMIT_COOLDOWN_SECONDS
+
+
 def _shrine_headers() -> dict[str, str]:
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     api_key = os.getenv("SHRINE_API_KEY", "").strip()
@@ -976,6 +1011,7 @@ async def _shrine_get_sell_order(
         "slippage": int(max_slippage_bps) / 100.0,
         "priorityFee": fee,
     }
+    await _wait_for_shrine_request_slot()
     timeout = ClientTimeout(total=18, connect=5)
     async with ClientSession(timeout=timeout) as session:
         async with session.post(
@@ -984,6 +1020,8 @@ async def _shrine_get_sell_order(
             headers=_shrine_headers(),
         ) as response:
             data = await response.json(content_type=None)
+            if response.status == 429:
+                _note_shrine_rate_limit()
             if response.status != 200 or not isinstance(data, dict) or not isinstance(data.get("tx"), str):
                 provider_error = "invalid_response"
                 if isinstance(data, dict):
