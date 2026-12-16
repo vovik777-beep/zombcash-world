@@ -3117,7 +3117,7 @@ async def sniper_wallet_provision(request):
 
 
 async def sniper_wallet_balance(request):
-    """Return the authenticated Survivor wallet's native SOL balance."""
+    """Return confirmed native SOL and all SPL/Token-2022 balances for the authenticated wallet."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
     telegram_id = _read_survivor_session(request)
@@ -3134,29 +3134,98 @@ async def sniper_wallet_balance(request):
         public_key = wallet.get("publicKey") if isinstance(wallet, dict) else None
         if not public_key:
             return web.json_response({"error": "No managed wallet exists for this profile."}, status=404)
-        timeout = ClientTimeout(total=10, connect=4)
+
+        token_programs = (
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        )
+        timeout = ClientTimeout(total=18, connect=5)
         async with ClientSession(timeout=timeout) as session:
-            async with session.post(
-                rpc_url,
-                json={"jsonrpc": "2.0", "id": 1, "method": "getBalance",
-                      "params": [public_key, {"commitment": "confirmed"}]},
-                headers={"Content-Type": "application/json"},
-            ) as response:
-                if response.status != 200:
-                    raise RuntimeError("Solana RPC returned a non-200 response")
-                payload = await response.json(content_type=None)
-        result = payload.get("result") if isinstance(payload, dict) else None
-        value = result.get("value") if isinstance(result, dict) else None
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            async def rpc_call(method, params, request_id):
+                async with session.post(
+                    rpc_url,
+                    json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                    headers={"Content-Type": "application/json"},
+                ) as response:
+                    if response.status != 200:
+                        raise RuntimeError("Solana RPC returned a non-200 response")
+                    payload = await response.json(content_type=None)
+                if not isinstance(payload, dict) or payload.get("error"):
+                    raise RuntimeError("Solana RPC returned an error")
+                return payload.get("result")
+
+            balance_result, token_results = await asyncio.gather(
+                rpc_call("getBalance", [public_key, {"commitment": "confirmed"}], 1),
+                asyncio.gather(*[
+                    rpc_call(
+                        "getTokenAccountsByOwner",
+                        [public_key, {"programId": program_id},
+                         {"encoding": "jsonParsed", "commitment": "confirmed"}],
+                        index + 2,
+                    )
+                    for index, program_id in enumerate(token_programs)
+                ]),
+            )
+
+        lamports = balance_result.get("value") if isinstance(balance_result, dict) else None
+        if isinstance(lamports, bool) or not isinstance(lamports, int) or lamports < 0:
             raise RuntimeError("Solana RPC returned an invalid balance")
+
+        # Aggregate raw integer units per mint to avoid floating-point rounding
+        # and preserve balances spread across multiple token accounts.
+        totals = {}
+        for token_result in token_results:
+            values = token_result.get("value", []) if isinstance(token_result, dict) else []
+            for account in values if isinstance(values, list) else []:
+                info = (((account or {}).get("account") or {}).get("data") or {}).get("parsed", {}).get("info", {})
+                mint = str(info.get("mint") or "")
+                token_amount = info.get("tokenAmount") if isinstance(info, dict) else None
+                if not mint or not isinstance(token_amount, dict):
+                    continue
+                raw_amount = token_amount.get("amount")
+                decimals = token_amount.get("decimals")
+                if not isinstance(raw_amount, str) or not raw_amount.isdigit():
+                    continue
+                if isinstance(decimals, bool) or not isinstance(decimals, int) or not 0 <= decimals <= 18:
+                    continue
+                amount_int = int(raw_amount)
+                if amount_int <= 0:
+                    continue
+                item = totals.setdefault(mint, {"raw": 0, "decimals": decimals, "accounts": 0})
+                if item["decimals"] != decimals:
+                    log.warning("Token mint returned inconsistent decimals for wallet asset")
+                    continue
+                item["raw"] += amount_int
+                item["accounts"] += 1
+
+        tokens = []
+        for mint, item in totals.items():
+            decimals = item["decimals"]
+            raw = str(item["raw"])
+            if decimals:
+                padded = raw.zfill(decimals + 1)
+                amount = padded[:-decimals] + "." + padded[-decimals:]
+                amount = amount.rstrip("0").rstrip(".")
+            else:
+                amount = raw
+            tokens.append({
+                "mint": mint,
+                "amount": amount or "0",
+                "rawAmount": raw,
+                "decimals": decimals,
+                "accounts": item["accounts"],
+            })
+        tokens.sort(key=lambda item: (item["mint"]))
         return web.json_response({
             "ok": True, "publicKey": public_key,
-            "lamports": value, "sol": value / 1_000_000_000,
+            "lamports": lamports, "sol": lamports / 1_000_000_000,
+            "tokens": tokens, "tokenCount": len(tokens),
+            "tokenAccounts": sum(item["accounts"] for item in tokens),
             "commitment": "confirmed",
         }, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         log.warning("Sniper wallet balance lookup failed (%s)", type(exc).__name__)
-        return web.json_response({"error": "Could not load the Solana wallet balance."}, status=502)
+        return web.json_response({"error": "Could not load confirmed Solana wallet balances."}, status=502)
 
 
 async def _sniper_enrich_wallet_activity(
