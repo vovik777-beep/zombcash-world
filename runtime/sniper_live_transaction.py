@@ -159,11 +159,34 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if side == "buy" and trade_delta_lamports >= 0:
         return None
     if side == "sell" and trade_delta_lamports <= 0:
-        return None
+        # The token balance can be reduced by a confirmed SELL while the
+        # wallet receives no native SOL/WSOL (for example, a dust/empty-pool
+        # exit where fees consume the entire output). Record the token movement
+        # with zero proceeds, but fail closed if any other wallet-owned token
+        # increased, because that may be a non-SOL quote asset.
+        other_mints = {
+            entry.get("mint")
+            for entry in pre_entries + post_entries
+            if isinstance(entry, dict)
+            and entry.get("owner") == wallet_public_key
+            and entry.get("mint") not in {mint, WRAPPED_SOL_MINT}
+        }
+        for other_mint in other_mints:
+            if not isinstance(other_mint, str):
+                continue
+            before, _, _ = owned_amounts(pre_entries, other_mint)
+            after, _, _ = owned_amounts(post_entries, other_mint)
+            if before is None or after is None or after > before:
+                return None
+        trade_delta_lamports = 0
 
-    filled_sol = Decimal(abs(trade_delta_lamports)) / LAMPORTS_PER_SOL
+    filled_sol = Decimal(max(0, abs(trade_delta_lamports))) / LAMPORTS_PER_SOL
     price_sol = filled_sol / filled_tokens
-    if not filled_sol.is_finite() or not price_sol.is_finite() or filled_sol <= 0 or price_sol <= 0:
+    if (
+        not filled_sol.is_finite() or not price_sol.is_finite()
+        or (side == "buy" and (filled_sol <= 0 or price_sol <= 0))
+        or (side == "sell" and (filled_sol < 0 or price_sol < 0))
+    ):
         return None
 
     slot = transaction.get("slot")
