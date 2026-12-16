@@ -19,10 +19,12 @@ from sniper_execution import (
     execute_shrine_local_trade,
     _token_amount_to_base_units,
     _sign_jupiter_transaction,
+    _sign_versioned_transaction,
+    _build_signed_pumpportal_transaction,
     execute_jupiter_local_trade,
 )
 from solders.hash import Hash
-from solders.instruction import CompiledInstruction
+from solders.instruction import AccountMeta, CompiledInstruction, Instruction
 from solders.transaction import VersionedTransaction
 from solders.signature import Signature
 from solders.keypair import Keypair
@@ -40,6 +42,37 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
     def test_token_amount_is_converted_to_exact_base_units(self):
         self.assertEqual(_token_amount_to_base_units("123.456789", 6), "123456789")
         self.assertEqual(_token_amount_to_base_units("0.000001", 6), "1")
+
+    def test_versioned_transaction_signs_wallet_at_matching_signer_index(self):
+        payer = Keypair()
+        wallet = Keypair()
+        program = Pubkey.new_unique()
+        instruction = Instruction(
+            program, b"",
+            [
+                AccountMeta(payer.pubkey(), is_signer=True, is_writable=True),
+                AccountMeta(wallet.pubkey(), is_signer=True, is_writable=False),
+            ],
+        )
+        message = MessageV0.try_compile(payer.pubkey(), [instruction], [], Hash.default())
+        unsigned = VersionedTransaction.populate(
+            message, [Signature.default() for _ in range(message.header.num_required_signatures)]
+        )
+        encoded = base64.b64encode(bytes(unsigned)).decode("ascii")
+        signed = VersionedTransaction.from_bytes(
+            _sign_versioned_transaction(encoded, wallet, "test")
+        )
+        self.assertEqual(signed.signatures[0], Signature.default())
+        self.assertNotEqual(signed.signatures[1], Signature.default())
+
+    async def test_pumpportal_builder_signs_wallet_only_transaction(self):
+        wallet = Keypair()
+        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        with patch("sniper_execution._build_pumpportal_message", new=AsyncMock(return_value=message)):
+            signed_bytes = await _build_signed_pumpportal_transaction(None, {}, wallet)
+        signed = VersionedTransaction.from_bytes(signed_bytes)
+        self.assertEqual(signed.message.account_keys[0], wallet.pubkey())
+        self.assertNotEqual(signed.signatures[0], Signature.default())
 
     def test_jupiter_transaction_is_partially_signed_by_wallet(self):
         keypair = Keypair()

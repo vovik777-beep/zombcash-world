@@ -626,9 +626,20 @@ async def _build_unsigned_pumpportal_transaction(session, trade_request: dict, u
 
 
 async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
-    """Fetch PumpPortal transaction and sign the amended message locally."""
+    """Build the amended PumpPortal message and sign the wallet's exact signer slot."""
     message = await _build_pumpportal_message(session, trade_request, keypair.pubkey())
-    return bytes(VersionedTransaction(message, [keypair]))
+    required = int(message.header.num_required_signatures)
+    signer_keys = list(message.account_keys[:required])
+    if required != 1 or signer_keys[0] != keypair.pubkey():
+        log.warning(
+            "PumpPortal transaction signer layout unsupported required=%s wallet_index=%s",
+            required, signer_keys.index(keypair.pubkey()) if keypair.pubkey() in signer_keys else None,
+        )
+        raise LiveExecutionError("pumpportal_unsupported_signer_layout")
+    signatures = [Signature.default() for _ in range(required)]
+    unsigned = VersionedTransaction.populate(message, signatures)
+    encoded = base64.b64encode(bytes(unsigned)).decode("ascii")
+    return _sign_versioned_transaction(encoded, keypair, "pumpportal")
 
 
 
@@ -786,6 +797,7 @@ async def _simulate_jupiter_order(order: dict) -> dict:
         "logs": [str(line)[:500] for line in logs[:120]],
         "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
         "outAmount": str(order.get("outAmount") or ""),
+        "minAmountOut": str(order.get("otherAmountThreshold") or ""),
         "router": str(order.get("router") or ""),
         "priceImpact": order.get("priceImpact"),
     }
@@ -806,8 +818,9 @@ async def simulate_jupiter_sell(
     return await _simulate_jupiter_order(order)
 
 
-def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> bytes:
-    """Partially sign a Jupiter v2 v0 transaction, preserving any other signer slots."""
+def _sign_versioned_transaction(encoded_transaction: str, keypair: Keypair, provider: str) -> bytes:
+    """Partially sign the wallet's matching signer slot and preserve every other slot."""
+    prefix = re.sub(r"[^a-z0-9_]+", "_", str(provider or "trade").lower())
     try:
         raw = base64.b64decode(encoded_transaction, validate=True)
         unsigned = VersionedTransaction.from_bytes(raw)
@@ -817,19 +830,24 @@ def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> byt
         try:
             signer_index = signer_keys.index(keypair.pubkey())
         except ValueError as exc:
-            raise LiveExecutionError("jupiter_order_wallet_not_required_signer") from exc
+            raise LiveExecutionError(prefix + "_order_wallet_not_required_signer") from exc
         signatures = list(unsigned.signatures)
         if len(signatures) != required:
-            raise LiveExecutionError("jupiter_transaction_signature_slots_invalid")
+            raise LiveExecutionError(prefix + "_transaction_signature_slots_invalid")
         signatures[signer_index] = keypair.sign_message(to_bytes_versioned(message))
         signed = VersionedTransaction.populate(message, signatures)
         if signed.signatures[signer_index] == Signature.default():
-            raise LiveExecutionError("jupiter_wallet_signature_missing")
+            raise LiveExecutionError(prefix + "_wallet_signature_missing")
         return bytes(signed)
     except LiveExecutionError:
         raise
     except Exception as exc:
-        raise LiveExecutionError("jupiter_transaction_signing_failed") from exc
+        raise LiveExecutionError(prefix + "_transaction_signing_failed") from exc
+
+
+def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> bytes:
+    """Partially sign a Jupiter v2 transaction while preserving other signers."""
+    return _sign_versioned_transaction(encoded_transaction, keypair, "jupiter")
 
 
 async def execute_jupiter_local_trade(
@@ -1094,6 +1112,7 @@ async def _simulate_shrine_order(order: dict) -> dict:
         "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
         "router": "shrine",
         "expectedOut": str(order.get("expectedOut") or order.get("amountOut") or ""),
+        "minAmountOut": str(order.get("minAmountOut") or ""),
     }
 
 
@@ -1149,7 +1168,7 @@ async def execute_shrine_local_trade(
         log.warning("Shrine SELL unsigned simulation rejected mint=%s", mint)
         raise LiveExecutionError("shrine_sell_preflight_failed")
 
-    signed_bytes = _sign_jupiter_transaction(str(order["tx"]), keypair)
+    signed_bytes = _sign_versioned_transaction(str(order["tx"]), keypair, "shrine")
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
     required = int(signed_transaction.message.header.num_required_signatures)
     signer_keys = list(signed_transaction.message.account_keys[:required])
