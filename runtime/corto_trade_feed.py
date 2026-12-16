@@ -17,8 +17,6 @@ CORTO_SUBSCRIBE = {
     "pools": ["pump.fun", "pump.swap"],
     "create": {"detail": "mid"},
 }
-FLUSH_INTERVAL_SECONDS = 0.5
-FLUSH_BATCH_SIZE = 100
 
 
 def _positive_number(value):
@@ -30,7 +28,7 @@ def _positive_number(value):
 
 
 def normalize_corto_trade(payload, received_at_ms=None):
-    """Normalize documented Corto buy_sell_event_v1 fields for shadow comparison only."""
+    """Normalize Corto trades for transient metrics only; nothing is persisted."""
     if not isinstance(payload, dict):
         return None
     mint = str(payload.get("mint") or "").strip()
@@ -39,8 +37,6 @@ def normalize_corto_trade(payload, received_at_ms=None):
     pool = str(payload.get("pool") or "").strip().lower()
     if not MINT_RE.fullmatch(mint) or not signature or side not in {"buy", "sell"}:
         return None
-    # Keep the shadow stream focused on Pump launchpad traffic. Corto's event
-    # schema uses pump-fun/pump.swap family labels while filter names use pump.fun.
     if pool not in {"pump-fun", "pump.fun", "pump.swap", "pump-amm", "pump-amm-v2"}:
         return None
     sol_amount = _positive_number(payload.get("solAmount"))
@@ -56,33 +52,20 @@ def normalize_corto_trade(payload, received_at_ms=None):
     else:
         event_at_ms = int(timestamp if timestamp >= 1_000_000_000_000 else timestamp * 1000)
     received = int(received_at_ms or time.time() * 1000)
-    # Reject obviously malformed timestamps but preserve stale timestamps in the
-    # observation table: measuring provider delay is the purpose of this shadow feed.
     if event_at_ms <= 0 or event_at_ms > received + 300_000:
         return None
     return {
-        "provider": "corto",
-        "signature": signature[:128],
-        "mint": mint,
         "side": side,
-        "pool": pool[:48],
-        "slot": int(payload.get("slot") or payload.get("block") or 0) or None,
         "event_at_ms": event_at_ms,
         "received_at_ms": received,
-        "sol_amount": sol_amount,
-        "token_amount": token_amount,
-        "price_sol": price_sol,
-        "trader": str(payload.get("txSigner") or "")[:64] or None,
-        "source_mode": str(payload.get("source") or "")[:32] or None,
     }
 
 
-async def corto_shadow_trade_worker(launch_enabled, supabase_request, state):
-    """Observe Corto public stream alongside Shrine; never feeds live entry candidates."""
+async def corto_shadow_trade_worker(launch_enabled, state):
+    """Observe Corto alongside Shrine using bounded in-memory counters only."""
     backoff = 5
     while True:
         await launch_enabled.wait()
-        batch = []
         try:
             async with ClientSession(timeout=ClientTimeout(total=None)) as session:
                 async with session.ws_connect(
@@ -96,9 +79,9 @@ async def corto_shadow_trade_worker(launch_enabled, supabase_request, state):
                         "cortoLastError": None,
                         "cortoConnectedAt": int(time.time() * 1000),
                     })
-                    log.info("[Sniper] Corto public Data Stream connected in SHADOW mode")
+                    log.info("[Sniper] Corto public Data Stream connected in SHADOW mode (memory metrics only)")
                     backoff = 5
-                    last_flush = time.monotonic()
+                    last_summary = time.monotonic()
                     while launch_enabled.is_set() and not ws.closed:
                         try:
                             message = await ws.receive(timeout=1)
@@ -118,12 +101,9 @@ async def corto_shadow_trade_worker(launch_enabled, supabase_request, state):
                                             state["cortoHandshakeAt"] = int(time.time() * 1000)
                                             state["cortoAvailablePools"] = (payload.get("state") or {}).get("availablePools", [])
                                             state["cortoAvailableEvents"] = (payload.get("state") or {}).get("availableEvents", [])
-                                            # Re-apply after handshake as well: some stream deployments
-                                            # emit the greeting before processing the first client filter.
                                             await ws.send_json(CORTO_SUBSCRIBE)
                                             await ws.send_json({"type": "current_state"})
-                                            log.info("[Sniper] Corto handshake received; shadow filter re-applied pools=%s events=%s",
-                                                state["cortoAvailablePools"], state["cortoAvailableEvents"])
+                                            log.info("[Sniper] Corto handshake received; shadow filter re-applied")
                                         elif name == "subscription_ack":
                                             state["cortoSubscriptionAckAt"] = int(time.time() * 1000)
                                             log.info("[Sniper] Corto shadow subscription acknowledged")
@@ -134,43 +114,37 @@ async def corto_shadow_trade_worker(launch_enabled, supabase_request, state):
                                     else:
                                         kind = str(payload.get("txType") or payload.get("event") or "").lower()
                                         if kind == "create":
-                                            mint = str(payload.get("mint") or "")
-                                            if MINT_RE.fullmatch(mint):
+                                            if MINT_RE.fullmatch(str(payload.get("mint") or "")):
                                                 state["cortoCreatesSeen"] = int(state.get("cortoCreatesSeen", 0)) + 1
                                                 state["cortoLastCreateAt"] = int(time.time() * 1000)
                                         elif kind in {"buy", "sell"}:
                                             received_ms = int(time.time() * 1000)
                                             normalized = normalize_corto_trade(payload, received_ms)
                                             if normalized:
-                                                batch.append(normalized)
                                                 state["cortoTradesSeen"] = int(state.get("cortoTradesSeen", 0)) + 1
+                                                key = "cortoBuysSeen" if kind == "buy" else "cortoSellsSeen"
+                                                state[key] = int(state.get(key, 0)) + 1
+                                                delay = max(0, received_ms - normalized["event_at_ms"])
+                                                n = int(state.get("cortoTradesSeen", 0))
+                                                old_avg = float(state.get("cortoAvgProviderDelayMs", 0) or 0)
+                                                state["cortoAvgProviderDelayMs"] = round(old_avg + (delay - old_avg) / n, 2)
+                                                state["cortoLastProviderDelayMs"] = delay
                                                 state["cortoLastTradeAt"] = received_ms
-                                                state["cortoLastTradeMint"] = normalized["mint"]
-                                                state["cortoLastProviderDelayMs"] = received_ms - normalized["event_at_ms"]
                                             else:
                                                 state["cortoTradesIgnored"] = int(state.get("cortoTradesIgnored", 0)) + 1
                             elif message.type in {WSMsgType.CLOSED, WSMsgType.CLOSE, WSMsgType.ERROR}:
                                 raise RuntimeError("corto_websocket_closed")
                         now = time.monotonic()
-                        if batch and (len(batch) >= FLUSH_BATCH_SIZE or now - last_flush >= FLUSH_INTERVAL_SECONDS):
-                            try:
-                                result = await supabase_request(
-                                    "POST", "rpc/sniper_feed_observations_upsert",
-                                    payload={"p_events": batch[:FLUSH_BATCH_SIZE]},
-                                )
-                                persisted = int((result or {}).get("upserted") or 0) if isinstance(result, dict) else len(batch[:FLUSH_BATCH_SIZE])
-                                state["cortoTradesPersisted"] = int(state.get("cortoTradesPersisted", 0)) + persisted
-                                del batch[:FLUSH_BATCH_SIZE]
-                                state["cortoLastPersistAt"] = int(time.time() * 1000)
-                                state["cortoPersistErrors"] = 0
-                            except Exception as exc:
-                                state["cortoPersistErrors"] = int(state.get("cortoPersistErrors", 0)) + 1
-                                state["cortoLastError"] = type(exc).__name__
-                                log.warning("[Sniper] Corto shadow observation batch persist failed (%s)", type(exc).__name__)
-                                # Bound memory under DB outages; never block the live engine.
-                                if len(batch) > FLUSH_BATCH_SIZE * 5:
-                                    del batch[:-FLUSH_BATCH_SIZE * 5]
-                            last_flush = now
+                        if now - last_summary >= 60:
+                            log.info(
+                                "[Sniper] Corto shadow metrics trades=%s buys=%s sells=%s creates=%s avg_delay_ms=%s",
+                                int(state.get("cortoTradesSeen", 0)),
+                                int(state.get("cortoBuysSeen", 0)),
+                                int(state.get("cortoSellsSeen", 0)),
+                                int(state.get("cortoCreatesSeen", 0)),
+                                state.get("cortoAvgProviderDelayMs"),
+                            )
+                            last_summary = now
         except asyncio.CancelledError:
             raise
         except Exception as exc:

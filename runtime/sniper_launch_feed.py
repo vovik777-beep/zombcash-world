@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
 from corto_trade_feed import corto_shadow_trade_worker
+from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker
@@ -105,6 +106,24 @@ FEED_STATE = {
     "cortoLastTradeAt": None,
     "cortoLastTradeMint": None,
     "cortoLastProviderDelayMs": None,
+    "cortoAvgProviderDelayMs": None,
+    "cortoBuysSeen": 0,
+    "cortoSellsSeen": 0,
+    "publicnodeEnabled": False,
+    "publicnodeConnected": False,
+    "publicnodeStatus": "waiting_for_token",
+    "publicnodeLastError": None,
+    "publicnodeEventsSeen": 0,
+    "publicnodeBuysSeen": 0,
+    "publicnodeSellsSeen": 0,
+    "publicnodeCreatesSeen": 0,
+    "publicnodeMigrationsSeen": 0,
+    "publicnodeLastLatencyMs": None,
+    "publicnodeAvgLatencyMs": None,
+    "publicnodeLatencySamples": 0,
+    "publicnodeLastSlot": None,
+    "publicnodeLastEventType": None,
+    "publicnodeLastEventAt": None,
     "cortoLastPersistAt": None,
     "cortoAvailablePools": [],
     "cortoAvailableEvents": [],
@@ -907,7 +926,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue)
         )
         application["corto_shadow_trade_feed_task"] = asyncio.create_task(
-            corto_shadow_trade_worker(launch_enabled, supabase_request, FEED_STATE)
+            corto_shadow_trade_worker(launch_enabled, FEED_STATE)
+        )
+        application["publicnode_yellowstone_shadow_task"] = asyncio.create_task(
+            publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
         )
         application["helius_trade_feed_task"] = asyncio.create_task(
             helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
@@ -943,12 +965,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         trade_pruner_task = application.get("sniper_trade_pruner_task")
         helius_task = application.get("helius_trade_feed_task")
         corto_task = application.get("corto_shadow_trade_feed_task")
+        publicnode_task = application.get("publicnode_yellowstone_shadow_task")
         price_task = application.get("sniper_paper_price_feed_task")
         live_price_task = application.get("sniper_live_price_feed_task")
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, corto_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
@@ -1047,6 +1070,28 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "pumpportalTradeEventsSeen": int(FEED_STATE.get("pumpportalTradeEventsSeen", 0)),
                     "pumpportalTradePersistErrors": int(FEED_STATE.get("pumpportalTradePersistErrors", 0)),
                     "pumpportalTradeLastError": FEED_STATE.get("pumpportalTradeLastError"),
+                    "cortoConnected": bool(FEED_STATE.get("cortoConnected", False)),
+                    "cortoStatus": FEED_STATE.get("cortoStatus", "waiting"),
+                    "cortoTradesSeen": int(FEED_STATE.get("cortoTradesSeen", 0)),
+                    "cortoBuysSeen": int(FEED_STATE.get("cortoBuysSeen", 0)),
+                    "cortoSellsSeen": int(FEED_STATE.get("cortoSellsSeen", 0)),
+                    "cortoCreatesSeen": int(FEED_STATE.get("cortoCreatesSeen", 0)),
+                    "cortoAvgProviderDelayMs": FEED_STATE.get("cortoAvgProviderDelayMs"),
+                    "cortoLastProviderDelayMs": FEED_STATE.get("cortoLastProviderDelayMs"),
+                    "publicnodeEnabled": bool(FEED_STATE.get("publicnodeEnabled", False)),
+                    "publicnodeConnected": bool(FEED_STATE.get("publicnodeConnected", False)),
+                    "publicnodeStatus": FEED_STATE.get("publicnodeStatus", "waiting_for_token"),
+                    "publicnodeLastError": FEED_STATE.get("publicnodeLastError"),
+                    "publicnodeEventsSeen": int(FEED_STATE.get("publicnodeEventsSeen", 0)),
+                    "publicnodeBuysSeen": int(FEED_STATE.get("publicnodeBuysSeen", 0)),
+                    "publicnodeSellsSeen": int(FEED_STATE.get("publicnodeSellsSeen", 0)),
+                    "publicnodeCreatesSeen": int(FEED_STATE.get("publicnodeCreatesSeen", 0)),
+                    "publicnodeMigrationsSeen": int(FEED_STATE.get("publicnodeMigrationsSeen", 0)),
+                    "publicnodeLastLatencyMs": FEED_STATE.get("publicnodeLastLatencyMs"),
+                    "publicnodeAvgLatencyMs": FEED_STATE.get("publicnodeAvgLatencyMs"),
+                    "publicnodeLastSlot": FEED_STATE.get("publicnodeLastSlot"),
+                    "publicnodeLastEventType": FEED_STATE.get("publicnodeLastEventType"),
+                    "publicnodeLastEventAt": FEED_STATE.get("publicnodeLastEventAt"),
                     "shrineTradeEnabled": bool(FEED_STATE.get("shrineTradeEnabled", True)),
                     "shrineTradeConnected": bool(FEED_STATE.get("shrineTradeConnected", False)),
                     "shrineTradeStatus": FEED_STATE.get("shrineTradeStatus", "waiting"),
