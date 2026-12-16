@@ -22,6 +22,7 @@ from sniper_execution import (
     execute_pumpportal_local_trade,
     simulate_pumpportal_sell,
     simulate_jupiter_sell,
+    simulate_shrine_sell,
     fetch_confirmed_transaction,
     fetch_signature_status,
     fetch_wallet_signatures_since,
@@ -709,7 +710,7 @@ async def submit_live_order(
             simulator = simulate_pumpportal_sell
         if simulator is not None:
             route_candidates = []
-            for candidate_pool in (pool, "auto", "pump-amm", "raydium", "raydium-cpmm", "pump", "launchlab", "bonk", "jupiter"):
+            for candidate_pool in (pool, "auto", "pump-amm", "raydium", "raydium-cpmm", "pump", "launchlab", "bonk", "shrine", "jupiter"):
                 if candidate_pool not in route_candidates:
                     route_candidates.append(candidate_pool)
             selected_pool = None
@@ -718,6 +719,12 @@ async def submit_live_order(
                 try:
                     if candidate_pool == "jupiter":
                         simulation = await simulate_jupiter_sell(
+                            public_key=str(wallet["publicKey"]), mint=mint,
+                            amount=numeric_amount, max_slippage_bps=max_slippage_bps,
+                            priority_fee_sol=float(execution_fee), pool=candidate_pool,
+                        )
+                    elif candidate_pool == "shrine":
+                        simulation = await simulate_shrine_sell(
                             public_key=str(wallet["publicKey"]), mint=mint,
                             amount=numeric_amount, max_slippage_bps=max_slippage_bps,
                             priority_fee_sol=float(execution_fee), pool=candidate_pool,

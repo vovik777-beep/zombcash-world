@@ -15,6 +15,8 @@ from sniper_execution import (
     _expand_message_v0_account_keys,
     simulate_pumpportal_sell,
     simulate_jupiter_sell,
+    simulate_shrine_sell,
+    execute_shrine_local_trade,
     _token_amount_to_base_units,
     _sign_jupiter_transaction,
     execute_jupiter_local_trade,
@@ -46,6 +48,28 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         encoded = base64.b64encode(bytes(unsigned)).decode("ascii")
         signed = VersionedTransaction.from_bytes(_sign_jupiter_transaction(encoded, keypair))
         self.assertNotEqual(signed.signatures[0], Signature.default())
+
+    async def test_shrine_sell_preflight_gets_order_and_simulates_without_signing(self):
+        order = {"tx": "dGVzdA==", "expectedOut": "1000000"}
+        with patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)) as get_order, \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={"ok": True})) as simulate:
+            result = await simulate_shrine_sell(
+                public_key=WALLET, mint=MINT, amount=123.456789,
+                max_slippage_bps=300,
+            )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["router"], "shrine")
+        get_order.assert_awaited_once()
+        simulate.assert_awaited_once_with(order)
+
+    async def test_shrine_executor_stays_disabled_when_global_live_switch_is_off(self):
+        with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "false"}):
+            with self.assertRaises(LiveExecutionDisabled):
+                await execute_shrine_local_trade(
+                    public_key=WALLET, secret_key_base58="invalid",
+                    mint=MINT, side="sell", amount=1,
+                    max_slippage_bps=300,
+                )
 
     async def test_jupiter_sell_preflight_gets_order_and_simulates_without_signing(self):
         order = {

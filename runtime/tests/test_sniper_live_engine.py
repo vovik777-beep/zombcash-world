@@ -142,6 +142,38 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool, "jupiter")
         self.assertEqual(simulated[-1], "jupiter")
 
+    async def test_sell_preflight_falls_back_to_shrine_after_auto_route_error(self):
+        simulated = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "60000", "decimals": 6}
+
+        async def simulator(**kwargs):
+            pool = kwargs["pool"]
+            simulated.append(pool)
+            if pool == "auto":
+                return {"ok": False, "error": "automatic route unavailable", "logs": []}
+            if pool == "shrine":
+                return {"ok": True, "error": None, "logs": [], "router": "shrine"}
+            return {"ok": False, "error": "route unavailable", "logs": []}
+
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            chunk, unit, pool = await _prepare_safe_live_sell_chunk(
+                request, telegram_id=13, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
+            )
+
+        self.assertEqual(chunk, Decimal("60000.000000"))
+        self.assertEqual(unit, Decimal("0.000001"))
+        self.assertEqual(pool, "shrine")
+        self.assertIn("shrine", simulated)
+
     async def test_sell_preflight_retries_jupiter_with_smaller_unsigned_lot(self):
         simulated = []
 

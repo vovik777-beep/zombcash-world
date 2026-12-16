@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 from sniper_execution import (
     _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell,
+    get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order
 
@@ -282,25 +282,24 @@ async def _prepare_safe_live_sell_chunk(
     initial_candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
     saw_overflow_6024 = False
     route_attempts = [("auto", 8)]
-    # On a deterministic Pump overflow, probe each explicitly supported venue.
-    # Include the bonding-curve pool explicitly: auto may select a router path
-    # whose v2 remaining-account layout differs from the direct Pump route.
+    # If PumpPortal's automatic route cannot be built or simulated, probe
+    # explicit venues and independent providers. A non-6024 build error must
+    # not suppress the other SELL routes.
     for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
+    route_attempts.append(("shrine", 3))
     route_attempts.append(("jupiter", 8))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
-        if pool != "auto" and not saw_overflow_6024:
-            break
         for _ in range(attempts):
             if candidate < unit:
                 break
             try:
                 route_simulator = (
-                    simulate_jupiter_sell
-                    if pool == "jupiter" and simulator is simulate_pumpportal_sell
+                    simulate_jupiter_sell if pool == "jupiter" and simulator is simulate_pumpportal_sell
+                    else simulate_shrine_sell if pool == "shrine" and simulator is simulate_pumpportal_sell
                     else simulator
                 )
                 simulation = await route_simulator(
@@ -314,10 +313,10 @@ async def _prepare_safe_live_sell_chunk(
                 # Jupiter can have no route for a large lot but quote a smaller
                 # one. Retry with a fresh order after halving only that unsigned
                 # candidate. Other venue errors move to the next route.
-                if pool == "jupiter" and candidate > unit:
+                if pool in {"jupiter", "shrine"} and candidate > unit:
                     log.warning(
-                        "Jupiter SELL quote unavailable; retrying smaller unsigned lot mint=%s amount=%s error=%s",
-                        mint, str(candidate), str(exc)[:100],
+                        "%s SELL quote unavailable; retrying smaller unsigned lot mint=%s amount=%s error=%s",
+                        pool, mint, str(candidate), str(exc)[:100],
                     )
                     candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
                     continue
