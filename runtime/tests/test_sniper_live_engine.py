@@ -477,11 +477,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_manual_close_sells_only_owned_quantity_after_fresh_preflight(self):
         calls = []
         position_id = "11111111-1111-4111-8111-111111111111"
+        current_quantity = Decimal("1234.5")
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_open_positions_v2":
-                return [{
+                return [] if current_quantity <= 0 else [{
                     "position_id": position_id, "telegram_id": 7, "mint": MINT,
-                    "quantity": "1234.5", "last_exit_order_id": None,
+                    "quantity": str(current_quantity), "last_exit_order_id": None,
                 }]
             if path == "rpc/sniper_user_settings_get":
                 return {"max_slippage_bps": 300}
@@ -494,7 +495,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["amount"], 1234.5)
             return {"ok": True, "error": None, "logs": []}
         async def submit_order(**kwargs):
+            nonlocal current_quantity
             calls.append(kwargs)
+            current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": "22222222-2222-4222-8222-222222222222"}
         with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await manual_close_live_position(
