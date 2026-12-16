@@ -2390,7 +2390,9 @@ _SUPABASE_DNS_RETRY_AFTER = 0.0
 _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
 _SUPABASE_DNS_FAILURE_LOCK = asyncio.Lock()
 _SUPABASE_SESSION = None
-_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(24)
+# Keep API concurrency below the small PostgREST pool and leave capacity for
+# the bot, news, radar, and boost-monitor processes sharing the same project.
+_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(6)
 
 
 async def _start_supabase_session(application):
@@ -2398,13 +2400,16 @@ async def _start_supabase_session(application):
     global _SUPABASE_SESSION
     if _SUPABASE_SESSION is None or _SUPABASE_SESSION.closed:
         connector = aiohttp.TCPConnector(
-            limit=48,
-            limit_per_host=32,
+            limit=12,
+            limit_per_host=8,
             ttl_dns_cache=300,
             keepalive_timeout=30,
             enable_cleanup_closed=True,
         )
-        timeout = ClientTimeout(total=10, connect=3, sock_connect=3, sock_read=7)
+        # PostgREST's default pool-acquisition timeout is longer than the old
+        # 7s read timeout. Let it return its own 504/PGRST003 response rather
+        # than abandoning the socket while it is still waiting for a slot.
+        timeout = ClientTimeout(total=15, connect=3, sock_connect=3, sock_read=12)
         _SUPABASE_SESSION = ClientSession(
             connector=connector,
             timeout=timeout,
@@ -2752,7 +2757,8 @@ async def _sniper_live_engine_status(*, check_rpc=False):
     rpc_operational = None
     checks = {}
     try:
-        health = await _supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
+        from sniper_live_engine import get_live_database_health
+        health = await get_live_database_health(_supabase_request)
         if isinstance(health, dict):
             checks = health.get("checks") if isinstance(health.get("checks"), dict) else {}
             database_ready = (

@@ -36,31 +36,61 @@ LIVE_EXIT_DATABASE_CHECKS = (
 )
 
 
-_LIVE_DB_READINESS_CACHE: dict[tuple[str, ...], tuple[float, list[str]]] = {}
-_LIVE_DB_READINESS_TTL_SECONDS = 5.0
+# All Live workers and read-only status endpoints share one health probe.
+# This is process-local single-flight + short TTL caching: a burst of callers
+# waits on one Supabase RPC instead of exhausting PostgREST's small DB pool.
+_LIVE_DB_HEALTH_CACHE: dict[Callable[..., Awaitable[Any]], tuple[float, dict[str, Any] | None]] = {}
+_LIVE_DB_HEALTH_INFLIGHT: dict[Callable[..., Awaitable[Any]], asyncio.Task] = {}
+_LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS = 5.0
+_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 2.0
+
+
+async def get_live_database_health(supabase_request):
+    """Return a shared, briefly cached health snapshot; collapse concurrent probes."""
+    now = time.monotonic()
+    cached = _LIVE_DB_HEALTH_CACHE.get(supabase_request)
+    if cached is not None:
+        ttl = (
+            _LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS
+            if isinstance(cached[1], dict)
+            else _LIVE_DB_HEALTH_FAILURE_TTL_SECONDS
+        )
+        if now - cached[0] < ttl:
+            return dict(cached[1]) if isinstance(cached[1], dict) else None
+
+    task = _LIVE_DB_HEALTH_INFLIGHT.get(supabase_request)
+    if task is None or task.done():
+        task = asyncio.create_task(
+            supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
+        )
+        _LIVE_DB_HEALTH_INFLIGHT[supabase_request] = task
+
+    try:
+        health = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        if _LIVE_DB_HEALTH_INFLIGHT.get(supabase_request) is task:
+            if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+                log.debug("[Sniper] Shared Live database health probe paused by Supabase backoff")
+            else:
+                log.warning("[Sniper] Shared Live database health probe failed (%s)", type(exc).__name__)
+            _LIVE_DB_HEALTH_CACHE[supabase_request] = (time.monotonic(), None)
+            _LIVE_DB_HEALTH_INFLIGHT.pop(supabase_request, None)
+        return None
+
+    if _LIVE_DB_HEALTH_INFLIGHT.get(supabase_request) is task:
+        value = health if isinstance(health, dict) else None
+        _LIVE_DB_HEALTH_CACHE[supabase_request] = (time.monotonic(), value)
+        _LIVE_DB_HEALTH_INFLIGHT.pop(supabase_request, None)
+    return dict(health) if isinstance(health, dict) else None
 
 
 async def _live_database_missing_checks(supabase_request, required_checks):
-    """Fail closed, but briefly cache lifecycle health to avoid hammering Supabase."""
-    cache_key = tuple(sorted(str(name) for name in required_checks))
-    now = time.monotonic()
-    cached = _LIVE_DB_READINESS_CACHE.get(cache_key)
-    if cached and now - cached[0] < _LIVE_DB_READINESS_TTL_SECONDS:
-        return list(cached[1])
-    try:
-        health = await supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
-    except Exception as exc:
-        if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
-            log.debug("[Sniper] Live database readiness paused by shared Supabase circuit breaker")
-        else:
-            log.warning("[Sniper] Live database readiness lookup failed (%s)", type(exc).__name__)
-        missing = list(required_checks)
-        _LIVE_DB_READINESS_CACHE[cache_key] = (now, missing)
-        return missing
+    """Fail closed using the same single-flight health snapshot for every worker."""
+    health = await get_live_database_health(supabase_request)
     checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
-    missing = [name for name in required_checks if checks.get(name) is not True]
-    _LIVE_DB_READINESS_CACHE[cache_key] = (now, missing)
-    return missing
+    return [name for name in required_checks if checks.get(name) is not True]
 
 
 def _parse_datetime(value: Any) -> datetime | None:
