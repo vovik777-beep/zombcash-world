@@ -15,6 +15,7 @@ from sniper_live_engine import (
     _live_sell_preflight_cooldown_active,
     _live_sell_provider_rate_limited,
     _record_live_sell_provider_rate_limit,
+    _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
     _effective_stop_loss_trigger_pct,
     _live_database_missing_checks,
@@ -45,6 +46,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(_live_sell_provider_rate_limited(key))
         finally:
             _LIVE_SELL_PROVIDER_COOLDOWNS.pop(key, None)
+
+    def test_default_live_sell_chunk_limit_is_ten_thousand_tokens(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("10000"))
 
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
         self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 60)
@@ -79,7 +84,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
             return {"ok": True, "error": None, "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=7, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
