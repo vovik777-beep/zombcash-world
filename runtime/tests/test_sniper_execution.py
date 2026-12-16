@@ -66,15 +66,13 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(signed.signatures[1], Signature.default())
 
     async def test_pumpportal_builder_signs_wallet_only_transaction(self):
-        async def run():
-            wallet = Keypair()
-            message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
-            with patch("sniper_execution._build_pumpportal_message", new=AsyncMock(return_value=message)):
-                signed_bytes = await _build_signed_pumpportal_transaction(None, {}, wallet)
-            signed = VersionedTransaction.from_bytes(signed_bytes)
-            self.assertEqual(signed.message.account_keys[0], wallet.pubkey())
-            self.assertNotEqual(signed.signatures[0], Signature.default())
-        asyncio.run(run())
+        wallet = Keypair()
+        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        with patch("sniper_execution._build_pumpportal_message", new=AsyncMock(return_value=message)):
+            signed_bytes = await _build_signed_pumpportal_transaction(None, {}, wallet)
+        signed = VersionedTransaction.from_bytes(signed_bytes)
+        self.assertEqual(signed.message.account_keys[0], wallet.pubkey())
+        self.assertNotEqual(signed.signatures[0], Signature.default())
 
     def test_jupiter_transaction_is_partially_signed_by_wallet(self):
         keypair = Keypair()
