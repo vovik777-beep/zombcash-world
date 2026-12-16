@@ -555,6 +555,7 @@ async def submit_live_order(
     transaction_fetcher: Callable[..., Awaitable[dict | None]] = fetch_confirmed_transaction,
     token_balance_checker: Callable[..., Awaitable[dict]] = get_wallet_token_balance,
     priority_fee_sol: float | None = None,
+    allow_manual_exit: bool = False,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -563,7 +564,8 @@ async def submit_live_order(
     as broadcasting before the network broadcast begins. Any inconclusive result
     remains non-retryable until a separate reconciler resolves it.
     """
-    if not live_execution_enabled():
+    manual_sell_override = bool(allow_manual_exit and side == "sell")
+    if not live_execution_enabled() and not manual_sell_override:
         raise LiveExecutionDisabled("live_execution_globally_disabled")
     if not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0:
         raise ValueError("invalid_telegram_id")
