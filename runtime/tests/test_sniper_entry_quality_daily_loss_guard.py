@@ -12,14 +12,14 @@ MIGRATION = (
 
 class SniperEntryQualityDailyLossGuardTests(unittest.TestCase):
     def test_uses_configured_minimum_buy_count(self):
-        self.assertIn("stats.buy_count >= greatest(4, s.min_buy_count)", MIGRATION)
-        self.assertIn("stats.trade_count BETWEEN greatest(4, s.min_buy_count) AND 8", MIGRATION)
+        self.assertIn("stats.buy_count >= greatest(2, s.min_buy_count)", MIGRATION)
+        self.assertIn("stats.trade_count BETWEEN greatest(2, s.min_buy_count) AND 6", MIGRATION)
 
     def test_requires_multiple_distinct_buyers(self):
         self.assertIn("count(DISTINCT t.trader) FILTER (WHERE t.side = 'buy' AND t.trader IS NOT NULL)", MIGRATION)
-        self.assertIn("stats.distinct_buyers >= 3", MIGRATION)
+        self.assertIn("stats.distinct_buyers >= 2", MIGRATION)
 
-    def test_daily_loss_guard_includes_open_and_parked_positions(self):
+    def test_entry_guard_includes_open_and_parked_positions(self):
         self.assertIn("p.opened_at >= pg_catalog.date_trunc('day', pg_catalog.now())", MIGRATION)
         self.assertIn("p.closed_at >= pg_catalog.date_trunc('day', pg_catalog.now())", MIGRATION)
         self.assertNotIn("p.status = 'closed'", MIGRATION)
