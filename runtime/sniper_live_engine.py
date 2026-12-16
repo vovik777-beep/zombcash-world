@@ -253,7 +253,7 @@ def _sell_expected_out_lamports(
     candidate: Decimal, remaining: Decimal,
 ) -> Decimal | None:
     estimates: list[Decimal] = []
-    for field in ("expectedOut", "outAmount"):
+    for field in ("minAmountOut", "otherAmountThreshold", "expectedOut", "outAmount"):
         raw = simulation.get(field) if isinstance(simulation, dict) else None
         if raw is None:
             continue
@@ -263,9 +263,11 @@ def _sell_expected_out_lamports(
             continue
         if value.is_finite() and value > 0:
             estimates.append(value)
+    if estimates:
+        return min(estimates)
     if expected_exit_sol is not None and expected_exit_sol.is_finite() and expected_exit_sol > 0 and remaining > 0:
-        estimates.append(expected_exit_sol * candidate / remaining * Decimal("1000000000"))
-    return min(estimates) if estimates else None
+        return expected_exit_sol * candidate / remaining * Decimal("1000000000")
+    return None
 
 
 def _sell_min_fee_lamports() -> Decimal:
@@ -276,7 +278,7 @@ def _sell_min_fee_lamports() -> Decimal:
         priority = Decimal("0.000001")
     if not priority.is_finite() or priority < 0:
         priority = Decimal("0.000001")
-    priority = min(priority, Decimal("0.000001"))
+    priority = max(priority, Decimal("0.000001"))
     return Decimal("5000") + priority * Decimal("1000000000")
 
 
