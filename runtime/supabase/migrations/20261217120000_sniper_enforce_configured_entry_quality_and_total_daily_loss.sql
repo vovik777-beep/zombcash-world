@@ -1,5 +1,5 @@
 -- Honor the configured minimum BUY count and require multiple distinct buyers.
--- Daily loss circuit breaker intentionally disabled per user strategy.
+-- Configured loss limit intentionally disabled per user strategy.
 CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates()
 RETURNS TABLE(
   telegram_id bigint,
