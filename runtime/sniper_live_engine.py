@@ -532,6 +532,7 @@ async def process_live_exit_positions(
     now: datetime | None = None,
     limit: int = 50,
     simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
+    unknown_sell_orders: list[dict] | None = None,
 ) -> dict:
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions", payload={})
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
@@ -601,24 +602,40 @@ async def process_live_exit_positions(
                 mint_for_recovery = str(row.get("mint") or "")
                 recovered = False
                 if previous_exit_candidate:
-                    # The DB retry gate is not subject to the unknown-order
-                    # reconciliation throttle. It still blocks the 6024 lock.
+                    # Keep the position's own last-exit order authoritative:
+                    # a failed 6024 order remains blocked by the database gate.
                     recovered = await _verified_retryable_exit_balance(
                         supabase_request, previous_exit_candidate, mint_for_recovery
                     )
-                    # Legacy unknown SELLs with no signature can be retryable
-                    # by chain age + positive token balance even if the SQL
-                    # gate is conservative about their status.
                     if not recovered:
                         recovered = await _verified_expired_unknown_sell_retry(
                             supabase_request, previous_exit_candidate, mint_for_recovery
                         )
                 else:
-                    recovered = await _verified_expired_unknown_sell_for_position(
-                        supabase_request,
-                        telegram_id=telegram_id,
-                        mint=mint_for_recovery,
-                    )
+                    # Use the reconciler's already-fetched unknown SELL rows.
+                    # This avoids racing its unknown_reconciled_at throttle and
+                    # only matches the same owner + mint.
+                    candidates = [
+                        order for order in (unknown_sell_orders or [])
+                        if isinstance(order, dict)
+                        and str(order.get("side") or "").lower() == "sell"
+                        and str(order.get("mint") or "") == mint_for_recovery
+                        and int(order.get("telegram_id") or 0) == telegram_id
+                        and order.get("order_id")
+                    ]
+                    recovered = False
+                    for candidate in candidates:
+                        candidate_id = str(candidate["order_id"])
+                        recovered = await _verified_retryable_exit_balance(
+                            supabase_request, candidate_id, mint_for_recovery
+                        )
+                        if recovered:
+                            log.info(
+                                "[Sniper] Expired unknown SELL recovery armed mint=%s order=%s",
+                                mint_for_recovery, candidate_id,
+                            )
+                            break
+
                 if recovered:
                     reason = "expired_unknown_sell_recovery"
                 elif previous_exit_candidate:
@@ -729,7 +746,10 @@ async def live_exit_worker(supabase_request, state) -> None:
                     gate = "locked_database_migrations"
                     state["liveExitStatus"] = gate
                 else:
-                    result = await process_live_exit_positions(supabase_request)
+                    result = await process_live_exit_positions(
+                        supabase_request,
+                        unknown_sell_orders=state.get("liveUnknownSellOrders"),
+                    )
                     gate = "active"
                     state["liveExitStatus"] = gate
                     state["liveExitLastAt"] = int(time.time() * 1000)
