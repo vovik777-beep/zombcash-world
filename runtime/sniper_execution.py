@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import json
 import math
 import os
 import re
@@ -524,7 +525,17 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
     ) as response:
         raw = await response.read()
         if response.status != 200:
-            log.warning("PumpPortal Local transaction build failed: HTTP %s", response.status)
+            # Capture only a short, redacted provider diagnostic; never log wallet
+            # material, full request data, transaction bytes, or endpoint headers.
+            detail = raw.decode("utf-8", "replace")
+            detail = detail.replace(str(trade_request.get("publicKey") or ""), "[wallet]")
+            detail = detail.replace(str(trade_request.get("mint") or ""), "[mint]")
+            detail = re.sub(r"https?://\\S+", "[url]", detail)
+            detail = " ".join(detail.split())[:240] or "empty_error_body"
+            log.warning(
+                "PumpPortal Local transaction build failed http=%s provider_error=%s",
+                response.status, detail,
+            )
             raise LiveExecutionError("pumpportal_transaction_build_failed")
         if not raw or len(raw) > 1_000_000:
             raise LiveExecutionError("pumpportal_transaction_payload_invalid")
