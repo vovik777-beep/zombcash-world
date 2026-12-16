@@ -214,12 +214,8 @@ async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
 
 
 
-async def fetch_wallet_signatures_since(public_key: str, since_timestamp: int, *, max_pages: int = 5) -> list[dict]:
-    """Read recent wallet signatures for positive-only recovery of signature-less orders.
-
-    An empty result is deliberately NOT proof that a transaction was never sent.
-    This helper is used only to discover a positively identifiable confirmed fill.
-    """
+async def fetch_wallet_signatures_since_with_status(public_key: str, since_timestamp: int, *, max_pages: int = 5) -> dict:
+    """Return recent wallet signatures and whether history was scanned through the time boundary."""
     if not MINT_RE.fullmatch(str(public_key or "")):
         raise ValueError("invalid_wallet_public_key")
     if not isinstance(since_timestamp, int) or isinstance(since_timestamp, bool) or since_timestamp <= 0:
@@ -227,6 +223,7 @@ async def fetch_wallet_signatures_since(public_key: str, since_timestamp: int, *
     pages = max(1, min(int(max_pages), 10))
     before = None
     found: list[dict] = []
+    complete = False
     for _ in range(pages):
         config = {"limit": 1000, "commitment": "confirmed"}
         if before:
@@ -235,25 +232,49 @@ async def fetch_wallet_signatures_since(public_key: str, since_timestamp: int, *
         if not isinstance(result, list):
             raise LiveExecutionError("wallet_signature_history_unavailable")
         if not result:
+            complete = True
             break
         reached_boundary = False
+        page_timestamps_complete = all(
+            isinstance(item, dict)
+            and isinstance(item.get("blockTime"), int)
+            and not isinstance(item.get("blockTime"), bool)
+            for item in result
+        )
         for item in result:
             if not isinstance(item, dict):
                 continue
             block_time = item.get("blockTime")
             signature = item.get("signature")
-            if isinstance(block_time, int) and block_time < since_timestamp:
+            # A missing timestamp makes the scan inconclusive: do not claim
+            # completeness and never release an order based on this page.
+            if not isinstance(block_time, int) or isinstance(block_time, bool):
+                continue
+            if block_time < since_timestamp:
                 reached_boundary = True
                 continue
             if isinstance(signature, str) and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
                 found.append({"signature": signature, "slot": item.get("slot"), "blockTime": block_time, "err": item.get("err")})
-        if reached_boundary or len(result) < 1000:
+        if reached_boundary:
+            complete = page_timestamps_complete
+            break
+        if len(result) < 1000:
+            complete = page_timestamps_complete
             break
         last = result[-1] if result else None
         before = last.get("signature") if isinstance(last, dict) else None
         if not before:
+            complete = True
             break
-    return found
+    return {"signatures": found, "complete": complete}
+
+
+async def fetch_wallet_signatures_since(public_key: str, since_timestamp: int, *, max_pages: int = 5) -> list[dict]:
+    """Compatibility wrapper returning only signatures; empty history is not proof by itself."""
+    result = await fetch_wallet_signatures_since_with_status(
+        public_key, since_timestamp, max_pages=max_pages
+    )
+    return result["signatures"]
 
 async def fetch_confirmed_transaction(signature: str, attempts: int = 3) -> dict | None:
     if not isinstance(signature, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
