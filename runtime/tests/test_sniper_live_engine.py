@@ -117,7 +117,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=9, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
@@ -151,7 +152,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "error": None, "logs": [], "router": "metis"}
             return {"ok": False, "error": "route unavailable", "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=11, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
@@ -183,7 +185,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "error": None, "logs": [], "router": "shrine"}
             return {"ok": False, "error": "route unavailable", "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=13, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
@@ -217,7 +220,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("jupiter_order_http_400")
             return {"ok": False, "error": "route unavailable", "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=12, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
@@ -250,7 +254,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=10, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
@@ -281,7 +286,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": False, "error": "transaction simulation failed: compute budget exceeded", "logs": ["custom error"]}
             return {"ok": True, "error": None, "logs": []}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 request, telegram_id=8, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
             )
@@ -627,7 +633,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": str(len(submitted))}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW, simulate_sell=simulator,
             )
@@ -685,7 +692,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": str(len(submitted))}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW, simulate_sell=simulator,
                 unknown_sell_orders=[{
@@ -739,7 +747,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": str(len(submitted))}
 
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW, simulate_sell=simulator,
             )
@@ -795,7 +804,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             "side": "sell", "created_at": (NOW - timedelta(minutes=10)).isoformat(),
             "signature": None,
         }]
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW,
                 simulate_sell=simulator, unknown_sell_orders=unknown_orders,
@@ -847,7 +857,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             "side": "sell", "created_at": (NOW - timedelta(minutes=10)).isoformat(),
             "signature": None,
         }]
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW,
                 unknown_sell_orders=unknown_orders,
@@ -907,7 +918,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             "side": "sell", "created_at": (NOW - timedelta(minutes=10)).isoformat(),
             "signature": None,
         }]
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
             result = await process_live_exit_positions(
                 request, submit_order=submit_order, now=NOW,
                 simulate_sell=simulator, unknown_sell_orders=unknown_orders,
