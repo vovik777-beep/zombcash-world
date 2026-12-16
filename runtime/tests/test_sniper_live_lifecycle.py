@@ -348,6 +348,37 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(calls, [])
 
+    async def test_explicit_manual_sell_is_allowed_when_global_automation_switch_is_off(self):
+        request, calls = self.make_supabase()
+        async def token_balance_checker(public_key, mint):
+            self.assertEqual(public_key, WALLET)
+            self.assertEqual(mint, MINT)
+            return {"amount": "1000", "decimals": 0}
+        async def executor(**kwargs):
+            self.assertEqual(kwargs["side"], "sell")
+            return {"status": "confirmed", "signature": "manual-sell-signature", "slot": 43}
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False), patch("sniper_live_lifecycle.get_wallet_token_balance", new=token_balance_checker):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
+                amount=1000, supabase_request=request, executor=executor,
+                allow_manual_exit=True,
+            )
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(
+            [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"],
+            ["broadcasting", "submitted", "confirmed"],
+        )
+
+    async def test_manual_sell_override_does_not_allow_buy_when_global_switch_is_off(self):
+        request, calls = self.make_supabase()
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False):
+            with self.assertRaises(LiveExecutionDisabled):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.01, supabase_request=request, allow_manual_exit=True,
+                )
+        self.assertEqual(calls, [])
+
     async def test_existing_non_prepared_order_is_never_rebroadcast(self):
         request, calls = self.make_supabase("broadcasting")
         async def executor(**kwargs):

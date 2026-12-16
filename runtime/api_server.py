@@ -3086,8 +3086,9 @@ async def sniper_live_manual_close(request):
 
         if not live_execution_ready():
             return web.json_response({"error": "Live sell execution is not configured."}, status=503)
-        if not live_execution_enabled():
-            return web.json_response({"error": "The global Live execution switch is disabled. Manual sell is locked."}, status=503)
+        # Explicit owner-requested SELL remains available when automatic Live
+        # trading is paused. The order layer separately permits this manual-exit
+        # path while keeping BUY and automated execution behind the global gate.
         if not await check_execution_rpc():
             return web.json_response({"error": "The Solana execution RPC is unavailable. Manual sell is locked."}, status=503)
 
