@@ -32,6 +32,15 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._chunk_env_patch = patch.dict(
+            "os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "1000000"}
+        )
+        self._chunk_env_patch.start()
+
+    def tearDown(self):
+        self._chunk_env_patch.stop()
+
     def test_stop_loss_trigger_reserves_execution_drift(self):
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 300), 12.5)
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 100), 14.0)
