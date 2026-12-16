@@ -455,12 +455,20 @@ async def manual_close_live_position(
             simulator=simulate_sell,
         )
 
+    safe_amount, _unit = await _prepare_safe_live_sell_chunk(
+        supabase_request,
+        telegram_id=telegram_id,
+        position_id=normalized_position_id,
+        mint=mint,
+        remaining=quantity,
+        simulator=simulate_sell,
+    )
     result = await submit_order(
         telegram_id=telegram_id,
         client_order_id=str(uuid.uuid4()),
         mint=mint,
         side="sell",
-        amount=float(quantity),
+        amount=float(safe_amount),
         supabase_request=supabase_request,
     )
     if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
