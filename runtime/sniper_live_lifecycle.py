@@ -270,9 +270,11 @@ async def reconcile_unknown_live_orders(
             continue
         try:
             if not signature:
-                # Recover only a positively identified confirmed SELL. An empty
-                # history is inconclusive and must never release the retry lock.
-                if str(order.get("side") or "").lower() != "sell":
+                # Recover a signatureless BUY or SELL only from one unique,
+                # confirmed wallet transaction matching this mint, side and time.
+                # An empty/ambiguous history is inconclusive and keeps the lock.
+                order_side = str(order.get("side") or "").lower()
+                if order_side not in {"buy", "sell"}:
                     pending += 1
                     continue
                 wallet = await supabase_request(
@@ -310,7 +312,7 @@ async def reconcile_unknown_live_orders(
                         continue
                     fill = extract_live_fill(
                         tx, wallet_public_key=str(wallet["publicKey"]),
-                        mint=str(order.get("mint") or ""), side="sell",
+                        mint=str(order.get("mint") or ""), side=order_side,
                     )
                     if fill and float(fill.get("tokenAmount") or 0) > 0:
                         candidates.append(item)
@@ -329,7 +331,7 @@ async def reconcile_unknown_live_orders(
                     telegram_id=int(order.get("telegram_id") or 0),
                     wallet_id=str(wallet["walletId"]),
                     wallet_public_key=str(wallet["publicKey"]),
-                    mint=str(order.get("mint") or ""), side="sell",
+                    mint=str(order.get("mint") or ""), side=order_side,
                     signature=recovered_signature, chain_slot=recovered_slot,
                     transaction_fetcher=transaction_fetcher,
                 )

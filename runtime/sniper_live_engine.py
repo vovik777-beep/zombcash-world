@@ -111,6 +111,13 @@ async def process_live_entry_candidates(
             else:
                 unknown += 1
         except Exception as exc:
+            detail = str(exc).lower()
+            if "live_max_open_positions_reached" in detail:
+                log.info(
+                    "[Sniper] Entry sweep stopped at configured active-position limit checked=%s",
+                    checked,
+                )
+                break
             errors += 1
             log.warning("Live entry candidate failed (%s)", type(exc).__name__)
     return {
