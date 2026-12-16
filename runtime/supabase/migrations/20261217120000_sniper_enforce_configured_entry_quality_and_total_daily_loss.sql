@@ -71,7 +71,7 @@ AS $function$
     AND s.enabled = true
     AND s.live_armed = true
     AND s.live_confirmed_at IS NOT NULL
-    -- Apply the user's configured floor (currently 4), not the old hard-coded 2.
+    -- Apply the configured minimum BUY count, with a floor of 2.
     AND stats.trade_count BETWEEN greatest(2, s.min_buy_count) AND 6
     AND stats.buy_count >= greatest(2, s.min_buy_count)
     AND stats.distinct_buyers >= 2
