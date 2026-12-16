@@ -58,22 +58,24 @@ AS $function$
       ) AS distinct_buyers,
       coalesce(sum(t.sol_amount) FILTER (WHERE t.side = 'buy'), 0) AS buy_sol,
       coalesce(sum(t.sol_amount) FILTER (WHERE t.side = 'sell'), 0) AS sell_sol,
-      max(trader_counts.trade_count) AS max_trader_trade_count,
+      (
+        SELECT max(wallet_counts.trade_count)
+        FROM (
+          SELECT count(*) AS trade_count
+          FROM sniper.token_trades trader_trade
+          WHERE trader_trade.mint = l.mint
+            AND trader_trade.event_at >= first_buy.first_buy_at
+            AND trader_trade.event_at <= first_buy.first_buy_at + interval '5 seconds'
+            AND trader_trade.price_sol > 0
+          GROUP BY trader_trade.trader
+        ) wallet_counts
+      ) AS max_trader_trade_count,
       (array_agg(t.price_sol ORDER BY t.event_at DESC, t.id DESC))[1] AS last_price,
       (array_agg(t.side ORDER BY t.event_at DESC, t.id DESC))[1] AS last_side,
       (array_agg(t.event_at ORDER BY t.event_at DESC, t.id DESC))[1] AS last_event_at,
       max(t.received_at) AS last_received_at,
       (array_agg(t.trader ORDER BY t.event_at DESC, t.id DESC))[1] AS last_trader
     FROM sniper.token_trades t
-    CROSS JOIN LATERAL (
-      SELECT count(*) AS trade_count
-      FROM sniper.token_trades trader_trade
-      WHERE trader_trade.mint = l.mint
-        AND trader_trade.trader IS NOT DISTINCT FROM t.trader
-        AND trader_trade.event_at >= first_buy.first_buy_at
-        AND trader_trade.event_at <= first_buy.first_buy_at + interval '5 seconds'
-        AND trader_trade.price_sol > 0
-    ) trader_counts
     WHERE t.mint = l.mint
       AND t.price_sol > 0
       AND t.event_at >= first_buy.first_buy_at
