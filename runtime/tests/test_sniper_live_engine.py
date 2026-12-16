@@ -106,6 +106,40 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool, "pump-amm")
         self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump-amm", 60000.0)])
 
+
+    async def test_sell_preflight_continues_after_pool_specific_build_error(self):
+        simulated = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "60000", "decimals": 6}
+
+        async def simulator(**kwargs):
+            simulated.append(kwargs["pool"])
+            if kwargs["pool"] == "auto":
+                return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
+            if kwargs["pool"] == "pump-amm":
+                raise RuntimeError("HTTP 400: no PumpSwap pool for this mint")
+            if kwargs["pool"] == "raydium":
+                return {"ok": True, "error": None, "logs": []}
+            return {"ok": False, "error": "pool unavailable", "logs": []}
+
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            chunk, unit, pool = await _prepare_safe_live_sell_chunk(
+                request, telegram_id=10, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
+            )
+
+        self.assertEqual(chunk, Decimal("60000.000000"))
+        self.assertEqual(unit, Decimal("0.000001"))
+        self.assertEqual(pool, "raydium")
+        self.assertEqual(simulated[:10], ["auto"] * 8 + ["pump-amm", "raydium"])
+
     async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
         requests = []
         simulated = []
