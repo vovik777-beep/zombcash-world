@@ -540,6 +540,55 @@ async def _verified_expired_unknown_sell_for_position(
         return False
 
 
+async def _expire_verified_unsigned_unknown_sells_for_mint(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    telegram_id: int,
+    mint: str,
+    unknown_sell_orders: list[dict] | None,
+) -> list[str]:
+    """Mark only expired unsigned unknown SELLs failed after DB + wallet verification."""
+    expired_order_ids: list[str] = []
+    current = datetime.now(timezone.utc)
+    candidates = [
+        item for item in (unknown_sell_orders or [])
+        if isinstance(item, dict)
+        and str(item.get("side") or "").lower() == "sell"
+        and str(item.get("mint") or "") == mint
+        and int(item.get("telegram_id") or 0) == telegram_id
+        and item.get("order_id")
+        and not str(item.get("signature") or "").strip()
+    ]
+    candidates.sort(
+        key=lambda item: _parse_datetime(item.get("created_at"))
+        or datetime.min.replace(tzinfo=timezone.utc)
+    )
+    for item in candidates:
+        order_id = str(item["order_id"])
+        created_at = _parse_datetime(item.get("created_at"))
+        if created_at is None or (current - created_at).total_seconds() < 180:
+            continue
+        if not await _verified_retryable_exit_balance(
+            supabase_request, order_id, mint
+        ):
+            continue
+        result = await supabase_request(
+            "POST", "rpc/sniper_live_order_transition",
+            payload={
+                "p_order_id": order_id,
+                "p_status": "failed",
+                "p_error_code": "expired_unknown_sell_recovered",
+            },
+        )
+        if isinstance(result, dict) and result.get("status") == "failed":
+            expired_order_ids.append(order_id)
+            log.info(
+                "[Sniper] Expired unsigned unknown SELL cleared order=%s mint=%s age_s=%s",
+                order_id, mint, int((current - created_at).total_seconds()),
+            )
+    return expired_order_ids
+
+
 async def process_live_exit_positions(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -579,6 +628,14 @@ async def process_live_exit_positions(
             if telegram_id <= 0:
                 errors += 1
                 continue
+
+            mint_for_recovery = str(row.get("mint") or "")
+            await _expire_verified_unsigned_unknown_sells_for_mint(
+                supabase_request,
+                telegram_id=telegram_id,
+                mint=mint_for_recovery,
+                unknown_sell_orders=unknown_sell_orders,
+            )
 
             reason = None
             # A flash-dump signal is an explicit exit trigger and does not depend
@@ -684,11 +741,6 @@ async def process_live_exit_positions(
                 continue
             previous_exit = str(row.get("last_exit_order_id") or "none")
             if previous_exit != "none":
-                # The position's last exit can be a locked 6024 failure while
-                # the reconciler holds a separate, expired unknown SELL for
-                # this same mint. Never retry the failed 6024 order itself;
-                # accept only the distinct unknown order after its own DB gate
-                # and positive on-chain token-balance check pass.
                 retry_allowed = await supabase_request(
                     "POST",
                     "rpc/sniper_live_exit_retry_allowed",
@@ -699,50 +751,9 @@ async def process_live_exit_positions(
                         "[Sniper] Live exit trigger held by retry gate mint=%s order=%s reason=%s",
                         mint, previous_exit, reason,
                     )
-                    retry_verified = await _verified_expired_unknown_sell_retry(
+                    if not await _verified_expired_unknown_sell_retry(
                         supabase_request, previous_exit, mint
-                    )
-                    if not retry_verified:
-                        same_mint_rows = [
-                            order for order in (unknown_sell_orders or [])
-                            if isinstance(order, dict)
-                            and str(order.get("mint") or "") == mint
-                        ]
-                        log.info(
-                            "[Sniper] Locked exit fallback scan mint=%s position_owner=%s previous_order=%s same_mint_candidates=%s",
-                            mint, telegram_id, previous_exit,
-                            [
-                                {
-                                    "order_id": item.get("order_id"),
-                                    "telegram_id": item.get("telegram_id"),
-                                    "side": item.get("side"),
-                                }
-                                for item in same_mint_rows
-                            ],
-                        )
-                        candidates = [
-                            order for order in same_mint_rows
-                            if str(order.get("side") or "").lower() == "sell"
-                            and int(order.get("telegram_id") or 0) == telegram_id
-                            and order.get("order_id")
-                            and str(order.get("order_id")) != previous_exit
-                        ]
-                        candidates.sort(
-                            key=lambda item: _parse_datetime(item.get("created_at"))
-                            or datetime.min.replace(tzinfo=timezone.utc),
-                            reverse=True,
-                        )
-                        if candidates:
-                            candidate_id = str(candidates[0]["order_id"])
-                            retry_verified = await _verified_retryable_exit_balance(
-                                supabase_request, candidate_id, mint
-                            )
-                            if retry_verified:
-                                log.info(
-                                    "[Sniper] Using distinct expired unknown SELL to resume locked exit mint=%s failed_order=%s recovery_order=%s",
-                                    mint, previous_exit, candidate_id,
-                                )
-                    if not retry_verified:
+                    ):
                         log.info(
                             "[Sniper] Live exit remains locked mint=%s previous_order=%s reason=%s",
                             mint, previous_exit, reason,
