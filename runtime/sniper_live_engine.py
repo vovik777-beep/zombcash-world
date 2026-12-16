@@ -482,7 +482,7 @@ async def _verified_expired_unknown_sell_for_position(
     _EXPIRED_UNKNOWN_SELL_MINT_CHECKS[key] = now_monotonic
     try:
         unknown_rows = await supabase_request(
-            "POST", "rpc/sniper_live_unknown_orders", payload={}
+            "POST", "rpc/sniper_live_unknown_orders", payload={"p_limit": 5}
         )
         candidates = [
             item for item in unknown_rows
@@ -606,6 +606,13 @@ async def process_live_exit_positions(
                     recovered = await _verified_retryable_exit_balance(
                         supabase_request, previous_exit_candidate, mint_for_recovery
                     )
+                    # Legacy unknown SELLs with no signature can be retryable
+                    # by chain age + positive token balance even if the SQL
+                    # gate is conservative about their status.
+                    if not recovered:
+                        recovered = await _verified_expired_unknown_sell_retry(
+                            supabase_request, previous_exit_candidate, mint_for_recovery
+                        )
                 else:
                     recovered = await _verified_expired_unknown_sell_for_position(
                         supabase_request,
@@ -614,6 +621,11 @@ async def process_live_exit_positions(
                     )
                 if recovered:
                     reason = "expired_unknown_sell_recovery"
+                elif previous_exit_candidate:
+                    log.info(
+                        "[Sniper] Expired SELL recovery deferred by retry/chain checks mint=%s order=%s",
+                        mint_for_recovery, previous_exit_candidate,
+                    )
             if reason is None:
                 continue
             position_id = str(row.get("position_id") or "")
