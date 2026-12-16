@@ -834,10 +834,18 @@ def _sign_versioned_transaction(encoded_transaction: str, keypair: Keypair, prov
         signatures = list(unsigned.signatures)
         if len(signatures) != required:
             raise LiveExecutionError(prefix + "_transaction_signature_slots_invalid")
-        signatures[signer_index] = keypair.sign_message(to_bytes_versioned(message))
+        message_bytes = to_bytes_versioned(message)
+        wallet_signature = keypair.sign_message(message_bytes)
+        if not wallet_signature.verify(keypair.pubkey(), message_bytes):
+            raise LiveExecutionError(prefix + "_wallet_signature_verification_failed")
+        signatures[signer_index] = wallet_signature
         signed = VersionedTransaction.populate(message, signatures)
         if signed.signatures[signer_index] == Signature.default():
             raise LiveExecutionError(prefix + "_wallet_signature_missing")
+        log.info(
+            "Versioned trade wallet signature verified provider=%s required_signers=%s wallet_index=%s",
+            prefix, required, signer_index,
+        )
         return bytes(signed)
     except LiveExecutionError:
         raise
