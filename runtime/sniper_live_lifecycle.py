@@ -34,7 +34,9 @@ from sniper_live_transaction import extract_live_fill
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
 def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
-    """Return a safe structural reason when a confirmed transaction has no parsed fill."""
+    """Return a precise, non-secret reason when a confirmed transaction has no parsed fill."""
+    from decimal import Decimal, InvalidOperation
+
     if not isinstance(transaction, dict):
         return "transaction_missing_or_invalid"
     meta = transaction.get("meta")
@@ -57,22 +59,90 @@ def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
             item for group in ("writable", "readonly")
             for item in (loaded.get(group) or []) if isinstance(item, str)
         )
-    if wallet_public_key not in normalized_keys:
+    try:
+        wallet_index = normalized_keys.index(wallet_public_key)
+    except ValueError:
         return "wallet_not_in_transaction_account_keys"
+
     pre = meta.get("preTokenBalances") or []
     post = meta.get("postTokenBalances") or []
     if not isinstance(pre, list) or not isinstance(post, list):
         return "token_balance_arrays_invalid"
-    matching = [
-        item for item in pre + post
-        if isinstance(item, dict) and item.get("mint") == mint
-    ]
+    matching = [item for item in pre + post if isinstance(item, dict) and item.get("mint") == mint]
     if not matching:
         return "mint_absent_from_transaction_token_balances"
     owned = [item for item in matching if item.get("owner") == wallet_public_key]
     if not owned:
         return "mint_token_balance_owner_missing_or_mismatched"
-    return "token_delta_or_sol_delta_not_reconcilable"
+
+    def amount(entry):
+        ui = entry.get("uiTokenAmount")
+        if not isinstance(ui, dict):
+            return None
+        raw = ui.get("uiAmountString")
+        try:
+            if raw not in (None, ""):
+                value = Decimal(str(raw))
+            else:
+                value = Decimal(str(ui.get("amount"))) / (Decimal(10) ** int(ui.get("decimals")))
+        except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
+            return None
+        return value if value.is_finite() and value >= 0 else None
+
+    def total(entries, target_mint):
+        selected = [x for x in entries if isinstance(x, dict) and x.get("mint") == target_mint and x.get("owner") == wallet_public_key]
+        values = [amount(x) for x in selected]
+        if any(x is None for x in values):
+            return None, set()
+        indexes = {x.get("accountIndex") for x in selected}
+        if any(not isinstance(i, int) or isinstance(i, bool) or i < 0 for i in indexes):
+            return None, set()
+        return sum(values, Decimal(0)), indexes
+
+    pre_token, pre_idx = total(pre, mint)
+    post_token, post_idx = total(post, mint)
+    if pre_token is None or post_token is None:
+        return "token_amount_or_account_index_invalid"
+    token_delta = post_token - pre_token
+    if side == "buy" and token_delta <= 0:
+        return "token_delta_nonpositive_for_buy"
+    if side == "sell" and token_delta >= 0:
+        return "token_delta_nonnegative_for_sell"
+
+    pre_balances, post_balances = meta.get("preBalances"), meta.get("postBalances")
+    fee = meta.get("fee")
+    if not isinstance(pre_balances, list) or not isinstance(post_balances, list):
+        return "sol_balance_arrays_invalid"
+    if wallet_index >= len(pre_balances) or wallet_index >= len(post_balances):
+        return "wallet_balance_index_out_of_range"
+    if not isinstance(fee, int) or isinstance(fee, bool) or fee < 0:
+        return "network_fee_invalid"
+
+    token_lamports = 0
+    for index in pre_idx | post_idx:
+        if index >= len(pre_balances) or index >= len(post_balances):
+            return "token_account_balance_index_out_of_range"
+        if not isinstance(pre_balances[index], int) or not isinstance(post_balances[index], int):
+            return "token_account_lamports_invalid"
+        token_lamports += post_balances[index] - pre_balances[index]
+
+    pre_wsol, pre_wsol_idx = total(pre, "So11111111111111111111111111111111111111112")
+    post_wsol, post_wsol_idx = total(post, "So11111111111111111111111111111111111111112")
+    if pre_wsol is None or post_wsol is None:
+        return "wrapped_sol_amount_or_index_invalid"
+    for index in pre_wsol_idx | post_wsol_idx:
+        if index >= len(pre_balances) or index >= len(post_balances):
+            return "wrapped_sol_account_balance_index_out_of_range"
+        token_lamports += post_balances[index] - pre_balances[index]
+    token_lamports -= int((post_wsol - pre_wsol) * Decimal("1000000000"))
+
+    wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
+    trade_delta = wallet_delta + token_lamports + fee
+    if side == "buy" and trade_delta >= 0:
+        return "sol_delta_nonnegative_for_buy"
+    if side == "sell" and trade_delta <= 0:
+        return "sol_delta_nonpositive_for_sell"
+    return "fill_parser_rejected_unclassified_condition"
 
 
 
