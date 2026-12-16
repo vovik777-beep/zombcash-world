@@ -30,13 +30,11 @@ AS $function$
     SELECT t.event_at AS first_buy_at,
            t.received_at AS first_buy_received_at,
            t.price_sol AS first_buy_price,
-           t.trader AS first_buy_trader,
-           t.sol_amount AS first_buy_sol
+           t.trader AS first_buy_trader
       FROM sniper.token_trades t
      WHERE t.mint = l.mint
        AND t.side = 'buy'
        AND t.price_sol > 0
-       AND t.sol_amount >= 0.001
        AND (l.creator IS NULL OR t.trader IS DISTINCT FROM l.creator)
      ORDER BY t.event_at ASC, t.id ASC
      LIMIT 1
@@ -45,7 +43,6 @@ AS $function$
     AND s.enabled = true
     AND s.live_armed = true
     AND s.live_confirmed_at IS NOT NULL
-    AND first_buy.first_buy_sol >= 0.001
     AND first_buy.first_buy_at >= pg_catalog.now()
         - pg_catalog.make_interval(secs => greatest(1, least(coalesce(s.buy_window_seconds, 60), 120)))
     AND first_buy.first_buy_received_at >= pg_catalog.now()
