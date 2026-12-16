@@ -2389,10 +2389,41 @@ def _read_survivor_session(request):
 _SUPABASE_DNS_RETRY_AFTER = 0.0
 _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
 _SUPABASE_DNS_FAILURE_LOCK = asyncio.Lock()
+_SUPABASE_SESSION = None
+_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(24)
+
+
+async def _start_supabase_session(application):
+    """Create one pooled HTTP client for the lifetime of the API process."""
+    global _SUPABASE_SESSION
+    if _SUPABASE_SESSION is None or _SUPABASE_SESSION.closed:
+        connector = aiohttp.TCPConnector(
+            limit=48,
+            limit_per_host=32,
+            ttl_dns_cache=300,
+            keepalive_timeout=30,
+            enable_cleanup_closed=True,
+        )
+        timeout = ClientTimeout(total=10, connect=3, sock_connect=3, sock_read=7)
+        _SUPABASE_SESSION = ClientSession(
+            connector=connector,
+            timeout=timeout,
+            raise_for_status=False,
+        )
+    log.info("Supabase pooled HTTP client ready")
+
+
+async def _close_supabase_session(application):
+    global _SUPABASE_SESSION
+    session = _SUPABASE_SESSION
+    _SUPABASE_SESSION = None
+    if session is not None and not session.closed:
+        await session.close()
+        log.info("Supabase pooled HTTP client closed")
 
 
 async def _supabase_request(method, path, *, payload=None, params=None):
-    """Call Supabase with retries only for pre-connect failures and a coalesced outage breaker."""
+    """Call Supabase through a bounded shared pool; never replay an ambiguous write."""
     global _SUPABASE_DNS_RETRY_AFTER, _SUPABASE_DNS_BACKOFF_SECONDS
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -2402,31 +2433,48 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     if time.monotonic() < _SUPABASE_DNS_RETRY_AFTER:
         raise RuntimeError("Supabase network backoff active")
 
+    session = _SUPABASE_SESSION
+    if session is None or session.closed:
+        # Supports isolated tests and one-off calls outside the aiohttp app lifecycle.
+        await _start_supabase_session(None)
+        session = _SUPABASE_SESSION
+
     headers = {
         "apikey": service_key,
         "Authorization": "Bearer " + service_key,
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
-    timeout = ClientTimeout(total=12, connect=5)
-
-    async def perform_request():
-        async with ClientSession(timeout=timeout) as session:
+    started = time.monotonic()
+    try:
+        async with _SUPABASE_REQUEST_LIMIT:
             async with session.request(
                 method, base_url + "/rest/v1/" + path,
                 headers=headers, json=payload, params=params
             ) as response:
                 raw = await response.text()
                 if response.status >= 300:
-                    log.warning("Supabase request failed: HTTP %s body=%s", response.status, raw[:500])
+                    log.warning(
+                        "Supabase request failed: method=%s path=%s HTTP=%s body=%s",
+                        method, path.split("?", 1)[0], response.status, raw[:300],
+                    )
                     raise RuntimeError("Supabase request failed")
-                return json.loads(raw) if raw else None
-
-    try:
-        result = await perform_request()
+                result = json.loads(raw) if raw else None
+        elapsed = time.monotonic() - started
+        if elapsed >= 2.0:
+            log.warning(
+                "Supabase slow request: method=%s path=%s elapsed=%.2fs",
+                method, path.split("?", 1)[0], elapsed,
+            )
         _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
         _SUPABASE_DNS_RETRY_AFTER = 0.0
         return result
+    except (asyncio.TimeoutError, aiohttp.ServerTimeoutError):
+        log.error(
+            "Supabase request timeout: method=%s path=%s elapsed=%.2fs; request not replayed",
+            method, path.split("?", 1)[0], time.monotonic() - started,
+        )
+        raise
     except aiohttp.ClientConnectorError as first_error:
         # Only connector failures are safe to retry: no TCP connection means
         # the HTTP request (including POST/RPC mutations) was never transmitted.
@@ -2440,7 +2488,15 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             for retry_attempt in range(2):
                 await asyncio.sleep(0.35 * (2 ** retry_attempt))
                 try:
-                    result = await perform_request()
+                    async with _SUPABASE_REQUEST_LIMIT:
+                        async with session.request(
+                            method, base_url + "/rest/v1/" + path,
+                            headers=headers, json=payload, params=params
+                        ) as response:
+                            raw = await response.text()
+                            if response.status >= 300:
+                                raise RuntimeError("Supabase request failed")
+                            result = json.loads(raw) if raw else None
                 except aiohttp.ClientConnectorError as retry_error:
                     last_error = retry_error
                     continue
@@ -5123,11 +5179,13 @@ async def _stop_boost_paper_worker(application):
 
 # TV uploads stream up to 250 MiB; allow multipart framing overhead while the TV handler enforces the file cap.
 app = web.Application(middlewares=[cors_middleware], client_max_size=250 * 1024 * 1024 + 64 * 1024)
+app.on_startup.append(_start_supabase_session)
 app.on_startup.append(_bootstrap_registered_sniper_wallets)
 app.on_startup.append(_start_boost_paper_worker)
 app.on_startup.append(_start_sniper_live_workers)
 app.on_cleanup.append(_stop_boost_paper_worker)
 app.on_cleanup.append(_stop_sniper_live_workers)
+app.on_cleanup.append(_close_supabase_session)
 app.router.add_get("/health", health)
 app.router.add_post("/api/assistant/chat", website_assistant_chat)
 app.router.add_get("/api/assistant/status", website_assistant_status)
