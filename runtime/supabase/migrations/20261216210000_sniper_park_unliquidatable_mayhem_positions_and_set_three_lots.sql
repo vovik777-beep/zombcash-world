@@ -13,11 +13,12 @@ DO $$
 DECLARE
   v_telegram_id bigint;
   v_wallet_count integer;
+  v_user_count integer;
   v_position_count integer;
   v_updated integer;
 BEGIN
   SELECT count(*), count(DISTINCT telegram_id), count(DISTINCT wallet_id), min(telegram_id)
-    INTO v_position_count, v_wallet_count, v_wallet_count, v_telegram_id
+    INTO v_position_count, v_user_count, v_wallet_count, v_telegram_id
     FROM sniper.positions
    WHERE mint IN (
      '9qdSyLJmvHPYo9v12C4Cj4tYSi2JaMjCTZStdf8Ypump',
@@ -25,7 +26,7 @@ BEGIN
    )
      AND status = 'open';
 
-  IF v_position_count <> 2 OR v_wallet_count <> 1 OR v_telegram_id IS NULL THEN
+  IF v_position_count <> 2 OR v_user_count <> 1 OR v_wallet_count <> 1 OR v_telegram_id IS NULL THEN
     RAISE EXCEPTION 'expected_exactly_two_open_positions_for_one_user_wallet; found_positions=%, wallets=%',
       v_position_count, v_wallet_count;
   END IF;
