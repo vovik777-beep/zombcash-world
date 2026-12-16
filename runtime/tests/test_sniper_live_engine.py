@@ -73,6 +73,36 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(simulated, [60000.0, 30000.0])
 
+    async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
+        requests = []
+        simulated = []
+
+        async def request(method, path, payload=None):
+            requests.append((path, payload))
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "60000", "decimals": 6}
+
+        async def simulator(**kwargs):
+            simulated.append(kwargs["amount"])
+            if len(simulated) == 1:
+                return {"ok": False, "error": "transaction simulation failed: compute budget exceeded", "logs": ["custom error"]}
+            return {"ok": True, "error": None, "logs": []}
+
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            chunk, unit = await _prepare_safe_live_sell_chunk(
+                request, telegram_id=8, mint=MINT, remaining=Decimal("60000"), simulator=simulator,
+            )
+
+        self.assertEqual(chunk, Decimal("30000.000000"))
+        self.assertEqual(unit, Decimal("0.000001"))
+        self.assertEqual(simulated, [60000.0, 30000.0])
+
     async def test_database_readiness_requires_all_entry_migrations(self):
         async def request(method, path, payload=None):
             self.assertEqual(path, "rpc/sniper_live_engine_health")
