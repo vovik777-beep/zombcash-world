@@ -185,7 +185,7 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
     return max(0.1, stop - buffer_pct)
 
 
-LIVE_SELL_CHUNK_DEFAULT = Decimal("10000")
+LIVE_SELL_CHUNK_DEFAULT = Decimal("1000000")
 LIVE_SELL_MAX_CHUNKS = 12
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
@@ -639,40 +639,20 @@ async def manual_close_live_position(
             ):
                 raise RuntimeError("live_exit_already_pending_or_cooldown")
 
-    # Small positions keep the existing one-transaction path. Larger positions
-    # are split into fresh-quote chunks; every chunk must simulate successfully
-    # and its fill must be applied before the next one is submitted.
-    if quantity > _configured_live_sell_chunk_limit():
-        return await _submit_live_sell_in_chunks(
-            supabase_request,
-            telegram_id=telegram_id,
-            position_id=normalized_position_id,
-            mint=mint,
-            initial_quantity=quantity,
-            submit_order=submit_order,
-            simulator=simulate_sell,
-            allow_manual_exit=True,
-            expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
-        )
-
-    result = await submit_order(
+    # Every exit, including a small remainder, must pass a fresh unsigned
+    # simulation. The default cap is intentionally high so healthy positions
+    # are sold as one lot; only simulation failures (e.g. Pump 6024) reduce it.
+    return await _submit_live_sell_in_chunks(
+        supabase_request,
         telegram_id=telegram_id,
-        client_order_id=str(uuid.uuid4()),
+        position_id=normalized_position_id,
         mint=mint,
-        side="sell",
-        amount=float(quantity),
-        supabase_request=supabase_request,
+        initial_quantity=quantity,
+        submit_order=submit_order,
+        simulator=simulate_sell,
         allow_manual_exit=True,
+        expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
     )
-    if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
-        await supabase_request(
-            "POST", "rpc/sniper_live_position_note_exit_attempt",
-            payload={
-                "p_position_id": normalized_position_id,
-                "p_order_id": str(result["orderId"]),
-            },
-        )
-    return result if isinstance(result, dict) else {"status": "unknown", "errorCode": "invalid_execution_result"}
 
 
 async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, mint: str) -> bool:
@@ -1146,36 +1126,19 @@ async def process_live_exit_positions(
                         mint, previous_exit, reason,
                     )
 
-            if Decimal(str(quantity)) > _configured_live_sell_chunk_limit():
-                result = await _submit_live_sell_in_chunks(
-                    supabase_request,
-                    telegram_id=telegram_id,
-                    position_id=position_id,
-                    mint=mint,
-                    initial_quantity=Decimal(str(quantity)),
-                    submit_order=submit_order,
-                    simulator=simulate_sell,
-                    expected_exit_sol=Decimal(str(row.get("expected_exit_sol") or "0")),
-                )
-            else:
-                client_order_id = str(uuid.uuid5(
-                    uuid.NAMESPACE_URL,
-                    f"zombcash-live-exit:{position_id}:{reason}:{previous_exit}",
-                ))
-                result = await submit_order(
-                    telegram_id=telegram_id,
-                    client_order_id=client_order_id,
-                    mint=mint,
-                    side="sell",
-                    amount=quantity,
-                    supabase_request=supabase_request,
-                )
-                if isinstance(result, dict) and result.get("status") == "failed" and result.get("orderId"):
-                    await supabase_request(
-                        "POST",
-                        "rpc/sniper_live_position_note_exit_attempt",
-                        payload={"p_position_id": position_id, "p_order_id": str(result["orderId"])},
-                    )
+            # Route every automatic exit through the same fresh-quote,
+            # balance-capped preflight. Avoid the old direct-submit path for
+            # sub-10k remainders, which bypassed adaptive route selection.
+            result = await _submit_live_sell_in_chunks(
+                supabase_request,
+                telegram_id=telegram_id,
+                position_id=position_id,
+                mint=mint,
+                initial_quantity=Decimal(str(quantity)),
+                submit_order=submit_order,
+                simulator=simulate_sell,
+                expected_exit_sol=Decimal(str(row.get("expected_exit_sol") or "0")),
+            )
             triggered += 1
         except Exception as exc:
             detail = str(exc).strip()
