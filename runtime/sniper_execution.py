@@ -1050,7 +1050,9 @@ async def simulate_shrine_sell(
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
     )
-    return await _simulate_shrine_order(order)
+    result = await _simulate_shrine_order(order)
+    result.setdefault("router", "shrine")
+    return result
 
 
 async def execute_shrine_local_trade(
