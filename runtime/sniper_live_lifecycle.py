@@ -153,10 +153,15 @@ def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
 
     wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
     trade_delta = wallet_delta + token_lamports + fee
+    other_positive_lamports = [
+        f"{i}:{post_balances[i]-pre_balances[i]}"
+        for i in range(min(len(pre_balances), len(post_balances)))
+        if i != wallet_index and post_balances[i] - pre_balances[i] > 0
+    ][:8]
     if side == "buy" and trade_delta >= 0:
-        return f"sol_delta_nonnegative_for_buy:native={trade_delta}:wsol_owned={wsol_delta_lamports}:wsol_all={all_wsol_delta}:wallet={wallet_delta}:other={other_deltas}"
+        return f"sol_delta_nonnegative_for_buy:native={trade_delta}:wsol_owned={wsol_delta_lamports}:wsol_all={all_wsol_delta}:wallet={wallet_delta}:other={other_deltas}:positive_accounts={other_positive_lamports}"
     if side == "sell" and trade_delta <= 0:
-        return f"sol_delta_nonpositive_for_sell:native={trade_delta}:wsol_owned={wsol_delta_lamports}:wsol_all={all_wsol_delta}:wallet={wallet_delta}:other={other_deltas}"
+        return f"sol_delta_nonpositive_for_sell:native={trade_delta}:wsol_owned={wsol_delta_lamports}:wsol_all={all_wsol_delta}:wallet={wallet_delta}:other={other_deltas}:positive_accounts={other_positive_lamports}"
     return "fill_parser_rejected_unclassified_condition"
 
 
