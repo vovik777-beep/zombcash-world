@@ -4691,12 +4691,26 @@ async def _sniper_live_reconciliation_worker(state):
         try:
             unknown = await reconcile_unknown_live_orders(_supabase_request, limit=20)
             confirmed = await reconcile_confirmed_live_orders(_supabase_request, limit=20)
-            if unknown.get("checked"):
-                candidates = unknown.get("unknown_sell_orders")
-                state["liveUnknownSellOrders"] = candidates if isinstance(candidates, list) else []
-                state["liveUnknownSellOrdersAt"] = time.monotonic()
-            elif time.monotonic() - float(state.get("liveUnknownSellOrdersAt") or 0.0) > 30.0:
-                state["liveUnknownSellOrders"] = []
+            signed_candidates = unknown.get("unknown_sell_orders")
+            unsigned_candidates = await _supabase_request(
+                "POST", "rpc/sniper_live_unsigned_unknown_sell_candidates", payload={}
+            )
+            combined_candidates = [
+                item for item in (
+                    (signed_candidates if isinstance(signed_candidates, list) else [])
+                    + (unsigned_candidates if isinstance(unsigned_candidates, list) else [])
+                )
+                if isinstance(item, dict)
+                and str(item.get("side") or "").lower() == "sell"
+            ]
+            state["liveUnknownSellOrders"] = combined_candidates
+            state["liveUnknownSellOrdersAt"] = time.monotonic()
+            if combined_candidates:
+                log.info(
+                    "[Sniper] Live unknown SELL recovery candidates signed=%s unsigned=%s",
+                    len(signed_candidates or []) if isinstance(signed_candidates, list) else 0,
+                    len(unsigned_candidates or []) if isinstance(unsigned_candidates, list) else 0,
+                )
             if any((unknown.get("checked"), confirmed.get("checked"), unknown.get("errors"), confirmed.get("errors"))):
                 log.info(
                     "Sniper Live reconciliation unknown=%s confirmed=%s fills_applied=%s pending=%s errors=%s",
