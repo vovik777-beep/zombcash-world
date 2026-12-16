@@ -802,15 +802,19 @@ async def process_live_exit_positions(
                 stop_loss = float(row.get("stop_loss_pct") or 0)
                 peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
                 trailing_distance = float(row.get("trailing_distance_pct") or 0)
-                trailing_activated = take_profit > 0 and peak_net_pct >= take_profit
                 if stop_loss > 0 and net_pct <= -stop_loss:
                     reason = "stop"
-                elif trailing_activated and trailing_distance > 0 and net_pct <= peak_net_pct - trailing_distance:
-                    reason = "trailing_stop"
-                else:
-                    # Stagnation is an independent safety exit, not a substitute
-                    # for trailing logic. Keep it active after take-profit arms
-                    # the trailing stop so a dead market cannot pin a slot forever.
+                elif take_profit > 0 and net_pct >= take_profit:
+                    # Take the configured net profit as soon as a fresh mark confirms it.
+                    # Do not wait for a pullback that can erase the profit.
+                    reason = "take_profit"
+                elif take_profit > 0 and peak_net_pct >= take_profit:
+                    # Fallback profit lock: if a fast pump peaks between sweeps and
+                    # reverses, protect at least +7% net and cap peak giveback at 5pp.
+                    profit_lock_floor = max(take_profit - 5.0, peak_net_pct - 5.0)
+                    if net_pct <= profit_lock_floor:
+                        reason = "profit_lock"
+                if reason is None:
                     idle_seconds = int(row.get("idle_exit_seconds") or 0)
                     last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                     if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
