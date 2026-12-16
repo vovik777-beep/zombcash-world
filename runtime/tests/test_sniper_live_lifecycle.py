@@ -83,13 +83,13 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         }
         async def history_fetcher(public_key, since):
             self.assertEqual(public_key, WALLET)
-            return [{"signature": "recovered-buy-signature", "slot": 123,
-                     "blockTime": int(datetime.now(timezone.utc).timestamp()), "err": None}]
+            return {"signatures": [{"signature": "recovered-buy-signature", "slot": 123,
+                     "blockTime": int(datetime.now(timezone.utc).timestamp()), "err": None}], "complete": True}
         async def transaction_fetcher(signature):
             self.assertEqual(signature, "recovered-buy-signature")
             return tx
 
-        with patch("sniper_live_lifecycle.fetch_wallet_signatures_since", new=history_fetcher):
+        with patch("sniper_live_lifecycle.fetch_wallet_signatures_since_with_status", new=history_fetcher):
             result = await reconcile_unknown_live_orders(
                 request, transaction_fetcher=transaction_fetcher,
             )
@@ -139,11 +139,11 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             },
         }
         async def history_fetcher(public_key, since):
-            return [{"signature": "recovered-buy-signature", "slot": 123,
-                     "blockTime": int(datetime.now(timezone.utc).timestamp()), "err": None}]
+            return {"signatures": [{"signature": "recovered-buy-signature", "slot": 123,
+                     "blockTime": int(datetime.now(timezone.utc).timestamp()), "err": None}], "complete": True}
         async def transaction_fetcher(signature):
             return tx
-        with patch("sniper_live_lifecycle.fetch_wallet_signatures_since", new=history_fetcher):
+        with patch("sniper_live_lifecycle.fetch_wallet_signatures_since_with_status", new=history_fetcher):
             result = await reconcile_unknown_live_orders(request, transaction_fetcher=transaction_fetcher)
         self.assertEqual(result["confirmed"], 1)
         transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
