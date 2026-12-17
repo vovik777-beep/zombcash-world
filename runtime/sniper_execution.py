@@ -630,7 +630,7 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
     # This is still the same primary provider and the same unsigned build step:
     # no signing or broadcast occurs until one route returns a valid transaction.
     if status == 400 and trade_request.get("pool") == "auto":
-        for candidate_pool in ("pump", "pump-amm", "raydium"):
+        for candidate_pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
             candidate_request = {**trade_request, "pool": candidate_pool}
             async with session.post(
                 trade_url, json=candidate_request,
