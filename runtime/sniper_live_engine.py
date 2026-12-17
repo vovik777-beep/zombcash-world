@@ -118,7 +118,9 @@ async def process_live_entry_candidates(
     rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
     if not isinstance(rows, list):
         return {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0, "failed": 0, "errors": 1}
-    checked = submitted = confirmed = unknown = failed = errors = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = 0
+    blocked_users = set()
+    risk_blocked_users = set()
     candidates = [row for row in rows[:max(1, min(int(limit), 50))] if isinstance(row, dict)]
     for row in candidates:
         if not isinstance(row, dict):
@@ -129,8 +131,21 @@ async def process_live_entry_candidates(
             mint = str(row.get("mint") or "")
             launch_at = str(row.get("launch_at") or "")
             amount = float(row.get("max_trade_sol"))
+            if telegram_id in blocked_users:
+                capacity_skips += 1
+                continue
+            if telegram_id in risk_blocked_users:
+                risk_skips += 1
+                continue
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
+                continue
+            # The SQL query applies this same 15s window. Earlier candidates may
+            # have consumed it while serial submissions waited for confirmation.
+            entry_at = _parse_datetime(row.get("entry_at"))
+            now = datetime.now(timezone.utc)
+            if entry_at is None or not now - timedelta(seconds=15) <= entry_at <= now + timedelta(seconds=5):
+                stale += 1
                 continue
             client_order_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
@@ -155,17 +170,22 @@ async def process_live_entry_candidates(
                 unknown += 1
         except Exception as exc:
             detail = str(exc).lower()
+            if "live_daily_loss_limit_reached" in detail:
+                risk_blocked_users.add(telegram_id)
+                risk_skips += 1
+                log.info("[Sniper] Entry sweep reached a user's configured daily-loss gate")
+                continue
             if "live_max_open_positions_reached" in detail:
-                log.info(
-                    "[Sniper] Entry sweep stopped at configured active-position limit checked=%s",
-                    checked,
-                )
-                break
+                blocked_users.add(telegram_id)
+                capacity_skips += 1
+                log.info("[Sniper] Entry sweep reached one user's configured active-position limit")
+                continue
             errors += 1
             log.warning("Live entry candidate failed (%s)", type(exc).__name__)
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
+        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips,
     }
 
 
@@ -348,7 +368,7 @@ async def _prepare_safe_live_sell_chunk(
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
     # not suppress the other SELL routes.
-    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
+    for pool in ("pump", "raydium"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
@@ -448,6 +468,18 @@ async def _prepare_safe_live_sell_chunk(
                     else min(overflow_upper_bound, candidate)
                 )
                 reserve_bound = simulation.get("reserve_bound") if isinstance(simulation, dict) else None
+                if isinstance(reserve_bound, dict):
+                    # A real, SOL-denominated reserve below the already existing
+                    # minimum-fee guard cannot produce an economic chunk at ANY size.
+                    # Leave the position open and try the next independent route.
+                    try:
+                        reserve = Decimal(str(reserve_bound["real_quote_reserves_lamports"]))
+                        if reserve.is_finite() and 0 <= reserve < _sell_min_fee_lamports():
+                            log.warning("Live SELL reserve below fee floor; skipping venue mint=%s pool=%s reserve=%s",
+                                        mint, pool, reserve)
+                            break
+                    except (KeyError, InvalidOperation, TypeError, ValueError):
+                        pass
                 if isinstance(reserve_bound, dict) and slippage_lower_bound is None:
                     try:
                         expected_out = Decimal(str(reserve_bound.get("expected_out_lamports") or "0"))
@@ -549,13 +581,19 @@ async def _submit_live_sell_in_chunks(
                 "remainingAmount": float(remaining), "soldAmount": float(sold_before),
                 "targetAmount": float(target), "orders": orders,
             }
+        bounded_remaining = min(remaining, sell_remaining)
+        bounded_expected_sol = (
+            expected_exit_sol * bounded_remaining / original_quantity
+            if expected_exit_sol is not None and expected_exit_sol.is_finite()
+            and expected_exit_sol > 0 and original_quantity > 0 else None
+        )
         chunk, unit, pool = await _prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=telegram_id,
             mint=mint,
-            remaining=min(remaining, sell_remaining),
+            remaining=bounded_remaining,
             simulator=simulator,
-            expected_exit_sol=expected_exit_sol,
+            expected_exit_sol=bounded_expected_sol,
         )
         result = await submit_order(
             telegram_id=telegram_id,
@@ -605,6 +643,11 @@ async def _submit_live_sell_in_chunks(
         refreshed = await supabase_request(
             "POST", "rpc/sniper_live_open_positions_v2", payload={}
         )
+        # A malformed/failed read does not prove that the position closed.
+        if not isinstance(refreshed, list):
+            return {"status": "unknown", "closed": False,
+                    "remainingAmount": float(remaining), "orders": orders,
+                    "errorCode": "live_position_refresh_unavailable"}
         updated = next((
             row for row in refreshed
             if isinstance(row, dict)
@@ -991,6 +1034,66 @@ async def _expire_verified_stale_unknown_sells_for_mint(
     return expired_order_ids
 
 
+# Fresh positions must not wait behind a long list of old, unquotable tokens.
+# The stale retry budget limits only routine stale preflight attempts; explicit
+# flash-dump exits remain urgent. No position is parked or dropped.
+LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP = 2
+
+
+def _live_mark_is_fresh(row: dict, current: datetime) -> bool:
+    mark_at = _parse_datetime(row.get("last_mark_at"))
+    return mark_at is not None and 0 <= (current - mark_at).total_seconds() <= 90
+
+
+def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | None:
+    """Pure price-trigger evaluation, also used under the position lock."""
+    net_pct = float(row.get("net_pnl_pct"))
+    take_profit = float(row.get("take_profit_pct") or 0)
+    stop_loss = float(row.get("stop_loss_pct") or 0)
+    max_slippage_bps = int(row.get("max_slippage_bps") or 0)
+    peak = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
+    trailing = float(row.get("trailing_distance_pct") or 0)
+    if not all(math.isfinite(x) for x in (net_pct, take_profit, stop_loss, peak, trailing)):
+        return None
+    if stop_loss > 0 and net_pct <= -_effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps):
+        return "stop"
+    if staged and stage == 0 and net_pct >= 15.0:
+        return "take_profit_stage_1"
+    if staged and stage == 1 and net_pct >= 25.0:
+        return "take_profit_stage_2"
+    if staged and stage >= 2 and peak >= 25.0 and net_pct <= peak - max(8.0, min(10.0, trailing or 9.0)):
+        return "trailing_profit_exit"
+    if not staged and take_profit > 0:
+        if net_pct >= take_profit:
+            return "take_profit"
+        if peak >= take_profit and net_pct <= max(take_profit - 5.0, peak - 5.0):
+            return "profit_lock"
+    return None
+
+
+_LIVE_PRICE_EXIT_REASONS = {
+    "stop", "take_profit", "profit_lock", "take_profit_stage_1",
+    "take_profit_stage_2", "trailing_profit_exit",
+}
+
+
+def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, stale_schedule):
+    """Risk exits then fresh opportunities, then round-robin stale recovery."""
+    if not isinstance(row, dict):
+        return (5, 0.0)
+    if str(row.get("mint") or "") in flash_dump_mints:
+        return (0, 0.0)
+    if _live_mark_is_fresh(row, current):
+        try:
+            reason = _live_price_exit_reason(
+                row, stage=exit_stages.get(str(row.get("position_id") or ""), 0), staged=staged,
+            )
+        except (TypeError, ValueError, OverflowError):
+            reason = None
+        return (1 if reason == "stop" else 2 if reason else 3, 0.0)
+    return (4, stale_schedule.get(str(row.get("position_id") or ""), 0.0))
+
+
 async def process_live_exit_positions(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -999,6 +1102,8 @@ async def process_live_exit_positions(
     limit: int = 50,
     simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     unknown_sell_orders: list[dict] | None = None,
+    stale_probe_schedule: dict[str, float] | None = None,
+    position_snapshot_rpc: str = "rpc/sniper_live_open_positions_v2",
 ) -> dict:
     # Never auto-park an open position after a failed SELL. Failed orders are
     # terminal and can be retried after a fresh chain-balance + quote preflight.
@@ -1024,7 +1129,7 @@ async def process_live_exit_positions(
     # then retry the exit when it is safe. Parking used to hide positions from
     # the automatic exit worker and could strand profitable assets.
 
-    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+    rows = await supabase_request("POST", position_snapshot_rpc, payload={})
     staged_exit_state_available = False
     exit_stages = {}
     try:
@@ -1048,17 +1153,23 @@ async def process_live_exit_positions(
     if not isinstance(rows, list):
         return {"checked": 0, "triggered": 0, "stale": 0, "errors": 1}
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    checked = triggered = stale = errors = 0
-    for row in rows[:max(1, min(int(limit), 100))]:
+    stale_schedule = stale_probe_schedule if stale_probe_schedule is not None else {}
+    active_ids = {str(row.get("position_id") or "") for row in rows if isinstance(row, dict)}
+    for position_id in list(stale_schedule):
+        if position_id not in active_ids:
+            stale_schedule.pop(position_id, None)
+    ordered_rows = sorted(rows, key=lambda row: _live_exit_priority(
+        row, current, flash_dump_mints, exit_stages, staged_exit_state_available, stale_schedule,
+    ))
+    checked = triggered = stale = errors = stale_probes = stale_deferred = changed_signal = 0
+    started_at = time.monotonic()
+    for row in ordered_rows[:max(1, min(int(limit), 100))]:
         if not isinstance(row, dict):
             continue
         checked += 1
         try:
-            last_mark_at = _parse_datetime(row.get("last_mark_at"))
-            mark_is_fresh = (
-                last_mark_at is not None
-                and 0 <= (current - last_mark_at).total_seconds() <= 90
-            )
+            current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            mark_is_fresh = _live_mark_is_fresh(row, current)
             if not mark_is_fresh:
                 stale += 1
 
@@ -1093,33 +1204,13 @@ async def process_live_exit_positions(
             if str(row.get("mint") or "") in flash_dump_mints:
                 reason = "flash_dump"
             elif mark_is_fresh:
-                net_pct = float(row.get("net_pnl_pct"))
-                take_profit = float(row.get("take_profit_pct") or 0)
-                stop_loss = float(row.get("stop_loss_pct") or 0)
-                max_slippage_bps = int(row.get("max_slippage_bps") or 0)
-                effective_stop_loss = _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)
-                peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
-                trailing_distance = float(row.get("trailing_distance_pct") or 0)
-                exit_stage = exit_stages.get(str(row.get("position_id") or ""), 0)
-                if stop_loss > 0 and net_pct <= -effective_stop_loss:
-                    reason = "stop"
-                    log.info(
-                        "[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%.3f configured_stop_pct=%.3f trigger_pct=%.3f slippage_bps=%s",
-                        str(row.get("mint") or ""), net_pct, stop_loss,
-                        effective_stop_loss, max_slippage_bps,
-                    )
-                elif staged_exit_state_available and exit_stage == 0 and net_pct >= 15.0:
-                    reason = "take_profit_stage_1"
-                elif staged_exit_state_available and exit_stage == 1 and net_pct >= 25.0:
-                    reason = "take_profit_stage_2"
-                elif staged_exit_state_available and exit_stage >= 2 and peak_net_pct >= 25.0 and net_pct <= peak_net_pct - max(8.0, min(10.0, trailing_distance or 9.0)):
-                    reason = "trailing_profit_exit"
-                elif not staged_exit_state_available and take_profit > 0 and net_pct >= take_profit:
-                    reason = "take_profit"
-                elif not staged_exit_state_available and take_profit > 0 and peak_net_pct >= take_profit:
-                    profit_lock_floor = max(take_profit - 5.0, peak_net_pct - 5.0)
-                    if net_pct <= profit_lock_floor:
-                        reason = "profit_lock"
+                reason = _live_price_exit_reason(
+                    row, stage=exit_stages.get(str(row.get("position_id") or ""), 0),
+                    staged=staged_exit_state_available,
+                )
+                if reason == "stop":
+                    log.info("[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%s",
+                             str(row.get("mint") or ""), row.get("net_pnl_pct"))
                 if reason is None:
                     idle_seconds = int(row.get("idle_exit_seconds") or 0)
                     last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
@@ -1206,12 +1297,18 @@ async def process_live_exit_positions(
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
                 continue
+            if not mark_is_fresh and reason != "flash_dump":
+                if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
+                    stale_deferred += 1
+                    continue
+                stale_probes += 1
+                stale_schedule[position_id] = time.monotonic()
             async with _live_sell_position_lock(telegram_id, mint):
                 # Re-read position and pending state under the per-mint lock.
                 # This prevents concurrent sweeps from broadcasting stale chunks
                 # after another worker has already confirmed a partial/full SELL.
                 fresh_rows = await supabase_request(
-                    "POST", "rpc/sniper_live_open_positions_v2", payload={}
+                    "POST", position_snapshot_rpc, payload={}
                 )
                 if not isinstance(fresh_rows, list):
                     log.warning("[Sniper] SELL skipped: fresh position snapshot unavailable mint=%s", mint)
@@ -1228,6 +1325,23 @@ async def process_live_exit_positions(
                 fresh_quantity = Decimal(str(fresh_row.get("quantity") or "0"))
                 if not fresh_quantity.is_finite() or fresh_quantity <= 0:
                     continue
+
+                # The signal may have expired or reversed while earlier positions,
+                # a wallet lock or the fresh snapshot were awaited. Only price-based
+                # exits require revalidation; flash dump, idle and recovery stay active.
+                if reason in _LIVE_PRICE_EXIT_REASONS:
+                    fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+                    if not _live_mark_is_fresh(fresh_row, fresh_now):
+                        changed_signal += 1
+                        continue
+                    fresh_reason = _live_price_exit_reason(
+                        fresh_row, stage=exit_stages.get(position_id, 0),
+                        staged=staged_exit_state_available,
+                    )
+                    if fresh_reason is None:
+                        changed_signal += 1
+                        continue
+                    reason = fresh_reason
 
                 # The current row's last_exit_order_id plus the database retry
                 # gate is authoritative here: pending/unknown/confirmed-unfilled
@@ -1306,7 +1420,10 @@ async def process_live_exit_positions(
                 "Live exit position check failed (%s) code=%s",
                 type(exc).__name__, safe_code,
             )
-    return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors}
+    return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors,
+            "stale_probes": stale_probes, "stale_deferred": stale_deferred,
+            "changed_signal": changed_signal,
+            "sweep_ms": round((time.monotonic() - started_at) * 1000)}
 
 
 async def live_entry_worker(supabase_request, state) -> None:
@@ -1327,7 +1444,7 @@ async def live_entry_worker(supabase_request, state) -> None:
                     state["liveEntryLastAt"] = int(time.time() * 1000)
                     state["liveEntryLastSweep"] = result
                     if result["checked"]:
-                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s", result["checked"], result["confirmed"], result["failed"], result["errors"])
+                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s", result["checked"], result["confirmed"], result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1342,6 +1459,14 @@ async def live_entry_worker(supabase_request, state) -> None:
 
 
 async def live_exit_worker(supabase_request, state) -> None:
+    stale_probe_schedule: dict[str, float] = {}
+    # Keep legacy behavior until the status-aware migration is applied and the
+    # operator explicitly enables the new read path. Never change manual SELL.
+    active_only = os.getenv("SNIPER_LIVE_ACTIVE_EXIT_SNAPSHOT_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    position_snapshot_rpc = ("rpc/sniper_live_auto_exit_positions" if active_only
+                             else "rpc/sniper_live_open_positions_v2")
+    state["liveExitActiveOnly"] = active_only
+    log.info("[Sniper] Live exit position snapshot active_only=%s", active_only)
     last_log_at = 0.0
     last_gate = None
     while True:
@@ -1362,6 +1487,8 @@ async def live_exit_worker(supabase_request, state) -> None:
                     result = await process_live_exit_positions(
                         supabase_request,
                         unknown_sell_orders=state.get("liveUnknownSellOrders"),
+                        stale_probe_schedule=stale_probe_schedule,
+                        position_snapshot_rpc=position_snapshot_rpc,
                     )
                     gate = "active"
                     state["liveExitStatus"] = gate
@@ -1370,9 +1497,11 @@ async def live_exit_worker(supabase_request, state) -> None:
                     now_monotonic = time.monotonic()
                     if result["triggered"] or now_monotonic - last_log_at >= 30.0:
                         log.info(
-                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s",
+                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s stale_probes=%s stale_deferred=%s changed_signal=%s sweep_ms=%s",
                             result["checked"], result["triggered"], result["stale"], result["errors"],
                             len(state.get("liveUnknownSellOrders") or []),
+                            result.get("stale_probes", 0), result.get("stale_deferred", 0),
+                            result.get("changed_signal", 0), result.get("sweep_ms", 0),
                         )
                         last_log_at = now_monotonic
             now_monotonic = time.monotonic()

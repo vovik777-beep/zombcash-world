@@ -729,7 +729,7 @@ async def submit_live_order(
     # If PumpPortal's automatic route hits Pump 6024, try explicit supported
     # pools; only the exact pool that passed simulation may be broadcast.
     if side == "sell" and preflight_verified:
-        if pool not in {"auto", "pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk", "shrine", "jupiter"}:
+        if pool not in {"auto", "pump", "raydium", "shrine", "jupiter"}:
             return await _fail_prepared_order_result(supabase_request, order_id, "invalid_preflight_route")
     elif side == "sell":
         simulator = preflight_simulator
