@@ -520,7 +520,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 checks = {name: True for name in LIVE_EXIT_DATABASE_CHECKS}
                 checks.update({"entry_buy_count_filter": False, "entry_social_filter": False})
                 return {"ready": False, "checks": checks}
-            if path == "rpc/sniper_live_open_positions_v2":
+            if path == "rpc/sniper_live_auto_exit_positions":
                 return []
             if path == "rpc/sniper_live_flash_dump_mints":
                 return []
