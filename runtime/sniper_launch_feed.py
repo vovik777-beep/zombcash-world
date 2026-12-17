@@ -14,7 +14,7 @@ from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
-from sniper_live_engine import live_entry_worker, live_exit_worker
+from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
 from shrine_trade_feed import enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_trade_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
@@ -961,6 +961,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         )
         application["sniper_live_exit_task"] = asyncio.create_task(
             live_exit_worker(supabase_request, FEED_STATE)
+        )
+        application["sniper_live_parked_recovery_task"] = asyncio.create_task(
+            parked_position_recovery_worker(supabase_request, FEED_STATE)
         )
         if restored:
             log.info("[Sniper] Restored launch monitoring from persisted Auto Sniper settings")
