@@ -11,6 +11,7 @@ from shrine_trade_feed import (
     enqueue_fresh_launch_mint,
     shrine_metadata_retry_delay,
     shrine_subscription_error_context,
+    take_shrine_subscription,
 )
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
@@ -346,6 +347,25 @@ class ShrineSafeSendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('paused = "supabase network backoff active" in str(exc).lower()', source)
         self.assertIn('Shrine Paper-position subscriptions paused by shared Supabase circuit breaker', source)
         self.assertIn('log.warning("[Sniper] Could not refresh Shrine Paper-position subscriptions (%s)"', source)
+
+
+
+class ShrineFastDispatchTests(unittest.TestCase):
+    def test_launch_queue_wins_without_consuming_paper(self):
+        launch = asyncio.Queue()
+        paper = asyncio.Queue()
+        launch.put_nowait((MINT, 1))
+        paper.put_nowait(("paper", 2))
+        self.assertEqual(take_shrine_subscription(launch, paper), (launch, (MINT, 1)))
+        self.assertEqual(paper.qsize(), 1)
+        self.assertEqual(take_shrine_subscription(launch, paper), (paper, ("paper", 2)))
+
+    def test_empty_queues_do_not_block(self):
+        launch = asyncio.Queue()
+        paper = asyncio.Queue()
+        self.assertIsNone(take_shrine_subscription(launch, paper))
+        launch.put_nowait((MINT, 3))
+        self.assertEqual(take_shrine_subscription(launch, paper), (launch, (MINT, 3)))
 
 
 if __name__ == "__main__":
