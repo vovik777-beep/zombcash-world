@@ -1404,8 +1404,24 @@ async def _broadcast_signed_transaction_via_rpc(
     if http_status != 200 or rpc_error or not isinstance(returned_signature, str):
         code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
         message = rpc_error.get("message") if isinstance(rpc_error, dict) else None
+        error_data = rpc_error.get("data") if isinstance(rpc_error, dict) and isinstance(rpc_error.get("data"), dict) else {}
+        raw_logs = error_data.get("logs") if isinstance(error_data.get("logs"), list) else []
+        safe_logs = []
+        failing_program = None
+        for line in raw_logs[-12:]:
+            if isinstance(line, str):
+                line = re.sub(r"https?://\S+", "[url]", line)
+                safe_logs.append(" ".join(line.split())[:220])
+        for line in reversed(raw_logs):
+            if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
+                failing_program = line.split(" ", 2)[1][:64]
+                break
         safe_message = re.sub(r"\s+", " ", str(message or ""))[:180]
-        log.warning("%s sendTransaction rejected mint=%s http=%s rpc_code=%s rpc_message=%s", provider, mint, http_status, code, safe_message)
+        log.warning(
+            "%s sendTransaction rejected mint=%s http=%s rpc_code=%s rpc_message=%s failing_program=%s err=%r logs=%r",
+            provider, mint, http_status, code, safe_message,
+            failing_program or "unknown", error_data.get("err"), safe_logs,
+        )
         return {"signature": signature, "status": "failed", "errorCode": provider + "_rpc_rejected_" + str(code or ("http_" + str(http_status))), "side": side, "mint": mint}
     if returned_signature != signature:
         log.warning("%s sendTransaction signature mismatch mint=%s", provider, mint)
