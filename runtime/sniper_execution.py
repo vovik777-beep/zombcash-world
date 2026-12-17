@@ -1274,16 +1274,18 @@ async def _get_preflighted_shrine_sell_order(
 
     curve_state = await _get_pump_curve_state(mint)
     expected_out = Decimal(str(original.get("expectedOut") or original.get("outAmount") or "0"))
-    if curve_state and curve_state.get("quote_mint") != WRAPPED_SOL_MINT:
+    native_sol_quote = "11111111111111111111111111111111"
+    supported_sol_quotes = {WRAPPED_SOL_MINT, native_sol_quote}
+    if curve_state and curve_state.get("quote_mint") not in supported_sol_quotes:
         log.info(
-            "Pump curve reserve check skipped non-WSOL quote mint=%s quote_mint=%s",
+            "Pump curve reserve check skipped non-SOL quote mint=%s quote_mint=%s",
             mint, str(curve_state.get("quote_mint") or "missing"),
         )
     if curve_state is None:
         log.info("Pump curve reserve check unavailable mint=%s; simulation remains authoritative", mint)
     if (
         curve_state
-        and curve_state.get("quote_mint") == WRAPPED_SOL_MINT
+        and curve_state.get("quote_mint") in supported_sol_quotes
         and expected_out.is_finite()
         and expected_out > 0
     ):
