@@ -1447,28 +1447,38 @@ async def process_live_exit_positions(
                     str(row.get("mint") or ""),
                 )
                 continue
-            if detail == "live_sell_below_fee_floor":
-                # A fresh mark proves even the entire residual cannot cover the
-                # minimum network-fee floor. Park only through the guarded RPC:
-                # it refuses pending/unknown or confirmed-unapplied SELL orders.
+            if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
+                # Start a persistent-unavailability timer. Price/slippage and
+                # liquidity failures must persist for five minutes before parking.
+                # The database RPC refuses to start/reset this timer on pending,
+                # unknown, or confirmed-but-unapplied SELL orders.
                 try:
-                    parked = await supabase_request(
-                        "POST", "rpc/sniper_live_position_park_after_exit_failure",
+                    noted = await supabase_request(
+                        "POST", "rpc/sniper_live_position_note_exit_unavailable",
                         payload={
                             "p_position_id": str(row.get("position_id") or ""),
-                            "p_reason": "automatic_exit_below_fee_floor; balance and cost basis preserved",
+                            "p_reason": detail,
                         },
                     )
-                    if parked is True:
-                        log.warning(
-                            "[Sniper] Residual parked below fee floor; active slot released mint=%s position=%s",
-                            str(row.get("mint") or ""), str(row.get("position_id") or ""),
+                    if noted is True:
+                        parked = await supabase_request(
+                            "POST", "rpc/sniper_live_position_park_after_exit_failure",
+                            payload={
+                                "p_position_id": str(row.get("position_id") or ""),
+                                "p_reason": "automatic_exit_unavailable_for_5m; balance and cost basis preserved",
+                                "p_min_age_seconds": 300,
+                            },
                         )
-                        continue
+                        if parked is True:
+                            log.warning(
+                                "[Sniper] Position parked after 5m without safe exit route mint=%s position=%s",
+                                str(row.get("mint") or ""), str(row.get("position_id") or ""),
+                            )
+                            continue
                 except Exception as park_exc:
-                    log.warning("[Sniper] Below-fee-floor park guard unavailable (%s)", type(park_exc).__name__)
-            # Other no-route failures remain open and visible to automatic
-            # recovery; never release a slot merely because a provider is down.
+                    log.warning("[Sniper] Timed park guard unavailable (%s)", type(park_exc).__name__)
+            # Provider/RPC/network failures do not start the timer and never
+            # release an active slot. Unresolved SELL outcomes remain locked.
             errors += 1
             safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
             log.warning(
