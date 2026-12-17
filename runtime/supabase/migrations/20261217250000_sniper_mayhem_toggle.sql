@@ -1,5 +1,7 @@
 ALTER TABLE sniper.user_settings
-  ADD COLUMN IF NOT EXISTS exclude_mayhem boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS exclude_mayhem boolean NOT NULL DEFAULT true;
+ALTER TABLE sniper.user_settings ALTER COLUMN exclude_mayhem SET DEFAULT true;
+UPDATE sniper.user_settings SET exclude_mayhem=true WHERE exclude_mayhem IS DISTINCT FROM true;
 
 CREATE OR REPLACE FUNCTION public.sniper_user_settings_set_exclude_mayhem(
   p_telegram_id bigint,
@@ -50,7 +52,7 @@ AS $function$
       'idle_exit_seconds',60,'paper_fee_bps',100,'paper_network_fee_sol',0.00005,
       'take_profit_pct',10,'max_trade_sol',0.05,'max_open_positions',1,
       'max_daily_loss_sol',0.10,'max_slippage_bps',300,'buy_window_seconds',60,
-      'require_socials',false,'exclude_mayhem',false)
+      'require_socials',false,'exclude_mayhem',true)
   );
 $function$;
 
