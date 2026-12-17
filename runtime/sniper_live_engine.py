@@ -187,7 +187,7 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
 
 LIVE_SELL_CHUNK_DEFAULT = Decimal("1000000")
 LIVE_SELL_MAX_CHUNKS = 12
-LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
+LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
 _LIVE_SELL_POSITION_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
 
@@ -353,7 +353,7 @@ async def _prepare_safe_live_sell_chunk(
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
     route_attempts.append(("shrine", 12))
-    route_attempts.append(("jupiter", 2))
+    route_attempts.append(("jupiter", 5))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         overflow_upper_bound: Decimal | None = None

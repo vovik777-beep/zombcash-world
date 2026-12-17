@@ -3151,6 +3151,7 @@ async def sniper_wallet_parked_sell(request):
                 side="sell",
                 amount=float(chunk),
                 supabase_request=_supabase_request,
+                allow_manual_exit=True,
                 pool=selected_pool,
                 preflight_verified=True,
             )
