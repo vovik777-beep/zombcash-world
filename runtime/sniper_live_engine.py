@@ -1504,6 +1504,7 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
     interval = 3600.0
     state["parkedRecoveryIntervalSeconds"] = int(interval)
     state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
+    log.info("[Sniper] Hourly parked recovery worker started interval_s=%s", int(interval))
     while True:
         try:
             await asyncio.sleep(interval)
