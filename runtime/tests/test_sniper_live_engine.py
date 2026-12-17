@@ -1371,5 +1371,27 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_entry_candidates_prioritize_newest_signal_before_bounded_limit(self):
+        submitted = []
+
+        async def request(method, path, payload=None):
+            self.assertEqual(path, "rpc/sniper_live_entry_candidates")
+            return [
+                {"telegram_id": 7, "mint": "oldMint", "launch_at": "2026-12-17T00:00:00Z", "max_trade_sol": 0.01},
+                {"telegram_id": 7, "mint": "newMint", "launch_at": "2026-12-17T00:00:20Z", "max_trade_sol": 0.01},
+                {"telegram_id": 7, "mint": "midMint", "launch_at": "2026-12-17T00:00:10Z", "max_trade_sol": 0.01},
+            ]
+
+        async def submit_order(**kwargs):
+            submitted.append(kwargs["mint"])
+            return {"status": "confirmed"}
+
+        result = await process_live_entry_candidates(
+            request, submit_order=submit_order, limit=2,
+        )
+        self.assertEqual(result["confirmed"], 2)
+        self.assertEqual(submitted, ["newMint", "midMint"])
+
+
 if __name__ == "__main__":
     unittest.main()
