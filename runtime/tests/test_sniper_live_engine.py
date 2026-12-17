@@ -552,6 +552,24 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["side"], "buy")
         self.assertEqual(calls[0]["amount"], 0.02)
 
+    async def test_entry_sweep_reports_candidate_age_and_total_latency(self):
+        calls = []
+        async def request(method, path, payload=None):
+            return [{
+                "telegram_id": 7, "mint": MINT,
+                "launch_at": "2026-11-28T19:59:00+00:00",
+                "max_trade_sol": 0.02, "max_slippage_bps": 300,
+                "entry_at": datetime.now(timezone.utc).isoformat(),
+            }]
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(result["candidate_age_max_ms"] >= 0, True)
+        self.assertEqual(result["candidate_age_avg_ms"] >= 0, True)
+        self.assertGreaterEqual(result["sweep_ms"], 0)
+
     async def test_entry_candidates_do_not_require_external_liquidity_lookup(self):
         calls = []
         async def request(method, path, payload=None):
