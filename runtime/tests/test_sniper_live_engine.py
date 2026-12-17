@@ -53,7 +53,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("1000000"))
 
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
-        self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 60)
+        self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 15)
         key = (7, MINT)
         _LIVE_SELL_PREFLIGHT_COOLDOWNS[key] = time.monotonic() + 60
         try:
