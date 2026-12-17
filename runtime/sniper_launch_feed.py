@@ -102,6 +102,13 @@ FEED_STATE = {
     "pumpdevLastMarketEvent": None,
     "pumpdevTradeRejectReasons": {},
     "pumpdevTradePersistErrors": 0,
+    "dexScreenerEnabled": False,
+    "dexScreenerConnected": False,
+    "dexScreenerStatus": "disabled",
+    "dexScreenerLastScanAt": None,
+    "dexScreenerLastError": None,
+    "dexScreenerPairsScanned": 0,
+    "dexScreenerCandidatesQueued": 0,
     "pumpPortalTradeEnabled": False,
     "pumpPortalTradeConnected": False,
     "pumpportalTradeStatus": "disabled",
@@ -290,6 +297,60 @@ def _event_time_ms(payload):
     if abs(event_ms - received_ms) > 120_000:
         return received_ms
     return event_ms
+
+
+DEXSCREENER_PROFILES_URL = "https://api.dexscreener.com/token-profiles/latest/v1"
+DEXSCREENER_BOOSTS_LATEST_URL = "https://api.dexscreener.com/token-boosts/latest/v1"
+DEXSCREENER_BOOSTS_TOP_URL = "https://api.dexscreener.com/token-boosts/top/v1"
+DEXSCREENER_TOKEN_BATCH_URL = "https://api.dexscreener.com/tokens/v1/solana/{}"
+DEXSCREENER_SOL_MINT = "So11111111111111111111111111111111111111112"
+
+
+def _dexscreener_discovery_mints(payload):
+    if not isinstance(payload, list):
+        return []
+    result = []
+    for item in payload:
+        if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
+            continue
+        mint = str(item.get("tokenAddress") or "").strip()
+        if MINT_RE.fullmatch(mint) and mint not in result:
+            result.append(mint)
+    return result[:90]
+
+
+def _dexscreener_pair_activity(pair):
+    if not isinstance(pair, dict) or str(pair.get("chainId") or "").lower() != "solana":
+        return None
+    base = pair.get("baseToken") if isinstance(pair.get("baseToken"), dict) else {}
+    quote = pair.get("quoteToken") if isinstance(pair.get("quoteToken"), dict) else {}
+    mint = str(base.get("address") or "").strip()
+    if not MINT_RE.fullmatch(mint) or mint == DEXSCREENER_SOL_MINT:
+        return None
+    quote_address = str(quote.get("address") or "")
+    quote_symbol = str(quote.get("symbol") or "").upper()
+    if quote_address != DEXSCREENER_SOL_MINT and quote_symbol not in {"SOL", "USDC", "USDT"}:
+        return None
+    liquidity = _safe_number((pair.get("liquidity") or {}).get("usd")) or 0.0
+    volume = pair.get("volume") if isinstance(pair.get("volume"), dict) else {}
+    txns = pair.get("txns") if isinstance(pair.get("txns"), dict) else {}
+    m5 = txns.get("m5") if isinstance(txns.get("m5"), dict) else {}
+    volume_h1 = _safe_number(volume.get("h1")) or 0.0
+    buys_m5 = int(_safe_number(m5.get("buys")) or 0)
+    sells_m5 = int(_safe_number(m5.get("sells")) or 0)
+    # Broad discovery only; the on-chain LIVE entry filters remain authoritative.
+    if liquidity < 2500 or volume_h1 < 1000 or buys_m5 + sells_m5 < 2:
+        return None
+    return {
+        "mint": mint,
+        "name": str(base.get("name") or "")[:96],
+        "symbol": str(base.get("symbol") or "TOKEN")[:24],
+        "pair": str(pair.get("pairAddress") or "")[:64],
+        "liquidityUsd": liquidity,
+        "volumeH1Usd": volume_h1,
+        "buysM5": buys_m5,
+        "sellsM5": sells_m5,
+    }
 
 
 def _normalize_launch_event(payload, source="pumpportal"):
@@ -883,6 +944,94 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 FEED_STATE["tradeStreamSource"] = None
                 FEED_STATE["subscribedMints"] = 0
 
+    async def dexscreener_active_worker() -> None:
+        """Discover active Solana pairs from public DexScreener endpoints; no API key."""
+        endpoints = (
+            DEXSCREENER_PROFILES_URL,
+            DEXSCREENER_BOOSTS_LATEST_URL,
+            DEXSCREENER_BOOSTS_TOP_URL,
+        )
+        while True:
+            await launch_enabled.wait()
+            try:
+                async with ClientSession(timeout=ClientTimeout(total=20)) as session:
+                    discovered = []
+                    for endpoint in endpoints:
+                        async with session.get(endpoint, headers={"Accept": "application/json"}) as response:
+                            if response.status == 429:
+                                raise RuntimeError("DexScreener rate limit")
+                            if response.status >= 400:
+                                raise RuntimeError(f"DexScreener HTTP {response.status}")
+                            payload = await response.json(content_type=None)
+                        for mint in _dexscreener_discovery_mints(payload):
+                            if mint not in discovered:
+                                discovered.append(mint)
+                    pairs_seen = 0
+                    best_by_mint = {}
+                    for offset in range(0, min(len(discovered), 90), 30):
+                        batch = discovered[offset:offset + 30]
+                        if not batch:
+                            continue
+                        url = DEXSCREENER_TOKEN_BATCH_URL.format(",".join(batch))
+                        async with session.get(url, headers={"Accept": "application/json"}) as response:
+                            if response.status == 429:
+                                raise RuntimeError("DexScreener pair lookup rate limit")
+                            if response.status >= 400:
+                                raise RuntimeError(f"DexScreener pair HTTP {response.status}")
+                            pairs = await response.json(content_type=None)
+                        pairs_seen += len(pairs) if isinstance(pairs, list) else 0
+                        for pair in pairs if isinstance(pairs, list) else []:
+                            item = _dexscreener_pair_activity(pair)
+                            if not item:
+                                continue
+                            prev = best_by_mint.get(item["mint"])
+                            rank = item["volumeH1Usd"] + item["liquidityUsd"] * 0.25
+                            prev_rank = (prev["volumeH1Usd"] + prev["liquidityUsd"] * 0.25) if prev else -1
+                            if rank > prev_rank:
+                                best_by_mint[item["mint"]] = item
+                    ranked = sorted(
+                        best_by_mint.values(),
+                        key=lambda x: (x["buysM5"] + x["sellsM5"], x["volumeH1Usd"]),
+                        reverse=True,
+                    )[:25]
+                    now_ms = int(time.time() * 1000)
+                    queued = 0
+                    for item in ranked:
+                        event = {
+                            "mint": item["mint"], "source": "dexscreener",
+                            "signature": None, "name": item["name"], "symbol": item["symbol"],
+                            "creator": None, "uri": None, "pool": item["pair"],
+                            "eventType": "new_token", "txType": "new_token", "eventAt": now_ms,
+                        }
+                        try:
+                            await persist_launch(event)
+                            if enqueue_fresh_launch_mint(shrine_mint_queue, item["mint"], now_ms, FEED_STATE):
+                                queued += 1
+                            if os.getenv("PUMPPORTAL_API_KEY", "").strip():
+                                try:
+                                    pumpportal_mint_queue.put_nowait((item["mint"], now_ms))
+                                except asyncio.QueueFull:
+                                    pass
+                        except Exception as exc:
+                            log.warning("[Sniper] DexScreener candidate persist failed (%s)", type(exc).__name__)
+                    FEED_STATE.update({
+                        "dexScreenerEnabled": True, "dexScreenerConnected": True,
+                        "dexScreenerStatus": "connected_public",
+                        "dexScreenerLastScanAt": now_ms, "dexScreenerLastError": None,
+                        "dexScreenerPairsScanned": pairs_seen,
+                        "dexScreenerCandidatesQueued": int(FEED_STATE.get("dexScreenerCandidatesQueued", 0)) + queued,
+                    })
+                    log.info("[Sniper] DexScreener scan pairs=%s active=%s queued=%s", pairs_seen, len(ranked), queued)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                FEED_STATE.update({
+                    "dexScreenerEnabled": True, "dexScreenerConnected": False,
+                    "dexScreenerStatus": "retrying", "dexScreenerLastError": type(exc).__name__,
+                })
+                log.warning("[Sniper] DexScreener scan failed (%s)", type(exc).__name__)
+            await asyncio.sleep(60 if launch_enabled.is_set() else 5)
+
     async def paper_position_watchdog() -> None:
         """Check open Paper positions independently of incoming trade events."""
         while True:
@@ -933,6 +1082,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
         application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
+        application["dexscreener_active_feed_task"] = asyncio.create_task(dexscreener_active_worker())
         application["shrine_paper_subscription_task"] = asyncio.create_task(
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queue, supabase_request, FEED_STATE)
         )
@@ -973,6 +1123,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def cleanup(application: web.Application) -> None:
         task = application.get("sniper_launch_feed_task")
         trade_task = application.get("pumpdev_trade_feed_task")
+        dex_task = application.get("dexscreener_active_feed_task")
         shrine_task = application.get("shrine_trade_feed_task")
         shrine_paper_task = application.get("shrine_paper_subscription_task")
         watchdog_task = application.get("sniper_paper_watchdog_task")
@@ -985,7 +1136,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (task, trade_task, shrine_task, shrine_paper_task, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (task, trade_task, dex_task, shrine_task, shrine_paper_task, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
