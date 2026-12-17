@@ -611,21 +611,35 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
         trade_url, json=trade_request, headers={"Content-Type": "application/json"},
     ) as response:
         raw = await response.read()
-        if response.status != 200:
-            # Capture only a short, redacted provider diagnostic; never log wallet
-            # material, full request data, transaction bytes, or endpoint headers.
-            detail = raw.decode("utf-8", "replace")
-            detail = detail.replace(str(trade_request.get("publicKey") or ""), "[wallet]")
-            detail = detail.replace(str(trade_request.get("mint") or ""), "[mint]")
-            detail = re.sub(r"https?://\\S+", "[url]", detail)
-            detail = " ".join(detail.split())[:240] or "empty_error_body"
-            log.warning(
-                "PumpPortal Local transaction build failed http=%s provider_error=%s",
-                response.status, detail,
-            )
-            raise LiveExecutionError("pumpportal_transaction_build_failed")
-        if not raw or len(raw) > 1_000_000:
-            raise LiveExecutionError("pumpportal_transaction_payload_invalid")
+        status = response.status
+        content_type = response.content_type
+    # PumpPortal's official Python example submits form-encoded data, while its
+    # JavaScript example submits JSON. Some upstream edges accept only one parser
+    # path and answer a generic 400 for the other. Building a local transaction
+    # has no on-chain side effect, so retry this exact request once as form data.
+    if status == 400:
+        async with session.post(
+            trade_url, data=trade_request,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        ) as response:
+            raw = await response.read()
+            status = response.status
+            content_type = response.content_type
+    if status != 200:
+        # Capture only a short, redacted provider diagnostic; never log wallet
+        # material, full request data, transaction bytes, or endpoint headers.
+        detail = raw.decode("utf-8", "replace")
+        detail = detail.replace(str(trade_request.get("publicKey") or ""), "[wallet]")
+        detail = detail.replace(str(trade_request.get("mint") or ""), "[mint]")
+        detail = re.sub(r"https?://\\S+", "[url]", detail)
+        detail = " ".join(detail.split())[:240] or "empty_error_body"
+        log.warning(
+            "PumpPortal Local transaction build failed http=%s content_type=%s provider_error=%s",
+            status, content_type, detail,
+        )
+        raise LiveExecutionError("pumpportal_transaction_build_failed")
+    if not raw or len(raw) > 1_000_000:
+        raise LiveExecutionError("pumpportal_transaction_payload_invalid")
     try:
         unsigned = VersionedTransaction.from_bytes(raw)
         message = unsigned.message
