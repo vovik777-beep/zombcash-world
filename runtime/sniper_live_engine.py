@@ -189,6 +189,18 @@ LIVE_SELL_CHUNK_DEFAULT = Decimal("1000000")
 LIVE_SELL_MAX_CHUNKS = 12
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 60
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
+_LIVE_SELL_POSITION_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def _live_sell_position_lock(telegram_id: int, mint: str) -> asyncio.Lock:
+    """Serialize automatic/manual exits for one wallet+mint in this runtime."""
+    key = (int(telegram_id), str(mint))
+    lock = _LIVE_SELL_POSITION_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LIVE_SELL_POSITION_LOCKS[key] = lock
+    return lock
+
 _LIVE_SELL_PROVIDER_COOLDOWNS: dict[str, float] = {}
 LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
 
@@ -668,39 +680,54 @@ async def manual_close_live_position(
     if not mint or not quantity.is_finite() or quantity <= 0:
         raise ValueError("invalid_live_position_quantity")
 
-    previous_exit = str(position.get("last_exit_order_id") or "")
-    if previous_exit:
-        retry_allowed = await supabase_request(
-            "POST", "rpc/sniper_live_exit_retry_allowed",
-            payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
-        )
-        if retry_allowed is not True:
-            manual_6024_retry = await supabase_request(
-                "POST", "rpc/sniper_live_manual_exit_retry_allowed",
-                payload={
-                    "p_telegram_id": telegram_id,
-                    "p_position_id": normalized_position_id,
-                },
-            )
-            if manual_6024_retry is not True and not await _verified_expired_unknown_sell_retry(
-                supabase_request, previous_exit, mint
-            ):
-                raise RuntimeError("live_exit_already_pending_or_cooldown")
+    async with _live_sell_position_lock(telegram_id, mint):
+        # Refresh after acquiring the lock: another worker may have sold a chunk
+        # while this caller waited, so never reuse a stale token quantity.
+        rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+        if not isinstance(rows, list):
+            raise RuntimeError("live_positions_unavailable")
+        position = next((
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("position_id") or "") == normalized_position_id
+            and int(row.get("telegram_id") or 0) == telegram_id
+        ), None)
+        if position is None:
+            raise LookupError("live_position_not_open")
+        quantity = Decimal(str(position.get("quantity") or "0"))
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError("invalid_live_position_quantity")
 
-    # Every exit, including a small remainder, must pass a fresh unsigned
-    # simulation. The default cap is intentionally high so healthy positions
-    # are sold as one lot; only simulation failures (e.g. Pump 6024) reduce it.
-    return await _submit_live_sell_in_chunks(
-        supabase_request,
-        telegram_id=telegram_id,
-        position_id=normalized_position_id,
-        mint=mint,
-        initial_quantity=quantity,
-        submit_order=submit_order,
-        simulator=simulate_sell,
-        allow_manual_exit=True,
-        expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
-    )
+        previous_exit = str(position.get("last_exit_order_id") or "")
+        if previous_exit:
+            retry_allowed = await supabase_request(
+                "POST", "rpc/sniper_live_exit_retry_allowed",
+                payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
+            )
+            if retry_allowed is not True:
+                manual_6024_retry = await supabase_request(
+                    "POST", "rpc/sniper_live_manual_exit_retry_allowed",
+                    payload={
+                        "p_telegram_id": telegram_id,
+                        "p_position_id": normalized_position_id,
+                    },
+                )
+                if manual_6024_retry is not True and not await _verified_expired_unknown_sell_retry(
+                    supabase_request, previous_exit, mint
+                ):
+                    raise RuntimeError("live_exit_already_pending_or_cooldown")
+
+        return await _submit_live_sell_in_chunks(
+            supabase_request,
+            telegram_id=telegram_id,
+            position_id=normalized_position_id,
+            mint=mint,
+            initial_quantity=quantity,
+            submit_order=submit_order,
+            simulator=simulate_sell,
+            allow_manual_exit=True,
+            expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
+        )
 
 
 async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, mint: str) -> bool:
@@ -1148,45 +1175,77 @@ async def process_live_exit_positions(
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
                 continue
-            previous_exit = str(row.get("last_exit_order_id") or "none")
-            if previous_exit != "none":
-                retry_allowed = await supabase_request(
-                    "POST",
-                    "rpc/sniper_live_exit_retry_allowed",
-                    payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
+            async with _live_sell_position_lock(telegram_id, mint):
+                # Re-read position and pending state under the per-mint lock.
+                # This prevents concurrent sweeps from broadcasting stale chunks
+                # after another worker has already confirmed a partial/full SELL.
+                fresh_rows = await supabase_request(
+                    "POST", "rpc/sniper_live_open_positions_v2", payload={}
                 )
-                if retry_allowed is not True:
-                    log.info(
-                        "[Sniper] Live exit trigger held by retry gate mint=%s order=%s reason=%s",
-                        mint, previous_exit, reason,
+                if not isinstance(fresh_rows, list):
+                    log.warning("[Sniper] SELL skipped: fresh position snapshot unavailable mint=%s", mint)
+                    continue
+                fresh_row = next((
+                    item for item in fresh_rows
+                    if isinstance(item, dict)
+                    and int(item.get("telegram_id") or 0) == telegram_id
+                    and str(item.get("position_id") or "") == position_id
+                    and str(item.get("mint") or "") == mint
+                ), None)
+                if fresh_row is None:
+                    continue
+                fresh_quantity = Decimal(str(fresh_row.get("quantity") or "0"))
+                if not fresh_quantity.is_finite() or fresh_quantity <= 0:
+                    continue
+
+                try:
+                    fresh_blocked_rows = await supabase_request(
+                        "POST", "rpc/sniper_live_sell_blocked_mints", payload={}
                     )
-                    if not await _verified_expired_unknown_sell_retry(
-                        supabase_request, previous_exit, mint
+                except Exception as exc:
+                    log.warning("[Sniper] SELL skipped: fresh pending guard unavailable mint=%s error=%s", mint, type(exc).__name__)
+                    continue
+                if not isinstance(fresh_blocked_rows, list):
+                    log.warning("[Sniper] SELL skipped: invalid fresh pending guard mint=%s", mint)
+                    continue
+                if any(
+                    isinstance(item, dict)
+                    and int(item.get("telegram_id") or 0) == telegram_id
+                    and str(item.get("mint") or "") == mint
+                    for item in fresh_blocked_rows
+                ):
+                    log.info("[Sniper] SELL already pending after lock mint=%s; duplicate preflight suppressed", mint)
+                    continue
+
+                fresh_previous_exit = str(fresh_row.get("last_exit_order_id") or "")
+                if fresh_previous_exit:
+                    retry_allowed = await supabase_request(
+                        "POST", "rpc/sniper_live_exit_retry_allowed",
+                        payload={"p_order_id": fresh_previous_exit, "p_cooldown_seconds": 300},
+                    )
+                    if retry_allowed is not True and not await _verified_expired_unknown_sell_retry(
+                        supabase_request, fresh_previous_exit, mint
                     ):
                         log.info(
-                            "[Sniper] Live exit remains locked mint=%s previous_order=%s reason=%s",
-                            mint, previous_exit, reason,
+                            "[Sniper] SELL retry gate held after lock mint=%s order=%s reason=%s",
+                            mint, fresh_previous_exit, reason,
                         )
                         continue
-                else:
-                    log.info(
-                        "[Sniper] Live exit trigger accepted mint=%s order=%s reason=%s",
-                        mint, previous_exit, reason,
-                    )
 
-            # Route every automatic exit through the same fresh-quote,
-            # balance-capped preflight. Avoid the old direct-submit path for
-            # sub-10k remainders, which bypassed adaptive route selection.
-            result = await _submit_live_sell_in_chunks(
-                supabase_request,
-                telegram_id=telegram_id,
-                position_id=position_id,
-                mint=mint,
-                initial_quantity=Decimal(str(quantity)),
-                submit_order=submit_order,
-                simulator=simulate_sell,
-                expected_exit_sol=Decimal(str(row.get("expected_exit_sol") or "0")),
-            )
+                log.info(
+                    "[Sniper] Live SELL serialized preflight mint=%s quantity=%s reason=%s",
+                    mint, str(fresh_quantity), reason,
+                )
+                result = await _submit_live_sell_in_chunks(
+                    supabase_request,
+                    telegram_id=telegram_id,
+                    position_id=position_id,
+                    mint=mint,
+                    initial_quantity=fresh_quantity,
+                    submit_order=submit_order,
+                    simulator=simulate_sell,
+                    expected_exit_sol=Decimal(str(fresh_row.get("expected_exit_sol") or "0")),
+                )
             triggered += 1
         except Exception as exc:
             detail = str(exc).strip()
