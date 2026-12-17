@@ -1,18 +1,13 @@
 # Manual managed-wallet withdrawals
 
-This feature is intentionally disabled until the deployment explicitly allow-lists
-both the source managed wallet and the destination.
+The withdrawal allow-list and reserve are stored in the Supabase table `sniper.wallet_withdrawal_config`; no FadeHost withdrawal environment variables are required. The active database row is provisioned by migration `20261217192348_sniper_wallet_withdrawal_database_config` with:
 
-Configure these FadeHost application environment variables:
+- Source managed wallet: `2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA`
+- Destination wallet: `6jsHhJk2vFGmRW5L12UQqBK9zgjewH8KRtqB7rogwX7u`
+- SOL reserve: `10000000` lamports (0.01 SOL)
+- Enabled: `true`
 
-- `SNIPER_WITHDRAWAL_SOURCE_WALLET=2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA`
-- `SNIPER_WITHDRAWAL_DESTINATION=6jsHhJk2vFGmRW5L12UQqBK9zgjewH8KRtqB7rogwX7u`
-- `SNIPER_WITHDRAWAL_SOL_RESERVE_LAMPORTS=10000000`
-
-The API checks that the authenticated account owns the active managed wallet whose
-public key exactly matches `SNIPER_WITHDRAWAL_SOURCE_WALLET`. No other managed wallet
-can withdraw to the configured destination. Do not set these variables globally on
-a shared deployment if the source wallet is not the intended account.
+The config table has RLS enabled and no access for `anon` or `authenticated`. The `sniper_wallet_withdrawal_config_get(bigint)` RPC is executable only by `service_role` and returns configuration only when the authenticated Telegram account owns the active managed source wallet.
 
 ## Runtime safeguards
 
