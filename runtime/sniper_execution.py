@@ -625,6 +625,43 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             raw = await response.read()
             status = response.status
             content_type = response.content_type
+    # If PumpPortal's automatic venue resolver rejects the request before
+    # producing a transaction, try a short list of explicit supported pools.
+    # This is still the same primary provider and the same unsigned build step:
+    # no signing or broadcast occurs until one route returns a valid transaction.
+    if status == 400 and trade_request.get("pool") == "auto":
+        for candidate_pool in ("pump", "pump-amm", "raydium"):
+            candidate_request = {**trade_request, "pool": candidate_pool}
+            async with session.post(
+                trade_url, json=candidate_request,
+                headers={"Content-Type": "application/json"},
+            ) as response:
+                candidate_raw = await response.read()
+                candidate_status = response.status
+                candidate_content_type = response.content_type
+            if candidate_status == 400:
+                async with session.post(
+                    trade_url, data=candidate_request,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                ) as response:
+                    candidate_raw = await response.read()
+                    candidate_status = response.status
+                    candidate_content_type = response.content_type
+            if candidate_status == 200:
+                trade_request["pool"] = candidate_pool
+                raw = candidate_raw
+                status = candidate_status
+                content_type = candidate_content_type
+                log.warning(
+                    "PumpPortal auto route build rejected; explicit pool build succeeded pool=%s side=%s",
+                    candidate_pool, trade_request.get("action"),
+                )
+                break
+            log.warning(
+                "PumpPortal explicit pool build rejected pool=%s http=%s content_type=%s",
+                candidate_pool, candidate_status, candidate_content_type,
+            )
+
     if status != 200:
         # Capture only a short, redacted provider diagnostic; never log wallet
         # material, full request data, transaction bytes, or endpoint headers.

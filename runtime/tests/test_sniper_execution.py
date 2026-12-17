@@ -448,6 +448,16 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL)', source)
         self.assertIn('raise LiveExecutionError("pumpportal_trade_local_url_invalid")', source)
 
+
+    def test_pumpportal_auto_build_tries_explicit_pools_only_before_signing(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        builder = source[source.index("async def _build_pumpportal_message"):source.index("async def _build_unsigned_pumpportal_transaction")]
+        self.assertIn('if status == 400 and trade_request.get("pool") == "auto":', builder)
+        self.assertIn('("pump", "pump-amm", "raydium")', builder)
+        self.assertIn('trade_request["pool"] = candidate_pool', builder)
+        self.assertLess(builder.index("candidate_status == 200"), builder.index("if status != 200:"))
+
     def test_pumpportal_retries_form_encoded_request_after_json_400(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
