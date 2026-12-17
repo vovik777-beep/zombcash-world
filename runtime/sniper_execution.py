@@ -1192,6 +1192,65 @@ async def simulate_shrine_sell(
     return result
 
 
+async def _broadcast_signed_transaction_via_rpc(
+    signed_bytes: bytes, *, signature: str, side: str, mint: str, provider: str,
+) -> dict:
+    """Broadcast a locally signed transaction through our own execution RPC."""
+    rpc_url = os.getenv("HELIUS_RPC_URL", "").strip()
+    if not rpc_url.startswith("https://"):
+        raise LiveExecutionDisabled("execution_rpc_not_configured")
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", str(signature or "")):
+        raise LiveExecutionError(provider + "_signed_signature_invalid")
+    payload = {
+        "jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
+        "params": [
+            base64.b64encode(signed_bytes).decode("ascii"),
+            {"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 3},
+        ],
+    }
+    timeout = ClientTimeout(total=20, connect=5)
+    try:
+        async with ClientSession(timeout=timeout) as session:
+            async with session.post(rpc_url, json=payload) as response:
+                http_status = response.status
+                try:
+                    result = await response.json(content_type=None)
+                except Exception:
+                    result = None
+    except Exception as exc:
+        log.warning("%s signed transaction broadcast outcome unknown mint=%s error=%s", provider, mint, type(exc).__name__)
+        return {"signature": signature, "status": "unknown", "errorCode": provider + "_broadcast_outcome_unknown", "side": side, "mint": mint}
+
+    rpc_error = result.get("error") if isinstance(result, dict) else None
+    returned_signature = result.get("result") if isinstance(result, dict) else None
+    if http_status == 429 or http_status >= 500:
+        log.warning("%s signed transaction broadcast outcome unknown mint=%s http=%s", provider, mint, http_status)
+        return {"signature": signature, "status": "unknown", "errorCode": provider + "_broadcast_http_" + str(http_status), "side": side, "mint": mint}
+    if http_status != 200 or rpc_error or not isinstance(returned_signature, str):
+        code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
+        message = rpc_error.get("message") if isinstance(rpc_error, dict) else None
+        safe_message = re.sub(r"\s+", " ", str(message or ""))[:180]
+        log.warning("%s sendTransaction rejected mint=%s http=%s rpc_code=%s rpc_message=%s", provider, mint, http_status, code, safe_message)
+        return {"signature": signature, "status": "failed", "errorCode": provider + "_rpc_rejected_" + str(code or ("http_" + str(http_status))), "side": side, "mint": mint}
+    if returned_signature != signature:
+        log.warning("%s sendTransaction signature mismatch mint=%s", provider, mint)
+        return {"signature": signature, "status": "unknown", "errorCode": provider + "_signature_mismatch", "side": side, "mint": mint}
+
+    for attempt in range(4):
+        try:
+            status = await fetch_signature_status(signature)
+            classification = classify_signature_status(status)
+            if classification == "failed":
+                return {"signature": signature, "status": "failed", "errorCode": provider + "_onchain_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
+            if classification == "confirmed":
+                return {"signature": signature, "status": "confirmed", "slot": status.get("slot"), "side": side, "mint": mint}
+        except Exception as exc:
+            log.warning("%s signature confirmation lookup inconclusive mint=%s error=%s", provider, mint, type(exc).__name__)
+        if attempt < 3:
+            await asyncio.sleep(1.0)
+    return {"signature": signature, "status": "unknown", "errorCode": provider + "_confirmation_timeout", "side": side, "mint": mint}
+
+
 async def execute_shrine_local_trade(
     *,
     public_key: str,
@@ -1203,7 +1262,7 @@ async def execute_shrine_local_trade(
     priority_fee_sol: float | None = None,
     pool: str = "shrine",
 ) -> dict:
-    """Freshly build, simulate, locally sign and relay one Shrine SELL."""
+    """Freshly build, simulate, locally sign and broadcast one Shrine SELL through our RPC."""
     if not live_execution_enabled():
         raise LiveExecutionDisabled("live_execution_globally_disabled")
     if side != "sell":
@@ -1242,48 +1301,15 @@ async def execute_shrine_local_trade(
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         raise LiveExecutionError("shrine_signed_signature_invalid")
 
-    timeout = ClientTimeout(total=70, connect=6)
-    try:
-        async with ClientSession(timeout=timeout) as session:
-            async with session.post(
-                SHRINE_SOL_API_URL + "/send",
-                json={"signedTx": base64.b64encode(signed_bytes).decode("ascii")},
-                headers=_shrine_headers(),
-            ) as response:
-                try:
-                    sent = await response.json(content_type=None)
-                except Exception:
-                    sent = None
-                if response.status == 400:
-                    detail = str((sent or {}).get("error") or (sent or {}).get("message") or "relay_rejected") if isinstance(sent, dict) else "relay_rejected"
-                    detail = re.sub(r"[^A-Za-z0-9_.:-]+", "_", detail)[:80]
-                    return {"signature": signature, "status": "failed", "errorCode": "shrine_send_" + detail.lower(), "side": side, "mint": mint}
-                if response.status != 200 or not isinstance(sent, dict):
-                    log.warning("Shrine SELL relay outcome unknown mint=%s http=%s", mint, response.status)
-                    return {"signature": signature, "status": "unknown", "errorCode": "shrine_send_http_" + str(response.status), "side": side, "mint": mint}
-    except Exception as exc:
-        log.warning("Shrine SELL relay outcome unknown mint=%s error=%s", mint, type(exc).__name__)
-        return {"signature": signature, "status": "unknown", "errorCode": "shrine_send_outcome_unknown", "side": side, "mint": mint}
-
-    returned_signature = str(sent.get("signature") or "")
-    status = str(sent.get("status") or "").lower()
-    if returned_signature and returned_signature != signature:
-        return {"signature": signature, "status": "unknown", "errorCode": "shrine_signature_mismatch", "side": side, "mint": mint}
-    if status == "landed" and returned_signature == signature:
-        return {
-            "signature": signature,
-            "status": "confirmed",
-            "errorCode": None,
-            "side": side,
-            "mint": mint,
-            "outputAmount": str(order.get("expectedOut") or ""),
-            "router": "shrine",
-        }
-    if status == "failed":
-        error = str(sent.get("error") or "onchain_failed")
-        error = re.sub(r"[^A-Za-z0-9_.:-]+", "_", error)[:80]
-        return {"signature": signature, "status": "failed", "errorCode": "shrine_send_" + error.lower(), "side": side, "mint": mint}
-    return {"signature": signature, "status": "unknown", "errorCode": "shrine_send_pending", "side": side, "mint": mint}
+    if signer_index != 0 or any(item == Signature.default() for item in signed_transaction.signatures):
+        raise LiveExecutionError("shrine_transaction_required_signatures_incomplete")
+    result = await _broadcast_signed_transaction_via_rpc(
+        signed_bytes, signature=signature, side=side, mint=mint, provider="shrine",
+    )
+    if result.get("status") == "confirmed":
+        result["outputAmount"] = str(order.get("expectedOut") or "")
+        result["router"] = "shrine"
+    return result
 
 
 async def simulate_pumpportal_sell(
