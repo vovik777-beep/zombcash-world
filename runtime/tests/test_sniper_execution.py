@@ -14,6 +14,9 @@ from sniper_execution import (
     classify_signature_status,
     _append_pump_v2_remaining_account,
     _prepare_local_trade_order_v2_accounts,
+    _get_pump_curve_state,
+    _get_preflighted_shrine_sell_order,
+    WRAPPED_SOL_MINT,
     _broadcast_signed_transaction_via_rpc,
     _expand_message_v0_account_keys,
     simulate_pumpportal_sell,
@@ -85,6 +88,51 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         signed = VersionedTransaction.from_bytes(_sign_jupiter_transaction(encoded, keypair))
         self.assertNotEqual(signed.signatures[0], Signature.default())
 
+    async def test_pump_curve_state_decodes_real_quote_reserves(self):
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        raw = bytearray(115)
+        raw[:8] = bytes([23, 183, 248, 55, 96, 216, 172, 96])
+        raw[8:16] = (100_000).to_bytes(8, "little")
+        raw[16:24] = (200_000).to_bytes(8, "little")
+        raw[24:32] = (300_000).to_bytes(8, "little")
+        raw[32:40] = (400_000).to_bytes(8, "little")
+        raw[48] = 0
+        raw[81] = 0
+        raw[82] = 0
+        raw[83:115] = bytes(Pubkey.from_string(WRAPPED_SOL_MINT))
+        response = {"value": {
+            "owner": str(pump_program),
+            "data": [base64.b64encode(bytes(raw)).decode("ascii"), "base64"],
+        }}
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value=response)):
+            state = await _get_pump_curve_state(MINT, force_refresh=True)
+        self.assertEqual(state["real_quote_reserves"], 400_000)
+        self.assertEqual(state["quote_mint"], WRAPPED_SOL_MINT)
+        self.assertFalse(state["is_cashback_coin"])
+
+    async def test_shrine_6024_is_classified_as_reserve_bound_before_account_rewrite(self):
+        order = {"tx": "original-v3", "expectedOut": "1000000"}
+        curve_state = {
+            "quote_mint": WRAPPED_SOL_MINT,
+            "real_quote_reserves": 500_000,
+            "is_cashback_coin": False,
+            "complete": False,
+        }
+        with patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={
+                 "ok": False, "error": {"InstructionError": [3, {"Custom": 6024}]},
+                 "logs": ["custom program error: 0x1788"],
+             })), \
+             patch("sniper_execution._get_pump_curve_state", new=AsyncMock(return_value=curve_state)), \
+             patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock()) as normalize:
+            returned_order, result, modified = await _get_preflighted_shrine_sell_order(
+                public_key=WALLET, mint=MINT, amount=10, max_slippage_bps=300,
+            )
+        self.assertEqual(returned_order, order)
+        self.assertFalse(modified)
+        self.assertEqual(result["reserve_bound"]["real_quote_reserves_lamports"], "500000")
+        normalize.assert_not_awaited()
+
     async def test_shrine_sell_preflight_uses_original_v3_when_it_simulates(self):
         order = {"tx": "original-v3"}
         with patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)), \
@@ -107,6 +155,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
                  {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]},
                  {"ok": True},
              ])) as simulate, \
+             patch("sniper_execution._get_pump_curve_state", new=AsyncMock(return_value=None)), \
              patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock(return_value=normalized)) as normalize:
             result = await simulate_shrine_sell(
                 public_key=WALLET, mint=MINT, amount=10,

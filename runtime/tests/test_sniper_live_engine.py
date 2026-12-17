@@ -163,6 +163,42 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool, "jupiter")
         self.assertEqual(simulated[-1], "jupiter")
 
+    async def test_sell_preflight_resizes_directly_from_real_reserve_ratio(self):
+        simulated = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            if path == "rpc/sniper_wallet_get":
+                return {"publicKey": "11111111111111111111111111111111", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "10000", "decimals": 0}
+
+        async def simulator(**kwargs):
+            amount = Decimal(str(kwargs["amount"]))
+            simulated.append(amount)
+            if amount == Decimal("10000"):
+                return {
+                    "ok": False, "error": {"InstructionError": [3, {"Custom": 6024}]},
+                    "logs": ["custom program error: 0x1788"],
+                    "reserve_bound": {
+                        "expected_out_lamports": "1000000",
+                        "real_quote_reserves_lamports": "100000",
+                    },
+                }
+            return {"ok": True, "error": None, "logs": [], "expectedOut": "80000"}
+
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+            chunk, unit, pool = await _prepare_safe_live_sell_chunk(
+                request, telegram_id=16, mint=MINT, remaining=Decimal("10000"), simulator=simulator,
+            )
+
+        self.assertEqual(chunk, Decimal("800.000000"))
+        self.assertEqual(pool, "auto")
+        self.assertEqual(simulated, [Decimal("10000"), Decimal("800.000000")])
+
     async def test_sell_preflight_bisects_between_pump_overflow_and_slippage_floor(self):
         simulated = []
 
