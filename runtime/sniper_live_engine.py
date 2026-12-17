@@ -119,7 +119,16 @@ async def process_live_entry_candidates(
     if not isinstance(rows, list):
         return {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0, "failed": 0, "errors": 1}
     checked = submitted = confirmed = unknown = failed = errors = 0
-    candidates = [row for row in rows[:max(1, min(int(limit), 50))] if isinstance(row, dict)]
+    # The database feed may return a large backlog. Always process the newest
+    # qualifying signal first; oldest-first ordering lets stale launches consume
+    # the bounded batch and delays the only candidates that can still be traded.
+    candidates = [row for row in rows if isinstance(row, dict)]
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    candidates.sort(
+        key=lambda row: _parse_datetime(row.get("launch_at")) or oldest,
+        reverse=True,
+    )
+    candidates = candidates[:max(1, min(int(limit), 50))]
     for row in candidates:
         if not isinstance(row, dict):
             continue
