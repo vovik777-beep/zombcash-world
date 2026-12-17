@@ -118,7 +118,8 @@ async def process_live_entry_candidates(
     rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
     if not isinstance(rows, list):
         return {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0, "failed": 0, "errors": 1}
-    checked = submitted = confirmed = unknown = failed = errors = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = 0
+    blocked_users = set()
     candidates = [row for row in rows[:max(1, min(int(limit), 50))] if isinstance(row, dict)]
     for row in candidates:
         if not isinstance(row, dict):
@@ -129,8 +130,18 @@ async def process_live_entry_candidates(
             mint = str(row.get("mint") or "")
             launch_at = str(row.get("launch_at") or "")
             amount = float(row.get("max_trade_sol"))
+            if telegram_id in blocked_users:
+                capacity_skips += 1
+                continue
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
+                continue
+            # The SQL query applies this same 15s window. Earlier candidates may
+            # have consumed it while serial submissions waited for confirmation.
+            entry_at = _parse_datetime(row.get("entry_at"))
+            now = datetime.now(timezone.utc)
+            if entry_at is None or not now - timedelta(seconds=15) <= entry_at <= now + timedelta(seconds=5):
+                stale += 1
                 continue
             client_order_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
@@ -156,16 +167,16 @@ async def process_live_entry_candidates(
         except Exception as exc:
             detail = str(exc).lower()
             if "live_max_open_positions_reached" in detail:
-                log.info(
-                    "[Sniper] Entry sweep stopped at configured active-position limit checked=%s",
-                    checked,
-                )
-                break
+                blocked_users.add(telegram_id)
+                capacity_skips += 1
+                log.info("[Sniper] Entry sweep reached one user's configured active-position limit")
+                continue
             errors += 1
             log.warning("Live entry candidate failed (%s)", type(exc).__name__)
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
+        "stale": stale, "capacity_skips": capacity_skips,
     }
 
 
@@ -348,7 +359,7 @@ async def _prepare_safe_live_sell_chunk(
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
     # not suppress the other SELL routes.
-    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
+    for pool in ("pump", "raydium"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
@@ -448,6 +459,18 @@ async def _prepare_safe_live_sell_chunk(
                     else min(overflow_upper_bound, candidate)
                 )
                 reserve_bound = simulation.get("reserve_bound") if isinstance(simulation, dict) else None
+                if isinstance(reserve_bound, dict):
+                    # A real, SOL-denominated reserve below the already existing
+                    # minimum-fee guard cannot produce an economic chunk at ANY size.
+                    # Leave the position open and try the next independent route.
+                    try:
+                        reserve = Decimal(str(reserve_bound["real_quote_reserves_lamports"]))
+                        if reserve.is_finite() and 0 <= reserve < _sell_min_fee_lamports():
+                            log.warning("Live SELL reserve below fee floor; skipping venue mint=%s pool=%s reserve=%s",
+                                        mint, pool, reserve)
+                            break
+                    except (KeyError, InvalidOperation, TypeError, ValueError):
+                        pass
                 if isinstance(reserve_bound, dict) and slippage_lower_bound is None:
                     try:
                         expected_out = Decimal(str(reserve_bound.get("expected_out_lamports") or "0"))
@@ -1327,7 +1350,7 @@ async def live_entry_worker(supabase_request, state) -> None:
                     state["liveEntryLastAt"] = int(time.time() * 1000)
                     state["liveEntryLastSweep"] = result
                     if result["checked"]:
-                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s", result["checked"], result["confirmed"], result["failed"], result["errors"])
+                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s stale=%s capacity_skips=%s", result["checked"], result["confirmed"], result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

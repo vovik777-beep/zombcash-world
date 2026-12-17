@@ -115,7 +115,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             simulated.append((kwargs["pool"], kwargs["amount"]))
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
+            if kwargs["pool"] == "raydium":
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
@@ -127,8 +127,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
-        self.assertEqual(pool, "pump-amm")
-        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("pump-amm", 60000.0)])
+        self.assertEqual(pool, "raydium")
+        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("raydium", 60000.0)])
 
 
 
@@ -223,6 +223,37 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("800.000000"))
         self.assertEqual(pool, "auto")
         self.assertEqual(simulated, [Decimal("10000"), Decimal("800.000000")])
+
+    async def test_sell_tiny_reserve_skips_venue_but_independent_route_still_works(self):
+        simulated = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            return {"publicKey": "11111111111111111111111111111111",
+                    "status": "active", "custodyMode": "managed"}
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "10000", "decimals": 0}
+
+        for reserve in ("0", "24"):
+            simulated.clear()
+            async def simulator(**kwargs):
+                simulated.append(kwargs["pool"])
+                if kwargs["pool"] == "jupiter":
+                    return {"ok": True, "expectedOut": "80000"}
+                if kwargs["pool"] == "shrine":
+                    return {"ok": False, "error": {"InstructionError": [3, {"Custom": 6024}]},
+                            "reserve_bound": {"expected_out_lamports": "1000000",
+                                              "real_quote_reserves_lamports": reserve}}
+                raise ValueError("route unavailable")
+
+            with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+                chunk, _, pool = await _prepare_safe_live_sell_chunk(
+                    request, telegram_id=16, mint=MINT, remaining=Decimal("10000"), simulator=simulator)
+            self.assertEqual(pool, "jupiter")
+            self.assertEqual(chunk, Decimal("10000"))
+            self.assertEqual(simulated, ["auto", "pump", "raydium", "shrine", "jupiter"])
 
     async def test_sell_preflight_bisects_between_pump_overflow_and_slippage_floor(self):
         simulated = []
@@ -363,7 +394,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             simulated.append(kwargs["pool"])
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
+            if kwargs["pool"] == "pump":
                 raise RuntimeError("HTTP 400: no PumpSwap pool for this mint")
             if kwargs["pool"] == "raydium":
                 return {"ok": True, "error": None, "logs": []}
@@ -378,7 +409,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "raydium")
-        self.assertEqual(simulated[:14], ["auto"] * 8 + ["pump"] * 4 + ["pump-amm", "raydium"])
+        self.assertEqual(simulated, ["auto"] * 8 + ["pump", "raydium"])
 
     async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
         requests = []
@@ -507,7 +538,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(path, "rpc/sniper_live_entry_candidates")
             return [{
                 "telegram_id": 7, "mint": MINT, "launch_at": "2026-11-28T19:59:00+00:00",
-                "max_trade_sol": 0.02, "max_slippage_bps": 300,
+                "max_trade_sol": 0.02, "max_slippage_bps": 300, "entry_at": datetime.now(timezone.utc).isoformat(),
             }]
         async def submit_order(**kwargs):
             calls.append(kwargs)
@@ -525,7 +556,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             return [{
                 "telegram_id": 7, "mint": MINT, "launch_at": "2026-11-28T19:59:00+00:00",
-                "max_trade_sol": 0.02, "max_slippage_bps": 300,
+                "max_trade_sol": 0.02, "max_slippage_bps": 300, "entry_at": datetime.now(timezone.utc).isoformat(),
             }]
         async def submit_order(**kwargs):
             calls.append(kwargs)
@@ -534,6 +565,30 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(result["checked"], 1)
         self.assertEqual(len(calls), 1)
+
+    async def test_entry_rechecks_freshness_and_capacity_per_user(self):
+        now = datetime.now(timezone.utc)
+        calls = []
+        rows = [
+            {"telegram_id": user, "mint": MINT, "launch_at": str(index),
+             "entry_at": (now - timedelta(seconds=age)).isoformat(), "max_trade_sol": .02}
+            for index, (user, age) in enumerate(((1, 0), (1, 0), (2, 16), (3, 0)))
+        ]
+
+        async def request(*args, **kwargs):
+            return rows
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs["telegram_id"])
+            if kwargs["telegram_id"] == 1:
+                raise RuntimeError("live_max_open_positions_reached")
+            return {"status": "confirmed"}
+
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(calls, [1, 3])
+        self.assertEqual(result["stale"], 1)
+        self.assertEqual(result["capacity_skips"], 2)
+        self.assertEqual(result["confirmed"], 1)
 
     async def test_manual_close_sells_only_owned_quantity_after_fresh_preflight(self):
         calls = []
