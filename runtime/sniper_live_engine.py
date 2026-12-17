@@ -1198,25 +1198,11 @@ async def process_live_exit_positions(
                 if not fresh_quantity.is_finite() or fresh_quantity <= 0:
                     continue
 
-                try:
-                    fresh_blocked_rows = await supabase_request(
-                        "POST", "rpc/sniper_live_sell_blocked_mints", payload={}
-                    )
-                except Exception as exc:
-                    log.warning("[Sniper] SELL skipped: fresh pending guard unavailable mint=%s error=%s", mint, type(exc).__name__)
-                    continue
-                if not isinstance(fresh_blocked_rows, list):
-                    log.warning("[Sniper] SELL skipped: invalid fresh pending guard mint=%s", mint)
-                    continue
-                if any(
-                    isinstance(item, dict)
-                    and int(item.get("telegram_id") or 0) == telegram_id
-                    and str(item.get("mint") or "") == mint
-                    for item in fresh_blocked_rows
-                ):
-                    log.info("[Sniper] SELL already pending after lock mint=%s; duplicate preflight suppressed", mint)
-                    continue
-
+                # The current row's last_exit_order_id plus the database retry
+                # gate is authoritative here: pending/unknown/confirmed-unfilled
+                # orders all return false, while confirmed fills permit the next
+                # partial chunk. The initial blocked-mint snapshot remains a
+                # fail-safe for orders not yet linked to the position row.
                 fresh_previous_exit = str(fresh_row.get("last_exit_order_id") or "")
                 if fresh_previous_exit:
                     retry_allowed = await supabase_request(
