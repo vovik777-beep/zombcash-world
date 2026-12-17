@@ -96,7 +96,7 @@ def _token_accounts_result(result: Any, owner: str, mint: str) -> tuple[list[dic
     return rows, total, decimals or 0, program_id or ""
 
 
-async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint: str | None) -> tuple[bytes, str, int, int]:
+async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint: str | None, reserve_lamports: int) -> tuple[bytes, str, int, int]:
     try:
         keypair = Keypair.from_base58_string(secret)
         owner = Pubkey.from_string(public_key)
@@ -119,7 +119,7 @@ async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint
         lamports = balance.get("value") if isinstance(balance, dict) else None
         if not isinstance(lamports, int) or isinstance(lamports, bool) or lamports <= 0:
             raise WithdrawalError("sol_balance_invalid")
-        reserve = int(os.getenv("SNIPER_WITHDRAWAL_SOL_RESERVE_LAMPORTS", "10000000"))
+        reserve = int(reserve_lamports)
         if reserve < 5000000 or reserve > 1000000000:
             raise WithdrawalError("sol_reserve_configuration_invalid")
         instructions = [Instruction(
@@ -234,10 +234,21 @@ async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint
 async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> dict:
     if not isinstance(body, dict) or body.get("confirmation") != "WITHDRAW ASSET":
         raise WithdrawalError("explicit_withdrawal_confirmation_required")
-    allowed_source = os.getenv("SNIPER_WITHDRAWAL_SOURCE_WALLET", "").strip()
-    destination = os.getenv("SNIPER_WITHDRAWAL_DESTINATION", "").strip()
-    if not PUBKEY_RE.fullmatch(allowed_source) or not PUBKEY_RE.fullmatch(destination):
-        raise WithdrawalError("withdrawal_destination_not_configured_or_not_allowed")
+    config = await supabase_request(
+        "POST", "rpc/sniper_wallet_withdrawal_config_get",
+        payload={"p_telegram_id": int(telegram_id)},
+    )
+    if not isinstance(config, dict) or config.get("enabled") is not True:
+        raise WithdrawalError("withdrawal_database_config_missing_or_disabled")
+    allowed_source = str(config.get("source_wallet") or "").strip()
+    destination = str(config.get("destination") or "").strip()
+    try:
+        reserve_lamports = int(config.get("sol_reserve_lamports"))
+    except (TypeError, ValueError) as exc:
+        raise WithdrawalError("withdrawal_database_reserve_invalid") from exc
+    if (not PUBKEY_RE.fullmatch(allowed_source) or not PUBKEY_RE.fullmatch(destination)
+            or allowed_source == destination or not 5000000 <= reserve_lamports <= 1000000000):
+        raise WithdrawalError("withdrawal_database_config_invalid")
     try:
         request_id = str(uuid.UUID(str(body.get("requestId") or "")))
     except Exception as exc:
@@ -273,7 +284,7 @@ async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> d
         raise WithdrawalError("managed_wallet_secret_unavailable")
 
     raw, signature, amount_raw, fee_lamports = await _build_signed_withdrawal(
-        str(wallet["publicKey"]), secret, kind, mint
+        str(wallet["publicKey"]), secret, kind, mint, reserve_lamports
     )
     claim = await supabase_request("POST", "rpc/sniper_wallet_withdrawal_claim", payload={
         "p_request_id": request_id, "p_telegram_id": int(telegram_id),
