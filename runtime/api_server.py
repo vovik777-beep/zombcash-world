@@ -3728,6 +3728,13 @@ async def sniper_wallet_info(request):
         live_status = await _sniper_live_engine_status()
         return web.json_response({
             "ok": True,
+            "withdrawal": {
+                "enabled": bool(isinstance(wallet, dict)
+                                and wallet.get("publicKey") == os.getenv("SNIPER_WITHDRAWAL_SOURCE_WALLET", "").strip()
+                                and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", os.getenv("SNIPER_WITHDRAWAL_DESTINATION", "").strip())),
+                "destination": os.getenv("SNIPER_WITHDRAWAL_DESTINATION", "").strip()
+                    if isinstance(wallet, dict) and wallet.get("publicKey") == os.getenv("SNIPER_WITHDRAWAL_SOURCE_WALLET", "").strip() else None,
+            },
             "wallet": wallet if isinstance(wallet, dict) and wallet.get("publicKey") else None,
             "trading": {
                 "enabled": bool(row.get("enabled", False)),
@@ -3790,6 +3797,44 @@ async def sniper_wallet_provision(request):
             "error": "Could not create your secure trading wallet. Please retry later."
         }, status=503)
 
+
+async def sniper_wallet_withdraw(request):
+    """Perform one explicit, allow-listed SOL or SPL/Token-2022 withdrawal."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    try:
+        from sniper_wallet_withdrawal import handle_withdrawal, WithdrawalError
+        result = await handle_withdrawal(int(telegram_id), body, _supabase_request)
+        status = str(result.get("status") or "")
+        return web.json_response(result, status=200 if result.get("ok") else (202 if status in {"submitted", "unknown"} else 409), headers={"Cache-Control": "no-store"})
+    except WithdrawalError as exc:
+        log.warning("Manual wallet withdrawal rejected code=%s", exc.code)
+        return web.json_response({"ok": False, "error": exc.code}, status=409, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Manual wallet withdrawal failed (%s)", type(exc).__name__)
+        return web.json_response({"ok": False, "error": "withdrawal_service_unavailable"}, status=503, headers={"Cache-Control": "no-store"})
+
+async def sniper_wallet_withdrawal_status(request):
+    """Return and reconcile the active manual withdrawal for the authenticated wallet."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        from sniper_wallet_withdrawal import check_withdrawal_status
+        result = await check_withdrawal_status(int(telegram_id), _supabase_request)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Manual wallet withdrawal status lookup failed (%s)", type(exc).__name__)
+        return web.json_response({"ok": False, "error": "withdrawal_status_unavailable"}, status=503, headers={"Cache-Control": "no-store"})
 
 async def sniper_wallet_balance(request):
     """Return confirmed native SOL and all SPL/Token-2022 balances for the authenticated wallet."""
@@ -5594,6 +5639,8 @@ app.router.add_get("/api/sniper/wallet/parked-balances", sniper_parked_wallet_ba
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
 app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
+app.router.add_post("/api/sniper/wallet/withdraw", sniper_wallet_withdraw)
+app.router.add_get("/api/sniper/wallet/withdrawal-status", sniper_wallet_withdrawal_status)
 app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
