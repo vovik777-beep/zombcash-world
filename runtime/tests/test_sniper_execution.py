@@ -130,7 +130,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["router"], "shrine")
         get_order.assert_awaited_once()
-        normalize.assert_awaited_once()
+        normalize.assert_not_awaited()
         simulate.assert_awaited_once_with(order)
 
     async def test_shrine_executor_uses_our_rpc_for_modified_locally_signed_transaction(self):
