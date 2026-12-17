@@ -352,13 +352,13 @@ def _append_pump_v2_remaining_account(
     message: MessageV0, mint: str, resolved_account_keys: list[Pubkey] | None = None,
     user: Pubkey | None = None,
 ) -> MessageV0:
-    """Append only the new Pump/PumpSwap v2 remaining account.
+    """Append the Pump v2 and current fee-recipient tail accounts in protocol order.
 
-    Pump SellV3 already has userVolumeAccumulator in its fixed account list.
-    The cashback upgrade adds bonding_curve_v2 as the final remaining account;
-    duplicating userVolumeAccumulator at the tail shifts the remaining-account
-    layout and can trigger Pump's on-chain Overflow (6024).
+    SellV3 already has userVolumeAccumulator and buybackFeeRecipient in its
+    fixed account list. The post-cashback / fee-recipient upgrades additionally
+    require bonding_curve_v2 followed by a writable protocol fee recipient.
     """
+
     if not isinstance(message, MessageV0):
         raise LiveExecutionError("pump_v2_requires_versioned_transaction")
     static_keys = list(message.account_keys)
@@ -397,8 +397,13 @@ def _append_pump_v2_remaining_account(
         )
         # SellV3's IDL declares userVolumeAccumulator as a fixed writable
         # account. It must already be present in PumpPortal's route account set.
+        protocol_fee_recipient = Pubkey.from_string(
+            "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp"
+        )
         fixed_accounts = [(user_volume_accumulator, True)]
-        required_accounts = [(bonding_curve_v2, False)]
+        # Pump's current breaking-fee-recipient notice requires this mutable
+        # protocol recipient AFTER bonding_curve_v2 in both buy and sell tails.
+        required_accounts = [(bonding_curve_v2, False), (protocol_fee_recipient, True)]
 
     loaded_writable_count = sum(len(bytes(lookup.writable_indexes)) for lookup in message.address_table_lookups)
     static_writable_end = len(static_keys) - int(message.header.num_readonly_unsigned_accounts)
@@ -505,6 +510,9 @@ async def _prepare_local_trade_order_v2_accounts(
         )
         bonding_curve_v2, _ = Pubkey.find_program_address(
             [b"bonding-curve-v2", bytes(Pubkey.from_string(mint))], pump_program
+        )
+        protocol_fee_recipient = Pubkey.from_string(
+            "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp"
         )
         updated_resolved = list(updated.account_keys) + list(resolved[len(message.account_keys):])
         for instruction in updated.instructions:
