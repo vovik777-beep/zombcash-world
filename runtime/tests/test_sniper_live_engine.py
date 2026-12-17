@@ -1630,5 +1630,5 @@ class LiveExitPositionRetentionTests(unittest.TestCase):
             Path(__file__).resolve().parents[1] / "sniper_live_engine.py"
         ).read_text(encoding="utf-8")
         self.assertIn("rpc/sniper_live_position_park_after_exit_failure", engine)
-        self.assertIn('if detail == "live_sell_below_fee_floor":', engine)
+        self.assertIn('if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:', engine)
         self.assertIn("Other no-route failures remain open", engine)
