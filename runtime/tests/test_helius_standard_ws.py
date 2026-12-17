@@ -183,3 +183,11 @@ class HeliusBudgetFallbackTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_provider_selection_honors_budget_cooldown():
+    from helius_standard_ws import select_trade_feed_provider
+    assert select_trade_feed_provider("helius", "quicknode", 100, 99) == "quicknode"
+    assert select_trade_feed_provider("helius", None, 100, 99) is None
+    assert select_trade_feed_provider("helius", "quicknode", 100, 100) == "helius"
+    assert select_trade_feed_provider(None, "quicknode", 0, 100) == "quicknode"

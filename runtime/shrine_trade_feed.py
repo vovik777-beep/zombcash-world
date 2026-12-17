@@ -247,7 +247,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, trade_writer=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     if paper_mint_queue is None:
@@ -386,6 +386,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         )
                         if not normalized:
                             return None
+                        if trade_writer is not None:
+                            await trade_writer.enqueue(normalized)
+                            return True
                         try:
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
                             feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1

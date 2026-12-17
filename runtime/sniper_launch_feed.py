@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
+from sniper_trade_batch import TradeBatchWriter
 from corto_trade_feed import corto_shadow_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
@@ -406,6 +407,7 @@ def _normalize_pumpportal_trade_event(payload):
 
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
     launch_enabled = asyncio.Event()
+    trade_writer = None
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     shrine_mint_queue = asyncio.Queue(maxsize=25)
     shrine_paper_mint_queue = asyncio.Queue(maxsize=40)
@@ -696,6 +698,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                              str(event.get("quoteMint") or "")[:48],
                                              str(event.get("quoteContextResolved"))[:8])
                                     continue
+                                if trade_writer is not None:
+                                    await trade_writer.enqueue(normalized)
+                                    continue
                                 try:
                                     await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
                                     FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
@@ -805,6 +810,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     FEED_STATE["pumpportalTradeEventsSeen"] = int(FEED_STATE.get("pumpportalTradeEventsSeen", 0)) + 1
                                     normalized_trade = _normalize_pumpportal_trade_event(payload)
                                     if normalized_trade:
+                                        if trade_writer is not None:
+                                            await trade_writer.enqueue(normalized_trade)
+                                            continue
                                         try:
                                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized_trade})
                                             FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
@@ -917,6 +925,17 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             await asyncio.sleep(300)
 
     async def startup(application: web.Application) -> None:
+        nonlocal trade_writer
+        FEED_STATE["tradeBatch"] = {"status": "disabled"}
+        if os.getenv("SNIPER_TRADE_BATCH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+            try:
+                if not await TradeBatchWriter.supported(supabase_request):
+                    raise RuntimeError("batch_rpc_unavailable")
+                trade_writer = TradeBatchWriter(supabase_request, FEED_STATE)
+                application["sniper_trade_batch_task"] = asyncio.create_task(trade_writer.run())
+            except Exception as exc:
+                FEED_STATE["tradeBatch"] = {"status": "unavailable", "lastError": type(exc).__name__}
+                log.warning("[Sniper] Batch RPC unavailable; retaining individual trade writes")
         application["sniper_launch_feed_set_enabled"] = set_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
@@ -925,7 +944,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queue, supabase_request, FEED_STATE)
         )
         application["shrine_trade_feed_task"] = asyncio.create_task(
-            shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue)
+            shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue, trade_writer=trade_writer)
         )
         application["corto_shadow_trade_feed_task"] = asyncio.create_task(
             corto_shadow_trade_worker(launch_enabled, FEED_STATE)
@@ -934,7 +953,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
         )
         application["helius_trade_feed_task"] = asyncio.create_task(
-            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
+            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, trade_writer=trade_writer)
         )
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
         application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
@@ -981,6 +1000,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 except asyncio.CancelledError:
                     pass
 
+        if trade_writer is not None:
+            await trade_writer.stop(application["sniper_trade_batch_task"])
+
     async def list_launches(request: web.Request) -> web.Response:
         if request.headers.get("Origin", "") != allowed_origin:
             return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -1004,6 +1026,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "received": int(FEED_STATE["received"]),
                     "tradesReceived": int(FEED_STATE["tradesReceived"]),
                     "tradeStreamingEnabled": bool(FEED_STATE["tradeStreamingEnabled"]),
+                    "tradeBatch": FEED_STATE.get("tradeBatch", {"status": "disabled"}),
                     "tradeStreamSource": FEED_STATE["tradeStreamSource"],
                     "subscribedMints": int(FEED_STATE["subscribedMints"]),
                     "heliusEnabled": bool(FEED_STATE["heliusEnabled"]),
