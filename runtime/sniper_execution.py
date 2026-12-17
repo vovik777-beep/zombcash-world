@@ -516,10 +516,14 @@ async def _prepare_local_trade_order_v2_accounts(
                 str(updated_resolved[index]) if index < len(updated_resolved) else "out_of_range"
                 for index in account_indexes
             ]
+            instruction_data = bytes(instruction.data)
+            sell_amount_raw = int.from_bytes(instruction_data[8:16], "little") if len(instruction_data) >= 24 else None
+            min_sol_output_lamports = int.from_bytes(instruction_data[16:24], "little") if len(instruction_data) >= 24 else None
             tail_start = max(0, len(account_keys) - 12)
             log.info(
-                "%s Pump SellV3 account diagnostic mint=%s discriminator=%s account_count=%s uva_positions=%s curve_v2_positions=%s tail=%s",
-                provider, mint, bytes(instruction.data)[:8].hex(), len(account_keys),
+                "%s Pump SellV3 account diagnostic mint=%s discriminator=%s data_len=%s amount_raw=%s min_sol_output_lamports=%s account_count=%s uva_positions=%s curve_v2_positions=%s tail=%s",
+                provider, mint, instruction_data[:8].hex(), len(instruction_data),
+                sell_amount_raw, min_sol_output_lamports, len(account_keys),
                 [i for i, key in enumerate(account_keys) if key == str(user_volume_accumulator)],
                 [i for i, key in enumerate(account_keys) if key == str(bonding_curve_v2)],
                 [f"{i}:{key}" for i, key in enumerate(account_keys[tail_start:], start=tail_start)],
