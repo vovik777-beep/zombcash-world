@@ -379,6 +379,16 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             pump_usd = await current_pump_usd_price()
                         elif payload.get("sol_amount") in (None, "") and quote_asset not in USD_STABLE_QUOTES and quote_asset not in {SOL_MINT, "SOL", "WSOL"}:
                             quote_usd = await current_quote_usd_price(quote_asset)
+                        # A temporary price-provider failure is retryable. Do not
+                        # normalize it into a rejected event or lose the raw trade.
+                        if payload.get("sol_amount") in (None, ""):
+                            if quote_asset in USD_STABLE_QUOTES and not (sol_usd and sol_usd > 0):
+                                return "retry"
+                            if quote_asset == PUMP_MINT and not (sol_usd and sol_usd > 0 and pump_usd and pump_usd > 0):
+                                return "retry"
+                            if quote_asset not in USD_STABLE_QUOTES and quote_asset not in {SOL_MINT, "SOL", "WSOL"} and quote_asset != PUMP_MINT:
+                                if not (sol_usd and sol_usd > 0 and quote_usd and quote_usd > 0):
+                                    return "retry"
                         normalized = normalize_shrine_trade(
                             payload, quote_mint=quote_asset or None,
                             sol_usd_price=sol_usd, pump_usd_price=pump_usd,
@@ -433,13 +443,23 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             if not quote:
                                 raise RuntimeError("shrine_metadata_quote_missing")
                             quote_mints[mint] = quote
-                            queued = pending_trades.pop(mint, [])
+                            queued = pending_trades.get(mint, [])
+                            retry_queue = []
                             for pending in queued:
                                 result = await persist_trade(pending, quote)
-                                if result is None:
-                                    feed_state["shrineTradeInvalidEvents"] = int(feed_state.get("shrineTradeInvalidEvents", 0)) + 1
-                                    feed_state["shrineTradeLastInvalidReason"] = "metadata_quote_not_supported"
-                            log.info("[Sniper] Shrine quote resolved mint=%s quote=%s pending=%s", mint, quote, len(queued))
+                                if result is not True:
+                                    # Keep transient quote-price or Supabase failures
+                                    # for a later retry; the queue remains bounded.
+                                    retry_queue.append(pending)
+                                    if result is None:
+                                        feed_state["shrineTradeInvalidEvents"] = int(feed_state.get("shrineTradeInvalidEvents", 0)) + 1
+                                        feed_state["shrineTradeLastInvalidReason"] = "metadata_quote_not_supported"
+                            if retry_queue:
+                                pending_trades[mint] = retry_queue[-20:]
+                                feed_state["shrineTradePendingQuoteRetries"] = int(feed_state.get("shrineTradePendingQuoteRetries", 0)) + len(retry_queue)
+                            else:
+                                pending_trades.pop(mint, None)
+                            log.info("[Sniper] Shrine quote resolved mint=%s quote=%s pending=%s retry=%s", mint, quote, len(queued), len(retry_queue))
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:
@@ -632,6 +652,14 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     pending.append(payload)
                                 continue
                             persist_result = await persist_trade(payload, quote_value)
+                            if persist_result == "retry":
+                                pending = pending_trades.setdefault(mint_value, [])
+                                if len(pending) < 20:
+                                    pending.append(payload)
+                                    feed_state["shrineTradePendingQuoteRetries"] = int(feed_state.get("shrineTradePendingQuoteRetries", 0)) + 1
+                                else:
+                                    feed_state["shrineTradePendingQuoteDrops"] = int(feed_state.get("shrineTradePendingQuoteDrops", 0)) + 1
+                                continue
                             if persist_result is None:
                                 feed_state["shrineTradeInvalidEvents"] = int(feed_state.get("shrineTradeInvalidEvents", 0)) + 1
                                 context = {"payload_type": type(payload).__name__}
