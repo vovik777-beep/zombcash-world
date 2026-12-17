@@ -454,7 +454,7 @@ class SniperExecutionTests(unittest.TestCase):
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         builder = source[source.index("async def _build_pumpportal_message"):source.index("async def _build_unsigned_pumpportal_transaction")]
         self.assertIn('if status == 400 and trade_request.get("pool") == "auto":', builder)
-        self.assertIn('("pump", "pump-amm", "raydium")', builder)
+        self.assertIn('("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk")', builder)
         self.assertIn('trade_request["pool"] = candidate_pool', builder)
         self.assertLess(builder.index("candidate_status == 200"), builder.index("if status != 200:"))
 
