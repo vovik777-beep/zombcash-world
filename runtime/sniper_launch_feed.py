@@ -16,6 +16,7 @@ from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker
+from sniper_runtime_signals import entry_signalling_request
 from shrine_trade_feed import enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_trade_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
@@ -406,6 +407,8 @@ def _normalize_pumpportal_trade_event(payload):
 
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
     launch_enabled = asyncio.Event()
+    entry_signal = asyncio.Event()
+    feed_request = entry_signalling_request(supabase_request, entry_signal, launch_enabled, FEED_STATE)
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     shrine_mint_queue = asyncio.Queue(maxsize=25)
     shrine_paper_mint_queue = asyncio.Queue(maxsize=40)
@@ -697,7 +700,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                              str(event.get("quoteContextResolved"))[:8])
                                     continue
                                 try:
-                                    await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
+                                    await feed_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
                                     FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
                                     FEED_STATE["lastTradeAt"] = int(time.time() * 1000)
                                     FEED_STATE["pumpdevLastError"] = None
@@ -806,7 +809,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     normalized_trade = _normalize_pumpportal_trade_event(payload)
                                     if normalized_trade:
                                         try:
-                                            await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized_trade})
+                                            await feed_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized_trade})
                                             FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
                                             FEED_STATE["lastTradeAt"] = int(time.time() * 1000)
                                             FEED_STATE["pumpportalTradeLastError"] = None
@@ -921,7 +924,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queue, supabase_request, FEED_STATE)
         )
         application["shrine_trade_feed_task"] = asyncio.create_task(
-            shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue)
+            shrine_trade_worker(launch_enabled, shrine_mint_queue, feed_request, FEED_STATE, shrine_paper_mint_queue)
         )
         application["corto_shadow_trade_feed_task"] = asyncio.create_task(
             corto_shadow_trade_worker(launch_enabled, FEED_STATE)
@@ -930,7 +933,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
         )
         application["helius_trade_feed_task"] = asyncio.create_task(
-            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
+            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, feed_request, FEED_STATE)
         )
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
         application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
@@ -944,7 +947,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_fill_reconciliation_worker(supabase_request, FEED_STATE)
         )
         application["sniper_live_entry_task"] = asyncio.create_task(
-            live_entry_worker(supabase_request, FEED_STATE)
+            live_entry_worker(supabase_request, FEED_STATE, entry_signal=entry_signal)
         )
         application["sniper_live_exit_task"] = asyncio.create_task(
             live_exit_worker(supabase_request, FEED_STATE)
@@ -1042,6 +1045,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "liveEntryLastAt": FEED_STATE.get("liveEntryLastAt"),
                     "liveEntryLastSweep": FEED_STATE.get("liveEntryLastSweep"),
                     "liveEntryLastError": FEED_STATE.get("liveEntryLastError"),
+                    "liveEntryLastSweepMs": FEED_STATE.get("liveEntryLastSweepMs"),
+                    "liveEntryWakeReason": FEED_STATE.get("liveEntryWakeReason"),
+                    "liveEntrySignalCount": int(FEED_STATE.get("liveEntrySignalCount", 0)),
                     "liveExitStatus": FEED_STATE.get("liveExitStatus"),
                     "liveExitLastAt": FEED_STATE.get("liveExitLastAt"),
                     "liveExitLastSweep": FEED_STATE.get("liveExitLastSweep"),

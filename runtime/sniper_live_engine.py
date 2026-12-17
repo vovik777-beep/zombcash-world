@@ -18,6 +18,7 @@ from sniper_execution import (
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order
+from sniper_runtime_signals import wait_for_entry_poll
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
@@ -348,7 +349,9 @@ async def _prepare_safe_live_sell_chunk(
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
     # not suppress the other SELL routes.
-    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
+    # Keep in sync with the validated Local trade request: unsupported pools
+    # fail before a provider call and cannot produce a viable SELL transaction.
+    for pool in ("pump", "raydium"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
@@ -1309,8 +1312,14 @@ async def process_live_exit_positions(
     return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors}
 
 
-async def live_entry_worker(supabase_request, state) -> None:
+async def live_entry_worker(supabase_request, state, *, entry_signal=None) -> None:
+    wake_reason = "startup"
     while True:
+        # Clear BEFORE checking the database, not after: a BUY written during
+        # a sweep must still wake the next sweep. All safety gates run again.
+        if entry_signal is not None:
+            entry_signal.clear()
+        active = False
         try:
             if not live_execution_ready() or not live_execution_enabled():
                 state["liveEntryStatus"] = "locked"
@@ -1322,8 +1331,13 @@ async def live_entry_worker(supabase_request, state) -> None:
                 elif not live_buy_enabled():
                     state["liveEntryStatus"] = "paused_buys_disabled"
                 else:
+                    started = time.monotonic()
                     result = await process_live_entry_candidates(supabase_request)
+                    active = True
                     state["liveEntryStatus"] = "active"
+                    state["liveEntryLastError"] = None
+                    state["liveEntryLastSweepMs"] = round((time.monotonic() - started) * 1000)
+                    state["liveEntryWakeReason"] = wake_reason
                     state["liveEntryLastAt"] = int(time.time() * 1000)
                     state["liveEntryLastSweep"] = result
                     if result["checked"]:
@@ -1334,7 +1348,12 @@ async def live_entry_worker(supabase_request, state) -> None:
             state["liveEntryStatus"] = "error"
             state["liveEntryLastError"] = type(exc).__name__
             log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
-        await asyncio.sleep(1)
+        if active and entry_signal is not None:
+            wake_reason = await wait_for_entry_poll(entry_signal)
+        else:
+            # Locked/error states keep existing polling/backoff, even under load.
+            await asyncio.sleep(1)
+            wake_reason = "poll"
 
 
 async def live_exit_worker(supabase_request, state) -> None:
