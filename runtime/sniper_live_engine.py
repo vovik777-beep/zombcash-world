@@ -616,6 +616,16 @@ async def _submit_live_sell_in_chunks(
             simulator=simulator,
             expected_exit_sol=bounded_expected_sol,
         )
+        # A fresh quote + successful unsigned simulation proves that a safe
+        # route exists again; clear the continuous-unavailability clock before
+        # any broadcast, even if the later network submission fails.
+        try:
+            await supabase_request(
+                "POST", "rpc/sniper_live_position_clear_exit_unavailable",
+                payload={"p_position_id": position_id},
+            )
+        except Exception as reset_exc:
+            log.warning("[Sniper] Safe-route timer reset failed (%s)", type(reset_exc).__name__)
         result = await submit_order(
             telegram_id=telegram_id,
             client_order_id=str(uuid.uuid4()),
