@@ -623,15 +623,37 @@ async def submit_live_order(
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
         raise LiveExecutionDisabled("live_trading_not_armed")
 
-    # Last-mile Mayhem guard: do not trust launch-feed metadata for a Live buy.
-    # Pump's on-chain bonding-curve account is authoritative. Unknown/unreadable
-    # state fails closed before an order row is prepared; sells are never gated.
-    if side == "buy" and settings.get("exclude_mayhem", True):
+    # Last-mile Pump curve quality gate. The same authoritative on-chain read
+    # verifies Mayhem status, curve completion and real SOL reserves immediately
+    # before order preparation. Unknown state fails closed; sells are untouched.
+    if side == "buy":
         curve_state = await _get_pump_curve_state(mint, force_refresh=True)
-        if not isinstance(curve_state, dict) or not isinstance(curve_state.get("is_mayhem_mode"), bool):
+        if (
+            not isinstance(curve_state, dict)
+            or not isinstance(curve_state.get("is_mayhem_mode"), bool)
+            or not isinstance(curve_state.get("complete"), bool)
+        ):
             raise LiveExecutionDisabled("mayhem_status_unverified")
-        if curve_state["is_mayhem_mode"]:
+        if settings.get("exclude_mayhem", True) and curve_state["is_mayhem_mode"]:
             raise LiveExecutionDisabled("mayhem_token_excluded")
+        if curve_state["complete"]:
+            raise LiveExecutionDisabled("pump_curve_already_completed")
+        try:
+            real_quote_reserves = Decimal(str(curve_state.get("real_quote_reserves")))
+            # Keep the buy no larger than 2% of real curve SOL reserves, with
+            # a 0.25 SOL floor. This avoids entering curves that cannot support
+            # a meaningful exit even when the feed still reports a live launch.
+            minimum_real_quote_reserves = max(
+                Decimal("250000000"),
+                Decimal(str(numeric_amount)) * Decimal("50000000000"),
+            )
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
+        if (
+            not real_quote_reserves.is_finite()
+            or real_quote_reserves < minimum_real_quote_reserves
+        ):
+            raise LiveExecutionDisabled("pump_curve_real_reserves_below_minimum")
     try:
         max_slippage_bps = int(settings.get("max_slippage_bps", 300))
     except (TypeError, ValueError) as exc:
