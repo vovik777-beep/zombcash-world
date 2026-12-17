@@ -542,6 +542,16 @@ async def _submit_live_sell_in_chunks(
                     "p_order_id": str(result["orderId"]),
                 },
             )
+            # A terminal failed SELL releases the active slot. The parked-exit
+            # sweep continues managing it; the DB RPC refuses to park while any
+            # transaction is pending or a confirmed fill awaits accounting.
+            await supabase_request(
+                "POST", "rpc/sniper_live_position_park_after_exit_failure",
+                payload={
+                    "p_position_id": position_id,
+                    "p_reason": f"terminal_sell_failure:{str(result.get('errorCode') or 'unknown')[:80]}",
+                },
+            )
             return {
                 "status": "failed", "closed": False,
                 "remainingAmount": float(remaining), "orders": orders,
@@ -1173,6 +1183,24 @@ async def process_live_exit_positions(
                     str(row.get("mint") or ""),
                 )
                 continue
+            # No-safe-route is a terminal preflight outcome: no transaction
+            # was broadcast. Park it to release the active entry slot. Because
+            # parked positions are included in the exit worker candidate query,
+            # they remain eligible for automatic retries with fresh quotes.
+            if detail == "live_sell_no_safe_chunk":
+                try:
+                    await supabase_request(
+                        "POST", "rpc/sniper_live_position_park_after_exit_failure",
+                        payload={
+                            "p_position_id": str(row.get("position_id") or ""),
+                            "p_reason": "automatic_sell_preflight_no_safe_route",
+                        },
+                    )
+                except Exception as park_exc:
+                    log.warning(
+                        "[Sniper] Could not park no-route position mint=%s (%s)",
+                        str(row.get("mint") or ""), type(park_exc).__name__,
+                    )
             errors += 1
             safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
             log.warning(
