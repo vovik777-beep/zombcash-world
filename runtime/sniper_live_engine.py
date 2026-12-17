@@ -1032,12 +1032,21 @@ async def process_live_exit_positions(
     # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
-    stage_rows = await supabase_request("POST", "rpc/sniper_live_position_exit_stages", payload={})
-    exit_stages = {
-        str(item.get("position_id")): int(item.get("exit_stage") or 0)
-        for item in stage_rows
-        if isinstance(item, dict) and item.get("position_id")
-    } if isinstance(stage_rows, list) else {}
+    staged_exit_state_available = False
+    exit_stages = {}
+    try:
+        stage_rows = await supabase_request("POST", "rpc/sniper_live_position_exit_stages", payload={})
+        if isinstance(stage_rows, list):
+            exit_stages = {
+                str(item.get("position_id")): int(item.get("exit_stage") or 0)
+                for item in stage_rows
+                if isinstance(item, dict) and item.get("position_id")
+            }
+            staged_exit_state_available = True
+    except Exception as exc:
+        # Keep the existing exit policy active until the staged-exit migration
+        # is deployed. Never attempt staged partial sells without durable state.
+        log.warning("[Sniper] Staged exit state unavailable; using legacy exit policy (%s)", type(exc).__name__)
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
     flash_dump_mints = {
         str(item.get("mint")) for item in flash_dump_rows
@@ -1106,12 +1115,18 @@ async def process_live_exit_positions(
                         str(row.get("mint") or ""), net_pct, stop_loss,
                         effective_stop_loss, max_slippage_bps,
                     )
-                elif exit_stage == 0 and net_pct >= 15.0:
+                elif staged_exit_state_available and exit_stage == 0 and net_pct >= 15.0:
                     reason = "take_profit_stage_1"
-                elif exit_stage == 1 and net_pct >= 25.0:
+                elif staged_exit_state_available and exit_stage == 1 and net_pct >= 25.0:
                     reason = "take_profit_stage_2"
-                elif exit_stage >= 2 and peak_net_pct >= 25.0 and net_pct <= peak_net_pct - max(8.0, min(10.0, trailing_distance or 9.0)):
+                elif staged_exit_state_available and exit_stage >= 2 and peak_net_pct >= 25.0 and net_pct <= peak_net_pct - max(8.0, min(10.0, trailing_distance or 9.0)):
                     reason = "trailing_profit_exit"
+                elif not staged_exit_state_available and take_profit > 0 and net_pct >= take_profit:
+                    reason = "take_profit"
+                elif not staged_exit_state_available and take_profit > 0 and peak_net_pct >= take_profit:
+                    profit_lock_floor = max(take_profit - 5.0, peak_net_pct - 5.0)
+                    if net_pct <= profit_lock_floor:
+                        reason = "profit_lock"
                 if reason is None:
                     idle_seconds = int(row.get("idle_exit_seconds") or 0)
                     last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
