@@ -320,8 +320,8 @@ def _normalize_pumpdev_trade_event(payload):
     signature = str(payload.get("signature") or "").strip()
     if not MINT_RE.fullmatch(mint) or not signature or payload.get("quoteMint") != PUMPDEV_SOL_MINT:
         return None
-    if payload.get("quoteContextResolved") is False:
-        return None
+    # quoteMint is explicit in the trade event. When it is the canonical WSOL
+    # mint, no external quote-context lookup is needed to interpret SOL amounts.
     sol_amount = _safe_number(payload.get("solAmount"))
     if sol_amount is None:
         sol_amount = _safe_number(payload.get("quoteAmount"))
@@ -662,8 +662,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         reason = "missing_signature"
                                     elif event.get("quoteMint") != PUMPDEV_SOL_MINT:
                                         reason = "quote_mint_not_sol"
-                                    elif event.get("quoteContextResolved") is False:
-                                        reason = "quote_context_unresolved"
                                     else:
                                         sol_value = _safe_number(event.get("solAmount"))
                                         if sol_value is None:
