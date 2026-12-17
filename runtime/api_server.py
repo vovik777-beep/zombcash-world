@@ -2450,6 +2450,7 @@ async def _close_supabase_session(application):
 async def _supabase_request(method, path, *, payload=None, params=None):
     """Call Supabase through a bounded shared pool; never replay an ambiguous write."""
     global _SUPABASE_DNS_RETRY_AFTER, _SUPABASE_DNS_BACKOFF_SECONDS
+    global _SUPABASE_TIMEOUT_RETRY_AFTER, _SUPABASE_TIMEOUT_BACKOFF_SECONDS
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url or not service_key:
