@@ -1172,22 +1172,60 @@ async def _simulate_shrine_order(order: dict) -> dict:
     }
 
 
-async def simulate_shrine_sell(
+def _is_pump_6024_simulation(simulation: dict) -> bool:
+    if not isinstance(simulation, dict):
+        return False
+    detail = str(simulation.get("error") or "") + " " + " ".join(
+        str(line) for line in simulation.get("logs", []) if line is not None
+    )
+    return "6024" in detail or "0x1788" in detail.lower()
+
+
+async def _get_preflighted_shrine_sell_order(
     *, public_key: str, mint: str, amount: float,
-    max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "shrine",
-) -> dict:
-    """Get and simulate an unsigned Shrine SELL transaction; never accesses wallet secrets."""
-    order = await _shrine_get_sell_order(
+    max_slippage_bps: int, priority_fee_sol: float | None = None,
+) -> tuple[dict, dict, bool]:
+    """Prefer Shrine's original SellV3; add cashback-upgrade PDA only after 6024."""
+    original = await _shrine_get_sell_order(
         public_key=public_key,
         mint=mint,
         amount=amount,
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
     )
-    order = await _prepare_local_trade_order_v2_accounts(
-        order, mint=mint, public_key=public_key, provider="shrine"
+    original_simulation = await _simulate_shrine_order(original)
+    if original_simulation.get("ok") is True:
+        log.info("Shrine SELL original transaction preflight accepted mint=%s", mint)
+        return original, original_simulation, False
+    if not _is_pump_6024_simulation(original_simulation):
+        return original, original_simulation, False
+
+    log.warning("Shrine SELL original transaction hit Pump 6024; retrying with v2 remaining-account tail mint=%s", mint)
+    normalized = await _prepare_local_trade_order_v2_accounts(
+        original, mint=mint, public_key=public_key, provider="shrine"
     )
-    result = await _simulate_shrine_order(order)
+    if normalized.get("tx") == original.get("tx"):
+        return original, original_simulation, False
+    normalized_simulation = await _simulate_shrine_order(normalized)
+    if normalized_simulation.get("ok") is True:
+        log.info("Shrine SELL normalized transaction preflight accepted mint=%s", mint)
+    else:
+        log.warning(
+            "Shrine SELL normalized transaction still rejected mint=%s error=%s",
+            mint, str(normalized_simulation.get("error"))[:240],
+        )
+    return normalized, normalized_simulation, True
+
+
+async def simulate_shrine_sell(
+    *, public_key: str, mint: str, amount: float,
+    max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "shrine",
+) -> dict:
+    """Get and simulate an unsigned Shrine SELL transaction; never accesses wallet secrets."""
+    _order, result, _modified = await _get_preflighted_shrine_sell_order(
+        public_key=public_key, mint=mint, amount=amount,
+        max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+    )
     result.setdefault("router", "shrine")
     return result
 
@@ -1274,17 +1312,10 @@ async def execute_shrine_local_trade(
     if str(keypair.pubkey()) != public_key:
         raise LiveExecutionError("wallet_key_mismatch")
 
-    order = await _shrine_get_sell_order(
-        public_key=public_key,
-        mint=mint,
-        amount=amount,
-        max_slippage_bps=max_slippage_bps,
-        priority_fee_sol=priority_fee_sol,
+    order, simulation, _modified = await _get_preflighted_shrine_sell_order(
+        public_key=public_key, mint=mint, amount=amount,
+        max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
     )
-    order = await _prepare_local_trade_order_v2_accounts(
-        order, mint=mint, public_key=public_key, provider="shrine"
-    )
-    simulation = await _simulate_shrine_order(order)
     if simulation.get("ok") is not True:
         log.warning("Shrine SELL unsigned simulation rejected mint=%s", mint)
         raise LiveExecutionError("shrine_sell_preflight_failed")
