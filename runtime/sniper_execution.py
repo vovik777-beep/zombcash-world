@@ -1555,7 +1555,7 @@ async def execute_pumpportal_local_trade(
 ) -> dict:
     """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
     if side == "sell" and pool == "shrine":
-        return await execute_shrine_local_trade(
+        shrine_result = await execute_shrine_local_trade(
             public_key=public_key,
             secret_key_base58=secret_key_base58,
             mint=mint,
@@ -1565,6 +1565,28 @@ async def execute_pumpportal_local_trade(
             priority_fee_sol=priority_fee_sol,
             pool=pool,
         )
+        # Only a definitive RPC preflight rejection proves the Shrine
+        # transaction was not relayed. Unknown outcomes must never fail over.
+        if (
+            isinstance(shrine_result, dict)
+            and shrine_result.get("status") == "failed"
+            and shrine_result.get("errorCode") == "shrine_rpc_rejected_-32002"
+        ):
+            log.warning(
+                "Shrine SELL rejected by RPC preflight; trying freshly simulated Jupiter route mint=%s",
+                mint,
+            )
+            return await execute_jupiter_local_trade(
+                public_key=public_key,
+                secret_key_base58=secret_key_base58,
+                mint=mint,
+                side=side,
+                amount=amount,
+                max_slippage_bps=max_slippage_bps,
+                priority_fee_sol=priority_fee_sol,
+                pool="jupiter",
+            )
+        return shrine_result
 
     if side == "sell" and pool == "jupiter":
         return await execute_jupiter_local_trade(
