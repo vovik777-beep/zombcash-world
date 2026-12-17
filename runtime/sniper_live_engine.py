@@ -340,7 +340,7 @@ async def _prepare_safe_live_sell_chunk(
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
-    route_attempts.append(("shrine", 8))
+    route_attempts.append(("shrine", 12))
     route_attempts.append(("jupiter", 2))
     for pool, attempts in route_attempts:
         candidate = initial_candidate
@@ -435,7 +435,21 @@ async def _prepare_safe_live_sell_chunk(
                     candidate if overflow_upper_bound is None
                     else min(overflow_upper_bound, candidate)
                 )
-                if slippage_lower_bound is not None and slippage_lower_bound < overflow_upper_bound:
+                reserve_bound = simulation.get("reserve_bound") if isinstance(simulation, dict) else None
+                if isinstance(reserve_bound, dict) and slippage_lower_bound is None:
+                    try:
+                        expected_out = Decimal(str(reserve_bound.get("expected_out_lamports") or "0"))
+                        real_reserves = Decimal(str(reserve_bound.get("real_quote_reserves_lamports") or "0"))
+                        ratio = real_reserves / expected_out if expected_out > 0 else Decimal("0")
+                    except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
+                        ratio = Decimal("0")
+                    scale = min(Decimal("0.5"), ratio * Decimal("0.8"))
+                    next_candidate = (candidate * scale).quantize(unit, rounding=ROUND_DOWN)
+                    log.info(
+                        "Live SELL reserve-bound chunk resize mint=%s old_amount=%s ratio=%s new_amount=%s",
+                        mint, str(candidate), str(ratio), str(next_candidate),
+                    )
+                elif slippage_lower_bound is not None and slippage_lower_bound < overflow_upper_bound:
                     next_candidate = (
                         (slippage_lower_bound + overflow_upper_bound) / 2
                     ).quantize(unit, rounding=ROUND_DOWN)
