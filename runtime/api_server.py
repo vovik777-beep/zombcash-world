@@ -2390,10 +2390,29 @@ def _read_survivor_session(request):
 _SUPABASE_DNS_RETRY_AFTER = 0.0
 _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
 _SUPABASE_DNS_FAILURE_LOCK = asyncio.Lock()
+_SUPABASE_TIMEOUT_RETRY_AFTER = 0.0
+_SUPABASE_TIMEOUT_BACKOFF_SECONDS = 2.0
+_SUPABASE_TIMEOUT_FAILURE_LOCK = asyncio.Lock()
 _SUPABASE_SESSION = None
 # Keep API concurrency below the small PostgREST pool and leave capacity for
 # the bot, news, radar, and boost-monitor processes sharing the same project.
-_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(6)
+_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(4)
+
+
+async def _record_supabase_timeout_backoff(reason):
+    """Open a process-wide short circuit after DB/pool timeouts; never replay writes."""
+    global _SUPABASE_TIMEOUT_RETRY_AFTER, _SUPABASE_TIMEOUT_BACKOFF_SECONDS
+    async with _SUPABASE_TIMEOUT_FAILURE_LOCK:
+        now = time.monotonic()
+        if now < _SUPABASE_TIMEOUT_RETRY_AFTER:
+            return
+        delay = min(30.0, max(2.0, _SUPABASE_TIMEOUT_BACKOFF_SECONDS))
+        _SUPABASE_TIMEOUT_RETRY_AFTER = now + delay
+        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = min(30.0, delay * 2.0)
+        log.warning(
+            "Supabase timeout circuit opened reason=%s pause=%.0fs",
+            reason, delay,
+        )
 
 
 async def _start_supabase_session(application):
@@ -2438,6 +2457,8 @@ async def _supabase_request(method, path, *, payload=None, params=None):
 
     if time.monotonic() < _SUPABASE_DNS_RETRY_AFTER:
         raise RuntimeError("Supabase network backoff active")
+    if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:
+        raise RuntimeError("Supabase timeout backoff active")
 
     session = _SUPABASE_SESSION
     if session is None or session.closed:
@@ -2460,6 +2481,8 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             ) as response:
                 raw = await response.text()
                 if response.status >= 300:
+                    if response.status in (503, 504) or "PGRST003" in raw or '"57014"' in raw:
+                        await _record_supabase_timeout_backoff("postgrest_pool_or_statement_timeout")
                     log.warning(
                         "Supabase request failed: method=%s path=%s HTTP=%s body=%s",
                         method, path.split("?", 1)[0], response.status, raw[:300],
@@ -2474,8 +2497,11 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             )
         _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
         _SUPABASE_DNS_RETRY_AFTER = 0.0
+        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = 2.0
+        _SUPABASE_TIMEOUT_RETRY_AFTER = 0.0
         return result
     except (asyncio.TimeoutError, aiohttp.ServerTimeoutError):
+        await _record_supabase_timeout_backoff("socket_timeout")
         log.error(
             "Supabase request timeout: method=%s path=%s elapsed=%.2fs; request not replayed",
             method, path.split("?", 1)[0], time.monotonic() - started,
