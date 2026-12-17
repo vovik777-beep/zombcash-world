@@ -9,6 +9,8 @@ from sniper_launch_feed import (
     _normalize_pumpdev_trade_event,
     _normalize_pumpportal_trade_event,
     _pumpdev_effective_api_key,
+    _pumpdev_pending_add,
+    _pumpdev_pending_take,
     _pumpdev_safe_subscription_limit,
     _pumpdev_subscription_should_rotate,
     _read_launch_monitoring_opt_in,
@@ -279,6 +281,25 @@ class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('paused = "supabase network backoff active" in str(exc).lower()', source)
         self.assertIn('Paper position watchdog paused by shared Supabase circuit breaker', source)
         self.assertIn('log.warning("[Sniper] Paper position watchdog failed (%s)"', source)
+
+
+
+
+class SubscriptionBacklogTests(unittest.TestCase):
+    def test_pending_prefers_latest_and_deduplicates(self):
+        pending = []
+        _pumpdev_pending_add(pending, "old", 1000, 2000)
+        _pumpdev_pending_add(pending, "new", 2000, 2000)
+        _pumpdev_pending_add(pending, "old", 3000, 3000)
+        self.assertEqual(_pumpdev_pending_take(pending, 3000), ("old", 3000))
+        self.assertEqual(_pumpdev_pending_take(pending, 3000), ("new", 2000))
+
+    def test_pending_keeps_watch_horizon_separate_from_buy_freshness(self):
+        pending = []
+        _pumpdev_pending_add(pending, "waiting", 0, 0)
+        self.assertEqual(_pumpdev_pending_take(pending, 30000), ("waiting", 0))
+        _pumpdev_pending_add(pending, "expired", 0, 0)
+        self.assertIsNone(_pumpdev_pending_take(pending, 60000))
 
 
 if __name__ == "__main__":
