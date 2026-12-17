@@ -155,6 +155,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
                  {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]},
                  {"ok": True},
              ])) as simulate, \
+             patch("sniper_execution._get_pump_curve_state", new=AsyncMock(return_value=None)), \
              patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock(return_value=normalized)) as normalize:
             result = await simulate_shrine_sell(
                 public_key=WALLET, mint=MINT, amount=10,
