@@ -17,7 +17,7 @@ from sniper_execution import (
     live_buy_enabled, live_execution_enabled, live_execution_ready,
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
-from sniper_live_lifecycle import submit_live_order
+from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
@@ -1526,6 +1526,9 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                 state["parkedRecoveryStatus"] = "locked_database_migrations"
                 state["parkedRecoveryMissingChecks"] = missing
                 continue
+            # Reconcile prior unknown/confirmed-but-unapplied SELLs before
+            # the hourly batch; unresolved orders remain excluded by the DB RPC.
+            await reconcile_unknown_live_orders(supabase_request, limit=100)
             rows = await supabase_request(
                 "POST", "rpc/sniper_live_parked_recovery_candidates", payload={}
             )
