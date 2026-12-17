@@ -56,8 +56,7 @@ class SellProviderFallbackTests(unittest.IsolatedAsyncioTestCase):
         jupiter_result = {"status": "confirmed", "signature": "simulated-test-signature"}
         jupiter = AsyncMock(return_value=jupiter_result)
 
-        with patch("sniper_execution.execute_shrine_local_trade", new=shrine), \\
-             patch("sniper_execution.execute_jupiter_local_trade", new=jupiter):
+        with patch("sniper_execution.execute_shrine_local_trade", new=shrine), patch("sniper_execution.execute_jupiter_local_trade", new=jupiter):
             result = await execute_pumpportal_local_trade(
                 public_key=WALLET,
                 secret_key_base58="test-secret-not-used",
