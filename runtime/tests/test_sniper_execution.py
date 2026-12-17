@@ -1,4 +1,5 @@
 import os
+import base58
 import unittest
 import asyncio
 from pathlib import Path
@@ -13,6 +14,7 @@ from sniper_execution import (
     classify_signature_status,
     _append_pump_v2_remaining_account,
     _prepare_local_trade_order_v2_accounts,
+    _broadcast_signed_transaction_via_rpc,
     _expand_message_v0_account_keys,
     simulate_pumpportal_sell,
     simulate_jupiter_sell,
@@ -97,6 +99,31 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         get_order.assert_awaited_once()
         normalize.assert_awaited_once()
         simulate.assert_awaited_once_with(order)
+
+    async def test_shrine_executor_uses_our_rpc_for_modified_locally_signed_transaction(self):
+        keypair = Keypair()
+        message = MessageV0.try_compile(keypair.pubkey(), [], [], Hash.default())
+        unsigned = VersionedTransaction.populate(message, [Signature.default()])
+        order = {"tx": base64.b64encode(bytes(unsigned)).decode("ascii"), "expectedOut": "12345"}
+        with patch("sniper_execution.live_execution_enabled", return_value=True), \
+             patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={"ok": True})), \
+             patch("sniper_execution._broadcast_signed_transaction_via_rpc", new=AsyncMock(return_value={
+                 "signature": "5" * 88, "status": "confirmed", "side": "sell", "mint": MINT,
+             })) as broadcast:
+            result = await execute_shrine_local_trade(
+                public_key=str(keypair.pubkey()),
+                secret_key_base58=base58.b58encode(bytes(keypair)).decode("ascii"),
+                mint=MINT, side="sell", amount=10, max_slippage_bps=300,
+            )
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(result["router"], "shrine")
+        self.assertEqual(result["outputAmount"], "12345")
+        broadcast.assert_awaited_once()
+        self.assertEqual(broadcast.await_args.kwargs["provider"], "shrine")
+        self.assertEqual(broadcast.await_args.kwargs["side"], "sell")
+        self.assertEqual(broadcast.await_args.kwargs["mint"], MINT)
 
     async def test_shrine_executor_stays_disabled_when_global_live_switch_is_off(self):
         with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "false"}):
