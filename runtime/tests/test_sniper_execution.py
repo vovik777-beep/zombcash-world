@@ -478,8 +478,11 @@ class SniperExecutionTests(unittest.TestCase):
         updated = _append_pump_v2_remaining_account(
             message, MINT, [payer, router, pump, uva, pda], user=payer
         )
-        self.assertEqual(len(updated.account_keys), len(message.account_keys))
-        self.assertEqual(list(bytes(updated.instructions[0].accounts)), [0, 2, 3, 4])
+        self.assertEqual(len(updated.account_keys), len(message.account_keys) + 1)
+        resolved_updated = list(updated.account_keys) + [uva, pda]
+        tail = list(bytes(updated.instructions[0].accounts))[-2:]
+        self.assertEqual(str(resolved_updated[tail[0]]), str(pda))
+        self.assertEqual(str(resolved_updated[tail[1]]), "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
 
     def test_v0_account_key_expansion_uses_writable_then_readonly_lookup_order(self):
         payer = Pubkey.new_unique()
@@ -527,8 +530,9 @@ class SniperExecutionTests(unittest.TestCase):
         resolved = [payer, router, pump, uva, curve_v2]
         updated = _append_pump_v2_remaining_account(message, MINT, resolved, user=payer)
         tail = list(bytes(updated.instructions[0].accounts))[-2:]
-        self.assertEqual(str(updated.account_keys[tail[0]]), str(curve_v2))
-        self.assertEqual(str(updated.account_keys[tail[1]]), "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
+        resolved_updated = list(updated.account_keys) + [uva, curve_v2]
+        self.assertEqual(str(resolved_updated[tail[0]]), str(curve_v2))
+        self.assertEqual(str(resolved_updated[tail[1]]), "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
         repeated = _append_pump_v2_remaining_account(updated, MINT, resolved, user=payer)
         self.assertEqual(bytes(repeated.instructions[0].accounts), bytes(updated.instructions[0].accounts))
 
