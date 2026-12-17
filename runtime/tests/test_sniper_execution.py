@@ -323,15 +323,15 @@ class SniperExecutionTests(unittest.TestCase):
         )
         self.assertEqual(payload["action"], "buy")
         self.assertEqual(payload["denominatedInSol"], "true")
-        self.assertEqual(payload["pool"], "auto")
+        self.assertNotIn("pool", payload)
         self.assertEqual(payload["slippage"], 3.0)
 
     def test_builder_accepts_explicit_supported_pool(self):
         payload = build_pumpportal_trade_request(
             public_key=WALLET, mint=MINT, side="sell", amount=1000,
-            max_slippage_bps=500, priority_fee_sol=0, pool="pump-amm",
+            max_slippage_bps=500, priority_fee_sol=0, pool="raydium",
         )
-        self.assertEqual(payload["pool"], "pump-amm")
+        self.assertEqual(payload["pool"], "raydium")
 
     def test_builder_rejects_unknown_pool(self):
         with self.assertRaises(ValueError):
