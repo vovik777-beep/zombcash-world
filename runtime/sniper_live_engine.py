@@ -1620,6 +1620,7 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
 
 
 async def live_entry_worker(supabase_request, state) -> None:
+    last_sweep_log_at = 0.0
     while True:
         try:
             if not live_execution_ready() or not live_execution_enabled():
@@ -1636,8 +1637,10 @@ async def live_entry_worker(supabase_request, state) -> None:
                     state["liveEntryStatus"] = "active"
                     state["liveEntryLastAt"] = int(time.time() * 1000)
                     state["liveEntryLastSweep"] = result
-                    if result["checked"]:
-                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result["confirmed"], result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                    now_monotonic = time.monotonic()
+                    if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
+                        log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                        last_sweep_log_at = now_monotonic
         except asyncio.CancelledError:
             raise
         except Exception as exc:
