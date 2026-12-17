@@ -30,6 +30,7 @@ from sniper_execution import (
     _sign_versioned_transaction,
     _build_signed_pumpportal_transaction,
     execute_jupiter_local_trade,
+    execute_pumpportal_local_trade,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -44,6 +45,54 @@ from solders.pubkey import Pubkey
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 WALLET = "11111111111111111111111111111111"
 
+
+
+class SellProviderFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shrine_rpc_32002_falls_back_to_fresh_jupiter_execution(self):
+        shrine = AsyncMock(return_value={
+            "status": "failed",
+            "errorCode": "shrine_rpc_rejected_-32002",
+        })
+        jupiter_result = {"status": "confirmed", "signature": "simulated-test-signature"}
+        jupiter = AsyncMock(return_value=jupiter_result)
+
+        with patch("sniper_execution.execute_shrine_local_trade", new=shrine), patch("sniper_execution.execute_jupiter_local_trade", new=jupiter):
+            result = await execute_pumpportal_local_trade(
+                public_key=WALLET,
+                secret_key_base58="test-secret-not-used",
+                mint=MINT,
+                side="sell",
+                amount=123.0,
+                max_slippage_bps=300,
+                pool="shrine",
+            )
+
+        self.assertEqual(result, jupiter_result)
+        shrine.assert_awaited_once()
+        jupiter.assert_awaited_once()
+        self.assertEqual(jupiter.await_args.kwargs["pool"], "jupiter")
+        self.assertEqual(jupiter.await_args.kwargs["amount"], 123.0)
+
+    async def test_unknown_shrine_outcome_never_falls_back_to_jupiter(self):
+        shrine = AsyncMock(return_value={
+            "status": "unknown",
+            "errorCode": "shrine_broadcast_outcome_unknown",
+        })
+        jupiter = AsyncMock()
+
+        with patch("sniper_execution.execute_shrine_local_trade", new=shrine), patch("sniper_execution.execute_jupiter_local_trade", new=jupiter):
+            result = await execute_pumpportal_local_trade(
+                public_key=WALLET,
+                secret_key_base58="test-secret-not-used",
+                mint=MINT,
+                side="sell",
+                amount=123.0,
+                max_slippage_bps=300,
+                pool="shrine",
+            )
+
+        self.assertEqual(result["status"], "unknown")
+        jupiter.assert_not_awaited()
 
 
 class JupiterSellTests(unittest.IsolatedAsyncioTestCase):

@@ -1555,7 +1555,7 @@ async def execute_pumpportal_local_trade(
 ) -> dict:
     """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
     if side == "sell" and pool == "shrine":
-        return await execute_shrine_local_trade(
+        shrine_result = await execute_shrine_local_trade(
             public_key=public_key,
             secret_key_base58=secret_key_base58,
             mint=mint,
@@ -1565,6 +1565,30 @@ async def execute_pumpportal_local_trade(
             priority_fee_sol=priority_fee_sol,
             pool=pool,
         )
+        # Solana -32002 is a definitive RPC preflight rejection: the Shrine
+        # transaction was not relayed. It is therefore safe to obtain a fresh
+        # independent Jupiter quote, simulate it, and try that route. Never
+        # fail over on timeout/unknown because the first transaction may land.
+        if (
+            isinstance(shrine_result, dict)
+            and shrine_result.get("status") == "failed"
+            and shrine_result.get("errorCode") == "shrine_rpc_rejected_-32002"
+        ):
+            log.warning(
+                "Shrine SELL was rejected by RPC preflight; trying freshly simulated Jupiter route mint=%s",
+                mint,
+            )
+            return await execute_jupiter_local_trade(
+                public_key=public_key,
+                secret_key_base58=secret_key_base58,
+                mint=mint,
+                side=side,
+                amount=amount,
+                max_slippage_bps=max_slippage_bps,
+                priority_fee_sol=priority_fee_sol,
+                pool="jupiter",
+            )
+        return shrine_result
 
     if side == "sell" and pool == "jupiter":
         return await execute_jupiter_local_trade(
