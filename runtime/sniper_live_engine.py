@@ -541,11 +541,19 @@ async def _submit_live_sell_in_chunks(
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
             }
+        sold_before = original_quantity - remaining
+        sell_remaining = target - sold_before
+        if sell_remaining <= 0:
+            return {
+                "status": "confirmed", "closed": False,
+                "remainingAmount": float(remaining), "soldAmount": float(sold_before),
+                "targetAmount": float(target), "orders": orders,
+            }
         chunk, unit, pool = await _prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=telegram_id,
             mint=mint,
-            remaining=remaining,
+            remaining=min(remaining, sell_remaining),
             simulator=simulator,
             expected_exit_sol=expected_exit_sol,
         )
