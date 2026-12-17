@@ -302,6 +302,7 @@ async def _prepare_safe_live_sell_chunk(
     remaining: Decimal,
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     expected_exit_sol: Decimal | None = None,
+    max_slippage_bps_override: int | None = None,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -329,13 +330,13 @@ async def _prepare_safe_live_sell_chunk(
     try:
         available = Decimal(str(balance.get("amount", "0")))
         decimals = int(balance.get("decimals", -1))
-        slippage_bps = int(settings.get("max_slippage_bps", 300))
+        slippage_bps = int(settings.get("max_slippage_bps", 300)) if max_slippage_bps_override is None else int(max_slippage_bps_override)
     except (TypeError, ValueError, InvalidOperation) as exc:
         raise RuntimeError("wallet_token_balance_invalid") from exc
     if (
         not available.is_finite() or available <= 0
         or not 0 <= decimals <= 18
-        or not 1 <= slippage_bps <= 5000
+        or not 1 <= slippage_bps <= (2000 if max_slippage_bps_override is not None else 5000)
     ):
         raise RuntimeError("wallet_token_balance_invalid")
 

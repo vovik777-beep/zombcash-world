@@ -3143,6 +3143,7 @@ async def sniper_wallet_parked_sell(request):
                 mint=mint,
                 remaining=remaining,
                 simulator=simulate_pumpportal_sell,
+                max_slippage_bps_override=2000,
             )
             result = await submit_live_order(
                 telegram_id=int(telegram_id),
@@ -3154,6 +3155,7 @@ async def sniper_wallet_parked_sell(request):
                 allow_manual_exit=True,
                 pool=selected_pool,
                 preflight_verified=True,
+                max_slippage_bps_override=2000,
             )
             if not isinstance(result,dict):
                 result = {"status":"unknown","errorCode":"invalid_execution_result"}
