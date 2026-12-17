@@ -632,7 +632,10 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
     # BUY requests omit pool and use PumpPortal's documented default.
     # Only SELL may need an explicit Raydium route after the default route fails.
     # Never probe undocumented pool names or send "auto" as a provider value.
-    if status == 400 and trade_request.get("action") == "sell" and "pool" not in trade_request:
+    if status == 400 and trade_request.get("action") in {"buy", "sell"} and "pool" not in trade_request:
+        # Pump is the default route. If it cannot build a transaction, try the
+        # documented Raydium venue once while still unsigned; BUY fallback can
+        # recover graduated tokens without weakening amount/slippage controls.
         candidate_request = {**trade_request, "pool": "raydium"}
         async with session.post(
             trade_url, json=candidate_request,
@@ -654,8 +657,8 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             raw, status, content_type = candidate_raw, candidate_status, candidate_content_type
         else:
             log.warning(
-                "PumpPortal documented Raydium fallback rejected http=%s content_type=%s",
-                candidate_status, candidate_content_type,
+                "PumpPortal documented Raydium fallback rejected side=%s http=%s content_type=%s",
+                trade_request.get("action"), candidate_status, candidate_content_type,
             )
 
     if status != 200:
