@@ -96,11 +96,11 @@ def _token_accounts_result(result: Any, owner: str, mint: str) -> tuple[list[dic
     return rows, total, decimals or 0, program_id or ""
 
 
-async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint: str | None, reserve_lamports: int) -> tuple[bytes, str, int, int]:
+async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint: str | None, destination_address: str, reserve_lamports: int) -> tuple[bytes, str, int, int]:
     try:
         keypair = Keypair.from_base58_string(secret)
         owner = Pubkey.from_string(public_key)
-        destination = Pubkey.from_string(os.environ["SNIPER_WITHDRAWAL_DESTINATION"].strip())
+        destination = Pubkey.from_string(destination_address)
     except Exception as exc:
         raise WithdrawalError("withdrawal_key_or_destination_invalid") from exc
     if str(keypair.pubkey()) != public_key:
@@ -211,7 +211,7 @@ async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint
         fee_lamports = fee_value
         balance_result = await _rpc("getBalance", [public_key, {"commitment": "confirmed"}])
         source_lamports = balance_result.get("value") if isinstance(balance_result, dict) else None
-        reserve = int(os.getenv("SNIPER_WITHDRAWAL_SOL_RESERVE_LAMPORTS", "10000000"))
+        reserve = int(reserve_lamports)
         rent_buffer = 5000000 if destination_ata_missing else 0
         if not isinstance(source_lamports, int) or source_lamports < reserve + rent_buffer + fee_lamports:
             raise WithdrawalError("insufficient_sol_for_token_transfer_fee_and_reserve")
@@ -284,7 +284,7 @@ async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> d
         raise WithdrawalError("managed_wallet_secret_unavailable")
 
     raw, signature, amount_raw, fee_lamports = await _build_signed_withdrawal(
-        str(wallet["publicKey"]), secret, kind, mint, reserve_lamports
+        str(wallet["publicKey"]), secret, kind, mint, destination, reserve_lamports
     )
     claim = await supabase_request("POST", "rpc/sniper_wallet_withdrawal_claim", payload={
         "p_request_id": request_id, "p_telegram_id": int(telegram_id),
