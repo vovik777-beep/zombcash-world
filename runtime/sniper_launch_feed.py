@@ -20,6 +20,23 @@ from shrine_trade_feed import enqueue_fresh_launch_mint, paper_position_subscrip
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+async def _drain_pumpportal_session_tasks(tasks) -> None:
+    """Cancel pending subscriptions and retrieve completed task exceptions."""
+    tasks = tuple(task for task in tasks if task is not None)
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    if not tasks:
+        return
+    for result in await asyncio.gather(*tasks, return_exceptions=True):
+        if isinstance(result, asyncio.CancelledError):
+            continue
+        if isinstance(result, ConnectionError):
+            log.debug("[Sniper] PumpPortal subscription ended with closed transport (%s)", type(result).__name__)
+        elif isinstance(result, BaseException):
+            log.warning("[Sniper] PumpPortal subscription task stopped (%s)", type(result).__name__)
+
 FEED_STATE = {
     "connected": False,
     "connectedAt": None,
@@ -734,6 +751,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         backoff = 120
         while True:
             await launch_enabled.wait()
+            dispatcher_task = None
+            expiry_tasks = set()
             try:
                 pumpportal_api_key = os.getenv("PUMPPORTAL_API_KEY", "").strip()
                 uri = "wss://pumpportal.fun/api/data" + ("?" + urlencode({"api-key": pumpportal_api_key}) if pumpportal_api_key else "")
@@ -756,7 +775,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             "subscribedMints": 0,
                         })
                         subscribed_mints = {}
-                        expiry_tasks = set()
                         FEED_STATE.update({"pumpPortalTradeEnabled": bool(pumpportal_api_key), "pumpPortalTradeConnected": bool(pumpportal_api_key), "pumpportalTradeStatus": "connected" if pumpportal_api_key else "launch_only_no_key", "pumpportalTradeLastError": None, "pumpportalTradeSubscriptions": 0})
                         log.info("[Sniper] PumpPortal websocket connected; trade fallback=%s", "enabled" if pumpportal_api_key else "launch-only (API key not configured)")
                         await ws.send_json({"method": "subscribeNewToken"})
@@ -855,12 +873,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, 600)
             finally:
-                if "dispatcher_task" in locals() and not dispatcher_task.done():
-                    dispatcher_task.cancel()
-                    try:
-                        await dispatcher_task
-                    except asyncio.CancelledError:
-                        pass
+                await _drain_pumpportal_session_tasks((dispatcher_task, *expiry_tasks))
                 active_launch_ws = None
                 FEED_STATE["connected"] = False
                 FEED_STATE["pumpPortalTradeConnected"] = False
