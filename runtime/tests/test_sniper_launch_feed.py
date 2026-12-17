@@ -132,14 +132,21 @@ class SniperLaunchFeedTests(unittest.TestCase):
         }
         self.assertIsNone(_normalize_pumpportal_trade_event(payload))
 
-    def test_rejects_non_sol_or_unresolved_pumpdev_trade(self):
+    def test_rejects_non_sol_but_accepts_explicit_wsol_when_context_flag_is_false(self):
         base = {
             "txType": "buy", "mint": MINT, "signature": "sig789",
             "solAmount": 0.1, "tokenAmount": 1000,
             "vSolInBondingCurve": 30, "vTokensInBondingCurve": 900000000,
         }
         self.assertIsNone(_normalize_pumpdev_trade_event({**base, "quoteMint": "USDC"}))
-        self.assertIsNone(_normalize_pumpdev_trade_event({**base, "quoteMint": "So11111111111111111111111111111111111111112", "quoteContextResolved": False}))
+        event = _normalize_pumpdev_trade_event({
+            **base,
+            "quoteMint": "So11111111111111111111111111111111111111112",
+            "quoteContextResolved": False,
+        })
+        self.assertIsNotNone(event)
+        self.assertEqual(event["source"], "pumpdev")
+        self.assertEqual(event["solAmount"], 0.1)
 
     def test_pumpdev_feed_is_opt_in_and_never_uses_trading_endpoint(self):
         from pathlib import Path
