@@ -48,6 +48,16 @@ def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
         return False
 
 
+def take_shrine_subscription(mint_queue, paper_mint_queue):
+    """Never block the launch queue waiting for a Paper subscription."""
+    for queue in (mint_queue, paper_mint_queue):
+        try:
+            return queue, queue.get_nowait()
+        except asyncio.QueueEmpty:
+            continue
+    return None
+
+
 def shrine_metadata_retry_delay(retry_after=None):
     """Return a bounded retry delay for Shrine metadata HTTP 429 responses."""
     try:
@@ -491,15 +501,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # New launch subscriptions must win the free slots: otherwise
                             # a backlog of old Paper positions can occupy 18/20 slots and
                             # leave newly-created tokens without first-minute trade signals.
-                            queue_used = mint_queue
-                            try:
-                                mint, queued_at = mint_queue.get_nowait()
-                            except asyncio.QueueEmpty:
-                                queue_used = paper_mint_queue
-                                try:
-                                    mint, queued_at = await asyncio.wait_for(paper_mint_queue.get(), timeout=2)
-                                except asyncio.TimeoutError:
-                                    continue
+                            next_subscription = take_shrine_subscription(mint_queue, paper_mint_queue)
+                            if next_subscription is None:
+                                # A new launch waits at most one short idle poll, not
+                                # a two-second wait on an unrelated empty Paper queue.
+                                await asyncio.sleep(0.05)
+                                continue
+                            queue_used, (mint, queued_at) = next_subscription
                             now_ms = int(time.time() * 1000)
                             if now_ms - queued_at >= 60_000:
                                 feed_state["shrineTradeQueueExpired"] = int(feed_state.get("shrineTradeQueueExpired", 0)) + 1
