@@ -924,9 +924,10 @@ async def execute_jupiter_local_trade(
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     pool: str = "jupiter",
+    allow_manual_exit: bool = False,
 ) -> dict:
     """Freshly quote, simulate, locally sign and execute one Jupiter v2 SELL."""
-    if not live_execution_enabled():
+    if not live_execution_enabled() and not (allow_manual_exit and side == "sell"):
         raise LiveExecutionDisabled("live_execution_globally_disabled")
     if side != "sell":
         raise LiveExecutionDisabled("jupiter_fallback_sell_only")
@@ -1457,9 +1458,10 @@ async def execute_shrine_local_trade(
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     pool: str = "shrine",
+    allow_manual_exit: bool = False,
 ) -> dict:
     """Freshly build, simulate, locally sign and broadcast one Shrine SELL through our RPC."""
-    if not live_execution_enabled():
+    if not live_execution_enabled() and not (allow_manual_exit and side == "sell"):
         raise LiveExecutionDisabled("live_execution_globally_disabled")
     if side != "sell":
         raise LiveExecutionDisabled("shrine_fallback_sell_only")
@@ -1552,6 +1554,7 @@ async def execute_pumpportal_local_trade(
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     pool: str = "auto",
+    allow_manual_exit: bool = False,
 ) -> dict:
     """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
     if side == "sell" and pool == "shrine":
@@ -1564,6 +1567,7 @@ async def execute_pumpportal_local_trade(
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=priority_fee_sol,
             pool=pool,
+            allow_manual_exit=allow_manual_exit,
         )
         # Only a definitive RPC preflight rejection proves the Shrine
         # transaction was not relayed. Unknown outcomes must never fail over.
@@ -1585,6 +1589,7 @@ async def execute_pumpportal_local_trade(
                 max_slippage_bps=max_slippage_bps,
                 priority_fee_sol=priority_fee_sol,
                 pool="jupiter",
+                allow_manual_exit=allow_manual_exit,
             )
         return shrine_result
 
@@ -1598,10 +1603,11 @@ async def execute_pumpportal_local_trade(
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=priority_fee_sol,
             pool=pool,
+            allow_manual_exit=allow_manual_exit,
         )
 
 
-    if not live_execution_enabled():
+    if not live_execution_enabled() and not (allow_manual_exit and side == "sell"):
         raise LiveExecutionDisabled("live_execution_globally_disabled")
 
     # Helius is an execution RPC only: it is never opened by launch discovery or paper mode.
