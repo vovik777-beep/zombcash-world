@@ -3383,6 +3383,7 @@ async def sniper_live_dashboard_stream(request):
     last_digest = None
     last_heartbeat = 0.0
     last_snapshot = 0.0
+    pending_change = False
     realtime_session = realtime_ws = None
 
     async def send_snapshot():
@@ -3433,14 +3434,22 @@ async def sniper_live_dashboard_stream(request):
                     realtime_ws = None
             elif now - last_snapshot >= 30:
                 changed = True
-            if changed or now - last_snapshot >= 60:
+            if changed:
+                pending_change = True
+
+            # Coalesce bursts across positions, orders, fills and wallet transactions.
+            # At most one expensive DB snapshot per 3 seconds per stream; keep 60s refresh.
+            if (pending_change and now - last_snapshot >= 3) or now - last_snapshot >= 60:
                 try:
                     await send_snapshot()
+                    pending_change = False
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
-                    await response.write(b"event: degraded\ndata: {}\n\n")
+                    await response.write(b"event: degraded\\ndata: {}\\n\\n")
+                    last_snapshot = time.monotonic()
+                    pending_change = False
                     if realtime_ws is not None:
                         await realtime_ws.close()
                         realtime_ws = None
