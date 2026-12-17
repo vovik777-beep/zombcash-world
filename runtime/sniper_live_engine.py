@@ -336,7 +336,7 @@ async def _prepare_safe_live_sell_chunk(
     if (
         not available.is_finite() or available <= 0
         or not 0 <= decimals <= 18
-        or not 1 <= slippage_bps <= 2000
+        or not 1 <= slippage_bps <= (2000 if max_slippage_bps_override is not None else 5000)
     ):
         raise RuntimeError("wallet_token_balance_invalid")
 
