@@ -672,7 +672,7 @@ async def manual_close_live_position(
     if previous_exit:
         retry_allowed = await supabase_request(
             "POST", "rpc/sniper_live_exit_retry_allowed",
-            payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
+            payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
         )
         if retry_allowed is not True:
             manual_6024_retry = await supabase_request(
@@ -751,7 +751,7 @@ async def _verified_retryable_exit_balance(
     try:
         allowed = await supabase_request(
             "POST", "rpc/sniper_live_exit_retry_allowed",
-            payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
+            payload={"p_order_id": order_id, "p_cooldown_seconds": 30},
         )
         if allowed is not True:
             log.info(
@@ -910,7 +910,7 @@ async def _expire_verified_stale_unknown_sells_for_mint(
         try:
             allowed = await supabase_request(
                 "POST", "rpc/sniper_live_exit_retry_allowed",
-                payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
+                payload={"p_order_id": order_id, "p_cooldown_seconds": 30},
             )
             if allowed is not True:
                 continue
@@ -1153,7 +1153,7 @@ async def process_live_exit_positions(
                 retry_allowed = await supabase_request(
                     "POST",
                     "rpc/sniper_live_exit_retry_allowed",
-                    payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
+                    payload={"p_order_id": previous_exit, "p_cooldown_seconds": 30},
                 )
                 if retry_allowed is not True:
                     log.info(
