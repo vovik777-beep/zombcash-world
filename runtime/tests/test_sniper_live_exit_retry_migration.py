@@ -51,6 +51,18 @@ class SniperLiveExitRetryMigrationTests(unittest.TestCase):
         self.assertIn("rpc/sniper_live_manual_exit_retry_allowed", engine)
         self.assertIn("allow_manual_exit=True", engine)
 
+
+    def test_automatic_exit_uses_short_retry_cooldown_after_terminal_sell_failure(self):
+        engine = (
+            Path(__file__).resolve().parents[1] / "sniper_live_engine.py"
+        ).read_text(encoding="utf-8")
+
+        # Every retry-gate call is followed by fresh chain-balance checks and
+        # unsigned route simulation. Five minutes stranded parked positions;
+        # use a short 30-second cooldown for terminal failures instead.
+        self.assertEqual(engine.count('"p_cooldown_seconds": 30'), 4)
+        self.assertNotIn('"p_cooldown_seconds": 300', engine)
+
     def test_live_health_requires_retry_support_before_arming(self):
         migration = (
             Path(__file__).resolve().parents[1]
