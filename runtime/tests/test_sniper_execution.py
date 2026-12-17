@@ -117,7 +117,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         # Build a small synthetic SellV3 instruction with amount=123 and minSolOutput=1,000,000.
         pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
         instruction = CompiledInstruction(
-            0, bytes.fromhex("1c92de7726c469d5") + (123).to_bytes(8, "little") + (1_000_000).to_bytes(8, "little"),
+            1, bytes.fromhex("1c92de7726c469d5") + (123).to_bytes(8, "little") + (1_000_000).to_bytes(8, "little"),
             bytes([]),
         )
         message = MessageV0(
