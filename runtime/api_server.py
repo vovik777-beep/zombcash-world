@@ -3137,13 +3137,17 @@ async def sniper_wallet_parked_sell(request):
             # Every chunk gets a fresh quote and unsigned simulation. Pump 6024
             # overflow is handled by reducing the chunk, never by increasing
             # slippage or sending an unverified transaction.
-            chunk, unit = await _prepare_safe_live_sell_chunk(
+            chunk, unit, pool = await _prepare_safe_live_sell_chunk(
                 _supabase_request,
                 telegram_id=int(telegram_id),
                 mint=mint,
                 remaining=remaining,
                 simulator=simulate_pumpportal_sell,
             )
+            # Dispatch through the exact venue that passed the unsigned
+            # simulation (PumpPortal, Shrine, or Jupiter). The execution
+            # adapter rebuilds and simulates the selected route again before
+            # signing, so a stale preflight transaction is never reused.
             result = await submit_live_order(
                 telegram_id=int(telegram_id),
                 client_order_id=str(__import__("uuid").uuid4()),
@@ -3151,6 +3155,9 @@ async def sniper_wallet_parked_sell(request):
                 side="sell",
                 amount=float(chunk),
                 supabase_request=_supabase_request,
+                allow_manual_exit=True,
+                pool=pool,
+                preflight_verified=True,
             )
             if not isinstance(result,dict):
                 result = {"status":"unknown","errorCode":"invalid_execution_result"}
