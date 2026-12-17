@@ -17,6 +17,7 @@ from sniper_live_engine import (
     _record_live_sell_provider_rate_limit,
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
+    _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
     _live_database_missing_checks,
     live_entry_worker,
@@ -162,6 +163,29 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "jupiter")
         self.assertEqual(simulated[-1], "jupiter")
+
+    async def test_live_sell_position_lock_serializes_same_wallet_mint(self):
+        first_lock = _live_sell_position_lock(77, MINT)
+        second_lock = _live_sell_position_lock(77, MINT)
+        other_mint_lock = _live_sell_position_lock(77, "AnotherMint")
+        self.assertIs(first_lock, second_lock)
+        self.assertIsNot(first_lock, other_mint_lock)
+
+        events = []
+
+        async def first():
+            async with first_lock:
+                events.append("first-start")
+                await asyncio.sleep(0.01)
+                events.append("first-end")
+
+        async def second():
+            await asyncio.sleep(0.001)
+            async with second_lock:
+                events.append("second")
+
+        await asyncio.gather(first(), second())
+        self.assertEqual(events, ["first-start", "first-end", "second"])
 
     async def test_sell_preflight_resizes_directly_from_real_reserve_ratio(self):
         simulated = []
