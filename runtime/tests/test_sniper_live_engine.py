@@ -1397,3 +1397,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveExitPositionRetentionTests(unittest.TestCase):
+    def test_automatic_exit_failures_do_not_park_positions(self):
+        engine = (
+            Path(__file__).resolve().parents[1] / "sniper_live_engine.py"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("rpc/sniper_live_position_park_after_exit_failure", engine)
+        self.assertIn("Keep the position open and visible to the exit worker", engine)
