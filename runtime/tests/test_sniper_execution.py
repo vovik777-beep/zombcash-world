@@ -16,6 +16,7 @@ from sniper_execution import (
     _prepare_local_trade_order_v2_accounts,
     _get_pump_curve_state,
     _get_preflighted_shrine_sell_order,
+    _pump_sell_v3_min_output_lamports,
     WRAPPED_SOL_MINT,
     _broadcast_signed_transaction_via_rpc,
     _expand_message_v0_account_keys,
@@ -109,6 +110,23 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["real_quote_reserves"], 400_000)
         self.assertEqual(state["quote_mint"], WRAPPED_SOL_MINT)
         self.assertFalse(state["is_cashback_coin"])
+
+    async def test_pump_sell_v3_min_output_is_used_when_quote_expected_out_is_missing(self):
+        payer = Keypair()
+        message = MessageV0.try_compile(payer.pubkey(), [], [], Hash.default())
+        # Build a small synthetic SellV3 instruction with amount=123 and minSolOutput=1,000,000.
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        instruction = CompiledInstruction(
+            0, bytes.fromhex("1c92de7726c469d5") + (123).to_bytes(8, "little") + (1_000_000).to_bytes(8, "little"),
+            bytes([]),
+        )
+        message = MessageV0(
+            MessageHeader(1, 0, 0), [payer.pubkey(), pump_program],
+            Hash.default(), [instruction], [],
+        )
+        unsigned = VersionedTransaction.populate(message, [Signature.default()])
+        order = {"tx": base64.b64encode(bytes(unsigned)).decode("ascii")}
+        self.assertEqual(_pump_sell_v3_min_output_lamports(order), Decimal("1000000"))
 
     async def test_shrine_6024_reserve_check_accepts_native_sol_system_program_quote(self):
         order = {"tx": "original-v3", "expectedOut": "1000000"}
