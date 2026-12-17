@@ -516,6 +516,17 @@ async def _prepare_safe_live_sell_chunk(
             candidate = next_candidate
 
     _record_live_sell_preflight_failure(telegram_id, mint)
+    if (
+        expected_exit_sol is not None
+        and expected_exit_sol.is_finite()
+        and expected_exit_sol > 0
+        and expected_exit_sol * Decimal("1000000000") < _sell_min_fee_lamports()
+    ):
+        log.warning(
+            "Live SELL residual below fee floor; eligible for safe slot release mint=%s expected_out_lamports=%s minimum_fee_lamports=%s",
+            mint, str(expected_exit_sol * Decimal("1000000000")), str(_sell_min_fee_lamports()),
+        )
+        raise RuntimeError("live_sell_below_fee_floor")
     log.warning(
         "Live SELL preflight found no safe chunk; backing off mint=%s cooldown_s=%s",
         mint, LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
@@ -1374,6 +1385,22 @@ async def process_live_exit_positions(
                     # Sell 30% of the original position: after the first 30% sale,
                     # this equals 3/7 of the remaining 70%.
                     target_quantity = (fresh_quantity * Decimal(3) / Decimal(7)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
+                expected_exit_sol = Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
+                if (
+                    reason in {"take_profit_stage_1", "take_profit_stage_2"}
+                    and target_quantity < fresh_quantity
+                    and expected_exit_sol.is_finite()
+                    and expected_exit_sol > 0
+                ):
+                    partial_out_lamports = expected_exit_sol * target_quantity / fresh_quantity * Decimal("1000000000")
+                    full_out_lamports = expected_exit_sol * Decimal("1000000000")
+                    minimum_out = _sell_min_fee_lamports()
+                    if partial_out_lamports < minimum_out <= full_out_lamports:
+                        log.warning(
+                            "[Sniper] Partial exit below fee floor; promoting to full residual close mint=%s partial_lamports=%s full_lamports=%s minimum_lamports=%s",
+                            mint, str(partial_out_lamports), str(full_out_lamports), str(minimum_out),
+                        )
+                        target_quantity = fresh_quantity
                 result = await _submit_live_sell_in_chunks(
                     supabase_request,
                     telegram_id=telegram_id,
@@ -1382,7 +1409,7 @@ async def process_live_exit_positions(
                     initial_quantity=fresh_quantity,
                     submit_order=submit_order,
                     simulator=simulate_sell,
-                    expected_exit_sol=Decimal(str(fresh_row.get("expected_exit_sol") or "0")),
+                    expected_exit_sol=expected_exit_sol if mark_is_fresh else Decimal("0"),
                     target_quantity=target_quantity,
                 )
                 if (
@@ -1410,10 +1437,28 @@ async def process_live_exit_positions(
                     str(row.get("mint") or ""),
                 )
                 continue
-            # Keep the position open and visible to the exit worker when no safe route is available.
-            # No safe route means no transaction was broadcast; its per-mint cooldown prevents
-            # hammering providers, then the next sweep probes PumpPortal first and
-            # independent fallback routes with fresh quotes.
+            if detail == "live_sell_below_fee_floor":
+                # A fresh mark proves even the entire residual cannot cover the
+                # minimum network-fee floor. Park only through the guarded RPC:
+                # it refuses pending/unknown or confirmed-unapplied SELL orders.
+                try:
+                    parked = await supabase_request(
+                        "POST", "rpc/sniper_live_position_park_after_exit_failure",
+                        payload={
+                            "p_position_id": str(row.get("position_id") or ""),
+                            "p_reason": "automatic_exit_below_fee_floor; balance and cost basis preserved",
+                        },
+                    )
+                    if parked is True:
+                        log.warning(
+                            "[Sniper] Residual parked below fee floor; active slot released mint=%s position=%s",
+                            str(row.get("mint") or ""), str(row.get("position_id") or ""),
+                        )
+                        continue
+                except Exception as park_exc:
+                    log.warning("[Sniper] Below-fee-floor park guard unavailable (%s)", type(park_exc).__name__)
+            # Other no-route failures remain open and visible to automatic
+            # recovery; never release a slot merely because a provider is down.
             errors += 1
             safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
             log.warning(
