@@ -1321,16 +1321,21 @@ async def _get_preflighted_shrine_sell_order(
             str(curve_state.get("quote_mint")), curve_state.get("is_cashback_coin"),
             curve_state.get("complete"),
         )
-        if expected_out >= real_quote_reserves:
+        # Keep 10% of the live quote reserve as headroom. The Pump program
+        # subtracts actual SOL output from real_quote_reserves; quotes near the
+        # full reserve can still overflow after fees/rounding/reserve movement.
+        safe_reserve_limit = real_quote_reserves * Decimal("0.90")
+        if expected_out >= safe_reserve_limit:
             ratio = real_quote_reserves / expected_out if expected_out > 0 else Decimal("0")
             reserve_error = {
                 "ok": False,
                 "error": {"InstructionError": [3, {"Custom": 6024}]},
-                "logs": ["Pump SellV3 expected SOL output exceeds live real quote reserves"],
+                "logs": ["Pump SellV3 output is too close to live real quote reserves"],
                 "expectedOut": str(expected_out),
                 "reserve_bound": {
                     "expected_out_lamports": str(expected_out),
                     "real_quote_reserves_lamports": str(real_quote_reserves),
+                    "safe_reserve_limit_lamports": str(safe_reserve_limit),
                     "ratio": str(ratio),
                 },
             }
