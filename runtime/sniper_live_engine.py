@@ -1499,6 +1499,112 @@ async def process_live_exit_positions(
             "sweep_ms": round((time.monotonic() - started_at) * 1000)}
 
 
+async def parked_position_recovery_worker(supabase_request, state) -> None:
+    """Attempt one safe, batched SELL pass over parked LIVE positions every hour."""
+    interval = 3600.0
+    state["parkedRecoveryIntervalSeconds"] = int(interval)
+    state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            if not live_execution_ready() or not live_execution_enabled():
+                state["parkedRecoveryStatus"] = "locked_live_execution"
+                continue
+            missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+            if missing:
+                state["parkedRecoveryStatus"] = "locked_database_migrations"
+                state["parkedRecoveryMissingChecks"] = missing
+                continue
+            rows = await supabase_request(
+                "POST", "rpc/sniper_live_parked_recovery_candidates", payload={}
+            )
+            if not isinstance(rows, list):
+                raise RuntimeError("parked_recovery_candidates_unavailable")
+            checked = sold = partial = deferred = errors = 0
+            state["parkedRecoveryStatus"] = "active"
+            for row in rows[:100]:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    telegram_id = int(row.get("telegram_id") or 0)
+                    position_id = str(row.get("position_id") or "")
+                    mint = str(row.get("mint") or "")
+                    quantity = Decimal(str(row.get("quantity") or "0"))
+                    if telegram_id <= 0 or not position_id or not mint or not quantity.is_finite() or quantity <= 0:
+                        deferred += 1
+                        continue
+                    settings = await supabase_request(
+                        "POST", "rpc/sniper_user_settings_get",
+                        payload={"p_telegram_id": telegram_id},
+                    )
+                    if not isinstance(settings, dict) or settings.get("mode") != "live" or settings.get("enabled") is not True or settings.get("live_armed") is not True:
+                        deferred += 1
+                        continue
+                    checked += 1
+                    async with _live_sell_position_lock(telegram_id, mint):
+                        # Recheck ledger state and unresolved SELL lock immediately before a sale.
+                        current_rows = await supabase_request(
+                            "POST", "rpc/sniper_live_parked_positions",
+                            payload={"p_telegram_id": telegram_id},
+                        )
+                        current = next((p for p in current_rows if isinstance(p, dict)
+                            and str(p.get("position_id") or "") == position_id
+                            and str(p.get("position_status") or p.get("status") or "").lower() == "parked"
+                        ), None) if isinstance(current_rows, list) else None
+                        if not current:
+                            deferred += 1
+                            continue
+                        latest_status = str(current.get("latest_sell_status") or "").lower()
+                        if latest_status in {"prepared","broadcasting","submitted","unknown"} or (
+                            latest_status == "confirmed" and current.get("latest_sell_fill_exists") is not True
+                        ):
+                            deferred += 1
+                            continue
+                        current_quantity = Decimal(str(current.get("quantity") or "0"))
+                        if not current_quantity.is_finite() or current_quantity <= 0:
+                            deferred += 1
+                            continue
+                        result = await _submit_live_sell_in_chunks(
+                            supabase_request,
+                            telegram_id=telegram_id,
+                            position_id=position_id,
+                            mint=mint,
+                            initial_quantity=current_quantity,
+                            submit_order=submit_live_order,
+                            simulator=simulate_pumpportal_sell,
+                            allow_manual_exit=True,
+                        )
+                        status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+                        if status == "confirmed":
+                            sold += 1
+                        elif status == "partial":
+                            partial += 1
+                        else:
+                            deferred += 1
+                            log.info("[Sniper] Hourly parked SELL deferred mint=%s status=%s code=%s",
+                                     mint, status, str((result or {}).get("errorCode") or "none")[:80])
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    errors += 1
+                    log.warning("[Sniper] Hourly parked SELL failed mint=%s (%s)",
+                                str(row.get("mint") or "")[:16], type(exc).__name__)
+            state["parkedRecoveryLastAt"] = int(time.time() * 1000)
+            state["parkedRecoveryLastSweep"] = {
+                "checked": checked, "sold": sold, "partial": partial,
+                "deferred": deferred, "errors": errors,
+            }
+            state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
+            log.info("[Sniper] Hourly parked recovery checked=%s sold=%s partial=%s deferred=%s errors=%s",
+                     checked, sold, partial, deferred, errors)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state["parkedRecoveryStatus"] = "error"
+            state["parkedRecoveryLastError"] = type(exc).__name__
+            log.warning("[Sniper] Hourly parked recovery worker failed (%s)", type(exc).__name__)
+
+
 async def live_entry_worker(supabase_request, state) -> None:
     while True:
         try:
