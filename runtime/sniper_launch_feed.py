@@ -11,7 +11,6 @@ from urllib.parse import urlencode
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
-from corto_trade_feed import corto_shadow_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
@@ -110,9 +109,9 @@ FEED_STATE = {
     "pumpportalTradeEventsSeen": 0,
     "pumpportalTradePersistErrors": 0,
     "pumpportalTradeLastError": None,
-    "cortoEnabled": True,
+    "cortoEnabled": False,
     "cortoConnected": False,
-    "cortoStatus": "waiting",
+    "cortoStatus": "disabled",
     "cortoLastError": None,
     "cortoTradesSeen": 0,
     "cortoTradesPersisted": 0,
@@ -939,9 +938,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         )
         application["shrine_trade_feed_task"] = asyncio.create_task(
             shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue)
-        )
-        application["corto_shadow_trade_feed_task"] = asyncio.create_task(
-            corto_shadow_trade_worker(launch_enabled, FEED_STATE)
         )
         application["publicnode_yellowstone_shadow_task"] = asyncio.create_task(
             publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
