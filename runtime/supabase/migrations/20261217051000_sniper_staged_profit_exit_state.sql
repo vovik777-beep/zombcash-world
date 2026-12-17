@@ -35,6 +35,18 @@ BEGIN
     RETURN false;
   END IF;
 
+  -- Idempotent acknowledgement: a committed update may have lost its HTTP
+  -- response, so a retry must not mistake the already-advanced stage for failure.
+  IF EXISTS (
+    SELECT 1 FROM sniper.positions
+    WHERE id = p_position_id
+      AND exit_stage = p_expected_stage + 1
+      AND status IN ('open', 'parked')
+      AND quantity > 0
+  ) THEN
+    RETURN true;
+  END IF;
+
   UPDATE sniper.positions
      SET exit_stage = p_expected_stage + 1,
          updated_at = pg_catalog.now()
