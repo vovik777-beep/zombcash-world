@@ -1,6 +1,7 @@
--- Candidate freshness is measured from the first observed positive paid buy, not token creation.
--- Both early and momentum paths share the same 25-second freshness bound.
--- Creation metadata remains necessary for safety/policy checks; historical feed coverage is not guaranteed.
+-- First paid purchase, not creation, sets the freshness clock. A documented
+-- creator opening purchase (initial_buy > 0) is also a purchase, not mere creation.
+-- Both early and momentum paths share the 25-second bound, retain quality checks,
+-- and fail closed on stale events. Limited provider history cannot prove absolute first trade.
 CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates()
  RETURNS TABLE(telegram_id bigint, mint text, launch_at timestamp with time zone, entry_at timestamp with time zone, entry_price_sol numeric, entry_trader text, max_trade_sol numeric, max_slippage_bps integer)
  LANGUAGE sql
@@ -20,7 +21,8 @@ eligible AS (
     s.telegram_id, s.max_trade_sol, s.max_slippage_bps,
     s.min_buy_count, s.buy_window_seconds,
     s.exclude_mayhem, s.require_socials, s.creator_policy,
-    l.mint, l.creator, l.event_at AS launch_at
+    l.mint, l.creator, l.event_at AS launch_at,
+    l.source AS launch_source, l.initial_buy
   FROM sniper.user_settings s
   JOIN sniper.wallets w
     ON w.telegram_id=s.telegram_id
@@ -65,7 +67,7 @@ eligible AS (
       OR (SELECT count(*) FROM sniper.launches h WHERE h.creator=l.creator)<=1))
 ),
 early_base AS (
-  SELECT e.*, fb.event_at AS first_buy_at, fb.received_at AS first_buy_received_at,
+  SELECT e.*, clock.first_buy_at, fb.received_at AS first_buy_received_at,
          fb.price_sol AS first_buy_price, fb.trader AS first_buy_trader
   FROM eligible e
   CROSS JOIN LATERAL (
@@ -76,7 +78,13 @@ early_base AS (
     ORDER BY t.event_at,t.id
     LIMIT 1
   ) fb
-  WHERE fb.event_at BETWEEN pg_catalog.now()-interval '25 seconds'
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN e.launch_source IN ('pumpdev','pumpportal')
+                     AND e.initial_buy>0 AND e.creator IS NOT NULL
+                THEN least(fb.event_at,e.launch_at)
+                ELSE fb.event_at END AS first_buy_at
+  ) clock
+  WHERE clock.first_buy_at BETWEEN pg_catalog.now()-interval '25 seconds'
                         AND pg_catalog.now()
     AND fb.received_at>=pg_catalog.now()-interval '25 seconds'
     AND fb.received_at<=pg_catalog.now()+interval '5 seconds'
