@@ -110,6 +110,29 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["quote_mint"], WRAPPED_SOL_MINT)
         self.assertFalse(state["is_cashback_coin"])
 
+    async def test_shrine_6024_reserve_check_accepts_native_sol_system_program_quote(self):
+        order = {"tx": "original-v3", "expectedOut": "1000000"}
+        curve_state = {
+            "quote_mint": "11111111111111111111111111111111",
+            "real_quote_reserves": 500_000,
+            "is_cashback_coin": False,
+            "complete": False,
+        }
+        with patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={
+                 "ok": False, "error": {"InstructionError": [3, {"Custom": 6024}]},
+                 "logs": ["custom program error: 0x1788"],
+             })), \
+             patch("sniper_execution._get_pump_curve_state", new=AsyncMock(return_value=curve_state)), \
+             patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock()) as normalize:
+            returned_order, result, modified = await _get_preflighted_shrine_sell_order(
+                public_key=WALLET, mint=MINT, amount=10, max_slippage_bps=300,
+            )
+        self.assertEqual(returned_order, order)
+        self.assertFalse(modified)
+        self.assertEqual(result["reserve_bound"]["ratio"], "0.5")
+        normalize.assert_not_awaited()
+
     async def test_shrine_6024_is_classified_as_reserve_bound_before_account_rewrite(self):
         order = {"tx": "original-v3", "expectedOut": "1000000"}
         curve_state = {
