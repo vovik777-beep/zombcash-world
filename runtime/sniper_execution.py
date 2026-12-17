@@ -1180,6 +1180,57 @@ async def _simulate_shrine_order(order: dict) -> dict:
     }
 
 
+_PUMP_CURVE_STATE_CACHE: dict[str, tuple[float, dict]] = {}
+_PUMP_CURVE_STATE_CACHE_LOCK = threading.Lock()
+_PUMP_CURVE_STATE_CACHE_TTL_SECONDS = 1.0
+PUMP_BONDING_CURVE_DISCRIMINATOR = bytes([23, 183, 248, 55, 96, 216, 172, 96])
+PUMP_PROGRAM_ID = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
+
+
+async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> dict | None:
+    """Read the live Pump bonding-curve reserves needed to bound safe SELL size."""
+    now = time.monotonic()
+    with _PUMP_CURVE_STATE_CACHE_LOCK:
+        cached = _PUMP_CURVE_STATE_CACHE.get(mint)
+        if not force_refresh and cached and now - cached[0] <= _PUMP_CURVE_STATE_CACHE_TTL_SECONDS:
+            return dict(cached[1])
+    try:
+        curve, _ = Pubkey.find_program_address(
+            [b"bonding-curve", bytes(Pubkey.from_string(mint))], PUMP_PROGRAM_ID
+        )
+        response = await _solana_rpc_call(
+            "getAccountInfo",
+            [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
+        )
+        value = response.get("value") if isinstance(response, dict) else None
+        if not isinstance(value, dict) or value.get("owner") != str(PUMP_PROGRAM_ID):
+            return None
+        account_data = value.get("data")
+        if not isinstance(account_data, list) or not account_data or not isinstance(account_data[0], str):
+            return None
+        raw = base64.b64decode(account_data[0], validate=True)
+        if len(raw) < 115 or raw[:8] != PUMP_BONDING_CURVE_DISCRIMINATOR:
+            return None
+        state = {
+            "address": str(curve),
+            "virtual_token_reserves": int.from_bytes(raw[8:16], "little"),
+            "virtual_quote_reserves": int.from_bytes(raw[16:24], "little"),
+            "real_token_reserves": int.from_bytes(raw[24:32], "little"),
+            "real_quote_reserves": int.from_bytes(raw[32:40], "little"),
+            "complete": bool(raw[48]),
+            "is_mayhem_mode": bool(raw[81]),
+            "is_cashback_coin": bool(raw[82]),
+            "quote_mint": str(Pubkey.from_bytes(raw[83:115])),
+        }
+        with _PUMP_CURVE_STATE_CACHE_LOCK:
+            _PUMP_CURVE_STATE_CACHE[mint] = (time.monotonic(), dict(state))
+        return state
+    except Exception as exc:
+        log.warning("Pump curve reserve lookup inconclusive mint=%s error=%s", mint, type(exc).__name__)
+        return None
+
+
 def _is_pump_6024_simulation(simulation: dict) -> bool:
     if not isinstance(simulation, dict):
         return False
@@ -1203,10 +1254,40 @@ async def _get_preflighted_shrine_sell_order(
     )
     original_simulation = await _simulate_shrine_order(original)
     if original_simulation.get("ok") is True:
+        original_simulation.setdefault("expectedOut", original.get("expectedOut") or original.get("outAmount") or "")
         log.info("Shrine SELL original transaction preflight accepted mint=%s", mint)
         return original, original_simulation, False
     if not _is_pump_6024_simulation(original_simulation):
         return original, original_simulation, False
+
+    curve_state = await _get_pump_curve_state(mint)
+    expected_out = Decimal(str(original.get("expectedOut") or original.get("outAmount") or "0"))
+    if (
+        curve_state
+        and curve_state.get("quote_mint") == WRAPPED_SOL_MINT
+        and expected_out.is_finite()
+        and expected_out > 0
+    ):
+        real_quote_reserves = Decimal(str(curve_state.get("real_quote_reserves") or "0"))
+        log.warning(
+            "Pump SELL reserve check mint=%s expected_out_lamports=%s real_quote_reserves_lamports=%s cashback=%s complete=%s",
+            mint, str(expected_out), str(real_quote_reserves),
+            curve_state.get("is_cashback_coin"), curve_state.get("complete"),
+        )
+        if expected_out >= real_quote_reserves:
+            ratio = real_quote_reserves / expected_out if expected_out > 0 else Decimal("0")
+            reserve_error = {
+                "ok": False,
+                "error": {"InstructionError": [3, {"Custom": 6024}]},
+                "logs": ["Pump SellV3 expected SOL output exceeds live real quote reserves"],
+                "expectedOut": str(expected_out),
+                "reserve_bound": {
+                    "expected_out_lamports": str(expected_out),
+                    "real_quote_reserves_lamports": str(real_quote_reserves),
+                    "ratio": str(ratio),
+                },
+            }
+            return original, reserve_error, False
 
     log.warning("Shrine SELL original transaction hit Pump 6024; retrying with v2 remaining-account tail mint=%s", mint)
     normalized = await _prepare_local_trade_order_v2_accounts(
@@ -1216,6 +1297,7 @@ async def _get_preflighted_shrine_sell_order(
         return original, original_simulation, False
     normalized_simulation = await _simulate_shrine_order(normalized)
     if normalized_simulation.get("ok") is True:
+        normalized_simulation.setdefault("expectedOut", normalized.get("expectedOut") or normalized.get("outAmount") or "")
         log.info("Shrine SELL normalized transaction preflight accepted mint=%s", mint)
     else:
         log.warning(
