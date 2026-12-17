@@ -1422,6 +1422,14 @@ async def process_live_exit_positions(
                     expected_exit_sol=expected_exit_sol if mark_is_fresh else Decimal("0"),
                     target_quantity=target_quantity,
                 )
+                if isinstance(result, dict) and result.get("status") in {"confirmed", "partial"}:
+                    try:
+                        await supabase_request(
+                            "POST", "rpc/sniper_live_position_clear_exit_unavailable",
+                            payload={"p_position_id": position_id},
+                        )
+                    except Exception as reset_exc:
+                        log.warning("[Sniper] Exit-unavailable timer reset failed (%s)", type(reset_exc).__name__)
                 if (
                     reason in {"take_profit_stage_1", "take_profit_stage_2"}
                     and isinstance(result, dict)
