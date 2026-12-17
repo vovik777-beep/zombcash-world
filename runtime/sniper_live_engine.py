@@ -502,8 +502,9 @@ async def _submit_live_sell_in_chunks(
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     allow_manual_exit: bool = False,
     expected_exit_sol: Decimal | None = None,
+    target_quantity: Decimal | None = None,
 ) -> dict:
-    """Close a large position as sequential, freshly simulated and confirmed partial sells."""
+    """Sell a bounded quantity as sequential, freshly simulated and confirmed chunks."""
     # A caller-supplied executor is a complete execution adapter. When it
     # does not supply a simulator, preserve that adapter's own preflight policy
     # rather than silently invoking the built-in PumpPortal simulator against
@@ -529,6 +530,10 @@ async def _submit_live_sell_in_chunks(
         return result
 
     remaining = initial_quantity
+    original_quantity = initial_quantity
+    target = min(initial_quantity, target_quantity) if target_quantity is not None else initial_quantity
+    if not target.is_finite() or target <= 0:
+        raise ValueError("invalid_live_sell_target_quantity")
     orders: list[dict] = []
     for _ in range(LIVE_SELL_MAX_CHUNKS):
         if remaining <= 0:
@@ -536,11 +541,19 @@ async def _submit_live_sell_in_chunks(
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
             }
+        sold_before = original_quantity - remaining
+        sell_remaining = target - sold_before
+        if sell_remaining <= 0:
+            return {
+                "status": "confirmed", "closed": False,
+                "remainingAmount": float(remaining), "soldAmount": float(sold_before),
+                "targetAmount": float(target), "orders": orders,
+            }
         chunk, unit, pool = await _prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=telegram_id,
             mint=mint,
-            remaining=remaining,
+            remaining=min(remaining, sell_remaining),
             simulator=simulator,
             expected_exit_sol=expected_exit_sol,
         )
@@ -628,6 +641,13 @@ async def _submit_live_sell_in_chunks(
             return {
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
+            }
+        sold_total = original_quantity - next_remaining
+        if sold_total >= target:
+            return {
+                "status": "confirmed", "closed": False,
+                "remainingAmount": float(next_remaining), "soldAmount": float(sold_total),
+                "targetAmount": float(target), "orders": orders,
             }
         if next_remaining >= remaining:
             return {
@@ -1012,6 +1032,21 @@ async def process_live_exit_positions(
     # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+    staged_exit_state_available = False
+    exit_stages = {}
+    try:
+        stage_rows = await supabase_request("POST", "rpc/sniper_live_position_exit_stages", payload={})
+        if isinstance(stage_rows, list):
+            exit_stages = {
+                str(item.get("position_id")): int(item.get("exit_stage") or 0)
+                for item in stage_rows
+                if isinstance(item, dict) and item.get("position_id")
+            }
+            staged_exit_state_available = True
+    except Exception as exc:
+        # Keep the existing exit policy active until the staged-exit migration
+        # is deployed. Never attempt staged partial sells without durable state.
+        log.warning("[Sniper] Staged exit state unavailable; using legacy exit policy (%s)", type(exc).__name__)
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
     flash_dump_mints = {
         str(item.get("mint")) for item in flash_dump_rows
@@ -1072,6 +1107,7 @@ async def process_live_exit_positions(
                 effective_stop_loss = _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)
                 peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
                 trailing_distance = float(row.get("trailing_distance_pct") or 0)
+                exit_stage = exit_stages.get(str(row.get("position_id") or ""), 0)
                 if stop_loss > 0 and net_pct <= -effective_stop_loss:
                     reason = "stop"
                     log.info(
@@ -1079,13 +1115,15 @@ async def process_live_exit_positions(
                         str(row.get("mint") or ""), net_pct, stop_loss,
                         effective_stop_loss, max_slippage_bps,
                     )
-                elif take_profit > 0 and net_pct >= take_profit:
-                    # Take the configured net profit as soon as a fresh mark confirms it.
-                    # Do not wait for a pullback that can erase the profit.
+                elif staged_exit_state_available and exit_stage == 0 and net_pct >= 15.0:
+                    reason = "take_profit_stage_1"
+                elif staged_exit_state_available and exit_stage == 1 and net_pct >= 25.0:
+                    reason = "take_profit_stage_2"
+                elif staged_exit_state_available and exit_stage >= 2 and peak_net_pct >= 25.0 and net_pct <= peak_net_pct - max(8.0, min(10.0, trailing_distance or 9.0)):
+                    reason = "trailing_profit_exit"
+                elif not staged_exit_state_available and take_profit > 0 and net_pct >= take_profit:
                     reason = "take_profit"
-                elif take_profit > 0 and peak_net_pct >= take_profit:
-                    # Fallback profit lock: if a fast pump peaks between sweeps and
-                    # reverses, protect at least +7% net and cap peak giveback at 5pp.
+                elif not staged_exit_state_available and take_profit > 0 and peak_net_pct >= take_profit:
                     profit_lock_floor = max(take_profit - 5.0, peak_net_pct - 5.0)
                     if net_pct <= profit_lock_floor:
                         reason = "profit_lock"
@@ -1222,6 +1260,13 @@ async def process_live_exit_positions(
                     "[Sniper] Live SELL serialized preflight mint=%s quantity=%s reason=%s",
                     mint, str(fresh_quantity), reason,
                 )
+                target_quantity = fresh_quantity
+                if reason == "take_profit_stage_1":
+                    target_quantity = (fresh_quantity * Decimal("0.30")).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
+                elif reason == "take_profit_stage_2":
+                    # Sell 30% of the original position: after the first 30% sale,
+                    # this equals 3/7 of the remaining 70%.
+                    target_quantity = (fresh_quantity * Decimal(3) / Decimal(7)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
                 result = await _submit_live_sell_in_chunks(
                     supabase_request,
                     telegram_id=telegram_id,
@@ -1231,7 +1276,23 @@ async def process_live_exit_positions(
                     submit_order=submit_order,
                     simulator=simulate_sell,
                     expected_exit_sol=Decimal(str(fresh_row.get("expected_exit_sol") or "0")),
+                    target_quantity=target_quantity,
                 )
+                if (
+                    reason in {"take_profit_stage_1", "take_profit_stage_2"}
+                    and isinstance(result, dict)
+                    and result.get("status") == "confirmed"
+                    and result.get("closed") is False
+                ):
+                    advanced = await supabase_request(
+                        "POST", "rpc/sniper_live_position_advance_exit_stage",
+                        payload={
+                            "p_position_id": position_id,
+                            "p_expected_stage": 0 if reason == "take_profit_stage_1" else 1,
+                        },
+                    )
+                    if advanced is not True:
+                        log.warning("[Sniper] Partial profit fill confirmed but exit-stage update failed position=%s", position_id)
             triggered += 1
         except Exception as exc:
             detail = str(exc).strip()
