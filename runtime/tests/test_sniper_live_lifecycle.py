@@ -672,8 +672,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "complete": False,
                 "real_quote_reserves": 100_000_000,
             }
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
              patch("sniper_live_lifecycle._get_pump_curve_state", new=low_reserve_curve):
             with self.assertRaisesRegex(
                 LiveExecutionDisabled, "pump_curve_real_reserves_below_minimum"
@@ -695,8 +695,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "complete": True,
                 "real_quote_reserves": 2_000_000_000,
             }
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
              patch("sniper_live_lifecycle._get_pump_curve_state", new=completed_curve):
             with self.assertRaisesRegex(
                 LiveExecutionDisabled, "pump_curve_already_completed"
