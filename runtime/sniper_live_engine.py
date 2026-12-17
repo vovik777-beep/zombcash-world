@@ -109,6 +109,9 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 
+LIVE_ENTRY_MAX_SIGNAL_AGE_SECONDS = 25
+
+
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -127,7 +130,11 @@ async def process_live_entry_candidates(
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
-    candidates = [row for row in rows[:max(1, min(int(limit), 50))] if isinstance(row, dict)]
+    candidates = sorted(
+        (row for row in rows if isinstance(row, dict)),
+        key=lambda row: _parse_datetime(row.get("entry_at")) or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )[:max(1, min(int(limit), 50))]
     for row in candidates:
         if not isinstance(row, dict):
             continue
@@ -146,11 +153,11 @@ async def process_live_entry_candidates(
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
                 continue
-            # The SQL query applies this same 15s window. Earlier candidates may
+            # The SQL query applies this same 25s window. Earlier candidates may
             # have consumed it while serial submissions waited for confirmation.
             entry_at = _parse_datetime(row.get("entry_at"))
             now = datetime.now(timezone.utc)
-            if entry_at is None or not now - timedelta(seconds=15) <= entry_at <= now + timedelta(seconds=5):
+            if entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_SIGNAL_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))

@@ -596,7 +596,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         rows = [
             {"telegram_id": user, "mint": MINT, "launch_at": str(index),
              "entry_at": (now - timedelta(seconds=age)).isoformat(), "max_trade_sol": .02}
-            for index, (user, age) in enumerate(((1, 0), (1, 0), (2, 16), (3, 0)))
+            for index, (user, age) in enumerate(((1, 0), (1, 0), (2, 26), (3, 0)))
         ]
 
         async def request(*args, **kwargs):
@@ -613,6 +613,27 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["stale"], 1)
         self.assertEqual(result["capacity_skips"], 2)
         self.assertEqual(result["confirmed"], 1)
+
+    async def test_entry_accepts_25_second_window_and_prioritizes_freshest(self):
+        now = datetime.now(timezone.utc)
+        calls = []
+        rows = [
+            {"telegram_id": 7, "mint": mint, "launch_at": mint,
+             "entry_at": (now - timedelta(seconds=age)).isoformat(), "max_trade_sol": .005}
+            for mint, age in (("stale", 26), ("older", 24), ("fresh", 1), ("middle", 17))
+        ]
+
+        async def request(*args, **kwargs):
+            return rows
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs["mint"])
+            return {"status": "confirmed"}
+
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(calls, ["fresh", "middle", "older"])
+        self.assertEqual(result["confirmed"], 3)
+        self.assertEqual(result["stale"], 1)
 
     async def test_daily_loss_gate_does_not_repeat_other_candidates_for_same_user(self):
         now = datetime.now(timezone.utc)
