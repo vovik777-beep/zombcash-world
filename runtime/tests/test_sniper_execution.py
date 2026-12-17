@@ -385,7 +385,9 @@ class SniperExecutionTests(unittest.TestCase):
             curve_v2, _ = Pubkey.find_program_address(
                 [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
             )
-            self.assertEqual(str(updated_tx.message.account_keys[accounts[-1]]), str(curve_v2))
+            fee_recipient = Pubkey.from_string("2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
+            self.assertEqual(str(updated_tx.message.account_keys[accounts[-2]]), str(curve_v2))
+            self.assertEqual(str(updated_tx.message.account_keys[accounts[-1]]), str(fee_recipient))
             self.assertEqual(accounts.count(3), 1)
             self.assertEqual(updated_tx.signatures, [Signature.default()])
         asyncio.run(run())
@@ -407,8 +409,12 @@ class SniperExecutionTests(unittest.TestCase):
             [b"bonding-curve-v2", bytes(Pubkey.from_string(MINT))], pump
         )
         accounts = list(bytes(updated.instructions[0].accounts))
-        self.assertEqual(str(updated.account_keys[accounts[-1]]), str(curve_v2))
+        fee_recipient = Pubkey.from_string("2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
+        self.assertEqual(str(updated.account_keys[accounts[-2]]), str(curve_v2))
+        self.assertEqual(str(updated.account_keys[accounts[-1]]), str(fee_recipient))
         self.assertEqual(accounts.count(3), 1)
+        fee_recipient_index = accounts[-1]
+        self.assertLess(fee_recipient_index, len(updated.account_keys) - updated.header.num_readonly_unsigned_accounts)
         self.assertEqual(updated.header.num_readonly_unsigned_accounts, 1)
 
     def test_pump_sell_fails_closed_when_fixed_user_volume_accumulator_is_missing(self):
@@ -453,7 +459,8 @@ class SniperExecutionTests(unittest.TestCase):
         )
         updated = _append_pump_v2_remaining_account(message, MINT, user=payer)
         accounts = list(bytes(updated.instructions[0].accounts))
-        self.assertEqual(accounts[-1], 4)
+        self.assertEqual(str(updated.account_keys[accounts[-2]]), str(pda))
+        self.assertEqual(str(updated.account_keys[accounts[-1]]), "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
         self.assertEqual(accounts.count(3), 1)
 
     def test_pump_v2_pda_reuses_existing_alt_index_without_duplicate_static_key(self):
@@ -519,7 +526,9 @@ class SniperExecutionTests(unittest.TestCase):
         )
         resolved = [payer, router, pump, uva, curve_v2]
         updated = _append_pump_v2_remaining_account(message, MINT, resolved, user=payer)
-        self.assertEqual(list(bytes(updated.instructions[0].accounts)), [0, 3, 2, 4])
+        tail = list(bytes(updated.instructions[0].accounts))[-2:]
+        self.assertEqual(str(updated.account_keys[tail[0]]), str(curve_v2))
+        self.assertEqual(str(updated.account_keys[tail[1]]), "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
         repeated = _append_pump_v2_remaining_account(updated, MINT, resolved, user=payer)
         self.assertEqual(bytes(repeated.instructions[0].accounts), bytes(updated.instructions[0].accounts))
 
