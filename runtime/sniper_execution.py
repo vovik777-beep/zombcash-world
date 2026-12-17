@@ -1204,13 +1204,25 @@ async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> di
             [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
         )
         value = response.get("value") if isinstance(response, dict) else None
-        if not isinstance(value, dict) or value.get("owner") != str(PUMP_PROGRAM_ID):
+        if not isinstance(value, dict):
+            log.info("Pump curve reserve lookup returned no account mint=%s", mint)
+            return None
+        if value.get("owner") != str(PUMP_PROGRAM_ID):
+            log.info(
+                "Pump curve reserve lookup owner mismatch mint=%s owner=%s",
+                mint, str(value.get("owner") or "missing"),
+            )
             return None
         account_data = value.get("data")
         if not isinstance(account_data, list) or not account_data or not isinstance(account_data[0], str):
+            log.info("Pump curve reserve lookup returned unsupported data encoding mint=%s", mint)
             return None
         raw = base64.b64decode(account_data[0], validate=True)
         if len(raw) < 115 or raw[:8] != PUMP_BONDING_CURVE_DISCRIMINATOR:
+            log.info(
+                "Pump curve reserve lookup layout mismatch mint=%s data_len=%s discriminator=%s",
+                mint, len(raw), raw[:8].hex(),
+            )
             return None
         state = {
             "address": str(curve),
@@ -1262,6 +1274,13 @@ async def _get_preflighted_shrine_sell_order(
 
     curve_state = await _get_pump_curve_state(mint)
     expected_out = Decimal(str(original.get("expectedOut") or original.get("outAmount") or "0"))
+    if curve_state and curve_state.get("quote_mint") != WRAPPED_SOL_MINT:
+        log.info(
+            "Pump curve reserve check skipped non-WSOL quote mint=%s quote_mint=%s",
+            mint, str(curve_state.get("quote_mint") or "missing"),
+        )
+    if curve_state is None:
+        log.info("Pump curve reserve check unavailable mint=%s; simulation remains authoritative", mint)
     if (
         curve_state
         and curve_state.get("quote_mint") == WRAPPED_SOL_MINT
