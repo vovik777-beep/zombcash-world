@@ -621,8 +621,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mint, MINT)
             self.assertTrue(force_refresh)
             return {"is_mayhem_mode": True}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
              patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state):
             with self.assertRaisesRegex(LiveExecutionDisabled, "mayhem_token_excluded"):
                 await submit_live_order(
@@ -638,8 +638,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         })
         async def curve_state(mint, force_refresh=False):
             return None
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
              patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state):
             with self.assertRaisesRegex(LiveExecutionDisabled, "mayhem_status_unverified"):
                 await submit_live_order(
