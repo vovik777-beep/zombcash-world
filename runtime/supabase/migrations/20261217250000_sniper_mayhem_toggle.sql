@@ -111,3 +111,28 @@ AS $function$
      OR (SELECT count(*) FROM sniper.launches history WHERE history.creator=l.creator)<=1))
  ORDER BY first_buy.first_buy_at ASC LIMIT 100;
 $function$;
+
+
+-- Keep the per-user Paper engine aligned with the same preference. Existing
+-- positions are still monitored and exited; this guard only blocks new entries.
+DO $migration$
+DECLARE
+  v_definition text;
+BEGIN
+  v_definition := pg_catalog.pg_get_functiondef('public.sniper_paper_engine_process(text)'::regprocedure);
+  v_definition := pg_catalog.replace(v_definition,
+    'select l.event_at,l.token_name,l.token_symbol,l.creator,l.source into v_launch',
+    'select l.event_at,l.token_name,l.token_symbol,l.creator,l.source,l.is_mayhem into v_launch');
+  v_definition := pg_catalog.replace(v_definition,
+    'null::text as creator,''paper_position_price_refresh''::text as source',
+    'null::text as creator,''paper_position_price_refresh''::text as source,false as is_mayhem');
+  v_definition := pg_catalog.replace(v_definition,
+    'if not v_user.enabled then continue; end if;',
+    'if not v_user.enabled then continue; end if;' || chr(10) ||
+    '    if v_user.exclude_mayhem and coalesce(v_launch.is_mayhem,false) then continue; end if;');
+  IF v_definition NOT LIKE '%v_user.exclude_mayhem%' OR v_definition NOT LIKE '%l.is_mayhem into v_launch%' THEN
+    RAISE EXCEPTION 'could_not_patch_sniper_paper_mayhem_guard';
+  END IF;
+  EXECUTE v_definition;
+END;
+$migration$;
