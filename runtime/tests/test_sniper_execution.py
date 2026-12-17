@@ -453,9 +453,10 @@ class SniperExecutionTests(unittest.TestCase):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         builder = source[source.index("async def _build_pumpportal_message"):source.index("async def _build_unsigned_pumpportal_transaction")]
-        self.assertIn('if status == 400 and trade_request.get("pool") == "auto":', builder)
-        self.assertIn('("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk")', builder)
-        self.assertIn('trade_request["pool"] = candidate_pool', builder)
+        self.assertIn('trade_request.get("action") == "sell" and "pool" not in trade_request', builder)
+        self.assertIn('"pool": "raydium"', builder)
+        self.assertNotIn('"pump-amm"', builder)
+        self.assertNotIn('"raydium-cpmm"', builder)
         self.assertLess(builder.index("candidate_status == 200"), builder.index("if status != 200:"))
 
     def test_pumpportal_retries_form_encoded_request_after_json_400(self):
