@@ -348,7 +348,7 @@ async def _prepare_safe_live_sell_chunk(
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
     # not suppress the other SELL routes.
-    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm"):
+    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
@@ -1296,8 +1296,8 @@ async def process_live_exit_positions(
                     str(row.get("mint") or ""),
                 )
                 continue
-            # No safe route means no transaction was broadcast. Keep the position
-            # open and visible to the exit worker; its per-mint cooldown prevents
+            # Keep the position open and visible to the exit worker when no safe route is available.
+            # No safe route means no transaction was broadcast; its per-mint cooldown prevents
             # hammering providers, then the next sweep probes PumpPortal first and
             # independent fallback routes with fresh quotes.
             errors += 1
