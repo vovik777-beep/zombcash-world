@@ -649,16 +649,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if event.get("txType") == "create":
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     mint = str(event.get("mint") or "").strip()
-                                    if launch:
-                                        try:
-                                            await persist_launch(launch)
-                                            FEED_STATE["lastEventAt"] = int(time.time() * 1000)
-                                            FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
-                                            FEED_STATE["lastError"] = None
-                                            log.info("[Sniper] PumpDev launch stored: %s", mint)
-                                        except Exception as exc:
-                                            FEED_STATE["pumpdevLastError"] = type(exc).__name__
-                                            log.warning("[Sniper] PumpDev launch persist failed (%s)", type(exc).__name__)
                                     if enqueue_fresh_launch_mint(
                                         shrine_mint_queue, mint, int(time.time() * 1000), FEED_STATE
                                     ):
@@ -670,6 +660,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                             pumpportal_mint_queue.put_nowait((mint, int(time.time() * 1000)))
                                         except asyncio.QueueFull:
                                             log.warning("[Sniper] PumpPortal mint queue full; paid secondary subscription skipped")
+                                    if launch:
+                                        try:
+                                            await persist_launch(launch)
+                                            FEED_STATE["lastEventAt"] = int(time.time() * 1000)
+                                            FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
+                                            FEED_STATE["lastError"] = None
+                                            log.info("[Sniper] PumpDev launch stored: %s", mint)
+                                        except Exception as exc:
+                                            FEED_STATE["pumpdevLastError"] = type(exc).__name__
+                                            log.warning("[Sniper] PumpDev launch persist failed (%s)", type(exc).__name__)
                                     now_ms = int(time.time() * 1000)
                                     if MINT_RE.fullmatch(mint) and mint not in active:
                                         _pumpdev_pending_add(pending, mint, now_ms, now_ms)
@@ -840,15 +840,39 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         await ws.send_json({"method": "subscribeNewToken"})
                         await ws.send_json({"method": "subscribeMigration"})
                         async def pumpportal_subscription_dispatcher():
+                            pending = []
                             while launch_enabled.is_set() and not ws.closed:
                                 try:
-                                    mint, queued_at_ms = await asyncio.wait_for(pumpportal_mint_queue.get(), timeout=2)
+                                    item = await asyncio.wait_for(
+                                        pumpportal_mint_queue.get(), timeout=0.1 if pending else 1
+                                    )
                                 except asyncio.TimeoutError:
+                                    item = None
+                                while item is not None:
+                                    mint, queued_at_ms = item
+                                    pumpportal_mint_queue.task_done()
+                                    if mint not in subscribed_mints and MINT_RE.fullmatch(mint):
+                                        _pumpdev_pending_add(pending, mint, queued_at_ms, int(time.time() * 1000))
+                                    try:
+                                        item = pumpportal_mint_queue.get_nowait()
+                                    except asyncio.QueueEmpty:
+                                        item = None
+                                now_ms = int(time.time() * 1000)
+                                pending[:] = [
+                                    (mint, queued_at_ms) for mint, queued_at_ms in pending
+                                    if mint not in subscribed_mints
+                                    and now_ms - queued_at_ms < PUMPDEV_PENDING_MINT_MAX_AGE_MS
+                                ]
+                                FEED_STATE["pumpportalTradePendingMints"] = len(pending)
+                                # At capacity, keep bounded pending requests instead of
+                                # silently dropping every mint until a slot expires.
+                                if len(subscribed_mints) >= 20:
                                     continue
-                                if int(time.time() * 1000) - queued_at_ms >= 60_000:
+                                next_item = _pumpdev_pending_take(pending, now_ms)
+                                if next_item is None:
                                     continue
-                                if mint in subscribed_mints or len(subscribed_mints) >= 20:
-                                    continue
+                                mint, queued_at_ms = next_item
+                                FEED_STATE["pumpportalTradePendingMints"] = len(pending)
                                 await ws.send_json({"method": "subscribeTokenTrade", "keys": [mint]})
                                 subscribed_mints[mint] = time.monotonic()
                                 FEED_STATE["pumpportalTradeSubscriptions"] = len(subscribed_mints)
@@ -898,15 +922,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 launch = _normalize_launch_event(payload, source="pumpportal")
                                 if not launch:
                                     continue
-                                try:
-                                    await persist_launch(launch)
-                                    FEED_STATE["lastEventAt"] = int(time.time() * 1000)
-                                    FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
-                                    FEED_STATE["lastError"] = None
-                                    log.info("[Sniper] Launch event stored: %s (%s)", launch["mint"], launch["eventType"])
-                                except Exception as exc:
-                                    FEED_STATE["lastError"] = type(exc).__name__
-                                    log.warning("[Sniper] Could not store launch event (%s)", type(exc).__name__)
                                 mint = launch["mint"]
                                 if enqueue_fresh_launch_mint(
                                     shrine_mint_queue, mint, int(time.time() * 1000), FEED_STATE
@@ -919,6 +934,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         pumpportal_mint_queue.put_nowait((mint, int(time.time() * 1000)))
                                     except asyncio.QueueFull:
                                         log.warning("[Sniper] PumpPortal mint queue full; paid secondary subscription skipped")
+                                try:
+                                    await persist_launch(launch)
+                                    FEED_STATE["lastEventAt"] = int(time.time() * 1000)
+                                    FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
+                                    FEED_STATE["lastError"] = None
+                                    log.info("[Sniper] Launch event stored: %s (%s)", launch["mint"], launch["eventType"])
+                                except Exception as exc:
+                                    FEED_STATE["lastError"] = type(exc).__name__
+                                    log.warning("[Sniper] Could not store launch event (%s)", type(exc).__name__)
                             elif message.type == WSMsgType.ERROR:
                                 raise ws.exception() or RuntimeError("PumpPortal websocket error")
                             elif message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE):
