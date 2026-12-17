@@ -533,7 +533,9 @@ class SniperExecutionTests(unittest.TestCase):
         resolved_updated = list(updated.account_keys) + [uva, curve_v2]
         self.assertEqual(str(resolved_updated[tail[0]]), str(curve_v2))
         self.assertEqual(str(resolved_updated[tail[1]]), "2aSWZ3QXsNLVVBr1UB1HxSw7sqMRR2pv2qa5ohsTi5Gp")
-        repeated = _append_pump_v2_remaining_account(updated, MINT, resolved, user=payer)
+        repeated = _append_pump_v2_remaining_account(
+            updated, MINT, resolved_updated, user=payer
+        )
         self.assertEqual(bytes(repeated.instructions[0].accounts), bytes(updated.instructions[0].accounts))
 
     def test_code_readiness_is_separate_from_global_live_kill_switch(self):
