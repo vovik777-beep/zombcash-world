@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from sniper_launch_feed import (
+    _drain_pumpportal_session_tasks,
     _event_time_ms,
     _normalize_launch_event,
     _normalize_pumpdev_trade_event,
@@ -17,6 +18,32 @@ from sniper_launch_feed import (
 
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+
+
+class PumpPortalSessionCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_drains_done_failure_and_cancels_pending_task(self):
+        async def fail():
+            raise ConnectionResetError("closed transport")
+
+        async def pending():
+            await asyncio.sleep(30)
+
+        failed = asyncio.create_task(fail())
+        waiting = asyncio.create_task(pending())
+        await asyncio.sleep(0)
+        self.assertTrue(failed.done())
+        self.assertFalse(waiting.done())
+        await _drain_pumpportal_session_tasks((None, failed, waiting))
+        self.assertTrue(waiting.cancelled())
+
+    async def test_unexpected_error_remains_visible(self):
+        async def fail():
+            raise RuntimeError("unexpected")
+        with self.assertLogs("zombcash.sniper.launches", level="WARNING") as messages:
+            task = asyncio.create_task(fail())
+            await asyncio.sleep(0)
+            await _drain_pumpportal_session_tasks([task])
+        self.assertTrue(any("subscription task stopped" in msg for msg in messages.output))
 
 
 class SniperLaunchFeedTests(unittest.TestCase):

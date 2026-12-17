@@ -10,7 +10,10 @@ try:
 except ImportError:
     POSTGRES_BIN_PATH = None
 
-MIGRATION = Path(__file__).resolve().parents[1] / "supabase/migrations/20261218020000_sniper_live_active_exit_and_entry_quality.sql"
+MIGRATION_DIR = Path(__file__).resolve().parents[1] / "supabase/migrations"
+MIGRATION = MIGRATION_DIR / "20261218020000_sniper_live_active_exit_and_entry_quality.sql"
+OLD_HEALTH = MIGRATION_DIR / "20261217052000_sniper_health_support_momentum_entry.sql"
+HEALTH = MIGRATION_DIR / "20261218021000_sniper_live_health_first_buy_contract.sql"
 
 
 @unittest.skipIf(POSTGRES_BIN_PATH is None, "optional PostgreSQL integration")
@@ -33,7 +36,23 @@ class LiveActiveEntryPostgresTests(unittest.TestCase):
           RETURNS TABLE(position_id int,telegram_id bigint,wallet_id int,mint text,quantity numeric)
           LANGUAGE sql AS $f$ SELECT id,telegram_id,wallet_id,mint,quantity FROM sniper.positions
             WHERE status IN ('open','parked') $f$;
-        """ + MIGRATION.read_text() + """
+        -- Simulate the real production readiness wrapper and its legacy result.
+          CREATE FUNCTION public.sniper_live_engine_health_legacy() RETURNS jsonb
+          LANGUAGE sql AS $f$ SELECT '{"ready":false,"checks":{"fill_ledger":true,"entry_buy_count_filter":false,"entry_social_filter":true}}'::jsonb $f$;
+          CREATE FUNCTION public.sniper_paper_engine_process(text) RETURNS jsonb
+          LANGUAGE sql AS $f$ SELECT '{}'::jsonb /* min_buy_count require_socials */ $f$;
+        """ + OLD_HEALTH.read_text() + MIGRATION.read_text() + """
+          DO $t$ BEGIN
+            IF (public.sniper_live_engine_health()->'checks'->>'entry_buy_count_filter')::bool THEN
+              RAISE EXCEPTION 'old momentum-only gate must reproduce the production lock';
+            END IF;
+          END $t$;
+        """ + HEALTH.read_text() + """
+          DO $t$ BEGIN
+            IF NOT (public.sniper_live_engine_health()->>'ready')::bool THEN
+              RAISE EXCEPTION 'first-buy contract must pass updated readiness';
+            END IF;
+          END $t$;
           INSERT INTO sniper.positions SELECT i,9,9,'old'||i,1,CASE WHEN i<=4 THEN 'open' ELSE 'parked' END FROM generate_series(1,16) i;
           INSERT INTO sniper.user_settings VALUES(7,'live',true,true,now(),0.005,300,false,2,120,4,'any');
           INSERT INTO sniper.wallets VALUES(7,7,'active','managed','fixture');
@@ -81,6 +100,26 @@ class LiveActiveEntryPostgresTests(unittest.TestCase):
             IF has_function_privilege('anon','public.sniper_live_auto_exit_positions()','EXECUTE')
               OR NOT has_function_privilege('service_role','public.sniper_live_entry_candidates()','EXECUTE') THEN
               RAISE EXCEPTION 'incorrect function privileges';
+            END IF;
+          END $t$;
+          -- Preserve unrelated failures even when the entry contract is correct.
+          CREATE OR REPLACE FUNCTION public.sniper_live_engine_health_legacy() RETURNS jsonb
+          LANGUAGE sql AS $f$ SELECT '{"ready":false,"checks":{"fill_ledger":false,"entry_buy_count_filter":false,"entry_social_filter":true}}'::jsonb $f$;
+          DO $t$ BEGIN
+            IF (public.sniper_live_engine_health()->>'ready')::bool THEN
+              RAISE EXCEPTION 'unrelated legacy health failure must continue to block entry';
+            END IF;
+            IF NOT (public.sniper_live_engine_health()->'checks'->>'entry_buy_count_filter')::bool THEN
+              RAISE EXCEPTION 'valid first-buy check lost';
+            END IF;
+          END $t$;
+          -- An empty/stub entry strategy must still fail its own contract.
+          DROP FUNCTION public.sniper_live_entry_candidates();
+          CREATE FUNCTION public.sniper_live_entry_candidates() RETURNS jsonb
+          LANGUAGE sql AS $f$ SELECT '[]'::jsonb $f$;
+          DO $t$ BEGIN
+            IF (public.sniper_live_engine_health()->'checks'->>'entry_buy_count_filter')::bool THEN
+              RAISE EXCEPTION 'unsupported entry function must fail the contract check';
             END IF;
           END $t$;
           SELECT 'LIVE_SQL_OK';
