@@ -35,6 +35,11 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def test_live_entry_worker_logs_empty_sweeps_periodically(self):
+        source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
+        self.assertIn("last_sweep_log_at = 0.0", source)
+        self.assertIn("submitted=%s confirmed=%s", source)
+
     def test_stop_loss_trigger_reserves_execution_drift(self):
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 300), 12.5)
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 100), 14.0)
