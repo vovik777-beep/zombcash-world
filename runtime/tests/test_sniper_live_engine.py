@@ -304,7 +304,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             return {"ok": True, "error": None, "logs": [], "expectedOut": "1000"}
 
         with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
-            with self.assertRaisesRegex(RuntimeError, "live_sell_no_safe_chunk"):
+            with self.assertRaisesRegex(RuntimeError, "live_sell_below_fee_floor"):
                 await _prepare_safe_live_sell_chunk(
                     request, telegram_id=15, mint=MINT, remaining=Decimal("10000"),
                     simulator=simulator, expected_exit_sol=Decimal("0.000001"),
@@ -1602,9 +1602,10 @@ if __name__ == "__main__":
 
 
 class LiveExitPositionRetentionTests(unittest.TestCase):
-    def test_automatic_exit_failures_do_not_park_positions(self):
+    def test_only_verified_below_fee_floor_exit_uses_guarded_park(self):
         engine = (
             Path(__file__).resolve().parents[1] / "sniper_live_engine.py"
         ).read_text(encoding="utf-8")
-        self.assertNotIn("rpc/sniper_live_position_park_after_exit_failure", engine)
-        self.assertIn("Keep the position open and visible to the exit worker", engine)
+        self.assertIn("rpc/sniper_live_position_park_after_exit_failure", engine)
+        self.assertIn('if detail == "live_sell_below_fee_floor":', engine)
+        self.assertIn("Other no-route failures remain open", engine)
