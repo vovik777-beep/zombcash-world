@@ -384,7 +384,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             simulated.append(kwargs["pool"])
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
+            if kwargs["pool"] == "pump":
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
@@ -401,8 +401,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(simulated[:2], ["auto", "pump-amm"])
-        self.assertEqual(executed[0]["pool"], "pump-amm")
+        self.assertEqual(simulated[:2], ["auto", "pump"])
+        self.assertEqual(executed[0]["pool"], "pump")
         self.assertEqual(executed[0]["amount"], 1000)
         self.assertLess(
             [path for path, _ in calls].index("rpc/sniper_live_order_prepare"),

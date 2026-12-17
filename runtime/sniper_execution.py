@@ -325,7 +325,9 @@ def build_pumpportal_trade_request(
         raise ValueError("invalid_token_mint")
     if side not in {"buy", "sell"}:
         raise ValueError("invalid_trade_side")
-    allowed_pools = {"pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk", "auto"}
+    # PumpPortal Local documents pump/raydium. "auto" is an internal
+    # instruction to omit pool so the provider applies its default route.
+    allowed_pools = {"pump", "raydium", "auto"}
     if pool not in allowed_pools:
         raise ValueError("invalid_trade_pool")
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -336,7 +338,7 @@ def build_pumpportal_trade_request(
     priority_fee_sol = float(priority_fee_sol)
     if not math.isfinite(priority_fee_sol) or not 0 <= priority_fee_sol <= 0.01:
         raise ValueError("invalid_priority_fee")
-    return {
+    payload = {
         "publicKey": public_key,
         "action": side,
         "mint": mint,
@@ -344,8 +346,10 @@ def build_pumpportal_trade_request(
         "denominatedInSol": "true" if side == "buy" else "false",
         "slippage": max_slippage_bps / 100,
         "priorityFee": priority_fee_sol,
-        "pool": pool,
     }
+    if pool != "auto":
+        payload["pool"] = pool
+    return payload
 
 
 def _append_pump_v2_remaining_account(
@@ -625,41 +629,33 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             raw = await response.read()
             status = response.status
             content_type = response.content_type
-    # If PumpPortal's automatic venue resolver rejects the request before
-    # producing a transaction, try a short list of explicit supported pools.
-    # This is still the same primary provider and the same unsigned build step:
-    # no signing or broadcast occurs until one route returns a valid transaction.
-    if status == 400 and trade_request.get("pool") == "auto":
-        for candidate_pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
-            candidate_request = {**trade_request, "pool": candidate_pool}
+    # BUY requests omit pool and use PumpPortal's documented default.
+    # Only SELL may need an explicit Raydium route after the default route fails.
+    # Never probe undocumented pool names or send "auto" as a provider value.
+    if status == 400 and trade_request.get("action") == "sell" and "pool" not in trade_request:
+        candidate_request = {**trade_request, "pool": "raydium"}
+        async with session.post(
+            trade_url, json=candidate_request,
+            headers={"Content-Type": "application/json"},
+        ) as response:
+            candidate_raw = await response.read()
+            candidate_status = response.status
+            candidate_content_type = response.content_type
+        if candidate_status == 400:
             async with session.post(
-                trade_url, json=candidate_request,
-                headers={"Content-Type": "application/json"},
+                trade_url, data=candidate_request,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
             ) as response:
                 candidate_raw = await response.read()
                 candidate_status = response.status
                 candidate_content_type = response.content_type
-            if candidate_status == 400:
-                async with session.post(
-                    trade_url, data=candidate_request,
-                    headers={"Content-Type": "application/x-www-form-urlencoded"},
-                ) as response:
-                    candidate_raw = await response.read()
-                    candidate_status = response.status
-                    candidate_content_type = response.content_type
-            if candidate_status == 200:
-                trade_request["pool"] = candidate_pool
-                raw = candidate_raw
-                status = candidate_status
-                content_type = candidate_content_type
-                log.warning(
-                    "PumpPortal auto route build rejected; explicit pool build succeeded pool=%s side=%s",
-                    candidate_pool, trade_request.get("action"),
-                )
-                break
+        if candidate_status == 200:
+            trade_request["pool"] = "raydium"
+            raw, status, content_type = candidate_raw, candidate_status, candidate_content_type
+        else:
             log.warning(
-                "PumpPortal explicit pool build rejected pool=%s http=%s content_type=%s",
-                candidate_pool, candidate_status, candidate_content_type,
+                "PumpPortal documented Raydium fallback rejected http=%s content_type=%s",
+                candidate_status, candidate_content_type,
             )
 
     if status != 200:
