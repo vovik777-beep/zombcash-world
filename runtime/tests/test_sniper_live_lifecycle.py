@@ -14,6 +14,19 @@ DUMMY_KEY_MATERIAL = "test-secret-never-return-this"
 
 
 class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        async def verified_safe_curve(mint, force_refresh=False):
+            return {
+                "is_mayhem_mode": False,
+                "complete": False,
+                "real_quote_reserves": 1_000_000_000,
+            }
+        self.curve_state_patcher = patch(
+            "sniper_live_lifecycle._get_pump_curve_state", new=verified_safe_curve
+        )
+        self.curve_state_patcher.start()
+        self.addCleanup(self.curve_state_patcher.stop)
+
     async def balance_ok(self, public_key):
         return 100_000_000
 
@@ -645,6 +658,52 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await submit_live_order(
                     telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                     amount=0.01, supabase_request=request,
+                )
+        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
+    async def test_low_real_curve_reserves_block_live_buy_before_order_prepare(self):
+        request, calls = self.make_supabase(settings={
+            "enabled": True, "mode": "live", "live_armed": True,
+            "exclude_mayhem": False, "max_slippage_bps": 300,
+        })
+        async def low_reserve_curve(mint, force_refresh=False):
+            return {
+                "is_mayhem_mode": False,
+                "complete": False,
+                "real_quote_reserves": 100_000_000,
+            }
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=low_reserve_curve):
+            with self.assertRaisesRegex(
+                LiveExecutionDisabled, "pump_curve_real_reserves_below_minimum"
+            ):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.005, supabase_request=request,
+                )
+        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
+    async def test_completed_curve_blocks_new_live_buy_before_order_prepare(self):
+        request, calls = self.make_supabase(settings={
+            "enabled": True, "mode": "live", "live_armed": True,
+            "exclude_mayhem": False, "max_slippage_bps": 300,
+        })
+        async def completed_curve(mint, force_refresh=False):
+            return {
+                "is_mayhem_mode": False,
+                "complete": True,
+                "real_quote_reserves": 2_000_000_000,
+            }
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=completed_curve):
+            with self.assertRaisesRegex(
+                LiveExecutionDisabled, "pump_curve_already_completed"
+            ):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.005, supabase_request=request,
                 )
         self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
 
