@@ -1243,6 +1243,28 @@ async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> di
         return None
 
 
+def _pump_sell_v3_min_output_lamports(order: dict) -> Decimal:
+    """Read the exact minSolOutput u64 from a Pump SellV3 transaction."""
+    try:
+        encoded = order.get("tx") if isinstance(order, dict) else None
+        if not isinstance(encoded, str):
+            return Decimal("0")
+        transaction = VersionedTransaction.from_bytes(base64.b64decode(encoded, validate=True))
+        message = transaction.message
+        for instruction in message.instructions:
+            program_index = int(instruction.program_id_index)
+            if program_index >= len(message.account_keys):
+                continue
+            if message.account_keys[program_index] != PUMP_PROGRAM_ID:
+                continue
+            data = bytes(instruction.data)
+            if len(data) >= 24 and data[:8].hex() == "1c92de7726c469d5":
+                return Decimal(int.from_bytes(data[16:24], "little"))
+    except Exception:
+        return Decimal("0")
+    return Decimal("0")
+
+
 def _is_pump_6024_simulation(simulation: dict) -> bool:
     if not isinstance(simulation, dict):
         return False
@@ -1274,6 +1296,9 @@ async def _get_preflighted_shrine_sell_order(
 
     curve_state = await _get_pump_curve_state(mint)
     expected_out = Decimal(str(original.get("expectedOut") or original.get("outAmount") or "0"))
+    min_sol_output = _pump_sell_v3_min_output_lamports(original)
+    if min_sol_output > expected_out:
+        expected_out = min_sol_output
     native_sol_quote = "11111111111111111111111111111111"
     supported_sol_quotes = {WRAPPED_SOL_MINT, native_sol_quote}
     if curve_state and curve_state.get("quote_mint") not in supported_sol_quotes:
@@ -1291,9 +1316,10 @@ async def _get_preflighted_shrine_sell_order(
     ):
         real_quote_reserves = Decimal(str(curve_state.get("real_quote_reserves") or "0"))
         log.warning(
-            "Pump SELL reserve check mint=%s expected_out_lamports=%s real_quote_reserves_lamports=%s cashback=%s complete=%s",
-            mint, str(expected_out), str(real_quote_reserves),
-            curve_state.get("is_cashback_coin"), curve_state.get("complete"),
+            "Pump SELL reserve check mint=%s expected_out_lamports=%s min_sol_output_lamports=%s real_quote_reserves_lamports=%s quote_mint=%s cashback=%s complete=%s",
+            mint, str(expected_out), str(min_sol_output), str(real_quote_reserves),
+            str(curve_state.get("quote_mint")), curve_state.get("is_cashback_coin"),
+            curve_state.get("complete"),
         )
         if expected_out >= real_quote_reserves:
             ratio = real_quote_reserves / expected_out if expected_out > 0 else Decimal("0")
