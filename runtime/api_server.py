@@ -2481,6 +2481,8 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             ) as response:
                 raw = await response.text()
                 if response.status >= 300:
+                    if response.status in (503, 504) or "PGRST003" in raw or '"57014"' in raw:
+                        await _record_supabase_timeout_backoff("postgrest_pool_or_statement_timeout")
                     log.warning(
                         "Supabase request failed: method=%s path=%s HTTP=%s body=%s",
                         method, path.split("?", 1)[0], response.status, raw[:300],
