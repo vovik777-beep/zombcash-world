@@ -55,14 +55,16 @@ AS $function$
       latest.latest_at,
       latest.latest_price,
       latest.latest_trader,
-      latest.latest_side
+      latest.latest_side,
+      latest.latest_curve_sol
     FROM sniper.token_trades t
     CROSS JOIN LATERAL (
       SELECT
         x.event_at AS latest_at,
         x.price_sol AS latest_price,
         x.trader AS latest_trader,
-        x.side AS latest_side
+        x.side AS latest_side,
+        x.v_sol_in_bonding_curve AS latest_curve_sol
       FROM sniper.token_trades x
       WHERE x.mint = l.mint
         AND x.event_at >= l.event_at
@@ -75,7 +77,7 @@ AS $function$
       AND t.event_at <= latest.latest_at
       AND t.price_sol > 0
       AND (l.creator IS NULL OR t.trader IS DISTINCT FROM l.creator)
-    GROUP BY latest.latest_at, latest.latest_price, latest.latest_trader, latest.latest_side
+    GROUP BY latest.latest_at, latest.latest_price, latest.latest_trader, latest.latest_side, latest.latest_curve_sol
   ) flow
   WHERE s.mode = 'live'
     AND s.enabled = true
@@ -91,7 +93,7 @@ AS $function$
     AND flow.latest_side = 'buy'
     AND flow.latest_price > 0
     -- Tradable curve liquidity and real independent demand.
-    AND coalesce(l.v_sol_in_bonding_curve, 0) >= 5
+    AND coalesce(flow.latest_curve_sol, 0) >= 5
     AND flow.buy_count >= 5
     AND flow.independent_buyers >= 3
     AND flow.buy_sol >= 0.03
