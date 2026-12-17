@@ -348,7 +348,7 @@ async def _prepare_safe_live_sell_chunk(
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
     # not suppress the other SELL routes.
-    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm"):
+    for pool in ("pump", "pump-amm", "raydium", "raydium-cpmm", "launchlab", "bonk"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
