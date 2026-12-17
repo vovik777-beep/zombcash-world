@@ -15,6 +15,7 @@ import os
 import re
 import time
 import threading
+from urllib.parse import urlsplit
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
@@ -611,6 +612,20 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
     trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
     if not trade_url.startswith("https://"):
         raise LiveExecutionError("pumpportal_trade_local_url_invalid")
+    parsed_trade_url = urlsplit(trade_url)
+    log.info(
+        "PumpPortal Local request route host=%s path=%s api_key_query_present=%s side=%s amount=%s denominatedInSol=%s slippage_pct=%s priority_fee_sol=%s pool_present=%s pool=%s",
+        parsed_trade_url.hostname or "invalid",
+        parsed_trade_url.path or "/",
+        any(part.split("=", 1)[0].lower() in {"api-key", "apikey", "key"} for part in parsed_trade_url.query.split("&") if part),
+        trade_request.get("action"),
+        trade_request.get("amount"),
+        trade_request.get("denominatedInSol"),
+        trade_request.get("slippage"),
+        trade_request.get("priorityFee"),
+        "pool" in trade_request,
+        trade_request.get("pool", "[provider-default]"),
+    )
     async with session.post(
         trade_url, json=trade_request, headers={"Content-Type": "application/json"},
     ) as response:
