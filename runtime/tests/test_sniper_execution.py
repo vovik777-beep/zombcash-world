@@ -453,7 +453,7 @@ class SniperExecutionTests(unittest.TestCase):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         builder = source[source.index("async def _build_pumpportal_message"):source.index("async def _build_unsigned_pumpportal_transaction")]
-        self.assertIn('trade_request.get("action") == "sell" and "pool" not in trade_request', builder)
+        self.assertIn('trade_request.get("action") in {"buy", "sell"} and "pool" not in trade_request', builder)
         self.assertIn('"pool": "raydium"', builder)
         self.assertNotIn('"pump-amm"', builder)
         self.assertNotIn('"raydium-cpmm"', builder)
