@@ -68,7 +68,7 @@ AS $function$
    AND w.custody_mode='managed' AND w.vault_secret_id IS NOT NULL
  JOIN sniper.launches l ON l.received_at>=pg_catalog.now()-interval '24 hours'
    AND l.event_at<=pg_catalog.now()+interval '5 seconds'
-   AND (s.exclude_mayhem IS NOT TRUE OR l.is_mayhem IS NOT TRUE)
+   AND (s.exclude_mayhem IS NOT TRUE OR l.is_mayhem IS FALSE)
  CROSS JOIN LATERAL (
    SELECT t.event_at first_buy_at,t.received_at first_buy_received_at,
           t.price_sol first_buy_price,t.trader first_buy_trader,t.sol_amount first_buy_sol
@@ -131,7 +131,7 @@ BEGIN
   v_definition := pg_catalog.replace(v_definition,
     'if not v_user.enabled then continue; end if;',
     'if not v_user.enabled then continue; end if;' || chr(10) ||
-    '    if v_user.exclude_mayhem and coalesce(v_launch.is_mayhem,false) then continue; end if;');
+    '    if v_user.exclude_mayhem and v_launch.is_mayhem IS DISTINCT FROM false then continue; end if;');
   IF v_definition NOT LIKE '%v_user.exclude_mayhem%' OR v_definition NOT LIKE '%l.is_mayhem into v_launch%' THEN
     RAISE EXCEPTION 'could_not_patch_sniper_paper_mayhem_guard';
   END IF;
