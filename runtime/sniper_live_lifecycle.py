@@ -31,6 +31,7 @@ from sniper_execution import (
     live_buy_enabled,
     classify_signature_status,
     live_execution_enabled,
+    _get_pump_curve_state,
 )
 from sniper_live_transaction import extract_live_fill
 
@@ -621,6 +622,16 @@ async def submit_live_order(
         raise LiveExecutionDisabled("live_user_settings_unavailable")
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
         raise LiveExecutionDisabled("live_trading_not_armed")
+
+    # Last-mile Mayhem guard: do not trust launch-feed metadata for a Live buy.
+    # Pump's on-chain bonding-curve account is authoritative. Unknown/unreadable
+    # state fails closed before an order row is prepared; sells are never gated.
+    if side == "buy" and settings.get("exclude_mayhem", True):
+        curve_state = await _get_pump_curve_state(mint, force_refresh=True)
+        if not isinstance(curve_state, dict) or not isinstance(curve_state.get("is_mayhem_mode"), bool):
+            raise LiveExecutionDisabled("mayhem_status_unverified")
+        if curve_state["is_mayhem_mode"]:
+            raise LiveExecutionDisabled("mayhem_token_excluded")
     try:
         max_slippage_bps = int(settings.get("max_slippage_bps", 300))
     except (TypeError, ValueError) as exc:
