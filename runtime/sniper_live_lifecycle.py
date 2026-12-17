@@ -737,7 +737,7 @@ async def submit_live_order(
             simulator = simulate_pumpportal_sell
         if simulator is not None:
             route_candidates = []
-            for candidate_pool in (pool, "auto", "pump-amm", "raydium", "raydium-cpmm", "pump", "launchlab", "bonk", "shrine", "jupiter"):
+            for candidate_pool in (pool, "auto", "pump", "raydium", "shrine", "jupiter"):
                 if candidate_pool not in route_candidates:
                     route_candidates.append(candidate_pool)
             selected_pool = None
