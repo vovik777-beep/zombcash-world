@@ -18,6 +18,7 @@ from sniper_live_engine import (
     _record_live_sell_provider_rate_limit,
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
+    _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
     _live_database_missing_checks,
@@ -115,7 +116,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             simulated.append((kwargs["pool"], kwargs["amount"]))
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
+            if kwargs["pool"] == "raydium":
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
@@ -127,8 +128,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
-        self.assertEqual(pool, "pump-amm")
-        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("pump-amm", 60000.0)])
+        self.assertEqual(pool, "raydium")
+        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("raydium", 60000.0)])
 
 
 
@@ -223,6 +224,37 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("800.000000"))
         self.assertEqual(pool, "auto")
         self.assertEqual(simulated, [Decimal("10000"), Decimal("800.000000")])
+
+    async def test_sell_tiny_reserve_skips_venue_but_independent_route_still_works(self):
+        simulated = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_user_settings_get":
+                return {"max_slippage_bps": 300}
+            return {"publicKey": "11111111111111111111111111111111",
+                    "status": "active", "custodyMode": "managed"}
+
+        async def balance_checker(public_key, mint):
+            return {"amount": "10000", "decimals": 0}
+
+        for reserve in ("0", "24"):
+            simulated.clear()
+            async def simulator(**kwargs):
+                simulated.append(kwargs["pool"])
+                if kwargs["pool"] == "jupiter":
+                    return {"ok": True, "expectedOut": "80000"}
+                if kwargs["pool"] == "shrine":
+                    return {"ok": False, "error": {"InstructionError": [3, {"Custom": 6024}]},
+                            "reserve_bound": {"expected_out_lamports": "1000000",
+                                              "real_quote_reserves_lamports": reserve}}
+                raise ValueError("route unavailable")
+
+            with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+                chunk, _, pool = await _prepare_safe_live_sell_chunk(
+                    request, telegram_id=16, mint=MINT, remaining=Decimal("10000"), simulator=simulator)
+            self.assertEqual(pool, "jupiter")
+            self.assertEqual(chunk, Decimal("10000"))
+            self.assertEqual(simulated, ["auto", "pump", "raydium", "shrine", "jupiter"])
 
     async def test_sell_preflight_bisects_between_pump_overflow_and_slippage_floor(self):
         simulated = []
@@ -363,7 +395,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             simulated.append(kwargs["pool"])
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
+            if kwargs["pool"] == "pump":
                 raise RuntimeError("HTTP 400: no PumpSwap pool for this mint")
             if kwargs["pool"] == "raydium":
                 return {"ok": True, "error": None, "logs": []}
@@ -378,7 +410,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "raydium")
-        self.assertEqual(simulated[:14], ["auto"] * 8 + ["pump"] * 4 + ["pump-amm", "raydium"])
+        self.assertEqual(simulated, ["auto"] * 8 + ["pump", "raydium"])
 
     async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
         requests = []
@@ -507,7 +539,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(path, "rpc/sniper_live_entry_candidates")
             return [{
                 "telegram_id": 7, "mint": MINT, "launch_at": "2026-11-28T19:59:00+00:00",
-                "max_trade_sol": 0.02, "max_slippage_bps": 300,
+                "max_trade_sol": 0.02, "max_slippage_bps": 300, "entry_at": datetime.now(timezone.utc).isoformat(),
             }]
         async def submit_order(**kwargs):
             calls.append(kwargs)
@@ -525,7 +557,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             return [{
                 "telegram_id": 7, "mint": MINT, "launch_at": "2026-11-28T19:59:00+00:00",
-                "max_trade_sol": 0.02, "max_slippage_bps": 300,
+                "max_trade_sol": 0.02, "max_slippage_bps": 300, "entry_at": datetime.now(timezone.utc).isoformat(),
             }]
         async def submit_order(**kwargs):
             calls.append(kwargs)
@@ -534,6 +566,64 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(result["checked"], 1)
         self.assertEqual(len(calls), 1)
+
+    async def test_entry_rechecks_freshness_and_capacity_per_user(self):
+        now = datetime.now(timezone.utc)
+        calls = []
+        rows = [
+            {"telegram_id": user, "mint": MINT, "launch_at": str(index),
+             "entry_at": (now - timedelta(seconds=age)).isoformat(), "max_trade_sol": .02}
+            for index, (user, age) in enumerate(((1, 0), (1, 0), (2, 16), (3, 0)))
+        ]
+
+        async def request(*args, **kwargs):
+            return rows
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs["telegram_id"])
+            if kwargs["telegram_id"] == 1:
+                raise RuntimeError("live_max_open_positions_reached")
+            return {"status": "confirmed"}
+
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(calls, [1, 3])
+        self.assertEqual(result["stale"], 1)
+        self.assertEqual(result["capacity_skips"], 2)
+        self.assertEqual(result["confirmed"], 1)
+
+    async def test_daily_loss_gate_does_not_repeat_other_candidates_for_same_user(self):
+        now = datetime.now(timezone.utc)
+        calls = []
+        async def request(*args, **kwargs):
+            return [{"telegram_id": user, "mint": MINT, "launch_at": str(i),
+                    "entry_at": now.isoformat(), "max_trade_sol": .005}
+                    for i,user in enumerate((1,1,2))]
+        async def submit_order(**kwargs):
+            calls.append(kwargs["telegram_id"])
+            if kwargs["telegram_id"] == 1:
+                raise RuntimeError("live_daily_loss_limit_reached")
+            return {"status": "confirmed"}
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(calls, [1,2])
+        self.assertEqual(result["risk_skips"], 2)
+        self.assertEqual(result["confirmed"], 1)
+
+    async def test_active_snapshot_is_used_for_both_automatic_position_reads(self):
+        paths = []
+        row = {"position_id": "p", "telegram_id": 7, "mint": MINT,
+               "quantity": "1000", "net_pnl_pct": "-30", "take_profit_pct": "12",
+               "stop_loss_pct": "20", "last_mark_at": NOW.isoformat()}
+        async def request(method, path, payload=None):
+            paths.append(path)
+            if path == "rpc/sniper_live_auto_exit_positions":
+                return [row]
+            return []
+        result = await process_live_exit_positions(
+            request, submit_order=AsyncMock(return_value={"status":"confirmed"}), now=NOW,
+            position_snapshot_rpc="rpc/sniper_live_auto_exit_positions")
+        self.assertEqual(paths.count("rpc/sniper_live_auto_exit_positions"),2)
+        self.assertNotIn("rpc/sniper_live_open_positions_v2",paths)
+        self.assertEqual(result["triggered"],1)
 
     async def test_manual_close_sells_only_owned_quantity_after_fresh_preflight(self):
         calls = []
@@ -1298,6 +1388,117 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["triggered"], 1)
         self.assertEqual(calls[0]["side"], "sell")
         self.assertEqual(calls[0]["amount"], 1000.0)
+
+    async def test_four_fresh_live_positions_precede_old_stale_recovery_with_fairness(self):
+        rows = []
+        for i in range(16):
+            fresh = i >= 12
+            rows.append({
+                "position_id": f"p{i}", "telegram_id": 7, "mint": f"mint{i}",
+                "quantity": "1000", "net_pnl_pct": "-30" if fresh else "0",
+                "stop_loss_pct": "20", "take_profit_pct": "15",
+                "last_mark_at": (NOW - timedelta(seconds=1 if fresh else 180)).isoformat(),
+                "last_movement_at": (NOW - timedelta(seconds=301)).isoformat(),
+                "idle_exit_seconds": 300,
+            })
+        calls = []
+        schedule = {}
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_open_positions_v2":
+                return rows
+            return []
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs["mint"])
+            return {"status": "confirmed"}
+
+        result = await process_live_exit_positions(request, submit_order=submit_order,
+                                                   now=NOW, stale_probe_schedule=schedule)
+        self.assertEqual(calls[:4], ["mint12", "mint13", "mint14", "mint15"])
+        self.assertEqual(calls[4:], ["mint0", "mint1"])
+        self.assertEqual(result["checked"], 16)
+        self.assertEqual(result["stale_deferred"], 10)
+        self.assertEqual(result["stale_probes"], 2)
+        calls.clear()
+        await process_live_exit_positions(request, submit_order=submit_order,
+                                          now=NOW, stale_probe_schedule=schedule)
+        # The next old positions are tried rather than repeatedly taking the first two.
+        self.assertEqual(calls[4:], ["mint2", "mint3"])
+
+    async def test_flash_dump_bypasses_stale_probe_budget(self):
+        row = lambda i: {"position_id": f"p{i}", "telegram_id": 7, "mint": f"mint{i}",
+                         "quantity": "1000", "net_pnl_pct": "0", "stop_loss_pct": "20",
+                         "last_mark_at": (NOW - timedelta(seconds=500)).isoformat(),
+                         "last_movement_at": (NOW - timedelta(seconds=500)).isoformat(),
+                         "idle_exit_seconds": 300}
+        rows = [row(i) for i in range(5)]
+        calls = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_open_positions_v2":
+                return rows
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return [{"mint": "mint4"}, {"mint": "mint3"}]
+            return []
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs["mint"])
+            return {"status": "confirmed"}
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(calls, ["mint3", "mint4", "mint0", "mint1"])
+        self.assertEqual(result["stale_deferred"], 1)
+
+    async def test_old_take_profit_signal_is_not_submitted_after_price_reversal(self):
+        row = {"position_id": "p", "telegram_id": 7, "mint": MINT, "quantity": "1000",
+               "net_pnl_pct": "25", "stop_loss_pct": "20", "take_profit_pct": "15",
+               "last_mark_at": NOW.isoformat(), "idle_exit_seconds": 0}
+        reads = 0
+
+        async def request(method, path, payload=None):
+            nonlocal reads
+            if path == "rpc/sniper_live_open_positions_v2":
+                reads += 1
+                return [row if reads == 1 else {**row, "net_pnl_pct": "0"}]
+            return []
+        async def submit_order(**kwargs):
+            self.fail("A reversed signal must not broadcast")
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["changed_signal"], 1)
+        self.assertEqual(result["triggered"], 0)
+
+    async def test_partial_sell_mark_is_prorated_and_invalid_refresh_is_not_closed(self):
+        marks = []
+        calls = []
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_open_positions_v2":
+                return None  # invalid response, not an empty list
+            raise AssertionError(path)
+
+        async def preflight(*args, **kwargs):
+            marks.append(kwargs["expected_exit_sol"])
+            self.assertEqual(kwargs["remaining"], Decimal("300"))
+            return Decimal("300"), Decimal("1"), "raydium"
+
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed", "fillApplied": True}
+
+        async def simulator(**kwargs):
+            raise AssertionError("preflight mocked")
+
+        with patch("sniper_live_engine._prepare_safe_live_sell_chunk", new=preflight):
+            result = await _submit_live_sell_in_chunks(
+                request, telegram_id=7, position_id="p", mint=MINT,
+                initial_quantity=Decimal("1000"), target_quantity=Decimal("300"),
+                expected_exit_sol=Decimal("0.00001"), submit_order=submit_order,
+                simulator=simulator,
+            )
+        self.assertEqual(marks, [Decimal("0.000003")])
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(result["closed"])
+        self.assertEqual(result["status"], "unknown")
 
     async def test_exit_worker_skips_stale_marks(self):
         async def request(method, path, payload=None):
