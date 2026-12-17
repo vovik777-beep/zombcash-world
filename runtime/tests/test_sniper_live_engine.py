@@ -98,7 +98,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(simulated, [60000.0, 30000.0])
 
 
-    async def test_sell_preflight_falls_back_to_pumpswap_after_6024(self):
+    async def test_sell_preflight_falls_back_to_supported_raydium_after_6024(self):
         simulated = []
 
         async def request(method, path, payload=None):
@@ -115,7 +115,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             simulated.append((kwargs["pool"], kwargs["amount"]))
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
+            if kwargs["pool"] == "raydium":
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
@@ -127,8 +127,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
-        self.assertEqual(pool, "pump-amm")
-        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("pump-amm", 60000.0)])
+        self.assertEqual(pool, "raydium")
+        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("raydium", 60000.0)])
 
 
 
@@ -363,8 +363,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             simulated.append(kwargs["pool"])
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump-amm":
-                raise RuntimeError("HTTP 400: no PumpSwap pool for this mint")
+            if kwargs["pool"] == "pump":
+                raise RuntimeError("HTTP 400: no Pump pool for this mint")
             if kwargs["pool"] == "raydium":
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
@@ -378,7 +378,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "raydium")
-        self.assertEqual(simulated[:14], ["auto"] * 8 + ["pump"] * 4 + ["pump-amm", "raydium"])
+        self.assertEqual(simulated, ["auto"] * 8 + ["pump", "raydium"])
 
     async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
         requests = []
@@ -480,6 +480,37 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 await live_entry_worker(request, state)
         self.assertEqual(state["liveEntryStatus"], "locked_database_migrations")
         self.assertTrue(state["liveEntryMissingDatabaseChecks"])
+
+    async def test_event_woken_entry_rechecks_buy_gate(self):
+        state = {}
+        signal = asyncio.Event()
+        gate_checks = []
+        sweeps = []
+        async def request(method, path, payload=None):
+            self.assertEqual(path, "rpc/sniper_live_engine_health")
+            return {"checks": {name: True for name in LIVE_ENTRY_DATABASE_CHECKS}}
+        def buy_enabled():
+            gate_checks.append(True)
+            return len(gate_checks) == 1
+        async def sweep(request):
+            sweeps.append(True)
+            signal.set()  # a new persisted BUY arrives during the sweep
+            return {"checked": 0, "confirmed": 0, "failed": 0, "errors": 0}
+        async def wait_for_poll(event):
+            self.assertTrue(event.is_set())
+            return "trade"
+        with patch("sniper_live_engine.live_execution_ready", return_value=True), \
+             patch("sniper_live_engine.live_execution_enabled", return_value=True), \
+             patch("sniper_live_engine.live_buy_enabled", side_effect=buy_enabled), \
+             patch("sniper_live_engine.process_live_entry_candidates", side_effect=sweep), \
+             patch("sniper_live_engine.wait_for_entry_poll", side_effect=wait_for_poll), \
+             patch("sniper_live_engine.asyncio.sleep", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await live_entry_worker(request, state, entry_signal=signal)
+        self.assertEqual(state["liveEntryStatus"], "paused_buys_disabled")
+        self.assertEqual(len(sweeps), 1)
+        self.assertEqual(len(gate_checks), 2)
+        self.assertIn("liveEntryLastSweepMs", state)
 
     async def test_live_exit_worker_requires_exit_migration_but_not_entry_filters(self):
         state = {}

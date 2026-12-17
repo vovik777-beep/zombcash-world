@@ -183,3 +183,39 @@ class HeliusBudgetFallbackTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeliusFailoverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_primary_actually_connects_to_quicknode(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from helius_standard_ws import helius_trade_worker
+
+        enabled = asyncio.Event()
+        enabled.set()
+        state = {}
+        connections = []
+
+        class Session:
+            def __init__(self, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            def ws_connect(self, url, **kwargs):
+                connections.append((url, kwargs["headers"]))
+                if len(connections) == 1:
+                    raise OSError("test disconnect")
+                raise asyncio.CancelledError
+
+        with patch("helius_standard_ws._helius_rpc_url_from_env", return_value="https://helius.example.invalid"), \
+             patch("helius_standard_ws._quicknode_rpc_config_from_env", return_value=("https://q.example.invalid", "wss://q.example.invalid/", {"x-token": "test"})), \
+             patch("helius_standard_ws.ClientSession", Session), \
+             patch("helius_standard_ws.asyncio.sleep", new=AsyncMock()):
+            with self.assertRaises(asyncio.CancelledError):
+                await helius_trade_worker(enabled, {MINT: int(time.time() * 1000)}, asyncio.Event(), AsyncMock(), state)
+
+        self.assertEqual(connections, [("wss://helius.example.invalid/", {}), ("wss://q.example.invalid/", {"x-token": "test"})])
+        self.assertEqual(state["tradeFeedProvider"], "quicknode")
+        self.assertGreater(state["heliusBudgetBlockedUntil"], time.time())
