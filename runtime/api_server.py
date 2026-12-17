@@ -3725,15 +3725,23 @@ async def sniper_wallet_info(request):
             payload={"p_telegram_id": int(telegram_id)},
         )
         row = row if isinstance(row, dict) else {}
+        withdrawal_config = await _supabase_request(
+            "POST", "rpc/sniper_wallet_withdrawal_config_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        withdrawal_config = withdrawal_config if isinstance(withdrawal_config, dict) else {}
         live_status = await _sniper_live_engine_status()
         return web.json_response({
             "ok": True,
             "withdrawal": {
-                "enabled": bool(isinstance(wallet, dict)
-                                and wallet.get("publicKey") == os.getenv("SNIPER_WITHDRAWAL_SOURCE_WALLET", "").strip()
-                                and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", os.getenv("SNIPER_WITHDRAWAL_DESTINATION", "").strip())),
-                "destination": os.getenv("SNIPER_WITHDRAWAL_DESTINATION", "").strip()
-                    if isinstance(wallet, dict) and wallet.get("publicKey") == os.getenv("SNIPER_WITHDRAWAL_SOURCE_WALLET", "").strip() else None,
+                "enabled": bool(withdrawal_config.get("enabled") is True
+                                and isinstance(wallet, dict)
+                                and wallet.get("publicKey") == withdrawal_config.get("source_wallet")),
+                "destination": withdrawal_config.get("destination")
+                    if withdrawal_config.get("enabled") is True
+                    and isinstance(wallet, dict)
+                    and wallet.get("publicKey") == withdrawal_config.get("source_wallet") else None,
+                "solReserveLamports": withdrawal_config.get("sol_reserve_lamports"),
             },
             "wallet": wallet if isinstance(wallet, dict) and wallet.get("publicKey") else None,
             "trading": {
