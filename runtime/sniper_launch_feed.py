@@ -893,7 +893,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     log.debug("[Sniper] Paper position watchdog paused by shared Supabase circuit breaker")
                 else:
                     log.warning("[Sniper] Paper position watchdog failed (%s)", type(exc).__name__)
-            await asyncio.sleep(5)
+            try:
+                watchdog_interval = float(os.getenv("SNIPER_PAPER_WATCHDOG_INTERVAL_SECONDS", "15.0"))
+            except (TypeError, ValueError):
+                watchdog_interval = 15.0
+            await asyncio.sleep(min(60.0, max(5.0, watchdog_interval)))
 
     async def trade_history_pruner() -> None:
         """Prune the bounded trade-history table in small batches, outside trade ingestion."""

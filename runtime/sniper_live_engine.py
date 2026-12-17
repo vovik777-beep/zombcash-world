@@ -41,8 +41,8 @@ LIVE_EXIT_DATABASE_CHECKS = (
 # waits on one Supabase RPC instead of exhausting PostgREST's small DB pool.
 _LIVE_DB_HEALTH_CACHE: dict[Callable[..., Awaitable[Any]], tuple[float, dict[str, Any] | None]] = {}
 _LIVE_DB_HEALTH_INFLIGHT: dict[Callable[..., Awaitable[Any]], asyncio.Task] = {}
-_LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS = 5.0
-_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 2.0
+_LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS = 15.0
+_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 5.0
 
 
 async def get_live_database_health(supabase_request):
@@ -1334,7 +1334,11 @@ async def live_entry_worker(supabase_request, state) -> None:
             state["liveEntryStatus"] = "error"
             state["liveEntryLastError"] = type(exc).__name__
             log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
-        await asyncio.sleep(1)
+        try:
+            interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "5.0"))
+        except (TypeError, ValueError):
+            interval = 5.0
+        await asyncio.sleep(min(15.0, max(2.0, interval)))
 
 
 async def live_exit_worker(supabase_request, state) -> None:
