@@ -1032,6 +1032,12 @@ async def process_live_exit_positions(
     # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+    stage_rows = await supabase_request("POST", "rpc/sniper_live_position_exit_stages", payload={})
+    exit_stages = {
+        str(item.get("position_id")): int(item.get("exit_stage") or 0)
+        for item in stage_rows
+        if isinstance(item, dict) and item.get("position_id")
+    } if isinstance(stage_rows, list) else {}
     flash_dump_rows = await supabase_request("POST", "rpc/sniper_live_flash_dump_mints", payload={})
     flash_dump_mints = {
         str(item.get("mint")) for item in flash_dump_rows
@@ -1092,7 +1098,7 @@ async def process_live_exit_positions(
                 effective_stop_loss = _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)
                 peak_net_pct = max(float(row.get("peak_net_pnl_pct") or 0), net_pct)
                 trailing_distance = float(row.get("trailing_distance_pct") or 0)
-                exit_stage = int(row.get("exit_stage") or 0)
+                exit_stage = exit_stages.get(str(row.get("position_id") or ""), 0)
                 if stop_loss > 0 and net_pct <= -effective_stop_loss:
                     reason = "stop"
                     log.info(
