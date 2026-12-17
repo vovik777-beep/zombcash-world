@@ -1,6 +1,7 @@
 import os
 import base58
 import unittest
+from decimal import Decimal
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
