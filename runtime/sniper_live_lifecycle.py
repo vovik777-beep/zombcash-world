@@ -585,6 +585,7 @@ async def submit_live_order(
     pool: str = "auto",
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
+    max_slippage_bps_override: int | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -622,10 +623,10 @@ async def submit_live_order(
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
         raise LiveExecutionDisabled("live_trading_not_armed")
     try:
-        max_slippage_bps = int(settings.get("max_slippage_bps", 300))
+        max_slippage_bps = int(settings.get("max_slippage_bps", 300)) if max_slippage_bps_override is None else int(max_slippage_bps_override)
     except (TypeError, ValueError) as exc:
         raise LiveExecutionError("invalid_stored_slippage") from exc
-    if not 1 <= max_slippage_bps <= 5000:
+    if not 1 <= max_slippage_bps <= (2000 if manual_sell_override else 5000):
         raise LiveExecutionError("invalid_stored_slippage")
 
     amount_unit = "sol" if side == "buy" else "token"
@@ -807,6 +808,7 @@ async def submit_live_order(
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
             pool=pool,
+            allow_manual_exit=manual_sell_override,
         )
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
