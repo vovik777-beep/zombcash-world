@@ -1505,9 +1505,10 @@ async def live_entry_worker(supabase_request, state) -> None:
 
 async def live_exit_worker(supabase_request, state) -> None:
     stale_probe_schedule: dict[str, float] = {}
-    # Keep legacy behavior until the status-aware migration is applied and the
-    # operator explicitly enables the new read path. Never change manual SELL.
-    active_only = os.getenv("SNIPER_LIVE_ACTIVE_EXIT_SNAPSHOT_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    # The status-aware active-only RPC is installed in production. Default to
+    # open positions only so parked ledger assets never enter automatic SELL
+    # polling; manual SELL of parked assets uses its separate path.
+    active_only = os.getenv("SNIPER_LIVE_ACTIVE_EXIT_SNAPSHOT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
     position_snapshot_rpc = ("rpc/sniper_live_auto_exit_positions" if active_only
                              else "rpc/sniper_live_open_positions_v2")
     state["liveExitActiveOnly"] = active_only
