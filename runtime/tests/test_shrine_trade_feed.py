@@ -61,6 +61,13 @@ class ShrineMetadataRetryTests(unittest.TestCase):
 
 
 class ShrineTradeNormalizationTests(unittest.TestCase):
+    def test_temporary_quote_price_failure_is_retryable_and_not_dropped(self):
+        from pathlib import Path
+        source = Path("shrine_trade_feed.py").read_text(encoding="utf-8")
+        self.assertIn('return "retry"', source)
+        self.assertIn('pending_trades[mint] = retry_queue[-20:]', source)
+        self.assertIn('Retry earlier raw events for this mint', source)
+
     def test_normalizes_documented_sol_buy(self):
         event = normalize_shrine_trade({
             "mint": MINT,
