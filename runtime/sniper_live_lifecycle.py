@@ -843,6 +843,10 @@ async def submit_live_order(
         )
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
+        log.warning(
+            "Live order blocked order_id=%s side=%s mint=%s reason=%s",
+            order_id, side, mint, code,
+        )
         await _transition(supabase_request, order_id, "failed", error_code=code)
         return {"orderId": order_id, "status": "failed", "errorCode": code}
     except LiveExecutionError as exc:
