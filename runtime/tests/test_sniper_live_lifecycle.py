@@ -384,7 +384,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             simulated.append(kwargs["pool"])
             if kwargs["pool"] == "auto":
                 return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump"
+            if kwargs["pool"] == "pump":
                 return {"ok": True, "error": None, "logs": []}
             return {"ok": False, "error": "pool unavailable", "logs": []}
 
