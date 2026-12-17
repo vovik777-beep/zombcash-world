@@ -115,10 +115,16 @@ async def process_live_entry_candidates(
     submit_order: Callable[..., Awaitable[dict]] = submit_live_order,
     limit: int = 20,
 ) -> dict:
+    sweep_started = time.monotonic()
     rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
     if not isinstance(rows, list):
-        return {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0, "failed": 0, "errors": 1}
+        return {
+            "checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0,
+            "failed": 0, "errors": 1,
+            "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
+        }
     checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = 0
+    candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
     candidates = [row for row in rows[:max(1, min(int(limit), 50))] if isinstance(row, dict)]
@@ -147,6 +153,7 @@ async def process_live_entry_candidates(
             if entry_at is None or not now - timedelta(seconds=15) <= entry_at <= now + timedelta(seconds=5):
                 stale += 1
                 continue
+            candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
             client_order_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
                 f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
@@ -186,6 +193,9 @@ async def process_live_entry_candidates(
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
         "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips,
+        "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
+        "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
+        "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
     }
 
 
@@ -1489,7 +1499,7 @@ async def live_entry_worker(supabase_request, state) -> None:
                     state["liveEntryLastAt"] = int(time.time() * 1000)
                     state["liveEntryLastSweep"] = result
                     if result["checked"]:
-                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s", result["checked"], result["confirmed"], result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0))
+                        log.info("[Sniper] Live entry sweep checked=%s confirmed=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result["confirmed"], result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1497,7 +1507,7 @@ async def live_entry_worker(supabase_request, state) -> None:
             state["liveEntryLastError"] = type(exc).__name__
             log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
         try:
-            interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "5.0"))
+            interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "2.0"))
         except (TypeError, ValueError):
             interval = 5.0
         await asyncio.sleep(min(15.0, max(2.0, interval)))

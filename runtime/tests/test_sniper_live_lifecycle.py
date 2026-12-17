@@ -22,7 +22,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload=None):
             calls.append((path, payload or {}))
             if path == "rpc/sniper_user_settings_get":
-                return settings or {"enabled": True, "mode": "live", "live_armed": True, "max_slippage_bps": 300}
+                return settings or {"enabled": True, "mode": "live", "live_armed": True, "exclude_mayhem": False, "max_slippage_bps": 300}
             if path == "rpc/sniper_live_order_prepare":
                 return {"orderId": "22222222-2222-4222-8222-222222222222", "walletId": "33333333-3333-4333-8333-333333333333", "status": prepared_status}
             if path == "rpc/sniper_live_order_wallet_get":
@@ -606,6 +606,42 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         })
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             with self.assertRaises(LiveExecutionDisabled):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.01, supabase_request=request,
+                )
+        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
+    async def test_mayhem_live_buy_is_blocked_before_order_prepare(self):
+        request, calls = self.make_supabase(settings={
+            "enabled": True, "mode": "live", "live_armed": True,
+            "exclude_mayhem": True, "max_slippage_bps": 300,
+        })
+        async def curve_state(mint, force_refresh=False):
+            self.assertEqual(mint, MINT)
+            self.assertTrue(force_refresh)
+            return {"is_mayhem_mode": True}
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state):
+            with self.assertRaisesRegex(LiveExecutionDisabled, "mayhem_token_excluded"):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.01, supabase_request=request,
+                )
+        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
+    async def test_unverified_mayhem_status_fails_closed_before_order_prepare(self):
+        request, calls = self.make_supabase(settings={
+            "enabled": True, "mode": "live", "live_armed": True,
+            "exclude_mayhem": True, "max_slippage_bps": 300,
+        })
+        async def curve_state(mint, force_refresh=False):
+            return None
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state):
+            with self.assertRaisesRegex(LiveExecutionDisabled, "mayhem_status_unverified"):
                 await submit_live_order(
                     telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                     amount=0.01, supabase_request=request,

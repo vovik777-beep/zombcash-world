@@ -3709,6 +3709,33 @@ async def sniper_settings_update(request):
         return web.json_response({"error": "Could not update sniper settings."}, status=502)
 
 
+async def sniper_mayhem_setting_update(request):
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    exclude_mayhem = payload.get("excludeMayhem") if isinstance(payload, dict) else None
+    if not isinstance(exclude_mayhem, bool):
+        return web.json_response({"error": "A boolean excludeMayhem value is required."}, status=400)
+    try:
+        result = await _supabase_request(
+            "POST", "rpc/sniper_user_settings_set_exclude_mayhem",
+            payload={"p_telegram_id": int(telegram_id), "p_exclude_mayhem": exclude_mayhem},
+        )
+        result = result if isinstance(result, dict) else {}
+        return web.json_response({
+            "ok": True, "excludeMayhem": bool(result.get("excludeMayhem", exclude_mayhem)),
+        }, headers={"Cache-Control": "no-store"})
+    except Exception:
+        log.exception("Sniper Mayhem preference update failed")
+        return web.json_response({"error": "Could not save Mayhem preference."}, status=502)
+
+
 async def sniper_wallet_info(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -3752,6 +3779,7 @@ async def sniper_wallet_info(request):
                 "minBuyCount": int(row.get("min_buy_count", 3) or 3),
                 "creatorPolicy": str(row.get("creator_policy") or "any"),
                 "requireSocials": bool(row.get("require_socials", False)),
+                "excludeMayhem": bool(row.get("exclude_mayhem", False)),
                 "minPriceMovePct": float(row.get("min_price_move_pct", 0.2) or 0.2),
                 "stopLossPct": float(row.get("stop_loss_pct", 5) or 5),
                 "idleExitSeconds": int(row.get("idle_exit_seconds", 60) or 60),
@@ -5656,6 +5684,7 @@ app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_
 app.router.add_post("/api/sniper/wallet/reconciliation/scan", sniper_wallet_reconciliation_scan)
 app.router.add_post("/api/sniper/wallet/provision", sniper_wallet_provision)
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
+app.router.add_post("/api/sniper/settings/mayhem", sniper_mayhem_setting_update)
 app.router.add_get("/api/sniper/paper", sniper_paper_list)
 app.router.add_route("GET", "/api/sniper/boost-paper/settings", sniper_boost_paper_settings)
 app.router.add_post("/api/sniper/boost-paper/settings", sniper_boost_paper_settings)
