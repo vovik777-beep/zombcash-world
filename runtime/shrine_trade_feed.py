@@ -641,6 +641,18 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # Shrine metadata is authoritative for the token's pool quote.
                             # Event quote fields can be stale or contain a non-quote mint.
                             quote_value = metadata_quote or event_quote
+                            # Retry earlier raw events for this mint whenever a fresh
+                            # event arrives. This recovers transient DexScreener/SOL
+                            # quote-price outages without dropping the original trades.
+                            if metadata_quote and pending_trades.get(mint_value):
+                                queued = pending_trades.pop(mint_value, [])
+                                retry_queue = []
+                                for pending_payload in queued:
+                                    retry_result = await persist_trade(pending_payload, metadata_quote)
+                                    if retry_result is not True:
+                                        retry_queue.append(pending_payload)
+                                if retry_queue:
+                                    pending_trades[mint_value] = retry_queue[-20:]
                             if (
                                 isinstance(payload, dict)
                                 and payload.get("sol_amount") in (None, "")
