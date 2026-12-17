@@ -3447,7 +3447,7 @@ async def sniper_live_dashboard_stream(request):
                     raise
                 except Exception as exc:
                     log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
-                    await response.write(b"event: degraded\\ndata: {}\\n\\n")
+                    await response.write(b"event: degraded\ndata: {}\n\n")
                     last_snapshot = time.monotonic()
                     pending_change = False
                     if realtime_ws is not None:
