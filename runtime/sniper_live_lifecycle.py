@@ -613,11 +613,25 @@ async def submit_live_order(
         raise ValueError("invalid_trade_amount") from exc
     if not math.isfinite(numeric_amount) or numeric_amount <= 0:
         raise ValueError("invalid_trade_amount")
-    settings = await supabase_request(
-        "POST",
-        "rpc/sniper_user_settings_get",
-        payload={"p_telegram_id": telegram_id},
-    )
+    # Settings and the authoritative Pump curve read are independent. Fetch
+    # them concurrently to remove one full network round-trip from the BUY path;
+    # all fail-closed checks still run before order preparation.
+    if side == "buy":
+        settings, curve_state = await asyncio.gather(
+            supabase_request(
+                "POST",
+                "rpc/sniper_user_settings_get",
+                payload={"p_telegram_id": telegram_id},
+            ),
+            _get_pump_curve_state(mint, force_refresh=True),
+        )
+    else:
+        settings = await supabase_request(
+            "POST",
+            "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": telegram_id},
+        )
+        curve_state = None
     if not isinstance(settings, dict):
         raise LiveExecutionDisabled("live_user_settings_unavailable")
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
@@ -627,7 +641,6 @@ async def submit_live_order(
     # verifies Mayhem status, curve completion and real SOL reserves immediately
     # before order preparation. Unknown state fails closed; sells are untouched.
     if side == "buy":
-        curve_state = await _get_pump_curve_state(mint, force_refresh=True)
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)
@@ -820,6 +833,8 @@ async def submit_live_order(
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
 
+    # Retrieve the Vault secret only after all balance and (for SELL) route
+    # preflight checks pass. Never fetch signing material for a rejected order.
     secret = await supabase_request(
         "POST",
         "rpc/sniper_live_order_wallet_secret",
