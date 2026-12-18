@@ -17,6 +17,7 @@ from sniper_launch_feed import (
     _read_launch_monitoring_opt_in,
     _restore_launch_monitoring_opt_in,
     _safe_number,
+    _dexscreener_pair_activity,
 )
 
 
@@ -69,6 +70,37 @@ class SniperLaunchFeedTests(unittest.TestCase):
     def test_rejects_invalid_mint_and_non_launch_events(self):
         self.assertIsNone(_normalize_launch_event({"txType": "create", "mint": "bad"}))
         self.assertIsNone(_normalize_launch_event({"txType": "buy", "mint": MINT}))
+
+    def test_dexscreener_finds_small_five_minute_impulse(self):
+        pair = {
+            "chainId": "solana",
+            "baseToken": {"address": MINT, "name": "Impulse", "symbol": "IMP"},
+            "quoteToken": {"address": "So11111111111111111111111111111111111111112", "symbol": "SOL"},
+            "pairAddress": "PairAddress",
+            "liquidity": {"usd": 12000},
+            "volume": {"h1": 18000},
+            "txns": {"m5": {"buys": 8, "sells": 4}},
+            "priceChange": {"m5": 4.2},
+        }
+        item = _dexscreener_pair_activity(pair)
+        self.assertIsNotNone(item)
+        self.assertEqual(item["changeM5Pct"], 4.2)
+        self.assertEqual(item["buysM5"], 8)
+
+    def test_dexscreener_rejects_thin_or_overextended_impulse(self):
+        base = {
+            "chainId": "solana",
+            "baseToken": {"address": MINT},
+            "quoteToken": {"address": "So11111111111111111111111111111111111111112", "symbol": "SOL"},
+            "liquidity": {"usd": 12000},
+            "volume": {"h1": 18000},
+            "txns": {"m5": {"buys": 8, "sells": 4}},
+            "priceChange": {"m5": 22},
+        }
+        self.assertIsNone(_dexscreener_pair_activity(base))
+        thin = {**base, "liquidity": {"usd": 1000}, "priceChange": {"m5": 4}}
+        self.assertIsNone(_dexscreener_pair_activity(thin))
+
 
     def test_normalizes_seconds_and_milliseconds(self):
         with patch("sniper_launch_feed.time.time", return_value=1700000050):
