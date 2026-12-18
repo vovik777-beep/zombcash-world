@@ -109,7 +109,7 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 
-LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 5  # First independent-buy eligibility remains 25s in SQL.
+LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is capped at 15s in SQL.
 
 
 async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool = False):
@@ -166,9 +166,9 @@ async def process_live_entry_candidates(
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
                 continue
-            # SQL keeps the 25s first-buy window, but returns the latest actual
-            # independent BUY. A queued candidate must still have that fresh
-            # tick when its turn arrives; never submit an old impulse.
+            # SQL keeps the DEX event/receipt freshness window at 15s and returns the
+            # latest actual independent BUY. A queued candidate must still have
+            # that fresh tick when its turn arrives; never submit an old impulse.
             entry_at = _parse_datetime(row.get("entry_at"))
             now = datetime.now(timezone.utc)
             if entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
