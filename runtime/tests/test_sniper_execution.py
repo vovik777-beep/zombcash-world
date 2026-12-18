@@ -4,7 +4,7 @@ import unittest
 from decimal import Decimal
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sniper_execution import (
     LiveExecutionDisabled,
@@ -20,6 +20,7 @@ from sniper_execution import (
     _pump_sell_v3_min_output_lamports,
     WRAPPED_SOL_MINT,
     _broadcast_signed_transaction_via_rpc,
+    _relay_identical_signed_transaction,
     _expand_message_v0_account_keys,
     simulate_pumpportal_sell,
     simulate_jupiter_sell,
@@ -44,6 +45,57 @@ from solders.pubkey import Pubkey
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 WALLET = "11111111111111111111111111111111"
 
+
+
+class IdenticalRelayTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        wallet = Keypair()
+        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        self.tx = VersionedTransaction(message, [wallet])
+        self.signature = str(self.tx.signatures[0])
+        self.payload = {"jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
+                        "params": [base64.b64encode(bytes(self.tx)).decode("ascii"),
+                                   {"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 3}]}
+        self.env = {"QUICKNODE_RPC_URL": "https://example.invalid", "QUICKNODE_AUTH_TOKEN": "test"}
+
+    async def test_relay_preserves_exact_payload(self):
+        with patch.dict(os.environ, self.env), patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0), patch("sniper_execution.ClientSession") as factory:
+            session = factory.return_value.__aenter__.return_value
+            session.post = MagicMock()
+            response = session.post.return_value.__aenter__.return_value
+            response.status = 200
+            response.json = AsyncMock(return_value={"result": self.signature})
+            self.assertTrue(await _relay_identical_signed_transaction(self.payload, self.signature))
+            session.post.assert_called_once_with(self.env["QUICKNODE_RPC_URL"], json=self.payload, headers={"x-token": "test"})
+            self.assertIs(session.post.call_args.kwargs["json"], self.payload)
+
+    async def test_relay_rejects_wrong_signature_or_cooldown_before_network(self):
+        with patch.dict(os.environ, self.env), patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0), patch("sniper_execution.ClientSession") as factory:
+            self.assertFalse(await _relay_identical_signed_transaction(self.payload, "wrong"))
+            factory.assert_not_called()
+        with patch.dict(os.environ, self.env), patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", float("inf")), patch("sniper_execution.ClientSession") as factory:
+            self.assertFalse(await _relay_identical_signed_transaction(self.payload, self.signature))
+            factory.assert_not_called()
+
+    async def test_relay_rejects_different_rpc_signature(self):
+        with patch.dict(os.environ, self.env), patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0), patch("sniper_execution.ClientSession") as factory:
+            session = factory.return_value.__aenter__.return_value
+            session.post = MagicMock()
+            response = session.post.return_value.__aenter__.return_value
+            response.status = 200
+            response.json = AsyncMock(return_value={"result": "wrong"})
+            self.assertFalse(await _relay_identical_signed_transaction(self.payload, self.signature))
+
+    async def test_shrine_relay_only_after_two_missing_statuses(self):
+        with patch.dict(os.environ, {"HELIUS_RPC_URL": "https://example.invalid"}), patch("sniper_execution.ClientSession") as factory, patch("sniper_execution.fetch_signature_status", new=AsyncMock(side_effect=[None, None, {"confirmationStatus": "confirmed", "slot": 9, "err": None}])), patch("sniper_execution._relay_identical_signed_transaction", new=AsyncMock(return_value=True)) as relay, patch("sniper_execution.asyncio.sleep", new=AsyncMock()):
+            session = factory.return_value.__aenter__.return_value
+            session.post = MagicMock()
+            response = session.post.return_value.__aenter__.return_value
+            response.status = 200
+            response.json = AsyncMock(return_value={"result": self.signature})
+            result = await _broadcast_signed_transaction_via_rpc(bytes(self.tx), signature=self.signature, side="sell", mint=MINT, provider="shrine")
+            self.assertEqual(result["status"], "confirmed")
+            relay.assert_awaited_once_with(self.payload, self.signature)
 
 
 class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
