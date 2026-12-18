@@ -799,23 +799,62 @@ def _dex_exact_sol_lamports(amount) -> str:
         raise LiveExecutionError("invalid_jupiter_buy_amount") from exc
 
 
-async def _get_dex_mint_decimals(mint: str) -> int:
-    """Initial DEX BUY support is limited to initialized, immutable legacy SPL mints."""
-    result = await _solana_rpc_call("getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}])
-    value = result.get("value") if isinstance(result, dict) else None
-    data = value.get("data") if isinstance(value, dict) else None
-    parsed = data.get("parsed") if isinstance(data, dict) else None
-    info = parsed.get("info") if isinstance(parsed, dict) else None
-    if (not isinstance(info, dict) or value.get("owner") != SPL_TOKEN_PROGRAM_ID
-            or parsed.get("type") != "mint" or info.get("isInitialized") is not True
-            or "mintAuthority" not in info or "freezeAuthority" not in info):
-        raise LiveExecutionDisabled("dex_mint_safety_unverified")
-    if info["mintAuthority"] is not None or info["freezeAuthority"] is not None:
+TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+DEX_SAFE_TOKEN_2022_MINT_EXTENSIONS = {18, 19}  # MetadataPointer, TokenMetadata
+
+
+def _validate_dex_mint_account(mint: str, value: object) -> int:
+    """Accept immutable SPL mints and Token-2022 with metadata-only extensions."""
+    if (not isinstance(value, dict) or value.get("owner") not in
+            (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID) or value.get("executable") is True):
+        raise LiveExecutionDisabled("dex_mint_layout_unverified")
+    data = value.get("data")
+    if (not isinstance(data, list) or len(data) != 2 or data[1] != "base64"
+            or not isinstance(data[0], str)):
+        raise LiveExecutionDisabled("dex_mint_layout_unverified")
+    try:
+        raw = base64.b64decode(data[0], validate=True)
+    except (ValueError, TypeError) as exc:
+        raise LiveExecutionDisabled("dex_mint_layout_unverified") from exc
+    if not 82 <= len(raw) <= 8192 or raw[45] != 1 or raw[44] > 18:
+        raise LiveExecutionDisabled("dex_mint_layout_unverified")
+    mint_authority = int.from_bytes(raw[0:4], "little")
+    freeze_authority = int.from_bytes(raw[46:50], "little")
+    if mint_authority not in (0, 1) or freeze_authority not in (0, 1):
+        raise LiveExecutionDisabled("dex_mint_layout_unverified")
+    if mint_authority or freeze_authority:
         raise LiveExecutionDisabled("dex_mint_authority_active")
-    decimals = info.get("decimals")
-    if not isinstance(decimals, int) or isinstance(decimals, bool) or not 0 <= decimals <= 18:
-        raise LiveExecutionDisabled("dex_mint_safety_unverified")
-    return decimals
+    if value["owner"] == SPL_TOKEN_PROGRAM_ID:
+        if len(raw) != 82:
+            raise LiveExecutionDisabled("dex_mint_layout_unverified")
+    elif len(raw) > 82:
+        if len(raw) < 166 or any(raw[82:165]) or raw[165] != 1:
+            raise LiveExecutionDisabled("dex_mint_layout_unverified")
+        pos, seen = 166, set()
+        while pos < len(raw):
+            if not any(raw[pos:]):
+                break
+            if len(raw) - pos < 4:
+                raise LiveExecutionDisabled("dex_mint_layout_unverified")
+            ext = int.from_bytes(raw[pos:pos+2], "little")
+            size = int.from_bytes(raw[pos+2:pos+4], "little")
+            pos += 4
+            if ext not in DEX_SAFE_TOKEN_2022_MINT_EXTENSIONS:
+                raise LiveExecutionDisabled("dex_mint_extension_unsafe")
+            if ext in seen or size <= 0 or pos + size > len(raw):
+                raise LiveExecutionDisabled("dex_mint_layout_unverified")
+            if ext == 18 and size != 64:
+                raise LiveExecutionDisabled("dex_mint_layout_unverified")
+            if ext == 19 and (size < 80 or raw[pos+32:pos+64] != bytes(Pubkey.from_string(mint))):
+                raise LiveExecutionDisabled("dex_mint_layout_unverified")
+            seen.add(ext)
+            pos += size
+    return raw[44]
+
+
+async def _get_dex_mint_decimals(mint: str) -> int:
+    result = await _solana_rpc_call("getAccountInfo", [mint, {"encoding": "base64", "commitment": "confirmed"}])
+    return _validate_dex_mint_account(mint, result.get("value") if isinstance(result, dict) else None)
 
 
 def _validate_dex_exact_in_quote(order: dict, *, input_mint: str, output_mint: str,
