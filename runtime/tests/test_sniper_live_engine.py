@@ -614,13 +614,13 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["capacity_skips"], 2)
         self.assertEqual(result["confirmed"], 1)
 
-    async def test_entry_accepts_25_second_window_and_prioritizes_freshest(self):
+    async def test_entry_keeps_first_buy_priority_and_rejects_old_latest_ticks(self):
         now = datetime.now(timezone.utc)
         calls = []
         rows = [
             {"telegram_id": 7, "mint": mint, "launch_at": mint,
              "entry_at": (now - timedelta(seconds=age)).isoformat(), "max_trade_sol": .005}
-            for mint, age in (("stale", 26), ("older", 24), ("fresh", 1), ("middle", 17))
+            for mint, age in (("older", 24), ("first_market_buy_priority", 3), ("freshest_tick", 1), ("stale", 6))
         ]
 
         async def request(*args, **kwargs):
@@ -631,9 +631,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             return {"status": "confirmed"}
 
         result = await process_live_entry_candidates(request, submit_order=submit_order)
-        self.assertEqual(calls, ["fresh", "middle", "older"])
-        self.assertEqual(result["confirmed"], 3)
-        self.assertEqual(result["stale"], 1)
+        self.assertEqual(calls, ["first_market_buy_priority", "freshest_tick"])
+        self.assertEqual(result["confirmed"], 2)
+        self.assertEqual(result["stale"], 2)
 
     async def test_entry_failure_logs_safe_reason_without_untrusted_error_text(self):
         now = datetime.now(timezone.utc)
