@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+import time
 
 from aiohttp import ClientConnectionError
 from shrine_trade_feed import (
@@ -12,6 +13,10 @@ from shrine_trade_feed import (
     shrine_metadata_retry_delay,
     shrine_subscription_error_context,
     take_shrine_subscription,
+    shrine_trade_lane,
+    shrine_trade_lane_index,
+    observe_shrine_timing,
+    SHRINE_TRADE_LANES,
 )
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
@@ -366,6 +371,66 @@ class ShrineFastDispatchTests(unittest.TestCase):
         self.assertIsNone(take_shrine_subscription(launch, paper))
         launch.put_nowait((MINT, 3))
         self.assertEqual(take_shrine_subscription(launch, paper), (launch, (MINT, 3)))
+
+
+class ShrineTradeLaneTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_lane_does_not_block_unrelated_mint_and_fifo_is_preserved(self):
+        queues = [asyncio.Queue(maxsize=8) for _ in range(SHRINE_TRADE_LANES)]
+        slow = MINT
+        other = next("other-" + str(i) for i in range(100)
+                     if shrine_trade_lane_index("other-" + str(i)) != shrine_trade_lane_index(slow))
+        gate = asyncio.Event()
+        fast_done = asyncio.Event()
+        seen = []
+        async def handler(payload):
+            if payload == (slow, 1):
+                await gate.wait()
+            seen.append(payload)
+            if payload[0] == other:
+                fast_done.set()
+        state = {}
+        tasks = [asyncio.create_task(shrine_trade_lane(q, handler, state, queues)) for q in queues]
+        try:
+            for item in [(slow, 1), (slow, 2), (other, 1)]:
+                await queues[shrine_trade_lane_index(item[0])].put((item, time.monotonic()))
+            await asyncio.wait_for(fast_done.wait(), 1)
+            self.assertEqual(seen, [(other, 1)])
+            gate.set()
+            await asyncio.wait_for(asyncio.gather(*(q.join() for q in queues)), 1)
+            self.assertEqual(seen, [(other, 1), (slow, 1), (slow, 2)])
+            self.assertIn("shrineTradeQueueDelayEwmaMs", state)
+            self.assertEqual(state["shrineTradeLaneDepth"], 0)
+        finally:
+            gate.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_worker_continues_after_bad_payload(self):
+        queue = asyncio.Queue(maxsize=2)
+        state = {}
+        seen = []
+        async def handler(payload):
+            if payload == "bad":
+                raise ValueError("bad")
+            seen.append(payload)
+        task = asyncio.create_task(shrine_trade_lane(queue, handler, state))
+        try:
+            await queue.put(("bad", time.monotonic()))
+            await queue.put(("ok", time.monotonic()))
+            await asyncio.wait_for(queue.join(), 1)
+            self.assertEqual(seen, ["ok"])
+            self.assertEqual(state["shrineTradeLaneErrors"], 1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def test_timing_metrics_keep_actual_lag(self):
+        state = {}
+        observe_shrine_timing(state, "shrineTradeIngressLag", 26000)
+        observe_shrine_timing(state, "shrineTradeIngressLag", 1000)
+        self.assertEqual(state["shrineTradeIngressLagLastMs"], 1000)
+        self.assertEqual(state["shrineTradeIngressLagEwmaMs"], 23500)
 
 
 if __name__ == "__main__":
