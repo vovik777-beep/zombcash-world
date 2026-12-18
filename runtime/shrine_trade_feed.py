@@ -21,7 +21,9 @@ SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS = 5
 SHRINE_SUBSCRIPTION_TTL_SECONDS = 30
 SHRINE_QUIET_SUBSCRIPTION_TTL_SECONDS = 30
 PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
-SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
+SHRINE_METADATA_MIN_INTERVAL_SECONDS = 6.0
+SHRINE_METADATA_429_COOLDOWN_SECONDS = 30.0
+SHRINE_METADATA_ERROR_COOLDOWN_SECONDS = 10.0
 SHRINE_TRADE_LANES = 4
 SHRINE_TRADE_LANE_CAPACITY = 128
 # Drain only already-queued events; the first event never waits for a batch.
@@ -174,6 +176,18 @@ def shrine_metadata_retry_delay(retry_after=None):
     if not math.isfinite(delay):
         delay = 5.0
     return min(30.0, max(1.0, delay))
+
+
+def shrine_metadata_retry_allowed(mint, now, retry_after_by_mint):
+    """Suppress repeated metadata calls for a mint while its cooldown is active."""
+    return float(now) >= float(retry_after_by_mint.get(str(mint), 0.0) or 0.0)
+
+
+def shrine_metadata_cooldown_seconds(error, retry_delay=None):
+    """Apply a longer per-mint cooldown after provider throttling."""
+    if "429" in str(error):
+        return max(SHRINE_METADATA_429_COOLDOWN_SECONDS, float(retry_delay or 0.0))
+    return SHRINE_METADATA_ERROR_COOLDOWN_SECONDS
 
 
 def shrine_subscription_error_context(payload):
@@ -560,6 +574,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         supply_by_mint = {}
         pending_trades = {}
         metadata_pending = set()
+        metadata_retry_after = {}
         metadata_lock = asyncio.Lock()
         trade_queues = [asyncio.Queue(maxsize=SHRINE_TRADE_LANE_CAPACITY) for _ in range(SHRINE_TRADE_LANES)]
         lane_locks = [asyncio.Lock() for _ in trade_queues]
@@ -810,7 +825,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             quote_value = metadata_quote or trusted_event_quote
                             # Resolve metadata only for genuinely unknown quote assets.
                             # Common protocol quotes are taken directly from the trade packet.
-                            if not metadata_quote and not trusted_event_quote and mint_value and mint_value not in metadata_pending:
+                            if not metadata_quote and not trusted_event_quote and mint_value and mint_value not in metadata_pending and shrine_metadata_retry_allowed(mint_value, time.monotonic(), metadata_retry_after):
                                 metadata_pending.add(mint_value)
                                 task = asyncio.create_task(resolve_quote_mint(mint_value))
                                 metadata_tasks.add(task)
@@ -912,6 +927,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 log.warning("[Sniper] Shrine FIFO fallback event failed (%s)", type(exc).__name__)
 
                     async def resolve_quote_mint(mint):
+                        retry_delay = None
                         try:
                             metadata = None
                             for attempt in range(2):
@@ -946,6 +962,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 raise RuntimeError("shrine_metadata_quote_missing")
                             async with lane_locks[shrine_trade_lane_index(mint)]:
                                 remember_shrine_value(quote_mints, mint, quote)
+                                metadata_retry_after.pop(mint, None)
                                 # Only use a supply fallback from a verified mint
                                 # response; provider marketcap remains preferred.
                                 verified_supply = _positive_finite(metadata.get("total_supply"))
@@ -974,6 +991,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             raise
                         except Exception as exc:
                             error_detail = str(exc).strip()[:100] or type(exc).__name__
+                            metadata_retry_after[mint] = time.monotonic() + shrine_metadata_cooldown_seconds(error_detail, retry_delay)
                             feed_state["shrineTradeQuoteLookupFailures"] = int(feed_state.get("shrineTradeQuoteLookupFailures", 0)) + 1
                             feed_state["shrineTradeLastQuoteLookupError"] = error_detail
                             feed_state["shrineTradeLastError"] = type(exc).__name__
