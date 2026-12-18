@@ -332,6 +332,8 @@ async def reconcile_unknown_live_orders(
                 )
                 history = history_scan.get("signatures", []) if isinstance(history_scan, dict) else []
                 candidates = []
+                same_mint_activity = False
+                target_mint = str(order.get("mint") or "")
                 for item in history:
                     block_time = item.get("blockTime")
                     if item.get("err") is not None or not isinstance(block_time, int):
@@ -341,28 +343,32 @@ async def reconcile_unknown_live_orders(
                     tx = await transaction_fetcher(str(item["signature"]))
                     if not isinstance(tx, dict) or not isinstance(tx.get("meta"), dict) or tx["meta"].get("err") is not None:
                         continue
+                    meta = tx.get("meta") or {}
+                    token_entries = (meta.get("preTokenBalances") or []) + (meta.get("postTokenBalances") or [])
+                    # Only activity touching this mint can make a signatureless
+                    # order ambiguous. Unrelated wallet transfers/swaps must not
+                    # pin an otherwise recoverable position forever. If the mint
+                    # appears but owner/delta parsing is incomplete, stay locked.
+                    if any(
+                        isinstance(entry, dict) and entry.get("mint") == target_mint
+                        for entry in token_entries
+                    ):
+                        same_mint_activity = True
                     fill = extract_live_fill(
                         tx, wallet_public_key=str(wallet["publicKey"]),
-                        mint=str(order.get("mint") or ""), side=order_side,
+                        mint=target_mint, side=order_side,
                     )
                     if fill and float(fill.get("tokenAmount") or 0) > 0:
                         candidates.append(item)
                 if len(candidates) != 1:
-                    # Release only when the RPC confirms a complete scan through
-                    # the order's time boundary AND there was no successful wallet
-                    # transaction in the bounded broadcast window. Any unrelated
-                    # successful transaction or incomplete scan keeps the order
-                    # locked, preventing a duplicate BUY on ambiguous evidence.
-                    window_activity = [
-                        item for item in history
-                        if item.get("err") is None
-                        and isinstance(item.get("blockTime"), int)
-                        and order_epoch - 120 <= item["blockTime"] <= order_epoch + 180
-                    ]
+                    # Release only after a complete wallet-history scan. A
+                    # successful transaction involving this mint but lacking a
+                    # uniquely attributable fill remains ambiguous; unrelated
+                    # transactions no longer block recovery.
                     if (
                         not candidates
+                        and not same_mint_activity
                         and history_scan.get("complete") is True
-                        and not window_activity
                     ):
                         await _transition(
                             supabase_request, order_id, "failed",
