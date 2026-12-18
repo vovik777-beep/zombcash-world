@@ -58,12 +58,13 @@ BEGIN
   SELECT pg_get_functiondef('public.sniper_live_entry_candidates()'::regprocedure)
     INTO definition;
 
-  -- Persist the requested single-independent-buyer threshold.
-  definition := replace(
-    definition,
+  -- Persist the requested single-independent-buyer threshold in every path.
+  definition := replace(definition,
     'greatest(3,coalesce(e.min_buy_count,3))',
-    'greatest(1,coalesce(e.min_buy_count,1))'
-  );
+    'greatest(1,coalesce(e.min_buy_count,1))');
+  definition := replace(definition,
+    'greatest(3,coalesce(m.min_buy_count,3))',
+    'greatest(1,coalesce(m.min_buy_count,1))');
 
   IF position(old_block in definition) > 0 THEN
     definition := replace(definition, old_block, new_block);
@@ -71,7 +72,8 @@ BEGIN
     RAISE EXCEPTION 'Expected market-cap gate not found; refusing unsafe replacement';
   END IF;
 
-  IF position('greatest(3,coalesce(e.min_buy_count,3))' in definition) > 0 THEN
+  IF position('greatest(3,coalesce(e.min_buy_count,3))' in definition) > 0
+     OR position('greatest(3,coalesce(m.min_buy_count,3))' in definition) > 0 THEN
     RAISE EXCEPTION 'Three-buyer floor remains in live entry function';
   END IF;
 
