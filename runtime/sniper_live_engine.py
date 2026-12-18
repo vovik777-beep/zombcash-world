@@ -1127,6 +1127,24 @@ def _live_mark_is_fresh(row: dict, current: datetime) -> bool:
     return mark_at is not None and 0 <= (current - mark_at).total_seconds() <= 90
 
 
+def _dex_idle_exit_due(row: dict, current: datetime) -> bool:
+    """A stale or missing quote is not evidence of DEX stagnation."""
+    if row.get("execution_route") != "jupiter":
+        return False
+    try:
+        idle = int(row.get("idle_exit_seconds") or 0)
+        mark = _parse_datetime(row.get("last_mark_at"))
+        opened = _parse_datetime(row.get("opened_at"))
+        moved = _parse_datetime(row.get("last_movement_at")) or opened
+        if idle <= 0 or mark is None or moved is None:
+            return False
+        if opened is not None:
+            moved = max(opened, moved)
+        return 0 <= (current-mark).total_seconds() <= 20 and (current-moved).total_seconds() >= idle
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | None:
     """Pure price-trigger evaluation, also used under the position lock."""
     net_pct = float(row.get("net_pnl_pct"))
@@ -1178,7 +1196,7 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
             )
         except (TypeError, ValueError, OverflowError):
             reason = None
-        return (1 if reason == "stop" else 2 if reason else 3, 0.0)
+        return (1 if reason == "stop" else 2 if reason or _dex_idle_exit_due(row, current) else 3, 0.0)
     return (4, stale_schedule.get(str(row.get("position_id") or ""), 0.0))
 
 
@@ -1300,11 +1318,15 @@ async def process_live_exit_positions(
                     log.info("[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%s",
                              str(row.get("mint") or ""), row.get("net_pnl_pct"))
                 if reason is None:
-                    idle_seconds = int(row.get("idle_exit_seconds") or 0)
-                    last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
-                    if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
-                        reason = "stagnant"
-            else:
+                    if row.get("execution_route") == "jupiter":
+                        if _dex_idle_exit_due(row, current):
+                            reason = "dex_stagnant"
+                    else:
+                        idle_seconds = int(row.get("idle_exit_seconds") or 0)
+                        last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
+                        if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
+                            reason = "stagnant"
+            elif row.get("execution_route") != "jupiter":
                 # Missing/stale price must not disable the independent idle-exit
                 # timer. SL/TP/trailing checks remain fail-closed without a fresh mark.
                 idle_seconds = int(row.get("idle_exit_seconds") or 0)
@@ -1430,6 +1452,15 @@ async def process_live_exit_positions(
                         changed_signal += 1
                         continue
                     reason = fresh_reason
+                elif reason == "dex_stagnant":
+                    fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+                    fresh_price_reason = (_live_price_exit_reason(fresh_row, stage=0, staged=False)
+                                          if _live_mark_is_fresh(fresh_row, fresh_now) else None)
+                    if fresh_price_reason:
+                        reason = fresh_price_reason
+                    elif not _dex_idle_exit_due(fresh_row, fresh_now):
+                        changed_signal += 1
+                        continue
 
                 # The current row's last_exit_order_id plus the database retry
                 # gate is authoritative here: pending/unknown/confirmed-unfilled
@@ -1677,9 +1708,12 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
             log.warning("[Sniper] Hourly parked recovery worker failed (%s)", type(exc).__name__)
 
 
+LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared account slots.
+
+
 async def live_entry_worker(supabase_request, state) -> None:
     last_sweep_log_at = 0.0
-    dex_task = None
+    dex_tasks: dict[tuple[str, str], asyncio.Task] = {}
     try:
         while True:
             cycle_started = time.monotonic()
@@ -1696,26 +1730,36 @@ async def live_entry_worker(supabase_request, state) -> None:
                         state["liveEntryStatus"] = "paused_buys_disabled"
                     else:
                         rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
-                        if dex_task is not None and dex_task.done():
+                        for key, dex_task in list(dex_tasks.items()):
+                            if not dex_task.done():
+                                continue
                             try:
                                 state["dexLiveEntryLastSweep"] = dex_task.result()
                             except Exception as exc:
                                 log.warning("[Sniper] DEX entry lane failed (%s)", type(exc).__name__)
-                            dex_task = None
+                            dex_tasks.pop(key, None)
                         if isinstance(rows, list):
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
                             pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") != "jupiter"]
-                            # One bounded Jupiter entry lane. No wait on its quote,
-                            # simulation or confirmation in the existing Pump loop.
-                            if dex_rows and dex_task is None:
-                                dex_task = asyncio.create_task(process_live_entry_candidates(
-                                    supabase_request, include_dex=True, prefetched_rows=dex_rows, limit=1),
+                            # Scan multiple fresh mints independently without
+                            # waiting on their quotes or confirmations in Pump.
+                            # The DB serializes preparation per account and will
+                            # reject excess slots; never start duplicate mint tasks.
+                            for candidate in dex_rows:
+                                if len(dex_tasks) >= LIVE_DEX_MAX_IN_FLIGHT:
+                                    break
+                                key = (str(candidate.get("telegram_id") or ""), str(candidate.get("mint") or ""))
+                                if key in dex_tasks:
+                                    continue
+                                dex_tasks[key] = asyncio.create_task(process_live_entry_candidates(
+                                    supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1),
                                     name="sniper-live-dex-entry")
                             result = await process_live_entry_candidates(supabase_request, prefetched_rows=pump_rows)
                         else:
                             result = {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0,
                                       "failed": 0, "errors": 1}
-                        state["dexLiveEntryInFlight"] = dex_task is not None and not dex_task.done()
+                        state["dexLiveEntryInFlightCount"] = sum(not task.done() for task in dex_tasks.values())
+                        state["dexLiveEntryInFlight"] = bool(state["dexLiveEntryInFlightCount"])
                         active_cycle = not result.get("errors")
                         state["liveEntryStatus"] = "active"
                         state["liveEntryLastAt"] = int(time.time() * 1000)
@@ -1740,9 +1784,10 @@ async def live_entry_worker(supabase_request, state) -> None:
             elapsed = time.monotonic() - cycle_started if active_cycle else 0.0
             await asyncio.sleep(max(0.0, cadence - elapsed))
     finally:
-        if dex_task is not None:
-            dex_task.cancel()
-            await asyncio.gather(dex_task, return_exceptions=True)
+        for task in dex_tasks.values():
+            task.cancel()
+        if dex_tasks:
+            await asyncio.gather(*dex_tasks.values(), return_exceptions=True)
 
 
 async def live_exit_worker(supabase_request, state) -> None:

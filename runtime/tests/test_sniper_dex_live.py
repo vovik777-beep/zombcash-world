@@ -173,3 +173,48 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
              "peak_net_pnl_pct":40,"trailing_distance_pct":9}
         for pct, expected in [(10,"take_profit"),(25,"take_profit"),(-50,"stop"),(-49,None),(9.99,None)]:
             self.assertEqual(_live_price_exit_reason(dict(row,net_pnl_pct=pct),stage=0,staged=True),expected)
+
+    async def test_dex_idle_requires_fresh_mark_and_full_idle_from_last_movement(self):
+        from datetime import timedelta
+        from sniper_live_engine import _dex_idle_exit_due
+        now=datetime.now(timezone.utc)
+        row={"execution_route":"jupiter","idle_exit_seconds":60,
+             "opened_at":(now-timedelta(seconds=120)).isoformat(),
+             "last_movement_at":(now-timedelta(seconds=61)).isoformat(),
+             "last_mark_at":(now-timedelta(seconds=2)).isoformat()}
+        self.assertTrue(_dex_idle_exit_due(row,now))
+        self.assertFalse(_dex_idle_exit_due(dict(row,last_movement_at=(now-timedelta(seconds=10)).isoformat()),now))
+        self.assertFalse(_dex_idle_exit_due(dict(row,last_mark_at=(now-timedelta(seconds=25)).isoformat()),now))
+        self.assertFalse(_dex_idle_exit_due(dict(row,execution_route="pump"),now))
+        self.assertFalse(_dex_idle_exit_due(dict(row,idle_exit_seconds=0),now))
+
+    async def test_parallel_dex_tasks_are_bounded_and_distinct(self):
+        import asyncio
+        from sniper_live_engine import live_entry_worker
+        started=set(); held=asyncio.Event(); ready=asyncio.Event()
+        candidates=[{"execution_route":"jupiter","telegram_id":1,"mint":str(i)} for i in range(6)]
+        candidates.insert(1,candidates[0])
+        async def process(_req,*,include_dex=False,prefetched_rows=None,limit=20):
+            if include_dex:
+                self.assertEqual(len(prefetched_rows),1)
+                mint=prefetched_rows[0]["mint"]
+                self.assertNotIn(mint,started)
+                started.add(mint)
+                if len(started)==3:ready.set()
+                await held.wait()
+            return {"checked":0,"confirmed":0,"failed":0,"errors":0}
+        state={}
+        with patch("sniper_live_engine.live_execution_ready",return_value=True), \
+             patch("sniper_live_engine.live_execution_enabled",return_value=True), \
+             patch("sniper_live_engine.live_buy_enabled",return_value=True), \
+             patch("sniper_live_engine._live_database_missing_checks",new=AsyncMock(return_value=[])), \
+             patch("sniper_live_engine._load_live_entry_candidate_rows",new=AsyncMock(return_value=candidates)), \
+             patch("sniper_live_engine.process_live_entry_candidates",side_effect=process):
+            task=asyncio.create_task(live_entry_worker(AsyncMock(),state))
+            try:
+                await asyncio.wait_for(ready.wait(),1)
+                self.assertEqual(started,{"0","1","2"})
+                self.assertEqual(state["dexLiveEntryInFlightCount"],3)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
