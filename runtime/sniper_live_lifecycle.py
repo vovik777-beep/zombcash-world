@@ -781,13 +781,17 @@ async def submit_live_order(
         ),
         return_exceptions=True,
     )
-    if isinstance(balance_result, BaseException):
+    if isinstance(balance_result, asyncio.CancelledError):
+        raise balance_result
+    if isinstance(secret_result, asyncio.CancelledError):
+        raise secret_result
+    if isinstance(balance_result, Exception):
         log.warning("Live wallet balance check failed (%s)", type(balance_result).__name__)
         return await _fail_prepared_order_result(supabase_request, order_id, "solana_balance_lookup_failed")
     required_lamports = math.ceil(required_sol * 1_000_000_000)
     if not isinstance(balance_result, int) or isinstance(balance_result, bool) or balance_result < required_lamports:
         return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
-    if isinstance(secret_result, BaseException):
+    if isinstance(secret_result, Exception):
         log.warning("Live wallet secret lookup failed (%s)", type(secret_result).__name__)
         return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
     secret = secret_result
