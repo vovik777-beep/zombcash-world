@@ -1075,11 +1075,25 @@ async def execute_jupiter_local_trade(
             "router": str(order.get("router") or ""),
         }
     if status == "failed" and side == "sell" and code == 6001:
-        # A definitive Jupiter slippage rejection means this signed transaction
-        # was not executed. Rebuild exactly once from a fresh quote, keeping the
-        # user's configured slippage unchanged. Never retry timeouts/unknown
-        # outcomes here: those must go through signature reconciliation.
+        # Do not trust the provider's error alone as proof that no transaction
+        # landed. Retry only after the returned signature is definitively failed
+        # on-chain; confirmed or unknown signatures must be reconciled instead.
+        chain_state = await fetch_signature_status(returned_signature) if returned_signature else None
+        if classify_signature_status(chain_state) != "failed":
+            log.warning(
+                "Jupiter SELL 6001 retry withheld pending definitive chain failure mint=%s",
+                mint,
+            )
+            return {
+                "signature": returned_signature,
+                "status": "unknown",
+                "errorCode": "jupiter_sell_6001_chain_outcome_unverified",
+                "side": side,
+                "mint": mint,
+            }
+        # Rebuild exactly once from a fresh quote, keeping configured slippage.
         retry_started = time.perf_counter()
+        retry_broadcast_started = False
         log.warning(
             "Jupiter SELL slippage rejected; rebuilding once with fresh quote at unchanged slippage mint=%s",
             mint,
@@ -1122,6 +1136,7 @@ async def execute_jupiter_local_trade(
             }
             if retry_order.get("lastValidBlockHeight") is not None:
                 retry_payload["lastValidBlockHeight"] = retry_order["lastValidBlockHeight"]
+            retry_broadcast_started = True
             async with ClientSession(timeout=timeout) as retry_session:
                 async with retry_session.post(
                     JUPITER_SWAP_V2_URL + "/execute",
@@ -1182,13 +1197,13 @@ async def execute_jupiter_local_trade(
             }
         except Exception as exc:
             log.warning(
-                "Jupiter SELL fresh-quote retry inconclusive mint=%s error=%s",
-                mint, type(exc).__name__,
+                "Jupiter SELL fresh-quote retry failed mint=%s broadcast_started=%s error=%s",
+                mint, retry_broadcast_started, type(exc).__name__,
             )
             return {
-                "signature": returned_signature,
-                "status": "unknown",
-                "errorCode": "jupiter_sell_retry_outcome_unknown",
+                "signature": retry_signature if retry_broadcast_started and "retry_signature" in locals() else returned_signature,
+                "status": "unknown" if retry_broadcast_started else "failed",
+                "errorCode": "jupiter_sell_retry_outcome_unknown" if retry_broadcast_started else "jupiter_sell_fresh_quote_retry_failed",
                 "side": side,
                 "mint": mint,
             }
