@@ -635,6 +635,25 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"], 2)
         self.assertEqual(result["stale"], 2)
 
+    async def test_entry_skips_reversed_signal_and_continues_without_worker_error(self):
+        now = datetime.now(timezone.utc)
+        async def request(*args, **kwargs):
+            return [{"telegram_id": 7, "mint": MINT, "launch_at": str(i),
+                     "entry_at": now.isoformat(), "max_trade_sol": .005}
+                    for i in range(3)]
+        calls = []
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("live_entry_signal_stale_or_reversed")
+            if len(calls) == 2:
+                raise RuntimeError("live_entry_sell_pressure")
+            return {"status": "confirmed"}
+        result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(result["signal_skips"], 2)
+        self.assertEqual(result["errors"], 0)
+        self.assertEqual(result["confirmed"], 1)
+
     async def test_entry_failure_logs_safe_reason_without_untrusted_error_text(self):
         now = datetime.now(timezone.utc)
         async def request(*args, **kwargs):
