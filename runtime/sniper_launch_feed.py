@@ -328,18 +328,23 @@ def _dexscreener_discovery_mints(payload):
     return result[:90]
 
 
-def _dexscreener_pair_activity(pair):
-    if not isinstance(pair, dict) or str(pair.get("chainId") or "").lower() != "solana":
+def _dexscreener_pair_activity(pair, diagnostics=None):
+    def reject(reason):
+        if isinstance(diagnostics, dict):
+            diagnostics[reason] = diagnostics.get(reason, 0) + 1
         return None
+
+    if not isinstance(pair, dict) or str(pair.get("chainId") or "").lower() != "solana":
+        return reject("not_solana")
     base = pair.get("baseToken") if isinstance(pair.get("baseToken"), dict) else {}
     quote = pair.get("quoteToken") if isinstance(pair.get("quoteToken"), dict) else {}
     mint = str(base.get("address") or "").strip()
     if not MINT_RE.fullmatch(mint) or mint == DEXSCREENER_SOL_MINT:
-        return None
+        return reject("invalid_mint")
     quote_address = str(quote.get("address") or "")
     quote_symbol = str(quote.get("symbol") or "").upper()
     if quote_address != DEXSCREENER_SOL_MINT and quote_symbol not in {"SOL", "USDC", "USDT"}:
-        return None
+        return reject("unsupported_quote")
     liquidity = _safe_number((pair.get("liquidity") or {}).get("usd")) or 0.0
     volume = pair.get("volume") if isinstance(pair.get("volume"), dict) else {}
     txns = pair.get("txns") if isinstance(pair.get("txns"), dict) else {}
@@ -352,12 +357,18 @@ def _dexscreener_pair_activity(pair):
     # Third scenario discovery: modest positive 5m impulse, real two-sided activity,
     # enough liquidity/volume to avoid the thinnest pairs. On-chain confirmation
     # remains mandatory in the LIVE candidate SQL.
-    if (
-        liquidity < 5000 or volume_h1 < 5000
-        or buys_m5 < 3 or buys_m5 < max(1, sells_m5) * 1.20
-        or change_m5 < 0.5 or change_m5 > 12.0
-    ):
-        return None
+    if liquidity < 5000:
+        return reject("liquidity_below_5k")
+    if volume_h1 < 5000:
+        return reject("volume_h1_below_5k")
+    if buys_m5 < 3:
+        return reject("fewer_than_3_buys_m5")
+    if buys_m5 < max(1, sells_m5) * 1.20:
+        return reject("buy_sell_ratio_below_1_2")
+    if change_m5 < 0.5:
+        return reject("m5_change_below_0_5pct")
+    if change_m5 > 12.0:
+        return reject("m5_change_above_12pct")
     return {
         "mint": mint,
         "name": str(base.get("name") or "")[:96],
@@ -1030,6 +1041,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             if mint not in discovered:
                                 discovered.append(mint)
                     pairs_seen = 0
+                    rejected = {}
                     best_by_mint = {}
                     for offset in range(0, min(len(discovered), 90), 30):
                         batch = discovered[offset:offset + 30]
@@ -1044,7 +1056,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             pairs = await response.json(content_type=None)
                         pairs_seen += len(pairs) if isinstance(pairs, list) else 0
                         for pair in pairs if isinstance(pairs, list) else []:
-                            item = _dexscreener_pair_activity(pair)
+                            item = _dexscreener_pair_activity(pair, rejected)
                             if not item:
                                 continue
                             prev = best_by_mint.get(item["mint"])
@@ -1084,7 +1096,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         "dexScreenerPairsScanned": pairs_seen,
                         "dexScreenerCandidatesQueued": int(FEED_STATE.get("dexScreenerCandidatesQueued", 0)) + queued,
                     })
-                    log.info("[Sniper] DexScreener scan pairs=%s active=%s queued=%s", pairs_seen, len(ranked), queued)
+                    log.info(
+                        "[Sniper] DexScreener scan pairs=%s active=%s queued=%s rejected=%s",
+                        pairs_seen, len(ranked), queued, rejected,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
