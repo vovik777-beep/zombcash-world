@@ -635,6 +635,25 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"], 3)
         self.assertEqual(result["stale"], 1)
 
+    async def test_entry_failure_logs_safe_reason_without_untrusted_error_text(self):
+        now = datetime.now(timezone.utc)
+        async def request(*args, **kwargs):
+            return [{"telegram_id": 7, "mint": MINT, "launch_at": str(i),
+                     "entry_at": now.isoformat(), "max_trade_sol": .005}
+                    for i in range(2)]
+        calls = []
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("pump_curve_non_sol_quote_unsupported")
+            raise RuntimeError("secret-do-not-log")
+        with self.assertLogs("zombcash.sniper.live_engine", level="WARNING") as captured:
+            result = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(result["errors"], 2)
+        joined = " ".join(captured.output)
+        self.assertIn("pump_curve_non_sol_quote_unsupported", joined)
+        self.assertNotIn("secret-do-not-log", joined)
+
     async def test_daily_loss_gate_does_not_repeat_other_candidates_for_same_user(self):
         now = datetime.now(timezone.utc)
         calls = []

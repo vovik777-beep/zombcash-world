@@ -638,6 +638,13 @@ async def submit_live_order(
             raise LiveExecutionDisabled("mayhem_token_excluded")
         if curve_state["complete"]:
             raise LiveExecutionDisabled("pump_curve_already_completed")
+        # The BUY executor and reserve limits are SOL-denominated. Unsupported
+        # quote curves cannot be sent through the current execution route.
+        if curve_state.get("quote_mint") not in {
+            "11111111111111111111111111111111",
+            "So11111111111111111111111111111111111111112",
+        }:
+            raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
         try:
             real_quote_reserves = Decimal(str(curve_state.get("real_quote_reserves")))
             # Keep the buy no larger than 2% of real curve SOL reserves, with

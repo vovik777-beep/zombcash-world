@@ -20,6 +20,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "is_mayhem_mode": False,
                 "complete": False,
                 "real_quote_reserves": 1_000_000_000,
+                "quote_mint": "So11111111111111111111111111111111111111112",
             }
         self.curve_state_patcher = patch(
             "sniper_live_lifecycle._get_pump_curve_state", new=verified_safe_curve
@@ -637,6 +638,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "is_mayhem_mode": True,
                 "complete": False,
                 "real_quote_reserves": 1_000_000_000,
+                "quote_mint": "So11111111111111111111111111111111111111112",
             }
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
              patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
@@ -675,6 +677,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "is_mayhem_mode": False,
                 "complete": False,
                 "real_quote_reserves": 100_000_000,
+                "quote_mint": "So11111111111111111111111111111111111111112",
             }
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
              patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
@@ -682,6 +685,25 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(
                 LiveExecutionDisabled, "pump_curve_real_reserves_below_minimum"
             ):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.005, supabase_request=request,
+                )
+        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
+    async def test_non_sol_quote_blocks_buy_before_order_preparation(self):
+        request, calls = self.make_supabase()
+        async def unsupported_curve(mint, force_refresh=False):
+            return {
+                "is_mayhem_mode": False,
+                "complete": False,
+                "real_quote_reserves": 1_000_000_000,
+                "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGkZwyTDt1v",
+            }
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=unsupported_curve):
+            with self.assertRaisesRegex(LiveExecutionDisabled, "pump_curve_non_sol_quote_unsupported"):
                 await submit_live_order(
                     telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                     amount=0.005, supabase_request=request,
