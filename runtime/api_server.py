@@ -3837,7 +3837,6 @@ async def sniper_wallet_info(request):
                 "buyWindowSeconds": int(row.get("buy_window_seconds", 60) or 60),
                 "creatorPolicy": str(row.get("creator_policy") or "any"),
                 "strategySettingsUpdatedAt": row.get("strategy_settings_updated_at"),
-                "buyWindowSeconds": int(row.get("buy_window_seconds", 60) or 60),
                 "paperEngine": "server",
                 "liveExecutionAvailable": bool(live_status["available"]),
                 "liveExecutionStatus": live_status,
