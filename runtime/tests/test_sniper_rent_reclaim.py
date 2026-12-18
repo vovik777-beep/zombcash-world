@@ -1,0 +1,66 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+from solders.pubkey import Pubkey
+from solders.keypair import Keypair
+from sniper_rent_reclaim import (
+    WALLET, _verified_account, _instructions, _verify_approved, _process_new, _reconcile, ReclaimRejected,
+    TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM,
+)
+
+def fixture(amount=0):
+    mint=str(Keypair().pubkey())
+    ata,_=Pubkey.find_program_address([bytes(Pubkey.from_string(WALLET)),bytes(Pubkey.from_string(TOKEN_2022_PROGRAM)),bytes(Pubkey.from_string(mint))],Pubkey.from_string(ASSOCIATED_TOKEN_PROGRAM))
+    item={"mint":mint,"address":str(ata),"program":TOKEN_2022_PROGRAM,"amount":str(amount),"decimals":6,"rent":767350}
+    if amount:item.update(position_id="x",quantity=str(amount/10**6))
+    account={"owner":TOKEN_2022_PROGRAM,"executable":False,"lamports":767350,"data":{"parsed":{"type":"account","info":{"owner":WALLET,"mint":mint,"state":"initialized","isNative":False,"tokenAmount":{"amount":str(amount),"decimals":6},"extensions":[{"extension":"immutableOwner"}]}}}}
+    return item,account
+
+class ReclaimTests(unittest.TestCase):
+    def test_empty_close_only_pays_self(self):
+        item,account=fixture()
+        _verified_account(item,account,burn=False)
+        [ix]=_instructions([item],burn=False)
+        self.assertEqual(bytes(ix.data),b"\x09")
+        self.assertEqual(str(ix.accounts[1].pubkey),WALLET)
+        self.assertEqual(str(ix.accounts[2].pubkey),WALLET)
+    def test_burn_close_atomic_order(self):
+        item,account=fixture(1000000)
+        _verified_account(item,account,burn=True)
+        a,b=_instructions([item],burn=True)
+        self.assertEqual(bytes(a.data),b"\x0f"+(1000000).to_bytes(8,"little")+b"\x06")
+        self.assertEqual(bytes(b.data),b"\x09")
+        self.assertEqual(str(b.accounts[1].pubkey),WALLET)
+    def test_never_close_new_balance_or_burn_without_exact_manifest(self):
+        item,account=fixture(1000000)
+        with self.assertRaises(ReclaimRejected):_verified_account(item,account,burn=False)
+        account["data"]["parsed"]["info"]["tokenAmount"]["amount"]="1000001"
+        with self.assertRaises(ReclaimRejected):_verified_account(item,account,burn=True)
+        with self.assertRaises(ReclaimRejected):_verify_approved({"batch_no":1,"kind":"burn","items":[item]})
+    def test_reject_external_close_authority_or_extension(self):
+        item,account=fixture()
+        account["data"]["parsed"]["info"]["closeAuthority"]=str(Keypair().pubkey())
+        with self.assertRaises(ReclaimRejected):_verified_account(item,account,burn=False)
+        item,account=fixture()
+        account["data"]["parsed"]["info"]["extensions"]=[{"extension":"transferFeeAmount"}]
+        with self.assertRaises(ReclaimRejected):_verified_account(item,account,burn=False)
+
+class AsyncReclaimTests(unittest.IsolatedAsyncioTestCase):
+    async def test_protected_position_never_fetches_signer(self):
+        item,_=fixture()
+        batch={"batch_no":1,"kind":"close","items":[item]}
+        req=AsyncMock(return_value={"ok":False})
+        with patch("sniper_rent_reclaim._rpc",new=AsyncMock()) as rpc:
+            with self.assertRaisesRegex(ReclaimRejected,"ledger_protection"):
+                await _process_new(batch,req)
+            rpc.assert_not_called()
+            self.assertEqual(req.await_count,1)
+
+    async def test_unknown_signature_never_signs_or_broadcasts(self):
+        item,_=fixture()
+        batch={"batch_no":1,"kind":"close","items":[item],"signature":"test"}
+        req=AsyncMock()
+        with patch("sniper_rent_reclaim._rpc",new=AsyncMock(return_value={"value":[None]})) as rpc:
+            self.assertFalse(await _reconcile(batch,req))
+            rpc.assert_awaited_once()
+            self.assertEqual(rpc.call_args.args[0],"getSignatureStatuses")
+            req.assert_not_called()

@@ -5622,8 +5622,10 @@ async def _start_sniper_live_workers(application):
     """Start API-owned reconciliation only; launch-feed owns the Live entry/exit workers."""
     state = {}
     application["sniper_live_state"] = state
+    from sniper_rent_reclaim import run_approved_reclaim
     application["sniper_live_tasks"] = [
         asyncio.create_task(_sniper_live_reconciliation_worker(state), name="sniper-live-reconciliation-worker"),
+        asyncio.create_task(run_approved_reclaim(_supabase_request), name="sniper-approved-rent-reclaim"),
     ]
     log.info("Sniper Live reconciliation worker scheduled; entry and exit workers are owned by the launch feed")
 
