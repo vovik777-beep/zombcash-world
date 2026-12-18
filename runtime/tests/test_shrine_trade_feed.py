@@ -295,7 +295,7 @@ class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
         prefix = MINT[:32]
         mints = [prefix + alphabet[index // 58] + alphabet[index % 58] for index in range(38)]
         rows = [{"mint": mint} for mint in mints]
-        first, offset, total = select_paper_subscription_mints(rows, 0, 20)
+        first, offset, total = select_paper_subscription_mints(rows, 0, 50)
         second, offset, total2 = select_paper_subscription_mints(rows, offset, 50)
         self.assertEqual(total, 38)
         self.assertEqual(total2, 38)
