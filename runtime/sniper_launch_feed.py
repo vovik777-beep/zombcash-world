@@ -521,6 +521,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     active_launch_ws = None
     active_pumpdev_ws = None
     helius_active_mints = {}
+    helius_priority_mints = set()
     helius_mints_changed = asyncio.Event()
 
     async def set_enabled(enabled: bool) -> None:
@@ -543,6 +544,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return
         launch_enabled.clear()
         helius_active_mints.clear()
+        helius_priority_mints.clear()
         helius_mints_changed.set()
         FEED_STATE["paperEngineEnabled"] = False
         for ws in (active_launch_ws, active_pumpdev_ws):
@@ -718,6 +720,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         active.pop(old_mint, None)
                                         active_last_trade_at.pop(old_mint, None)
                                         helius_active_mints.pop(old_mint, None)
+                                        helius_priority_mints.discard(old_mint)
                                         helius_mints_changed.set()
                                     max_subs = subscription_limit
                                     while pending and len(active) < max_subs:
@@ -1079,7 +1082,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     for dex_item in ranked[:4]:
                         dex_mint = dex_item["mint"]
                         if MINT_RE.fullmatch(dex_mint):
-                            helius_active_mints[dex_mint] = now_ms - 1
+                            helius_active_mints[dex_mint] = now_ms
+                            helius_priority_mints.add(dex_mint)
                             dex_helius_queued += 1
                     if dex_helius_queued:
                         helius_mints_changed.set()
@@ -1210,7 +1214,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
         )
         application["helius_trade_feed_task"] = asyncio.create_task(
-            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
+            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, priority_mints=helius_priority_mints)
         )
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
         application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
