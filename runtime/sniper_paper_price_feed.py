@@ -482,6 +482,11 @@ async def live_price_mark_worker(supabase_request, state):
                     if MINT_RE.fullmatch(mint) and mint not in seen:
                         seen.add(mint)
                         mints.append(mint)
+            # Reuse this successful read to protect Live positions when the
+            # Shrine launch subscription queue is saturated. No new DB RPC.
+            if isinstance(rows, list):
+                state["_shrineProtectedMints"] = tuple(mints)
+                state["_shrineProtectedMintsAt"] = time.monotonic()
             if not mints:
                 state["livePriceFeedStatus"] = "waiting_for_open_positions"
                 state["livePriceFeedMints"] = 0
