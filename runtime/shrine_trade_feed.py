@@ -305,7 +305,8 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
                 rows, offset, SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS
             )
             # Replace stale queued batches instead of accumulating duplicate mints.
-            paper_queues = paper_mint_queue if isinstance(paper_mint_queue, (list, tuple)) else [paper_mint_queue]            for target_queue in paper_queues:
+            paper_queues = paper_mint_queue if isinstance(paper_mint_queue, (list, tuple)) else [paper_mint_queue]
+            for target_queue in paper_queues:
                 while True:
                     try:
                         target_queue.get_nowait()
@@ -357,6 +358,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         retry_pending = set()
         quote_mints = {}
         pending_trades = {}
+        metadata_pending = set()
         metadata_lock = asyncio.Lock()
         trade_queues = [asyncio.Queue(maxsize=SHRINE_TRADE_LANE_CAPACITY) for _ in range(SHRINE_TRADE_LANES)]
         lane_locks = [asyncio.Lock() for _ in trade_queues]
@@ -538,6 +540,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # stale/incorrect event field can never silently skew SOL value.
                             trusted_event_quote = trusted_shrine_event_quote(event_quote)
                             quote_value = metadata_quote or trusted_event_quote
+                            # Resolve metadata only for genuinely unknown quote assets.
+                            # Common protocol quotes are taken directly from the trade packet.
+                            if not metadata_quote and not trusted_event_quote and mint_value and mint_value not in metadata_pending:
+                                metadata_pending.add(mint_value)
+                                task = asyncio.create_task(resolve_quote_mint(mint_value))
+                                metadata_tasks.add(task)
+                                task.add_done_callback(metadata_tasks.discard)
                             # Retry earlier raw events for this mint whenever a fresh
                             # event arrives. This recovers transient DexScreener/SOL
                             # quote-price outages without dropping the original trades.
@@ -553,8 +562,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             if (
                                 isinstance(payload, dict)
                                 and payload.get("sol_amount") in (None, "")
-                                and not metadata_quote
-                                and str(event_quote or "").strip() not in {SOL_MINT, "SOL", "WSOL"}
+                                and not quote_value
                             ):
                                 pending = pending_trades.setdefault(mint_value, [])
                                 if len(pending) < 20:
@@ -606,7 +614,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             if persist_result is False:
                                 return
 
-                    async def resolve_quote_mint(mint):                        try:
+                    async def resolve_quote_mint(mint):
+                        try:
                             metadata = None
                             for attempt in range(2):
                                 retry_delay = None
@@ -666,6 +675,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastError"] = type(exc).__name__
                             feed_state["shrineTradeLastInvalidReason"] = "metadata_quote_lookup_failed"
                             log.warning("[Sniper] Shrine quote lookup failed mint=%s error=%s pending_preserved=%s", mint, error_detail, len(pending_trades.get(mint, [])))
+                        finally:
+                            metadata_pending.discard(mint)
 
                     async def retry_failed_subscription(target, attempt):
                         try:
@@ -729,17 +740,6 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastSubscriptionAt"] = int(time.time() * 1000)
                             feed_state["shrineTradeLastSubscriptionMint"] = mint
                             log.info("[Sniper] Shrine trade subscription sent mint=%s active=%s", mint, len(active))
-                            # Avoid a serial Shrine metadata HTTP call for the common
-                            # SOL/USDC/USDT/PUMP pools: their exact quote mint is already
-                            # explicit in the trade packet. Unknown SPL quotes retain the
-                            # authoritative metadata lookup and fail-closed conversion.
-                            event_quote = None
-                            if isinstance(payload, dict):
-                                event_quote = payload.get("quote") or payload.get("quoteMint")
-                            if mint not in quote_mints and not trusted_shrine_event_quote(event_quote):
-                                task = asyncio.create_task(resolve_quote_mint(mint))
-                                metadata_tasks.add(task)
-                                task.add_done_callback(metadata_tasks.discard)
                             async def expire(target, started_at):
                                 try:
                                     while active.get(target) == started_at and not ws.closed:
