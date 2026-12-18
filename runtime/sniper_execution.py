@@ -1074,6 +1074,140 @@ async def execute_jupiter_local_trade(
             "outputAmount": str(payload.get("totalOutputAmount") or ""),
             "router": str(order.get("router") or ""),
         }
+    if status == "failed" and side == "sell" and code == 6001:
+        # Do not trust the provider's error alone as proof that no transaction
+        # landed. Retry only after the returned signature is definitively failed
+        # on-chain; confirmed or unknown signatures must be reconciled instead.
+        chain_state = await fetch_signature_status(returned_signature) if returned_signature else None
+        if classify_signature_status(chain_state) != "failed":
+            log.warning(
+                "Jupiter SELL 6001 retry withheld pending definitive chain failure mint=%s",
+                mint,
+            )
+            return {
+                "signature": returned_signature,
+                "status": "unknown",
+                "errorCode": "jupiter_sell_6001_chain_outcome_unverified",
+                "side": side,
+                "mint": mint,
+            }
+        # Rebuild exactly once from a fresh quote, keeping configured slippage.
+        retry_started = time.perf_counter()
+        retry_broadcast_started = False
+        log.warning(
+            "Jupiter SELL slippage rejected; rebuilding once with fresh quote at unchanged slippage mint=%s",
+            mint,
+        )
+        try:
+            retry_order = await _jupiter_get_order(
+                public_key=public_key,
+                mint=mint,
+                amount=amount,
+                max_slippage_bps=max_slippage_bps,
+                priority_fee_sol=priority_fee_sol,
+            )
+            retry_simulation = await _simulate_jupiter_order(retry_order)
+            if retry_simulation.get("ok") is not True:
+                log.warning(
+                    "Jupiter SELL fresh-quote retry simulation rejected mint=%s",
+                    mint,
+                )
+                return {
+                    "signature": returned_signature,
+                    "status": "failed",
+                    "errorCode": "jupiter_sell_fresh_quote_preflight_failed",
+                    "side": side,
+                    "mint": mint,
+                }
+            retry_signed_bytes = _sign_jupiter_transaction(
+                str(retry_order["transaction"]), keypair,
+            )
+            retry_signed = VersionedTransaction.from_bytes(retry_signed_bytes)
+            retry_signature = None
+            if retry_signed.signatures:
+                first_retry_signature = retry_signed.signatures[0]
+                if first_retry_signature != Signature.default():
+                    retry_signature = str(first_retry_signature)
+            if not retry_signature or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", retry_signature):
+                raise LiveExecutionError("jupiter_retry_signed_signature_invalid")
+            retry_payload = {
+                "signedTransaction": base64.b64encode(retry_signed_bytes).decode("ascii"),
+                "requestId": retry_order["requestId"],
+            }
+            if retry_order.get("lastValidBlockHeight") is not None:
+                retry_payload["lastValidBlockHeight"] = retry_order["lastValidBlockHeight"]
+            retry_broadcast_started = True
+            async with ClientSession(timeout=timeout) as retry_session:
+                async with retry_session.post(
+                    JUPITER_SWAP_V2_URL + "/execute",
+                    json=retry_payload,
+                    headers={
+                        "x-api-key": _jupiter_api_key(),
+                        "Content-Type": "application/json",
+                    },
+                ) as retry_response:
+                    retry_payload_result = await retry_response.json(content_type=None)
+                    retry_http = retry_response.status
+            log.info(
+                "Jupiter SELL fresh-quote retry response mint=%s http=%s elapsed_ms=%.1f",
+                mint, retry_http, (time.perf_counter() - retry_started) * 1000.0,
+            )
+            if retry_http != 200 or not isinstance(retry_payload_result, dict):
+                # The signed retry may have reached the provider. Keep its
+                # signature and reconcile; never issue a third attempt.
+                return {
+                    "signature": retry_signature,
+                    "status": "unknown",
+                    "errorCode": "jupiter_sell_retry_outcome_unknown",
+                    "side": side,
+                    "mint": mint,
+                }
+            retry_status = str(retry_payload_result.get("status") or "").lower()
+            retry_code = retry_payload_result.get("code")
+            retry_returned_signature = str(
+                retry_payload_result.get("signature") or retry_signature
+            )
+            if retry_status == "success" and retry_code == 0 and retry_returned_signature:
+                return {
+                    "signature": retry_returned_signature,
+                    "status": "confirmed",
+                    "errorCode": None,
+                    "side": side,
+                    "mint": mint,
+                    "inputAmount": str(retry_payload_result.get("totalInputAmount") or ""),
+                    "outputAmount": str(retry_payload_result.get("totalOutputAmount") or ""),
+                    "router": str(retry_order.get("router") or ""),
+                }
+            if retry_status == "failed":
+                return {
+                    "signature": retry_returned_signature,
+                    "status": "failed",
+                    "errorCode": "jupiter_execute_failed_" + str(
+                        retry_code if retry_code is not None else "unknown"
+                    ),
+                    "side": side,
+                    "mint": mint,
+                }
+            return {
+                "signature": retry_returned_signature,
+                "status": "unknown",
+                "errorCode": "jupiter_sell_retry_status_unknown",
+                "side": side,
+                "mint": mint,
+            }
+        except Exception as exc:
+            log.warning(
+                "Jupiter SELL fresh-quote retry failed mint=%s broadcast_started=%s error=%s",
+                mint, retry_broadcast_started, type(exc).__name__,
+            )
+            return {
+                "signature": retry_signature if retry_broadcast_started and "retry_signature" in locals() else returned_signature,
+                "status": "unknown" if retry_broadcast_started else "failed",
+                "errorCode": "jupiter_sell_retry_outcome_unknown" if retry_broadcast_started else "jupiter_sell_fresh_quote_retry_failed",
+                "side": side,
+                "mint": mint,
+            }
+
     if status == "failed":
         return {
             "signature": returned_signature,
