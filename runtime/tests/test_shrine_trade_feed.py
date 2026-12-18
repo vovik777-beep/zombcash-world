@@ -293,14 +293,14 @@ class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
     def test_rotates_batches_without_skipping_or_repeating(self):
         alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
         prefix = MINT[:32]
-        mints = [prefix + alphabet[index // 58] + alphabet[index % 58] for index in range(38)]
+        mints = [prefix + alphabet[index // 58] + alphabet[index % 58] for index in range(68)]
         rows = [{"mint": mint} for mint in mints]
         first, offset, total = select_paper_subscription_mints(rows, 0, 50)
         second, offset, total2 = select_paper_subscription_mints(rows, offset, 50)
-        self.assertEqual(total, 38)
-        self.assertEqual(total2, 38)
-        self.assertEqual(len(first), 38)
-        self.assertEqual(len(second), 0)
+        self.assertEqual(total, 68)
+        self.assertEqual(total2, 68)
+        self.assertEqual(len(first), 50)
+        self.assertEqual(len(second), 18)
         self.assertEqual(set(first).intersection(second), set())
         self.assertEqual(first + second, mints)
 
