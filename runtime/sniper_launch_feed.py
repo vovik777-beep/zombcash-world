@@ -347,8 +347,16 @@ def _dexscreener_pair_activity(pair):
     volume_h1 = _safe_number(volume.get("h1")) or 0.0
     buys_m5 = int(_safe_number(m5.get("buys")) or 0)
     sells_m5 = int(_safe_number(m5.get("sells")) or 0)
-    # Broad discovery only; the on-chain LIVE entry filters remain authoritative.
-    if liquidity < 2500 or volume_h1 < 1000 or buys_m5 + sells_m5 < 2:
+    price_change = pair.get("priceChange") if isinstance(pair.get("priceChange"), dict) else {}
+    change_m5 = _safe_number(price_change.get("m5")) or 0.0
+    # Third scenario discovery: modest positive 5m impulse, real two-sided activity,
+    # enough liquidity/volume to avoid the thinnest pairs. On-chain confirmation
+    # remains mandatory in the LIVE candidate SQL.
+    if (
+        liquidity < 5000 or volume_h1 < 5000
+        or buys_m5 < 3 or buys_m5 < max(1, sells_m5) * 1.20
+        or change_m5 < 0.5 or change_m5 > 12.0
+    ):
         return None
     return {
         "mint": mint,
@@ -359,6 +367,7 @@ def _dexscreener_pair_activity(pair):
         "volumeH1Usd": volume_h1,
         "buysM5": buys_m5,
         "sellsM5": sells_m5,
+        "changeM5Pct": change_m5,
     }
 
 
@@ -1039,8 +1048,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             if not item:
                                 continue
                             prev = best_by_mint.get(item["mint"])
-                            rank = item["volumeH1Usd"] + item["liquidityUsd"] * 0.25
-                            prev_rank = (prev["volumeH1Usd"] + prev["liquidityUsd"] * 0.25) if prev else -1
+                            rank = (item["changeM5Pct"] * 1000) + (item["buysM5"] * 25) + (item["volumeH1Usd"] * 0.01) + (item["liquidityUsd"] * 0.002)
+                            prev_rank = ((prev["changeM5Pct"] * 1000) + (prev["buysM5"] * 25) + (prev["volumeH1Usd"] * 0.01) + (prev["liquidityUsd"] * 0.002)) if prev else -1
                             if rank > prev_rank:
                                 best_by_mint[item["mint"]] = item
                     ranked = sorted(
