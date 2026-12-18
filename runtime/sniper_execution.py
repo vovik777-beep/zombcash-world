@@ -1101,6 +1101,35 @@ def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> byt
     return _sign_versioned_transaction(encoded_transaction, keypair, "jupiter")
 
 
+async def _validate_dex_buy_quote_with_retry(
+    order: dict, *, public_key: str, mint: str, amount: float, decimals: int,
+    max_slippage_bps: int, priority_fee_sol: float | None, entry_reference_price_sol,
+) -> tuple[dict, int, float]:
+    """Validate a DEX buy quote; refresh exactly once for quote-quality rejection only."""
+    quoted_at = time.monotonic()
+    try:
+        minimum = _validate_dex_buy_economics(
+            order, mint=mint, amount=amount, decimals=decimals,
+            max_slippage_bps=max_slippage_bps,
+            entry_reference_price_sol=entry_reference_price_sol, public_key=public_key,
+        )
+    except LiveExecutionError as exc:
+        if str(exc) != "jupiter_dex_quote_quality_rejected":
+            raise
+        order = await _jupiter_get_order(
+            public_key=public_key, mint=mint, amount=amount,
+            max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+            side="buy",
+        )
+        quoted_at = time.monotonic()
+        minimum = _validate_dex_buy_economics(
+            order, mint=mint, amount=amount, decimals=decimals,
+            max_slippage_bps=max_slippage_bps,
+            entry_reference_price_sol=entry_reference_price_sol, public_key=public_key,
+        )
+    return order, minimum, quoted_at
+
+
 async def execute_jupiter_local_trade(
     *,
     public_key: str,
@@ -1134,24 +1163,11 @@ async def execute_jupiter_local_trade(
                                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                                side="buy"),
         )
-        quoted_at = time.monotonic()
-        try:
-            min_tokens = _validate_dex_buy_economics(order, mint=mint, amount=amount, decimals=decimals,
-                          max_slippage_bps=max_slippage_bps, entry_reference_price_sol=entry_reference_price_sol,
-                          public_key=public_key)
-        except LiveExecutionError as exc:
-            if str(exc) != "jupiter_dex_quote_quality_rejected":
-                raise
-            # One fresh quote retry; configured slippage is never widened.
-            order = await _jupiter_get_order(
-                public_key=public_key, mint=mint, amount=amount,
-                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-                side="buy",
-            )
-            quoted_at = time.monotonic()
-            min_tokens = _validate_dex_buy_economics(order, mint=mint, amount=amount, decimals=decimals,
-                          max_slippage_bps=max_slippage_bps, entry_reference_price_sol=entry_reference_price_sol,
-                          public_key=public_key)
+        order, min_tokens, quoted_at = await _validate_dex_buy_quote_with_retry(
+            order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
+            max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+            entry_reference_price_sol=entry_reference_price_sol,
+        )
         # Retain reverse-route sellability preflight and unsigned simulation.
         simulation, _ = await asyncio.gather(
             _simulate_jupiter_order(order),
