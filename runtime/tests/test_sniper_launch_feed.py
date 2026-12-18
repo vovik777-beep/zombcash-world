@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from sniper_launch_feed import (
     _drain_pumpportal_session_tasks,
+    _pumpportal_reconnect_delay,
     _event_time_ms,
     _normalize_launch_event,
     _normalize_pumpdev_trade_event,
@@ -300,6 +301,18 @@ class SubscriptionBacklogTests(unittest.TestCase):
         self.assertEqual(_pumpdev_pending_take(pending, 30000), ("waiting", 0))
         _pumpdev_pending_add(pending, "expired", 0, 0)
         self.assertIsNone(_pumpdev_pending_take(pending, 60000))
+
+
+class PumpPortalReconnectTests(unittest.TestCase):
+    def test_transport_recovers_fast_and_repeated_failures_back_off(self):
+        self.assertEqual(_pumpportal_reconnect_delay(5, 45), (5, 10))
+        self.assertEqual(_pumpportal_reconnect_delay(10, 2), (10, 20))
+        self.assertEqual(_pumpportal_reconnect_delay(60, 2), (60, 60))
+
+    def test_rate_limit_and_auth_failures_keep_long_backoff(self):
+        for status in (401, 403, 429):
+            self.assertEqual(_pumpportal_reconnect_delay(5, 45, status), (120, 240))
+        self.assertEqual(_pumpportal_reconnect_delay(600, 0, 429), (600, 600))
 
 
 if __name__ == "__main__":
