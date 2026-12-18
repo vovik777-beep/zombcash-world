@@ -256,7 +256,7 @@ async def _consume_helius_frame_budget(supabase_request, frame_bytes: int, looku
     return {"allowed": True, "providerQuotaEnforcedRemotely": True}
 
 
-async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state):
+async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state, *, priority_mints=None):
     """Use only Standard logsSubscribe, four mint filters, and persistent hard budgets."""
     backoff = 15
     seen_signatures = set()
@@ -295,6 +295,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
             for mint, started_ms in list(active_mints.items()):
                 if now_ms - int(started_ms) >= 60_000:
                     active_mints.pop(mint, None)
+                    if priority_mints is not None:
+                        priority_mints.discard(mint)
                     mints_changed.set()
             if active_mints:
                 break
@@ -329,6 +331,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                         for mint, started_ms in list(active_mints.items()):
                             if now_ms - int(started_ms) >= 60_000:
                                 active_mints.pop(mint, None)
+                                if priority_mints is not None:
+                                    priority_mints.discard(mint)
                                 mints_changed.set()
                         eligible = sorted(
                             (
@@ -336,7 +340,7 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                 for mint, started_ms in list(active_mints.items())
                                 if MINT_RE.fullmatch(mint) and now_ms - int(started_ms) < 60_000
                             ),
-                            key=lambda item: item[1],
+                            key=lambda item: (item[0] not in (priority_mints or ()), item[1]),
                         )[:4]
                         desired = {mint for mint, _started_ms in eligible}
                         for pending_id, pending_mint in list(pending_requests.items()):
