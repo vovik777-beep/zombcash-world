@@ -870,11 +870,9 @@ def _validate_dex_exact_in_quote(order: dict, *, input_mint: str, output_mint: s
         slip = Decimal(str(order.get("slippageBps")))
         impact = Decimal(str(order.get("priceImpact")))
         floor = output * (10000-int(max_slippage_bps)) // 10000
-        # Impulse entries use the configured slippage and protected minimum output.
-        # Avoid a second fixed 3% price-impact ceiling on fast-moving quotes.
         if (output <= 0 or minimum <= 0 or minimum > output or minimum < floor
                 or not slip.is_finite() or not 0 <= slip <= max_slippage_bps
-                or not impact.is_finite()):
+                or not impact.is_finite() or abs(impact) > Decimal("3")):
             raise ValueError("quote quality")
     except (TypeError, ValueError, InvalidOperation) as exc:
         raise LiveExecutionError("jupiter_dex_quote_quality_rejected") from exc
@@ -1130,9 +1128,8 @@ async def execute_jupiter_local_trade(
         raise LiveExecutionError("wallet_key_mismatch")
 
     if side == "buy":
-        # Read decimals from token supply only; do not block entries on mint-safety classification.
         decimals, order = await asyncio.gather(
-            _get_mint_decimals(mint),
+            _get_dex_mint_decimals(mint),
             _jupiter_get_order(public_key=public_key, mint=mint, amount=amount,
                                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                                side="buy"),
@@ -1155,9 +1152,13 @@ async def execute_jupiter_local_trade(
             min_tokens = _validate_dex_buy_economics(order, mint=mint, amount=amount, decimals=decimals,
                           max_slippage_bps=max_slippage_bps, entry_reference_price_sol=entry_reference_price_sol,
                           public_key=public_key)
-        # Keep unsigned transaction simulation and quote-age guard, but remove the
-        # extra reverse-route quote which delayed every impulse entry.
-        simulation = await _simulate_jupiter_order(order)
+        # Retain reverse-route sellability preflight and unsigned simulation.
+        simulation, _ = await asyncio.gather(
+            _simulate_jupiter_order(order),
+            _check_dex_reverse_quote(mint=mint, min_tokens_raw=min_tokens,
+                                      buy_lamports=_dex_exact_sol_lamports(amount),
+                                      max_slippage_bps=max_slippage_bps),
+        )
         if time.monotonic()-quoted_at>5:
             raise LiveExecutionError("jupiter_dex_buy_quote_expired")
         if simulation.get("ok") is not True:
