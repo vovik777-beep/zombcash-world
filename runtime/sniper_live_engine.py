@@ -126,7 +126,7 @@ async def process_live_entry_candidates(
             "failed": 0, "errors": 1,
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
-    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = 0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -183,6 +183,9 @@ async def process_live_entry_candidates(
                 unknown += 1
         except Exception as exc:
             detail = str(exc).lower()
+            if "live_entry_signal_stale_or_reversed" in detail or "live_entry_sell_pressure" in detail:
+                signal_skips += 1
+                continue
             if "live_daily_loss_limit_reached" in detail:
                 risk_blocked_users.add(telegram_id)
                 risk_skips += 1
@@ -209,7 +212,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips,
+        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
@@ -1659,7 +1662,7 @@ async def live_entry_worker(supabase_request, state) -> None:
                     state["liveEntryLastSweep"] = result
                     now_monotonic = time.monotonic()
                     if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
-                        log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                        log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
                         last_sweep_log_at = now_monotonic
         except asyncio.CancelledError:
             raise
