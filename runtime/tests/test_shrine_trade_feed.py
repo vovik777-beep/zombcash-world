@@ -19,6 +19,10 @@ from shrine_trade_feed import (
     SHRINE_TRADE_LANES,
     shrine_socket_shard_index,
     trusted_shrine_event_quote,
+    normalize_shrine_new_token,
+    parse_shrine_subscription_ack,
+    select_shrine_quiet_preemption,
+    remember_shrine_value,
 )
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
@@ -82,6 +86,58 @@ class ShrineTrustedEventQuoteTests(unittest.TestCase):
         self.assertIsNone(trusted_shrine_event_quote(""))
 
     
+class ShrineLaunchDiscoveryTests(unittest.TestCase):
+    def test_new_token_uses_provider_time_identity_and_supply(self):
+        payload = {
+            "protocol": "PUMPFUN", "mint": MINT,
+            "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
+            "creator": "7ZbfkTHfyeMdXt98sdvJHT2kY9hrYntJm2A5aepK8ypn",
+            "quote": SOL, "supply": 1_000_000_000,
+            "timestamp": 1788976012, "name": "Example", "symbol": "EX",
+        }
+        observed = 1788976012000
+        result = normalize_shrine_new_token(payload, now_ms=observed + 1000)
+        self.assertEqual(result["launch"]["eventAt"], observed)
+        self.assertEqual(result["launch"]["creator"], payload["creator"])
+        self.assertEqual(result["launch"]["pool"], "pump")
+        self.assertEqual(result["pool"], payload["pool"])
+        self.assertEqual(result["supply"], 1_000_000_000)
+        self.assertIsNone(normalize_shrine_new_token(payload, now_ms=observed + 61_000))
+        self.assertIsNone(normalize_shrine_new_token(dict(payload, creator=None), now_ms=observed))
+        self.assertIsNone(normalize_shrine_new_token(dict(payload, protocol="PUMPSWAP"), now_ms=observed))
+        custom_supply = normalize_shrine_new_token(dict(payload, supply=5_000_000), now_ms=observed)
+        self.assertEqual(custom_supply["launch"]["pool"], payload["pool"])
+
+    def test_ack_correlates_even_if_error_has_no_mint(self):
+        self.assertEqual(parse_shrine_subscription_ack('4312[{"error":"not_found"}]'), (12, {"error": "not_found"}))
+        self.assertEqual(parse_shrine_subscription_ack('4313[{"ok":true}]'), (13, {"ok": True}))
+        self.assertIsNone(parse_shrine_subscription_ack('43bad'))
+        self.assertIsNone(parse_shrine_subscription_ack('42["trade",{}]'))
+
+    def test_preemption_protects_live_positions_young_and_hot_subscriptions(self):
+        active = {"protected": 1, "quiet": 2, "busy": 3, "young": 80}
+        last = {"protected": 1, "quiet": 20, "busy": 99, "young": 80}
+        self.assertEqual(select_shrine_quiet_preemption(active, last, 100, {"protected"}), "quiet")
+        self.assertIsNone(select_shrine_quiet_preemption(active, last, 100, {"protected", "quiet"}))
+
+    def test_cache_is_bounded(self):
+        cache = {}
+        for mint in ("a", "b", "c"):
+            remember_shrine_value(cache, mint, 1, limit=2)
+        self.assertEqual(list(cache), ["b", "c"])
+
+    def test_duplicate_launch_does_not_displace_other_mints(self):
+        queue = asyncio.Queue(maxsize=2)
+        state = {}
+        other = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        self.assertTrue(enqueue_fresh_launch_mint(queue, MINT, 1000, state))
+        self.assertTrue(enqueue_fresh_launch_mint(queue, other, 1001, state))
+        self.assertTrue(enqueue_fresh_launch_mint(queue, MINT, 1002, state))
+        self.assertEqual(queue.get_nowait(), (MINT, 1000))
+        self.assertEqual(queue.get_nowait(), (other, 1001))
+        self.assertEqual(state.get("shrineTradeQueueDrops", 0), 0)
+
+
 class ShrineTradeNormalizationTests(unittest.TestCase):
     def test_temporary_quote_price_failure_is_retryable_and_not_dropped(self):
         from pathlib import Path
@@ -110,6 +166,47 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
         self.assertEqual(event["solAmount"], 0.0161)
         self.assertAlmostEqual(event["priceSol"], 0.0161 / 31952.74)
         self.assertEqual(event["eventAt"], 1788976012000)
+
+    def test_preserves_documented_marketcap_for_sol_quote(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "cap-sol", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 0.01, "price": 0.00001,
+            "marketcap": 42.25, "quote": SOL, "timestamp": 1788976012,
+        })
+        self.assertEqual(event["marketCapSol"], 42.25)
+
+    def test_converts_quote_marketcap_to_sol_not_dollars(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "cap-usdc", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 12.5,
+            "marketcap": 2500, "quote": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "sol_amount": 0.1, "price": 0.0125, "timestamp": 1788976012,
+        })
+        self.assertAlmostEqual(event["marketCapSol"], 20.0)
+
+    def test_missing_quote_with_explicit_same_trade_conversion(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "cap-no-quote", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 10,
+            "sol_amount": 0.2, "marketcap": 2000, "price": 0.01,
+            "timestamp": 1788976012,
+        })
+        self.assertAlmostEqual(event["marketCapSol"], 40.0)
+
+    def test_missing_marketcap_uses_verified_supply_and_last_price(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "cap-supply", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 0.01,
+            "price": 0.000000040, "timestamp": 1788976012,
+        }, quote_mint=SOL, total_supply=1_000_000_000)
+        self.assertAlmostEqual(event["marketCapSol"], 40.0)
+
+    def test_does_not_invent_unknown_or_invalid_cap(self):
+        base = {"mint": MINT, "signature": "unknown-cap", "is_buy": True,
+                "token_amount": 1000, "sol_amount": 0.01, "timestamp": 1788976012}
+        for value in (None, 0, -1, float("nan"), float("inf"), True, "bad"):
+            self.assertIsNone(normalize_shrine_trade(dict(base, marketcap=value))["marketCapSol"])
+        self.assertIsNone(normalize_shrine_trade(dict(base, marketcap=25))["marketCapSol"])
 
     def test_normalizes_usdc_quote_using_sol_amount(self):
         event = normalize_shrine_trade({
