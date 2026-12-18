@@ -98,8 +98,14 @@ class SniperLaunchFeedTests(unittest.TestCase):
             "priceChange": {"m5": 22},
         }
         self.assertIsNone(_dexscreener_pair_activity(base))
+        reasons = {}
+        self.assertIsNone(_dexscreener_pair_activity(base, reasons))
+        self.assertEqual(reasons.get("m5_change_above_12pct"), 1)
         thin = {**base, "liquidity": {"usd": 1000}, "priceChange": {"m5": 4}}
         self.assertIsNone(_dexscreener_pair_activity(thin))
+        thin_reasons = {}
+        self.assertIsNone(_dexscreener_pair_activity(thin, thin_reasons))
+        self.assertEqual(thin_reasons.get("liquidity_below_5k"), 1)
 
 
     def test_normalizes_seconds_and_milliseconds(self):
