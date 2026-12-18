@@ -24,6 +24,8 @@ PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
 SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
 SHRINE_TRADE_LANES = 4
 SHRINE_TRADE_LANE_CAPACITY = 128
+# Drain only already-queued events; the first event never waits for a batch.
+SHRINE_TRADE_BATCH_SIZE = 16
 
 SHRINE_SOCKET_SHARDS = 2
 SHRINE_LAUNCH_CACHE_LIMIT = 2048
@@ -39,7 +41,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "tradesReceived")
+    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -82,22 +84,33 @@ def observe_shrine_timing(feed_state, metric, milliseconds):
     feed_state[metric + "EwmaMs"] = round(value if previous is None else previous * 0.9 + value * 0.1, 1)
 
 
-async def shrine_trade_lane(queue, handler, feed_state, all_queues=None):
-    """Bounded FIFO consumer; errors never kill a lane or block unrelated mints."""
+async def shrine_trade_lane(queue, handler, feed_state, all_queues=None, *, batch_handler=None):
+    """Bounded FIFO consumer; batch only backlog already waiting, never delay a first tick."""
     while True:
-        payload, received_mono = await queue.get()
+        entries = [await queue.get()]
+        if batch_handler is not None:
+            while len(entries) < SHRINE_TRADE_BATCH_SIZE:
+                try:
+                    entries.append(queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
         if all_queues is not None:
             feed_state["shrineTradeLaneDepth"] = sum(q.qsize() for q in all_queues)
         try:
-            observe_shrine_timing(feed_state, "shrineTradeQueueDelay", (time.monotonic() - received_mono) * 1000)
-            await handler(payload)
+            for _, received_mono in entries:
+                observe_shrine_timing(feed_state, "shrineTradeQueueDelay", (time.monotonic() - received_mono) * 1000)
+            if len(entries) > 1:
+                await batch_handler([payload for payload, _ in entries])
+            else:
+                await handler(entries[0][0])
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             feed_state["shrineTradeLaneErrors"] = int(feed_state.get("shrineTradeLaneErrors", 0)) + 1
             log.warning("[Sniper] Shrine trade lane failed (%s)", type(exc).__name__)
         finally:
-            queue.task_done()
+            for _ in entries:
+                queue.task_done()
 
 
 def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
@@ -383,6 +396,63 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_us
     }
 
 
+
+
+def ready_shrine_trade_batch(payloads, quote_mints, supply_by_mint, pending_trades):
+    """Normalize only network-free events. A slow/uncertain event keeps the prior FIFO path."""
+    normalized = []
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            return None
+        mint = str(payload.get("mint") or "").strip()
+        metadata_quote = quote_mints.get(mint)
+        event_quote = trusted_shrine_event_quote(payload.get("quote") or payload.get("quoteMint"))
+        quote = metadata_quote or event_quote
+        if not quote or pending_trades.get(mint):
+            return None
+        # No external price conversion in the fast batch. Explicit SOL amounts
+        # and known SOL-denominated quote_amount use the exact existing normalizer.
+        if payload.get("sol_amount") in (None, "") and quote not in {SOL_MINT, "SOL", "WSOL"}:
+            return None
+        try:
+            event = normalize_shrine_trade(payload, quote_mint=quote, total_supply=supply_by_mint.get(mint))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not event:
+            return None
+        normalized.append(event)
+    return normalized
+
+
+async def persist_shrine_trade_batch(events, supabase_request, feed_state):
+    """Same idempotent per-event DB function in one bounded RPC transaction."""
+    if not 2 <= len(events) <= SHRINE_TRADE_BATCH_SIZE:
+        return False
+    feed_state["shrineTradeBatchRequests"] = int(feed_state.get("shrineTradeBatchRequests", 0)) + 1
+    started = time.monotonic()
+    try:
+        response = await supabase_request("POST", "rpc/sniper_trade_upsert_batch", payload={"p_events": events})
+        if not isinstance(response, dict) or response.get("accepted") != len(events):
+            raise RuntimeError("shrine_batch_response_unavailable")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        feed_state["shrineTradeBatchFallbacks"] = int(feed_state.get("shrineTradeBatchFallbacks", 0)) + 1
+        feed_state["shrineTradeLastError"] = type(exc).__name__
+        # An ambiguous RPC response can safely fall back because the original
+        # upsert is signature-idempotent. Do not claim these events were saved.
+        log.warning("[Sniper] Shrine batch persistence unavailable (%s); using existing FIFO path", type(exc).__name__)
+        return False
+    observe_shrine_timing(feed_state, "shrineTradePersist", (time.monotonic() - started) * 1000)
+    feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + len(events)
+    feed_state["shrineTradeBatchEvents"] = int(feed_state.get("shrineTradeBatchEvents", 0)) + len(events)
+    known = sum(event.get("marketCapSol") is not None for event in events)
+    for key, count in (("shrineTradeMarketCapPresent", known), ("shrineTradeMarketCapMissing", len(events) - known)):
+        feed_state[key] = int(feed_state.get(key, 0)) + count
+    feed_state["lastTradeAt"] = int(time.time() * 1000)
+    feed_state["shrineTradeLastError"] = None
+    feed_state["shrineTradeLastInvalidReason"] = None
+    return True
 
 
 async def _safe_ws_send(ws, payload, send_lock):
@@ -810,6 +880,35 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             if persist_result is False:
                                 return
 
+                    batch_retry_after = 0.0
+
+                    async def handle_trade_batch(payloads):
+                        nonlocal batch_retry_after
+                        # Every payload belongs to the same FIFO lane. Hold its lock
+                        # while reading quote state and writing the single batch.
+                        # Unknown quotes, metadata retries or invalid payloads keep
+                        # the old path in original order.
+                        if time.monotonic() >= batch_retry_after:
+                            mint = str(payloads[0].get("mint") or "").strip() if isinstance(payloads[0], dict) else ""
+                            async with lane_locks[shrine_trade_lane_index(mint)]:
+                                events = ready_shrine_trade_batch(
+                                    payloads, quote_mints, supply_by_mint, pending_trades,
+                                )
+                                if events is not None:
+                                    if await persist_shrine_trade_batch(events, supabase_request, feed_state):
+                                        return
+                                    # Avoid an extra failing network round trip per
+                                    # batch during migration/RPC outages.
+                                    batch_retry_after = time.monotonic() + 60.0
+                        for payload in payloads:
+                            try:
+                                await handle_trade(payload)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                feed_state["shrineTradeLaneErrors"] = int(feed_state.get("shrineTradeLaneErrors", 0)) + 1
+                                log.warning("[Sniper] Shrine FIFO fallback event failed (%s)", type(exc).__name__)
+
                     async def resolve_quote_mint(mint):
                         try:
                             metadata = None
@@ -1030,7 +1129,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             task.add_done_callback(expiry_tasks.discard)
 
                     for queue in trade_queues:
-                        task = asyncio.create_task(shrine_trade_lane(queue, handle_trade, feed_state, trade_queues))
+                        task = asyncio.create_task(shrine_trade_lane(
+                            queue, handle_trade, feed_state, trade_queues, batch_handler=handle_trade_batch,
+                        ))
                         lane_tasks.add(task)
                     dispatcher = asyncio.create_task(subscribe_dispatcher())
                     backoff = 15
