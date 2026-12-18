@@ -14,6 +14,9 @@ from shrine_trade_feed import (
     shrine_subscription_error_context,
     take_shrine_subscription,
     shrine_trade_lane,
+    ready_shrine_trade_batch,
+    persist_shrine_trade_batch,
+    SHRINE_TRADE_BATCH_SIZE,
     shrine_trade_lane_index,
     observe_shrine_timing,
     SHRINE_TRADE_LANES,
@@ -547,6 +550,56 @@ class ShrineTradeLaneTests(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_ready_backlog_batches_without_waiting_for_first_event(self):
+        queue = asyncio.Queue()
+        singles, batches = [], []
+        async def handler(payload):
+            singles.append(payload)
+        async def batch_handler(payloads):
+            batches.append(payloads)
+        task = asyncio.create_task(shrine_trade_lane(queue, handler, {}, batch_handler=batch_handler))
+        try:
+            await queue.put(("first", time.monotonic()))
+            await asyncio.wait_for(queue.join(), 1)
+            self.assertEqual(singles, ["first"])
+            for i in range(SHRINE_TRADE_BATCH_SIZE + 2):
+                queue.put_nowait((i, time.monotonic()))
+            await asyncio.wait_for(queue.join(), 1)
+            self.assertEqual(batches, [list(range(SHRINE_TRADE_BATCH_SIZE)), list(range(SHRINE_TRADE_BATCH_SIZE, SHRINE_TRADE_BATCH_SIZE + 2))])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_batch_rpc_one_request_and_no_false_success_on_failure(self):
+        events = [{"signature": "a", "marketCapSol": 30}, {"signature": "b", "marketCapSol": None}]
+        calls = []
+        async def rpc(method, path, payload=None):
+            calls.append((path, payload))
+            return {"accepted": len(payload["p_events"])}
+        state = {}
+        self.assertTrue(await persist_shrine_trade_batch(events, rpc, state))
+        self.assertEqual(calls, [("rpc/sniper_trade_upsert_batch", {"p_events": events})])
+        self.assertEqual(state["tradesReceived"], 2)
+        self.assertEqual(state["shrineTradeBatchEvents"], 2)
+        self.assertEqual(state["shrineTradeMarketCapPresent"], 1)
+        self.assertEqual(state["shrineTradeMarketCapMissing"], 1)
+        async def failed_rpc(*args, **kwargs):
+            raise RuntimeError("unavailable")
+        self.assertFalse(await persist_shrine_trade_batch(events, failed_rpc, state))
+        self.assertEqual(state["tradesReceived"], 2)
+        self.assertEqual(state["shrineTradeBatchFallbacks"], 1)
+
+    def test_fast_batch_requires_known_quote_preserves_order_and_defers_retries(self):
+        raw = {"mint": MINT, "signature": "first", "is_buy": True, "quote": SOL,
+               "sol_amount": 1, "token_amount": 1000, "price": 0.001, "timestamp": 1760000000}
+        second = dict(raw, signature="second", is_buy=False)
+        ready = ready_shrine_trade_batch([raw, second], {}, {MINT: 1000000000}, {})
+        self.assertEqual([item["signature"] for item in ready], ["first", "second"])
+        self.assertEqual([item["side"] for item in ready], ["buy", "sell"])
+        self.assertIsNone(ready_shrine_trade_batch([raw, second], {}, {}, {MINT: [raw]}))
+        unknown = dict(raw, quote="unverified", sol_amount=None)
+        self.assertIsNone(ready_shrine_trade_batch([raw, unknown], {}, {}, {}))
 
     def test_timing_metrics_keep_actual_lag(self):
         state = {}
