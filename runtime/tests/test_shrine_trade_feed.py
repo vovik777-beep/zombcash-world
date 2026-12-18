@@ -18,6 +18,7 @@ from shrine_trade_feed import (
     observe_shrine_timing,
     SHRINE_TRADE_LANES,
     shrine_socket_shard_index,
+    trusted_shrine_event_quote,
 )
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
@@ -67,6 +68,20 @@ class ShrineMetadataRetryTests(unittest.TestCase):
         self.assertEqual(shrine_metadata_retry_delay("invalid"), 5.0)
 
 
+class ShrineTrustedEventQuoteTests(unittest.TestCase):
+    def test_accepts_only_known_quote_assets(self):
+        for quote in (SOL, "SOL", "WSOL",
+                      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                      "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+                      "pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn"):
+            self.assertEqual(trusted_shrine_event_quote(quote), quote)
+
+    def test_unknown_spl_quote_requires_metadata(self):
+        self.assertIsNone(trusted_shrine_event_quote("7xKXtg2CW87d97TXJSDpbD5jBkheT8bKxj5x8H7p7pump"))
+        self.assertIsNone(trusted_shrine_event_quote(None))
+        self.assertIsNone(trusted_shrine_event_quote(""))
+
+    
 class ShrineTradeNormalizationTests(unittest.TestCase):
     def test_temporary_quote_price_failure_is_retryable_and_not_dropped(self):
         from pathlib import Path
