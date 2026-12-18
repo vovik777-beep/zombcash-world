@@ -1422,6 +1422,42 @@ async def simulate_shrine_sell(
     return result
 
 
+async def _relay_identical_signed_transaction(payload: dict, signature: str) -> bool:
+    """One bounded alternate relay of the same signed bytes; never sign or rebuild."""
+    global _QUICKNODE_COOLDOWN_UNTIL
+    url = os.getenv("QUICKNODE_RPC_URL", "").strip()
+    token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+    if not url.startswith("https://") or not token or time.monotonic() < _QUICKNODE_COOLDOWN_UNTIL:
+        return False
+    try:
+        if payload.get("method") != "sendTransaction":
+            return False
+        transaction = VersionedTransaction.from_bytes(base64.b64decode(payload["params"][0], validate=True))
+        if not transaction.signatures or str(transaction.signatures[0]) != signature:
+            return False
+        async with ClientSession(timeout=ClientTimeout(total=2, connect=1)) as relay_session:
+            async with relay_session.post(url, json=payload, headers={"x-token": token}) as response:
+                if response.status == 429:
+                    retry_after = response.headers.get("Retry-After", "")
+                    cooldown = _QUICKNODE_COOLDOWN_SECONDS
+                    if retry_after.isdigit():
+                        cooldown = max(cooldown, min(float(retry_after), 300.0))
+                    _QUICKNODE_COOLDOWN_UNTIL = time.monotonic() + cooldown
+                    return False
+                if response.status != 200:
+                    return False
+                result = await response.json(content_type=None)
+        accepted = isinstance(result, dict) and not result.get("error") and result.get("result") == signature
+        if accepted:
+            log.info("Identical signed transaction accepted by alternate RPC")
+        return accepted
+    except Exception as exc:
+        # The first broadcast remains authoritative; an alternate RPC error
+        # must never convert an accepted original into a failed order.
+        log.debug("Identical transaction relay inconclusive (%s)", type(exc).__name__)
+        return False
+
+
 async def _broadcast_signed_transaction_via_rpc(
     signed_bytes: bytes, *, signature: str, side: str, mint: str, provider: str,
 ) -> dict:
@@ -1490,6 +1526,8 @@ async def _broadcast_signed_transaction_via_rpc(
                 return {"signature": signature, "status": "failed", "errorCode": provider + "_onchain_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
             if classification == "confirmed":
                 return {"signature": signature, "status": "confirmed", "slot": status.get("slot"), "side": side, "mint": mint}
+            if attempt == 1 and status is None:
+                await _relay_identical_signed_transaction(payload, signature)
         except Exception as exc:
             log.warning("%s signature confirmation lookup inconclusive mint=%s error=%s", provider, mint, type(exc).__name__)
         if attempt < 3:
@@ -1710,12 +1748,16 @@ async def execute_pumpportal_local_trade(
                     rpc_result = None
             rpc_error = rpc_result.get("error") if isinstance(rpc_result, dict) else None
 
+            if response_status == 429 or response_status >= 500:
+                return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+
             # -32002 is a definitive preflight/simulation rejection: the RPC did
             # not relay this transaction. It is safe to ask the independent
             # QuickNode endpoint to simulate and relay the exact same signed bytes.
-            # Never fail over after a timeout, HTTP 5xx, malformed response or any
-            # ambiguous broadcast outcome: that could create a duplicate trade.
+            # Only a definitive preflight rejection permits rebuilding. After
+            # acceptance, a missing signature may trigger one identical relay.
             fresh_quote_retry_accepted = False
+            used_quicknode = False
             if isinstance(rpc_error, dict) and str(rpc_error.get("code")) == "-32002":
                 details = rpc_error.get("data") if isinstance(rpc_error.get("data"), dict) else {}
                 sim_logs = details.get("logs") if isinstance(details.get("logs"), list) else []
@@ -1766,6 +1808,7 @@ async def execute_pumpportal_local_trade(
                         retry_error = retry_result.get("error") if isinstance(retry_result, dict) else None
                         if retry_http == 200 and not retry_error and isinstance(retry_result, dict) and retry_result.get("result"):
                             rpc_result = retry_result
+                            rpc_payload = retry_payload
                             response_status = retry_http
                             fresh_quote_retry_accepted = True
                             log.info("Pump sell fresh-quote retry accepted mint=%s", mint)
@@ -1796,6 +1839,8 @@ async def execute_pumpportal_local_trade(
                                 # its locally-derived signature and reconcile it;
                                 # never classify this as failed or rebroadcast.
                                 log.warning("Pump sell fresh-quote retry outcome inconclusive http=%s rpc_code=%s; signature retained for reconciliation", retry_http, retry_code)
+                                return {"signature": local_signature, "status": "unknown", "errorCode": "sell_retry_broadcast_outcome_unknown", "side": side, "mint": mint}
+                            if retry_http == 200 and not retry_error:
                                 return {"signature": local_signature, "status": "unknown", "errorCode": "sell_retry_broadcast_outcome_unknown", "side": side, "mint": mint}
                             if retry_code == -32003:
                                 # Solana -32003 is signature-verification failure,
@@ -1851,6 +1896,7 @@ async def execute_pumpportal_local_trade(
                             if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
                                 rpc_result = fallback_result
                                 response_status = fallback_status
+                                used_quicknode = True
                                 log.info("Solana sendTransaction failover succeeded provider=quicknode after helius_preflight_rejection")
                             else:
                                 fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
@@ -1867,6 +1913,8 @@ async def execute_pumpportal_local_trade(
                                     fallback_status, fallback_code, fallback_data.get("err"),
                                     fallback_program or "unknown", fallback_safe_logs,
                                 )
+                                if fallback_status == 429 or fallback_status >= 500 or (fallback_status == 200 and not fallback_error):
+                                    return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
                                 raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
                         except LiveExecutionError:
                             raise
@@ -1877,6 +1925,8 @@ async def execute_pumpportal_local_trade(
                     else:
                         raise LiveExecutionError("solana_transaction_rejected_-32002")
     
+            if response_status == 429 or response_status >= 500:
+                return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
             if response_status != 200 or (isinstance(rpc_result, dict) and rpc_result.get("error")):
                 error_code = None
                 error_message = None
@@ -1896,6 +1946,8 @@ async def execute_pumpportal_local_trade(
             if not isinstance(rpc_result, dict) or not rpc_result.get("result"):
                 return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
             signature = str(rpc_result["result"])
+            if signature != local_signature:
+                return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_signature_mismatch", "side": side, "mint": mint}
         except LiveExecutionError:
             raise
         except Exception as exc:
@@ -1920,6 +1972,8 @@ async def execute_pumpportal_local_trade(
                         "side": side,
                         "mint": mint,
                     }
+                if attempt == 1 and status is None and not used_quicknode:
+                    await _relay_identical_signed_transaction(rpc_payload, signature)
             except Exception as exc:
                 log.warning("Solana confirmation lookup inconclusive (%s)", type(exc).__name__)
             if attempt < 3:
