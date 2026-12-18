@@ -15,7 +15,7 @@ from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
-from shrine_trade_feed import enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_trade_worker
+from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -513,8 +513,9 @@ def _normalize_pumpportal_trade_event(payload):
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
-    shrine_mint_queue = asyncio.Queue(maxsize=25)
-    shrine_paper_mint_queue = asyncio.Queue(maxsize=40)
+    shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(2)]
+    shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(2)]
+    shrine_feed_states = [{}, {}]
     active_launch_ws = None
     active_pumpdev_ws = None
     helius_active_mints = {}
@@ -679,7 +680,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     mint = str(event.get("mint") or "").strip()
                                     if enqueue_fresh_launch_mint(
-                                        shrine_mint_queue, mint, int(time.time() * 1000), FEED_STATE
+                                        shrine_mint_queues[shrine_socket_shard_index(mint, len(shrine_mint_queues))], mint, int(time.time() * 1000), FEED_STATE
                                     ):
                                         FEED_STATE["shrineTradeQueued"] = int(FEED_STATE.get("shrineTradeQueued", 0)) + 1
                                     else:
@@ -965,7 +966,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     continue
                                 mint = launch["mint"]
                                 if enqueue_fresh_launch_mint(
-                                    shrine_mint_queue, mint, int(time.time() * 1000), FEED_STATE
+                                    shrine_mint_queues[shrine_socket_shard_index(mint, len(shrine_mint_queues))], mint, int(time.time() * 1000), FEED_STATE
                                 ):
                                     FEED_STATE["shrineTradeQueued"] = int(FEED_STATE.get("shrineTradeQueued", 0)) + 1
                                 else:
@@ -1080,7 +1081,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         }
                         try:
                             await persist_launch(event)
-                            if enqueue_fresh_launch_mint(shrine_mint_queue, item["mint"], now_ms, FEED_STATE):
+                            if enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_mint_queues))], item["mint"], now_ms, FEED_STATE):
                                 queued += 1
                             if os.getenv("PUMPPORTAL_API_KEY", "").strip():
                                 try:
@@ -1162,10 +1163,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         application["dexscreener_active_feed_task"] = asyncio.create_task(dexscreener_active_worker())
         application["shrine_paper_subscription_task"] = asyncio.create_task(
-            paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queue, supabase_request, FEED_STATE)
+            paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
         )
-        application["shrine_trade_feed_task"] = asyncio.create_task(
-            shrine_trade_worker(launch_enabled, shrine_mint_queue, supabase_request, FEED_STATE, shrine_paper_mint_queue)
+        application["shrine_trade_feed_tasks"] = [
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index]), name=f"shrine-trade-shard-{index}")
+            for index in range(len(shrine_mint_queues))
+        ]
+        application["shrine_trade_aggregate_task"] = asyncio.create_task(
+            aggregate_shrine_feed_states(shrine_feed_states, FEED_STATE)
         )
         application["publicnode_yellowstone_shadow_task"] = asyncio.create_task(
             publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
@@ -1202,7 +1207,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         task = application.get("sniper_launch_feed_task")
         trade_task = application.get("pumpdev_trade_feed_task")
         dex_task = application.get("dexscreener_active_feed_task")
-        shrine_task = application.get("shrine_trade_feed_task")
+        shrine_tasks = application.get("shrine_trade_feed_tasks", [])
+        shrine_aggregate_task = application.get("shrine_trade_aggregate_task")
         shrine_paper_task = application.get("shrine_paper_subscription_task")
         watchdog_task = application.get("sniper_paper_watchdog_task")
         trade_pruner_task = application.get("sniper_trade_pruner_task")
@@ -1214,7 +1220,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (task, trade_task, dex_task, shrine_task, shrine_paper_task, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (task, trade_task, dex_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
