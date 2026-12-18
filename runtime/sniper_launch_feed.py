@@ -516,6 +516,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(2)]
+    # Dedicated high-priority DEX queue: DEX signals must not be dropped behind
+    # a burst of Pump launch notifications.
+    shrine_dex_mint_queues = [asyncio.Queue(maxsize=100) for _ in range(2)]
     shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(2)]
     shrine_feed_states = [{}, {}]
     active_launch_ws = None
@@ -1074,7 +1077,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         best_by_mint.values(),
                         key=lambda x: (x["buysM5"] + x["sellsM5"], x["volumeH1Usd"]),
                         reverse=True,
-                    )[:25]
+                    )[:50]
                     now_ms = int(time.time() * 1000)
                     # Promote the strongest DEX pairs into Helius' independent
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
@@ -1111,7 +1114,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     "buys_m5": item["buysM5"], "sells_m5": item["sellsM5"],
                                     "change_m5_pct": item["changeM5Pct"],
                                 })
-                            if enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_mint_queues))], item["mint"], now_ms, FEED_STATE):
+                            dex_queue = shrine_dex_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_dex_mint_queues))]
+                            if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}:
+                                if enqueue_fresh_launch_mint(dex_queue, item["mint"], now_ms, FEED_STATE):
+                                    queued += 1
+                            elif enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_mint_queues))], item["mint"], now_ms, FEED_STATE):
                                 queued += 1
                             if os.getenv("PUMPPORTAL_API_KEY", "").strip():
                                 try:
@@ -1204,7 +1211,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
         )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index]), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
