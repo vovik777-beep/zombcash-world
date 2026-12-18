@@ -769,32 +769,44 @@ async def submit_live_order(
         # Keep this floor small so a depleted wallet can still close positions.
         required_sol = execution_fee + 0.0001
 
-    # The SOL balance read and Vault secret retrieval are independent once the
-    # DB-bound wallet identity is verified. Run them concurrently; do not sign
-    # or broadcast until both have completed and the balance gate has passed.
-    balance_result, secret_result = await asyncio.gather(
-        balance_checker(str(wallet["publicKey"])),
-        supabase_request(
-            "POST",
-            "rpc/sniper_live_order_wallet_secret",
-            payload={"p_order_id": order_id},
-        ),
-        return_exceptions=True,
-    )
-    if isinstance(balance_result, asyncio.CancelledError):
-        raise balance_result
-    if isinstance(secret_result, asyncio.CancelledError):
-        raise secret_result
-    if isinstance(balance_result, Exception):
-        log.warning("Live wallet balance check failed (%s)", type(balance_result).__name__)
-        return await _fail_prepared_order_result(supabase_request, order_id, "solana_balance_lookup_failed")
-    required_lamports = math.ceil(required_sol * 1_000_000_000)
-    if not isinstance(balance_result, int) or isinstance(balance_result, bool) or balance_result < required_lamports:
-        return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
-    if isinstance(secret_result, Exception):
-        log.warning("Live wallet secret lookup failed (%s)", type(secret_result).__name__)
-        return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
-    secret = secret_result
+    if side == "buy":
+        # For BUY, the SOL balance read and Vault secret retrieval are independent
+        # once the DB-bound wallet identity is verified. Run them concurrently;
+        # do not sign or broadcast until both have completed and balance passed.
+        balance_result, secret_result = await asyncio.gather(
+            balance_checker(str(wallet["publicKey"])),
+            supabase_request(
+                "POST",
+                "rpc/sniper_live_order_wallet_secret",
+                payload={"p_order_id": order_id},
+            ),
+            return_exceptions=True,
+        )
+        if isinstance(balance_result, asyncio.CancelledError):
+            raise balance_result
+        if isinstance(secret_result, asyncio.CancelledError):
+            raise secret_result
+        if isinstance(balance_result, Exception):
+            log.warning("Live wallet balance check failed (%s)", type(balance_result).__name__)
+            return await _fail_prepared_order_result(supabase_request, order_id, "solana_balance_lookup_failed")
+        required_lamports = math.ceil(required_sol * 1_000_000_000)
+        if not isinstance(balance_result, int) or isinstance(balance_result, bool) or balance_result < required_lamports:
+            return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
+        if isinstance(secret_result, Exception):
+            log.warning("Live wallet secret lookup failed (%s)", type(secret_result).__name__)
+            return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
+        secret = secret_result
+    else:
+        # Keep the existing SELL sequence unchanged: balance check, then
+        # unsigned route simulation, then retrieve the secret before broadcast.
+        try:
+            balance_lamports = await balance_checker(str(wallet["publicKey"]))
+            required_lamports = math.ceil(required_sol * 1_000_000_000)
+            if not isinstance(balance_lamports, int) or isinstance(balance_lamports, bool) or balance_lamports < required_lamports:
+                return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
+        except Exception as exc:
+            log.warning("Live wallet balance check failed (%s)", type(exc).__name__)
+            return await _fail_prepared_order_result(supabase_request, order_id, "solana_balance_lookup_failed")
 
     # Every production SELL must pass an unsigned simulation before signing.
     # If PumpPortal's automatic route hits Pump 6024, try explicit supported
@@ -851,6 +863,12 @@ async def submit_live_order(
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
 
+    if side == "sell":
+        secret = await supabase_request(
+            "POST",
+            "rpc/sniper_live_order_wallet_secret",
+            payload={"p_order_id": order_id},
+        )
     if not isinstance(secret, str) or not secret:
         # Do not mark an order failed if another worker already claimed it.
         return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
