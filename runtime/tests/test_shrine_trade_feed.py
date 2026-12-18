@@ -276,7 +276,7 @@ class ShrineFreshLaunchQueueTests(unittest.TestCase):
 class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
     def test_paper_positions_cannot_consume_all_new_launch_slots(self):
         self.assertEqual(SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS, 5)
-        self.assertLess(SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS, 20)
+        self.assertLess(SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS, 50)
 
     def test_selects_unique_valid_open_mints(self):
         rows = [
@@ -285,7 +285,7 @@ class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
             {"mint": "not-a-solana-mint"},
             {"mint": "7P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump"},
         ]
-        selected, next_offset, total = select_paper_subscription_mints(rows, 0, 20)
+        selected, next_offset, total = select_paper_subscription_mints(rows, 0, 50)
         self.assertEqual(selected, [MINT, "7P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump"])
         self.assertEqual(next_offset, 0)
         self.assertEqual(total, 2)
@@ -293,13 +293,13 @@ class ShrinePaperSubscriptionSelectionTests(unittest.TestCase):
     def test_rotates_batches_without_skipping_or_repeating(self):
         alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
         prefix = MINT[:32]
-        mints = [prefix + alphabet[index // 58] + alphabet[index % 58] for index in range(38)]
+        mints = [prefix + alphabet[index // 58] + alphabet[index % 58] for index in range(68)]
         rows = [{"mint": mint} for mint in mints]
-        first, offset, total = select_paper_subscription_mints(rows, 0, 20)
-        second, offset, total2 = select_paper_subscription_mints(rows, offset, 20)
-        self.assertEqual(total, 38)
-        self.assertEqual(total2, 38)
-        self.assertEqual(len(first), 20)
+        first, offset, total = select_paper_subscription_mints(rows, 0, 50)
+        second, offset, total2 = select_paper_subscription_mints(rows, offset, 50)
+        self.assertEqual(total, 68)
+        self.assertEqual(total2, 68)
+        self.assertEqual(len(first), 50)
         self.assertEqual(len(second), 18)
         self.assertEqual(set(first).intersection(second), set())
         self.assertEqual(first + second, mints)

@@ -13,13 +13,13 @@ from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, WSMsgTy
 log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-SHRINE_MAX_ACTIVE_SUBSCRIPTIONS = 20
+SHRINE_MAX_ACTIVE_SUBSCRIPTIONS = 50
 SHRINE_PENDING_LAUNCH_QUEUE_LIMIT = 25
 # Reserve most free Shrine slots for newly discovered launches; old Paper positions
 # are already covered by the independent price-mark/watchdog workers.
 SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS = 5
 SHRINE_SUBSCRIPTION_TTL_SECONDS = 30
-SHRINE_QUIET_SUBSCRIPTION_TTL_SECONDS = 12
+SHRINE_QUIET_SUBSCRIPTION_TTL_SECONDS = 30
 PAPER_SUBSCRIPTION_REFRESH_SECONDS = 30
 SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
 SHRINE_TRADE_LANES = 4
