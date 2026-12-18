@@ -11,6 +11,7 @@ import base64
 import logging
 import hashlib
 import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -196,8 +197,33 @@ async def _reconcile(batch,req):
     result=await _rpc("getSignatureStatuses",[[sig],{"searchTransactionHistory":True}])
     values=result.get("value") if isinstance(result,dict) else None
     status=values[0] if isinstance(values,list) and values else None
-    if not isinstance(status,dict) or status.get("confirmationStatus") not in ("confirmed","finalized"):
-        return False  # NEVER re-sign or retry an unresolved signed intent
+    if not isinstance(status,dict):
+        # The original transaction used a recent blockhash (not a durable nonce).
+        # After a conservative 20-minute window, require BOTH signature-history
+        # lookups to remain absent and every manifest account to match exactly
+        # before releasing the signed intent. Never infer expiry from DB expiry.
+        try:
+            signed_at=datetime.fromisoformat(str(batch["updated_at"]).replace("Z","+00:00"))
+            age=(datetime.now(timezone.utc)-signed_at).total_seconds()
+            if age < 1200:
+                return False
+            tx_probe=await _rpc("getTransaction",[sig,{"encoding":"json","commitment":"confirmed","maxSupportedTransactionVersion":0}])
+            if tx_probe is not None:
+                return False
+            accounts=await _accounts(items)
+            if len(accounts)!=len(items) or any(a is None for a in accounts):
+                return False
+            for item,account in zip(items,accounts):
+                _verified_account(item,account,burn=(batch.get("kind")=="burn"))
+            released=await _db(req,"abandon_expired",batch,signature=sig)
+            if isinstance(released,dict) and released.get("ok") is True:
+                log.warning("Expired rent intent safely released batch=%s after %.0f seconds; account snapshot unchanged",batch["batch_no"],age)
+                return True
+        except Exception as exc:
+            log.warning("Expired rent intent remains locked batch=%s reason=%s",batch.get("batch_no"),type(exc).__name__)
+        return False
+    if status.get("confirmationStatus") not in ("confirmed","finalized"):
+        return False
     if status.get("err") is not None:
         await _db(req,"fail",batch,signature=sig,error="confirmed_chain_failure")
         return False
