@@ -422,7 +422,13 @@ async def reconcile_unknown_live_orders(
                 expiry_error = None
             await _transition(
                 supabase_request, order_id, classified, signature=signature,
-                error_code=(expiry_error or "chain_transaction_failed") if classified == "failed" else None,
+                error_code=(
+                    expiry_error or (
+                        "confirmed_sell_chain_failure"
+                        if str(order.get("side") or "").lower() == "sell"
+                        else "chain_transaction_failed"
+                    )
+                ) if classified == "failed" else None,
                 chain_slot=slot,
             )
             if classified == "confirmed":

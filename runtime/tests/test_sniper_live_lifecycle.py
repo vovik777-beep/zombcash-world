@@ -198,6 +198,20 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transition["p_status"], "failed")
         self.assertEqual(transition["p_error_code"], "chain_transaction_failed")
 
+    async def test_unknown_reconciler_marks_verified_sell_failure_for_fast_recovery(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{"order_id": ORDER_ID, "signature": "sig", "side": "sell"}]
+            return {"status": "failed"}
+        async def status_fetcher(signature):
+            return {"err": {"InstructionError": [0, "Custom"]}, "confirmationStatus": "confirmed", "slot": 321}
+        result = await reconcile_unknown_live_orders(request, signature_status_fetcher=status_fetcher)
+        self.assertEqual(result["failed"], 1)
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_error_code"], "confirmed_sell_chain_failure")
+
     async def test_unknown_reconciler_releases_expired_recent_blockhash_after_null_chain_lookups(self):
         calls = []
         async def request(method, path, payload=None):

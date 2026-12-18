@@ -334,6 +334,54 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
                     max_slippage_bps=300,
                 )
 
+    async def test_jupiter_second_failure_requires_confirmed_chain_evidence(self):
+        wallet = Keypair()
+        messages = [
+            MessageV0.try_compile(wallet.pubkey(), [], [], Hash.new_unique())
+            for _ in range(2)
+        ]
+        orders = [
+            {"transaction": base64.b64encode(bytes(VersionedTransaction.populate(
+                message, [Signature.default()]
+            ))).decode("ascii"), "requestId": str(i)}
+            for i, message in enumerate(messages)
+        ]
+        signatures = [str(VersionedTransaction(message, [wallet]).signatures[0]) for message in messages]
+        for commitment, expected in (("processed", "unknown"), ("confirmed", "failed")):
+            with self.subTest(commitment=commitment):
+                contexts = []
+                for signature in signatures:
+                    response = MagicMock(status=200)
+                    response.json = AsyncMock(return_value={"status": "Failed", "code": 6001, "signature": signature})
+                    context = MagicMock()
+                    context.__aenter__ = AsyncMock(return_value=response)
+                    context.__aexit__ = AsyncMock(return_value=None)
+                    contexts.append(context)
+                session = MagicMock()
+                session.post.side_effect = contexts
+                session_context = MagicMock()
+                session_context.__aenter__ = AsyncMock(return_value=session)
+                session_context.__aexit__ = AsyncMock(return_value=None)
+                chain = AsyncMock(side_effect=[
+                    {"confirmationStatus": "confirmed", "err": {"InstructionError": [0, "Custom"]}, "slot": 101},
+                    {"confirmationStatus": commitment, "err": {"InstructionError": [0, "Custom"]}, "slot": 102},
+                ])
+                with patch("sniper_execution.live_execution_enabled", return_value=True), \
+                     patch("sniper_execution._jupiter_api_key", return_value="test"), \
+                     patch("sniper_execution._jupiter_get_order", new=AsyncMock(side_effect=orders)), \
+                     patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \
+                     patch("sniper_execution.ClientSession", return_value=session_context), \
+                     patch("sniper_execution.fetch_signature_status", new=chain):
+                    result = await execute_jupiter_local_trade(
+                        public_key=str(wallet.pubkey()), secret_key_base58=str(wallet),
+                        mint=MINT, side="sell", amount=1, max_slippage_bps=300,
+                    )
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(result["signature"], signatures[1])
+                self.assertEqual(result["errorCode"], "confirmed_sell_chain_failure" if expected == "failed" else "jupiter_sell_retry_chain_outcome_unverified")
+                self.assertEqual(session.post.call_count, 2)
+                self.assertEqual(chain.await_count, 2)
+
     async def test_jupiter_sell_preflight_gets_order_and_simulates_without_signing(self):
         order = {
             "transaction": "dGVzdA==",
@@ -419,6 +467,8 @@ class SniperExecutionTests(unittest.TestCase):
     def test_signature_status_requires_definitive_confirmation(self):
         self.assertIsNone(classify_signature_status(None))
         self.assertIsNone(classify_signature_status({"confirmationStatus": "processed", "err": None}))
+        self.assertIsNone(classify_signature_status({"confirmationStatus": "processed", "err": {"InstructionError": [0, "Custom"]}}))
+        self.assertIsNone(classify_signature_status({"err": {"InstructionError": [0, "Custom"]}}))
         self.assertEqual(classify_signature_status({"confirmationStatus": "confirmed", "err": None}), "confirmed")
         self.assertEqual(classify_signature_status({"confirmationStatus": "finalized", "err": None}), "confirmed")
         self.assertEqual(classify_signature_status({"confirmationStatus": "confirmed", "err": {"InstructionError": [0, "Custom"]}}), "failed")
