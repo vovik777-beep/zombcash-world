@@ -11,6 +11,8 @@ from shrine_trade_feed import (
     SHRINE_PENDING_LAUNCH_QUEUE_LIMIT,
     enqueue_fresh_launch_mint,
     shrine_metadata_retry_delay,
+    shrine_metadata_retry_allowed,
+    shrine_metadata_cooldown_seconds,
     shrine_subscription_error_context,
     take_shrine_subscription,
     shrine_trade_lane,
@@ -73,6 +75,17 @@ class ShrineMetadataRetryTests(unittest.TestCase):
         self.assertEqual(shrine_metadata_retry_delay("0"), 1.0)
         self.assertEqual(shrine_metadata_retry_delay("90"), 30.0)
         self.assertEqual(shrine_metadata_retry_delay("invalid"), 5.0)
+
+    def test_metadata_retry_is_suppressed_until_per_mint_cooldown_expires(self):
+        cooldowns = {MINT: 125.0}
+        self.assertFalse(shrine_metadata_retry_allowed(MINT, 124.9, cooldowns))
+        self.assertTrue(shrine_metadata_retry_allowed(MINT, 125.0, cooldowns))
+        self.assertTrue(shrine_metadata_retry_allowed("another-mint", 100.0, cooldowns))
+
+    def test_rate_limit_cooldown_is_longer_than_transient_error_cooldown(self):
+        self.assertEqual(shrine_metadata_cooldown_seconds("shrine_metadata_http_429_retries_exhausted", 5), 30.0)
+        self.assertEqual(shrine_metadata_cooldown_seconds("shrine_metadata_http_429_retries_exhausted", 45), 45.0)
+        self.assertEqual(shrine_metadata_cooldown_seconds("shrine_metadata_http_503", None), 10.0)
 
 
 class ShrineTrustedEventQuoteTests(unittest.TestCase):
