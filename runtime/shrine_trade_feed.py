@@ -179,6 +179,14 @@ PUMP_MINT = "pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn"
 USD_STABLE_QUOTES = {USDC_MINT, USDT_MINT, "USDC", "USDT"}
 
 
+def trusted_shrine_event_quote(value):
+    """Return only exact, protocol-known quote assets supplied by a trade event."""
+    quote = str(value or "").strip()
+    if quote in {SOL_MINT, "SOL", "WSOL", USDC_MINT, USDT_MINT, PUMP_MINT}:
+        return quote
+    return None
+
+
 def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_usd_price=None, quote_usd_price=None):
     """Map Shrine per-token events to a SOL-denominated shared trade schema."""
     if not isinstance(payload, dict):
@@ -297,8 +305,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
                 rows, offset, SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS
             )
             # Replace stale queued batches instead of accumulating duplicate mints.
-            paper_queues = paper_mint_queue if isinstance(paper_mint_queue, (list, tuple)) else [paper_mint_queue]
-            for target_queue in paper_queues:
+            paper_queues = paper_mint_queue if isinstance(paper_mint_queue, (list, tuple)) else [paper_mint_queue]            for target_queue in paper_queues:
                 while True:
                     try:
                         target_queue.get_nowait()
@@ -526,9 +533,11 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         async with lane_locks[shrine_trade_lane_index(mint_value)]:
                             metadata_quote = quote_mints.get(mint_value) if isinstance(payload, dict) else None
                             event_quote = (payload.get("quote") or payload.get("quoteMint")) if isinstance(payload, dict) else None
-                            # Shrine metadata is authoritative for the token's pool quote.
-                            # Event quote fields can be stale or contain a non-quote mint.
-                            quote_value = metadata_quote or event_quote
+                            # Trust only protocol-known quote assets from the trade packet.
+                            # Arbitrary SPL quote mints still require Shrine metadata so a
+                            # stale/incorrect event field can never silently skew SOL value.
+                            trusted_event_quote = trusted_shrine_event_quote(event_quote)
+                            quote_value = metadata_quote or trusted_event_quote
                             # Retry earlier raw events for this mint whenever a fresh
                             # event arrives. This recovers transient DexScreener/SOL
                             # quote-price outages without dropping the original trades.
@@ -597,8 +606,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             if persist_result is False:
                                 return
 
-                    async def resolve_quote_mint(mint):
-                        try:
+                    async def resolve_quote_mint(mint):                        try:
                             metadata = None
                             for attempt in range(2):
                                 retry_delay = None
@@ -721,7 +729,14 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastSubscriptionAt"] = int(time.time() * 1000)
                             feed_state["shrineTradeLastSubscriptionMint"] = mint
                             log.info("[Sniper] Shrine trade subscription sent mint=%s active=%s", mint, len(active))
-                            if mint not in quote_mints:
+                            # Avoid a serial Shrine metadata HTTP call for the common
+                            # SOL/USDC/USDT/PUMP pools: their exact quote mint is already
+                            # explicit in the trade packet. Unknown SPL quotes retain the
+                            # authoritative metadata lookup and fail-closed conversion.
+                            event_quote = None
+                            if isinstance(payload, dict):
+                                event_quote = payload.get("quote") or payload.get("quoteMint")
+                            if mint not in quote_mints and not trusted_shrine_event_quote(event_quote):
                                 task = asyncio.create_task(resolve_quote_mint(mint))
                                 metadata_tasks.add(task)
                                 task.add_done_callback(metadata_tasks.discard)
