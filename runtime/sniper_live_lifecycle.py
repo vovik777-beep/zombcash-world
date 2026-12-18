@@ -659,7 +659,7 @@ async def submit_live_order(
     if dex_buy:
         settings, authorized = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
-            supabase_request("POST", "rpc/sniper_live_dex_entry_allowed", payload={
+            supabase_request("POST", "rpc/sniper_live_dex_entry_allowed_v2", payload={
                 "p_telegram_id": telegram_id, "p_mint": mint, "p_amount": numeric_amount,
             }),
         )
@@ -734,7 +734,7 @@ async def submit_live_order(
     amount_unit = "sol" if side == "buy" else "token"
     prepared = await supabase_request(
         "POST",
-        "rpc/sniper_live_order_prepare",
+        "rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare",
         payload={
             "p_telegram_id": telegram_id,
             "p_client_order_id": normalized_order_id,

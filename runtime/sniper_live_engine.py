@@ -378,6 +378,7 @@ async def _prepare_safe_live_sell_chunk(
     remaining: Decimal,
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     expected_exit_sol: Decimal | None = None,
+    prefer_jupiter: bool = False,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -430,6 +431,8 @@ async def _prepare_safe_live_sell_chunk(
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
     route_attempts.append(("shrine", 12))
     route_attempts.append(("jupiter", 5))
+    if prefer_jupiter:
+        route_attempts.insert(0, route_attempts.pop())
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         overflow_upper_bound: Decimal | None = None
@@ -602,6 +605,7 @@ async def _submit_live_sell_in_chunks(
     allow_manual_exit: bool = False,
     expected_exit_sol: Decimal | None = None,
     target_quantity: Decimal | None = None,
+    prefer_jupiter: bool = False,
 ) -> dict:
     """Sell a bounded quantity as sequential, freshly simulated and confirmed chunks."""
     # A caller-supplied executor is a complete execution adapter. When it
@@ -661,6 +665,7 @@ async def _submit_live_sell_in_chunks(
             remaining=bounded_remaining,
             simulator=simulator,
             expected_exit_sol=bounded_expected_sol,
+            **({"prefer_jupiter": True} if prefer_jupiter else {}),
         )
         # A fresh quote + successful unsigned simulation proves that a safe
         # route exists again; clear the continuous-unavailability clock before
@@ -1132,6 +1137,12 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
     trailing = float(row.get("trailing_distance_pct") or 0)
     if not all(math.isfinite(x) for x in (net_pct, take_profit, stop_loss, peak, trailing)):
         return None
+    if row.get("execution_route") == "jupiter":
+        if stop_loss > 0 and net_pct <= -stop_loss:
+            return "stop"
+        if take_profit > 0 and net_pct >= take_profit:
+            return "take_profit"
+        return None
     if stop_loss > 0 and net_pct <= -_effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps):
         return "stop"
     if staged and stage == 0 and net_pct >= 15.0:
@@ -1158,7 +1169,7 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
     """Risk exits then fresh opportunities, then round-robin stale recovery."""
     if not isinstance(row, dict):
         return (5, 0.0)
-    if str(row.get("mint") or "") in flash_dump_mints:
+    if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
         return (0, 0.0)
     if _live_mark_is_fresh(row, current):
         try:
@@ -1278,14 +1289,14 @@ async def process_live_exit_positions(
             reason = None
             # A flash-dump signal is an explicit exit trigger and does not depend
             # on a current valuation mark.
-            if str(row.get("mint") or "") in flash_dump_mints:
+            if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
                 reason = "flash_dump"
             elif mark_is_fresh:
                 reason = _live_price_exit_reason(
                     row, stage=exit_stages.get(str(row.get("position_id") or ""), 0),
                     staged=staged_exit_state_available,
                 )
-                if reason == "stop":
+                if reason == "stop" and row.get("execution_route") != "jupiter":
                     log.info("[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%s",
                              str(row.get("mint") or ""), row.get("net_pnl_pct"))
                 if reason is None:
@@ -1477,6 +1488,7 @@ async def process_live_exit_positions(
                     simulator=simulate_sell,
                     expected_exit_sol=expected_exit_sol if mark_is_fresh else Decimal("0"),
                     target_quantity=target_quantity,
+                    **({"prefer_jupiter": True} if fresh_row.get("execution_route") == "jupiter" else {}),
                 )
                 if isinstance(result, dict) and result.get("status") in {"confirmed", "partial"}:
                     try:
@@ -1740,7 +1752,7 @@ async def live_exit_worker(supabase_request, state) -> None:
     # polling; manual SELL of parked assets uses its separate path.
     active_only = os.getenv("SNIPER_LIVE_ACTIVE_EXIT_SNAPSHOT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
     position_snapshot_rpc = ("rpc/sniper_live_auto_exit_positions" if active_only
-                             else "rpc/sniper_live_open_positions_v2")
+                             else "rpc/sniper_live_all_exit_positions_dex_aware")
     state["liveExitActiveOnly"] = active_only
     log.info("[Sniper] Live exit position snapshot active_only=%s", active_only)
     last_log_at = 0.0
