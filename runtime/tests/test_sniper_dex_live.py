@@ -105,7 +105,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         import uuid
         async def req(method,path,payload=None):
             if path.endswith("sniper_user_settings_get"):return {"mode":"live","enabled":True,"live_armed":True}
-            if path.endswith("sniper_live_dex_entry_allowed"):return False
+            if path.endswith("sniper_live_dex_entry_allowed_v2"):return False
             raise AssertionError(path)
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}),patch("sniper_live_lifecycle._get_pump_curve_state",new=AsyncMock()) as curve:
             ex=AsyncMock()
@@ -166,3 +166,10 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    async def test_dex_exit_uses_exact_full_take_and_stop_in_staged_mode(self):
+        from sniper_live_engine import _live_price_exit_reason
+        row={"execution_route":"jupiter","take_profit_pct":10,"stop_loss_pct":50,"max_slippage_bps":300,
+             "peak_net_pnl_pct":40,"trailing_distance_pct":9}
+        for pct, expected in [(10,"take_profit"),(25,"take_profit"),(-50,"stop"),(-49,None),(9.99,None)]:
+            self.assertEqual(_live_price_exit_reason(dict(row,net_pnl_pct=pct),stage=0,staged=True),expected)
