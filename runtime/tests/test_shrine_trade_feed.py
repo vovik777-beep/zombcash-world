@@ -129,6 +129,17 @@ class ShrineLaunchDiscoveryTests(unittest.TestCase):
             remember_shrine_value(cache, mint, 1, limit=2)
         self.assertEqual(list(cache), ["b", "c"])
 
+    def test_dex_queue_has_priority_over_launch_and_paper_queues(self):
+        dex = asyncio.Queue(maxsize=4)
+        launches = asyncio.Queue(maxsize=4)
+        paper = asyncio.Queue(maxsize=4)
+        dex.put_nowait((MINT, 1000))
+        launches.put_nowait(("9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy", 1001))
+        paper.put_nowait(("7ZbfkTHfyeMdXt98sdvJHT2kY9hrYntJm2A5aepK8ypn", 1002))
+        self.assertIs(take_shrine_subscription(launches, paper, dex)[0], dex)
+        self.assertIs(take_shrine_subscription(launches, paper, dex)[0], launches)
+        self.assertIs(take_shrine_subscription(launches, paper, dex)[0], paper)
+
     def test_duplicate_launch_does_not_displace_other_mints(self):
         queue = asyncio.Queue(maxsize=2)
         state = {}
