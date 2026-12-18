@@ -83,7 +83,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         get_order.assert_awaited_once()
         self.assertEqual(get_order.call_args.kwargs["max_slippage_bps"],300)
         self.assertEqual(get_order.call_args.kwargs["side"],"buy")
-        self.assertEqual(validate.await_count,2)
+        self.assertEqual(validate.call_count,2)
 
     async def test_second_quote_quality_rejection_fails_closed(self):
         get_order=AsyncMock(return_value=buy_quote())
@@ -96,7 +96,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                     max_slippage_bps=300,priority_fee_sol=None,entry_reference_price_sol="0.00001",
                 )
         get_order.assert_awaited_once()
-        self.assertEqual(validate.await_count,2)
+        self.assertEqual(validate.call_count,2)
 
     async def test_mint_safety_rejection_does_not_retry_quote(self):
         get_order=AsyncMock()
