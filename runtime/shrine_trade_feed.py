@@ -421,8 +421,53 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 return price
                             except Exception as exc:
                                 feed_state["shrineSolUsdPriceError"] = type(exc).__name__
-                                log.warning("[Sniper] Shrine SOL/USD quote conversion unavailable (%s)", type(exc).__name__)
-                                return None
+                                log.warning(
+                                    "[Sniper] Shrine SOL/USD endpoint unavailable (%s); trying Binance fallback",
+                                    type(exc).__name__,
+                                )
+                                # Independent public market-price fallback. This keeps
+                                # stable-quote trade normalization and the young-token
+                                # market-cap guard working when Shrine's endpoint fails.
+                                try:
+                                    async with session.get(
+                                        "https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT",
+                                        timeout=ClientTimeout(total=5),
+                                    ) as response:
+                                        if response.status != 200:
+                                            raise RuntimeError(f"binance_sol_usd_http_{response.status}")
+                                        fallback_payload = await response.json()
+                                    fallback_price = float(fallback_payload.get("price"))
+                                    if not math.isfinite(fallback_price) or fallback_price <= 0:
+                                        raise RuntimeError("binance_sol_usd_invalid")
+                                    sol_usd_cache.update({
+                                        "price": fallback_price,
+                                        "fetched_at": time.monotonic(),
+                                    })
+                                    feed_state["shrineSolUsdPrice"] = fallback_price
+                                    feed_state["shrineSolUsdPriceAt"] = int(time.time() * 1000)
+                                    feed_state["shrineSolUsdPriceSource"] = "binance_fallback"
+                                    try:
+                                        await supabase_request(
+                                            "POST", "rpc/sniper_sol_usd_price_upsert",
+                                            payload={"p_price": fallback_price},
+                                        )
+                                    except Exception as persist_exc:
+                                        log.warning(
+                                            "[Sniper] Fallback SOL/USD price persistence failed (%s)",
+                                            type(persist_exc).__name__,
+                                        )
+                                    log.info(
+                                        "[Sniper] SOL/USD fallback active source=binance price=%.6f",
+                                        fallback_price,
+                                    )
+                                    return fallback_price
+                                except Exception as fallback_exc:
+                                    feed_state["shrineSolUsdFallbackError"] = type(fallback_exc).__name__
+                                    log.warning(
+                                        "[Sniper] SOL/USD fallback unavailable (%s)",
+                                        type(fallback_exc).__name__,
+                                    )
+                                    return None
 
                     async def refresh_sol_usd_for_live_market_cap():
                         while launch_enabled.is_set() and not ws.closed:
