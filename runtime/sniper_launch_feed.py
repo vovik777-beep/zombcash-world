@@ -1073,6 +1073,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         reverse=True,
                     )[:25]
                     now_ms = int(time.time() * 1000)
+                    # Promote the strongest DEX pairs into Helius' independent
+                    # mint-specific stream; PumpDev discovery is Pump-launch centric.
+                    dex_helius_queued = 0
+                    for dex_item in ranked[:4]:
+                        dex_mint = dex_item["mint"]
+                        if MINT_RE.fullmatch(dex_mint):
+                            helius_active_mints[dex_mint] = now_ms - 1
+                            dex_helius_queued += 1
+                    if dex_helius_queued:
+                        helius_mints_changed.set()
                     queued = 0
                     observations = []
                     for item in ranked:
@@ -1119,10 +1129,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         "dexScreenerLastScanAt": now_ms, "dexScreenerLastError": None,
                         "dexScreenerPairsScanned": pairs_seen,
                         "dexScreenerCandidatesQueued": int(FEED_STATE.get("dexScreenerCandidatesQueued", 0)) + queued,
+                        "dexScreenerHeliusQueued": int(FEED_STATE.get("dexScreenerHeliusQueued", 0)) + dex_helius_queued,
                     })
                     log.info(
-                        "[Sniper] DexScreener scan pairs=%s active=%s queued=%s rejected=%s",
-                        pairs_seen, len(ranked), queued, rejected,
+                        "[Sniper] DexScreener scan pairs=%s active=%s queued=%s helius_priority=%s rejected=%s",
+                        pairs_seen, len(ranked), queued, dex_helius_queued, rejected,
                     )
             except asyncio.CancelledError:
                 raise
