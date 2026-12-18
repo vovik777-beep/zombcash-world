@@ -201,6 +201,16 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
         }, quote_mint=SOL, total_supply=1_000_000_000)
         self.assertAlmostEqual(event["marketCapSol"], 40.0)
 
+    def test_sparse_live_packet_uses_verified_supply_and_executed_sol_price(self):
+        base = {
+            "mint": MINT, "signature": "sparse", "is_buy": True,
+            "token_amount": 500000, "sol_amount": 0.025,
+            "timestamp": 1788976012,
+        }
+        event = normalize_shrine_trade(base, quote_mint=SOL, total_supply=1_000_000_000)
+        self.assertAlmostEqual(event["marketCapSol"], 50.0)
+        self.assertIsNone(normalize_shrine_trade(base, quote_mint=SOL)["marketCapSol"])
+
     def test_does_not_invent_unknown_or_invalid_cap(self):
         base = {"mint": MINT, "signature": "unknown-cap", "is_buy": True,
                 "token_amount": 1000, "sol_amount": 0.01, "timestamp": 1788976012}
