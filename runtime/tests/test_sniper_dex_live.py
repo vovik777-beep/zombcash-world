@@ -34,10 +34,17 @@ class DexQuoteTests(unittest.TestCase):
 
     def test_mismatch_and_quote_threshold_fail_closed(self):
         for change in ({"inAmount":"20000001"},{"outputMint":SOL_MINT},{"swapMode":"ExactOut"},
-                       {"priceImpact":-5},{"otherAmountThreshold":"1700000000"},{"slippageBps":301},{"routePlan":[]}):
+                       {"otherAmountThreshold":"1700000000"},{"slippageBps":301},{"routePlan":[]}):
             q=buy_quote();q.update(change)
             with self.subTest(change=change),self.assertRaises(LiveExecutionError):
                 _validate_dex_exact_in_quote(q,input_mint=SOL_MINT,output_mint=MINT,amount_raw="20000000",max_slippage_bps=300)
+
+    def test_price_impact_is_reported_but_not_double_gated(self):
+        for impact in ("-5","4.5","0"):
+            q=buy_quote();q["priceImpact"]=impact
+            self.assertEqual(_validate_dex_exact_in_quote(
+                q,input_mint=SOL_MINT,output_mint=MINT,amount_raw="20000000",max_slippage_bps=300
+            ),(2000000000,1940000000))
 
     def test_drift_and_fee_guard(self):
         q=buy_quote()
