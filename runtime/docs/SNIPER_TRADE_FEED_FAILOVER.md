@@ -19,7 +19,7 @@ This change only restores redundant market-data ingestion and paper-engine input
 
 ## Free Shrine trade fallback
 - Shrine's keyless per-token Socket.IO `subscribe_trades` stream is used as a free independent trade source; it is not the paid Advanced Data Stream.
-- The worker follows newly detected mints for the same first-minute entry window, with at most 20 concurrent subscriptions.
+- The worker follows newly detected mints for the same first-minute entry window, with at most 50 concurrent subscriptions per Socket.IO connection (the documented Free-plan limit).\n- Quiet subscriptions rotate after 30 seconds without a trade, rather than 12 seconds, to reduce unnecessary churn while retaining slot reclamation.
 - Shrine's documented `trade` event is normalized from UI-unit `token_amount`, `sol_amount`, `price`, `is_buy`, `quote`, `timestamp`, and `signature`. Non-SOL quote trades are rejected.
 - Events are stored through the same signature-deduplicating `sniper_trade_upsert` RPC with source `shrine`.
 - The source uses one free Socket.IO connection per process. Its health is exposed as `shrineTradeStatus`, `shrineTradeSubscriptions`, and event/persistence counters.
