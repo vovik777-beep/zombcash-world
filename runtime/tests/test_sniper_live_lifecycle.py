@@ -3,7 +3,12 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from sniper_live_lifecycle import reconcile_confirmed_live_orders, reconcile_unknown_live_orders, submit_live_order
+from sniper_live_lifecycle import (
+    _entry_fill_price_drift_bps,
+    reconcile_confirmed_live_orders,
+    reconcile_unknown_live_orders,
+    submit_live_order,
+)
 from sniper_execution import LiveExecutionDisabled, LiveExecutionError
 
 
@@ -27,6 +32,21 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         self.curve_state_patcher.start()
         self.addCleanup(self.curve_state_patcher.stop)
+
+    def test_confirmed_buy_price_drift_is_measured_without_quote_lookup(self):
+        self.assertEqual(_entry_fill_price_drift_bps("0.001", {
+            "solAmount": "1.1", "tokenAmount": "1000",
+        }), 1000.0)
+        self.assertEqual(_entry_fill_price_drift_bps("0.001", {
+            "solAmount": "0.98", "tokenAmount": "1000",
+        }), -200.0)
+        for reference, amount, tokens in (
+            (None, 1, 1000), (0, 1, 1000), ("NaN", 1, 1000),
+            (1, 1, 0), (1, float("inf"), 1), (1, -1, 1),
+        ):
+            self.assertIsNone(_entry_fill_price_drift_bps(reference, {
+                "solAmount": amount, "tokenAmount": tokens,
+            }))
 
     async def balance_ok(self, public_key):
         return 100_000_000

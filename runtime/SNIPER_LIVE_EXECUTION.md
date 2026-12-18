@@ -53,3 +53,23 @@ Compare results with a chronological holdout and no increased capital, then
 evaluate a separately approved limited-size Live rollout. Stop-loss and daily
 loss thresholds are operator decisions; code cannot guarantee a realized stop
 price or positive P/L when liquidity disappears.
+
+## Confirmed entry-price attribution and offline evaluation
+
+The live entry worker passes the selected feed tick's reference price through
+to confirmed BUY fill accounting. A single execution-drift metric compares
+the ledger's actual SOL/token ratio with that reference in basis points.
+It uses only existing data and makes no additional RPC or database call.
+Missing, invalid and non-finite reference/amount data are ignored. The
+metric is diagnostic (not the provider's quoted slippage); it includes
+movement and execution effects between the reference tick and settlement.
+Asynchronous recovery fills without a captured reference remain unaffected.
+
+Run `runtime/scripts/sniper_profitability_review.sql` manually for a
+read-only historical comparison of candidate price appreciation cutoffs,
+using only trades observed by order preparation time as input. The baseline
+and chronological holdout both report sample coverage and net P/L of
+actually executed selected trades. Do not treat fewer trades or smaller
+absolute losses as proof of positive expectancy; account separately for
+failed-transaction fees and unavailable replacement trades. No live trading
+threshold, risk setting, sizing, slot limit, retry policy or timing changes.

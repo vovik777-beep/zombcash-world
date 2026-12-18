@@ -195,9 +195,28 @@ async def _transition(
     return result
 
 
+def _entry_fill_price_drift_bps(reference_price_sol, fill):
+    """Observed BUY execution price versus the selected feed tick; not a slippage limit.
+
+    Uses the confirmed ledger's SOL and token amounts, with no quote or RPC.
+    Invalid/unavailable references never affect execution or fill accounting.
+    """
+    try:
+        ref = float(reference_price_sol)
+        sol = float(fill.get("solAmount"))
+        tokens = float(fill.get("tokenAmount"))
+        if not all(math.isfinite(x) and x > 0 for x in (ref, sol, tokens)):
+            return None
+        drift = (sol / tokens / ref - 1.0) * 10_000.0
+        return round(drift, 2) if math.isfinite(drift) else None
+    except (AttributeError, TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
 async def _apply_confirmed_fill(
     supabase_request, *, order_id, telegram_id, wallet_id, wallet_public_key,
-    mint, side, signature, chain_slot, transaction_fetcher
+    mint, side, signature, chain_slot, transaction_fetcher,
+    entry_reference_price_sol=None,
 ):
     transaction = await transaction_fetcher(signature)
     if not transaction:
@@ -252,6 +271,13 @@ async def _apply_confirmed_fill(
             'p_block_time': block_time_iso,
         },
     )
+    if isinstance(applied, dict) and side == "buy":
+        drift_bps = _entry_fill_price_drift_bps(entry_reference_price_sol, fill)
+        if drift_bps is not None:
+            log.info(
+                "[Sniper] Live BUY confirmed execution drift order=%s mint=%s drift_bps=%.2f",
+                order_id, mint, drift_bps,
+            )
     return isinstance(applied, dict)
 
 
@@ -592,6 +618,7 @@ async def submit_live_order(
     pool: str = "auto",
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
+    entry_reference_price_sol=None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -947,6 +974,7 @@ async def submit_live_order(
                 wallet_public_key=str(wallet["publicKey"]),
                 mint=mint, side=side, signature=signature, chain_slot=slot,
                 transaction_fetcher=transaction_fetcher,
+                entry_reference_price_sol=entry_reference_price_sol,
             )
         except Exception as exc:
             log.warning("Confirmed Live fill not yet applied (%s)", type(exc).__name__)
