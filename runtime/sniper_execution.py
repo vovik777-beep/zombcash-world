@@ -874,7 +874,7 @@ def _validate_dex_exact_in_quote(order: dict, *, input_mint: str, output_mint: s
         # Avoid a second fixed 3% price-impact ceiling on fast-moving quotes.
         if (output <= 0 or minimum <= 0 or minimum > output or minimum < floor
                 or not slip.is_finite() or not 0 <= slip <= max_slippage_bps
-                or not impact.is_finite() or impact < 0):
+                or not impact.is_finite()):
             raise ValueError("quote quality")
     except (TypeError, ValueError, InvalidOperation) as exc:
         raise LiveExecutionError("jupiter_dex_quote_quality_rejected") from exc
