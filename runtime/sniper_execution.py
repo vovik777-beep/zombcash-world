@@ -60,13 +60,9 @@ def live_buy_enabled() -> bool:
 
 def classify_signature_status(status: Any) -> str | None:
     """Return confirmed/failed only for a definitive chain status."""
-    if not isinstance(status, dict):
+    if not isinstance(status, dict) or status.get("confirmationStatus") not in {"confirmed", "finalized"}:
         return None
-    if status.get("err") is not None:
-        return "failed"
-    if status.get("confirmationStatus") in {"confirmed", "finalized"}:
-        return "confirmed"
-    return None
+    return "failed" if status.get("err") is not None else "confirmed"
 
 
 async def _solana_rpc_call(method: str, params: list) -> Any:
@@ -1061,6 +1057,14 @@ async def execute_jupiter_local_trade(
             "mint": mint,
         }
     returned_signature = str(payload.get("signature") or signature or "") or None
+    if signature and returned_signature != signature:
+        return {
+            "signature": signature,
+            "status": "unknown",
+            "errorCode": "jupiter_signature_mismatch",
+            "side": side,
+            "mint": mint,
+        }
     status = str(payload.get("status") or "").lower()
     code = payload.get("code")
     if status == "success" and code == 0 and returned_signature:
@@ -1078,7 +1082,10 @@ async def execute_jupiter_local_trade(
         # Do not trust the provider's error alone as proof that no transaction
         # landed. Retry only after the returned signature is definitively failed
         # on-chain; confirmed or unknown signatures must be reconciled instead.
-        chain_state = await fetch_signature_status(returned_signature) if returned_signature else None
+        try:
+            chain_state = await fetch_signature_status(returned_signature) if returned_signature else None
+        except Exception:
+            chain_state = None
         if classify_signature_status(chain_state) != "failed":
             log.warning(
                 "Jupiter SELL 6001 retry withheld pending definitive chain failure mint=%s",
@@ -1115,7 +1122,8 @@ async def execute_jupiter_local_trade(
                 return {
                     "signature": returned_signature,
                     "status": "failed",
-                    "errorCode": "jupiter_sell_fresh_quote_preflight_failed",
+                    "errorCode": "confirmed_sell_chain_failure" if signature and signature == returned_signature else "jupiter_sell_fresh_quote_preflight_failed",
+                    "slot": chain_state.get("slot"),
                     "side": side,
                     "mint": mint,
                 }
@@ -1167,6 +1175,14 @@ async def execute_jupiter_local_trade(
             retry_returned_signature = str(
                 retry_payload_result.get("signature") or retry_signature
             )
+            if retry_returned_signature != retry_signature:
+                return {
+                    "signature": retry_signature,
+                    "status": "unknown",
+                    "errorCode": "jupiter_sell_retry_signature_mismatch",
+                    "side": side,
+                    "mint": mint,
+                }
             if retry_status == "success" and retry_code == 0 and retry_returned_signature:
                 return {
                     "signature": retry_returned_signature,
@@ -1179,12 +1195,20 @@ async def execute_jupiter_local_trade(
                     "router": str(retry_order.get("router") or ""),
                 }
             if retry_status == "failed":
+                retry_chain_state = await fetch_signature_status(retry_signature)
+                if classify_signature_status(retry_chain_state) == "failed":
+                    return {
+                        "signature": retry_signature,
+                        "status": "failed",
+                        "errorCode": "confirmed_sell_chain_failure",
+                        "slot": retry_chain_state.get("slot"),
+                        "side": side,
+                        "mint": mint,
+                    }
                 return {
-                    "signature": retry_returned_signature,
-                    "status": "failed",
-                    "errorCode": "jupiter_execute_failed_" + str(
-                        retry_code if retry_code is not None else "unknown"
-                    ),
+                    "signature": retry_signature,
+                    "status": "unknown",
+                    "errorCode": "jupiter_sell_retry_chain_outcome_unverified",
                     "side": side,
                     "mint": mint,
                 }
@@ -1203,7 +1227,12 @@ async def execute_jupiter_local_trade(
             return {
                 "signature": retry_signature if retry_broadcast_started and "retry_signature" in locals() else returned_signature,
                 "status": "unknown" if retry_broadcast_started else "failed",
-                "errorCode": "jupiter_sell_retry_outcome_unknown" if retry_broadcast_started else "jupiter_sell_fresh_quote_retry_failed",
+                "errorCode": (
+                    "jupiter_sell_retry_outcome_unknown" if retry_broadcast_started
+                    else "confirmed_sell_chain_failure" if signature and signature == returned_signature
+                    else "jupiter_sell_fresh_quote_retry_failed"
+                ),
+                "slot": None if retry_broadcast_started else chain_state.get("slot"),
                 "side": side,
                 "mint": mint,
             }
@@ -1657,7 +1686,7 @@ async def _broadcast_signed_transaction_via_rpc(
             status = await fetch_signature_status(signature)
             classification = classify_signature_status(status)
             if classification == "failed":
-                return {"signature": signature, "status": "failed", "errorCode": provider + "_onchain_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
+                return {"signature": signature, "status": "failed", "errorCode": "confirmed_sell_chain_failure" if side == "sell" else provider + "_onchain_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
             if classification == "confirmed":
                 return {"signature": signature, "status": "confirmed", "slot": status.get("slot"), "side": side, "mint": mint}
             if attempt == 1 and status is None:
@@ -2118,7 +2147,7 @@ async def execute_pumpportal_local_trade(
                         "Live execution phase=confirmation side=%s mint=%s outcome=failed elapsed_ms=%.1f",
                         side, mint, (time.perf_counter() - confirmation_started) * 1000,
                     )
-                    return {"signature": signature, "status": "failed", "errorCode": "solana_transaction_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
+                    return {"signature": signature, "status": "failed", "errorCode": "confirmed_sell_chain_failure" if side == "sell" else "solana_transaction_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
                 if classification == "confirmed":
                     log.info(
                         "Live execution phase=confirmation side=%s mint=%s outcome=confirmed elapsed_ms=%.1f",
