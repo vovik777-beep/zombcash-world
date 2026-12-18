@@ -13,7 +13,7 @@ from sniper_execution import (
     SOL_MINT, SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, LiveExecutionError, LiveExecutionDisabled,
     _validate_dex_mint_account,
     _dex_exact_sol_lamports, _validate_dex_exact_in_quote, _validate_dex_buy_economics,
-    _get_dex_mint_decimals, execute_jupiter_local_trade,
+    _get_dex_mint_decimals, _validate_dex_buy_quote_with_retry, execute_jupiter_local_trade,
 )
 from sniper_live_engine import process_live_entry_candidates
 from sniper_live_lifecycle import submit_live_order
@@ -66,6 +66,51 @@ class DexQuoteTests(unittest.TestCase):
         self.assertEqual(result["quoteMint"],SOL_MINT)
 
 class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quote_quality_rejection_gets_one_fresh_quote(self):
+        fresh=buy_quote()
+        get_order=AsyncMock(return_value=fresh)
+        with patch("sniper_execution._jupiter_get_order",new=get_order), \\
+             patch("sniper_execution._validate_dex_buy_economics",side_effect=[
+                 LiveExecutionError("jupiter_dex_quote_quality_rejected"),1940000000
+             ]) as validate:
+            order,minimum,quoted_at=await _validate_dex_buy_quote_with_retry(
+                buy_quote(),public_key="wallet",mint=MINT,amount=.02,decimals=6,
+                max_slippage_bps=300,priority_fee_sol=None,entry_reference_price_sol="0.00001",
+            )
+        self.assertIs(order,fresh)
+        self.assertEqual(minimum,1940000000)
+        self.assertIsInstance(quoted_at,float)
+        get_order.assert_awaited_once()
+        self.assertEqual(get_order.call_args.kwargs["max_slippage_bps"],300)
+        self.assertEqual(get_order.call_args.kwargs["side"],"buy")
+        self.assertEqual(validate.await_count,2)
+
+    async def test_second_quote_quality_rejection_fails_closed(self):
+        get_order=AsyncMock(return_value=buy_quote())
+        with patch("sniper_execution._jupiter_get_order",new=get_order), \\
+             patch("sniper_execution._validate_dex_buy_economics",side_effect=LiveExecutionError(
+                 "jupiter_dex_quote_quality_rejected")) as validate:
+            with self.assertRaisesRegex(LiveExecutionError,"jupiter_dex_quote_quality_rejected"):
+                await _validate_dex_buy_quote_with_retry(
+                    buy_quote(),public_key="wallet",mint=MINT,amount=.02,decimals=6,
+                    max_slippage_bps=300,priority_fee_sol=None,entry_reference_price_sol="0.00001",
+                )
+        get_order.assert_awaited_once()
+        self.assertEqual(validate.await_count,2)
+
+    async def test_mint_safety_rejection_does_not_retry_quote(self):
+        get_order=AsyncMock()
+        with patch("sniper_execution._jupiter_get_order",new=get_order), \\
+             patch("sniper_execution._validate_dex_buy_economics",side_effect=LiveExecutionDisabled(
+                 "dex_mint_safety_unverified")) as validate:
+            with self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_safety_unverified"):
+                await _validate_dex_buy_quote_with_retry(
+                    buy_quote(),public_key="wallet",mint=MINT,amount=.02,decimals=6,
+                    max_slippage_bps=300,priority_fee_sol=None,entry_reference_price_sol="0.00001",
+                )
+        get_order.assert_not_awaited()
+        validate.assert_called_once()
+
     async def test_mint_authority_gate(self):
         raw = bytearray(82)
         raw[44:46] = bytes([6,1])
