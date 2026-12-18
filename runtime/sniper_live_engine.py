@@ -171,6 +171,7 @@ async def process_live_entry_candidates(
                 side="buy",
                 amount=amount,
                 supabase_request=supabase_request,
+                entry_reference_price_sol=row.get("entry_price_sol"),
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
             if status in {"prepared", "broadcasting", "submitted"}:

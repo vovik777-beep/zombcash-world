@@ -545,6 +545,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             return [{
                 "telegram_id": 7, "mint": MINT, "launch_at": "2026-11-28T19:59:00+00:00",
                 "max_trade_sol": 0.02, "max_slippage_bps": 300, "entry_at": datetime.now(timezone.utc).isoformat(),
+                "entry_price_sol": "0.000000031",
             }]
         async def submit_order(**kwargs):
             calls.append(kwargs)
@@ -556,6 +557,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["client_order_id"], calls[1]["client_order_id"])
         self.assertEqual(calls[0]["side"], "buy")
         self.assertEqual(calls[0]["amount"], 0.02)
+        self.assertEqual(calls[0]["entry_reference_price_sol"], "0.000000031")
 
     async def test_entry_sweep_reports_candidate_age_and_total_latency(self):
         calls = []
