@@ -393,18 +393,16 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                         ]
                                     except Exception:
                                         pumpfun_events = []
-                                looks_like_pumpswap_trade = any(
-                                    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA" in str(line)
-                                    for line in log_lines
-                                ) and any(
+                                looks_like_dex_trade = any(
                                     marker in str(line).lower()
                                     for line in log_lines
                                     for marker in ("instruction: buy", "instruction: sell", "instruction: swap")
                                 )
-                                # Pump.fun events are decoded from the log payload directly.
-                                # Only PumpSwap events fall back to a metered getTransaction lookup.
+                                # Pump.fun is decoded from logs without a transaction lookup.
+                                # Other DEX swaps use the conservative signer/token/SOL balance
+                                # delta parser, scoped to this subscribed mint.
                                 lookup = bool(signature and mint_for_signature and value.get("err") is None
-                                              and not pumpfun_events and looks_like_pumpswap_trade
+                                              and not pumpfun_events and looks_like_dex_trade
                                               and signature not in seen_signatures)
                             try:
                                 if provider == "helius":
