@@ -1692,6 +1692,7 @@ async def execute_pumpportal_local_trade(
     if not live_execution_enabled():
         raise LiveExecutionDisabled("live_execution_globally_disabled")
 
+    execution_started = time.perf_counter()
     # Helius is an execution RPC only: it is never opened by launch discovery or paper mode.
     rpc_url = os.getenv("HELIUS_RPC_URL", "").strip()
     if not rpc_url.startswith("https://"):
@@ -1720,6 +1721,11 @@ async def execute_pumpportal_local_trade(
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
         signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+        prepare_signed_ms = (time.perf_counter() - execution_started) * 1000
+        log.info(
+            "Live execution phase=prepare_signed side=%s mint=%s elapsed_ms=%.1f",
+            side, mint, prepare_signed_ms,
+        )
         # Keep the transaction signature even when the broadcast RPC times out.
         signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
         local_signature = str(signed_transaction.signatures[0]) if signed_transaction.signatures else None
@@ -1740,12 +1746,18 @@ async def execute_pumpportal_local_trade(
             ],
         }
         try:
+            broadcast_started = time.perf_counter()
             async with session.post(rpc_url, json=rpc_payload) as response:
                 response_status = response.status
                 try:
                     rpc_result = await response.json(content_type=None)
                 except Exception:
                     rpc_result = None
+            primary_broadcast_ms = (time.perf_counter() - broadcast_started) * 1000
+            log.info(
+                "Live execution phase=primary_send_rpc side=%s mint=%s http=%s elapsed_ms=%.1f",
+                side, mint, response_status, primary_broadcast_ms,
+            )
             rpc_error = rpc_result.get("error") if isinstance(rpc_result, dict) else None
 
             if response_status == 429 or response_status >= 500:
@@ -1956,6 +1968,11 @@ async def execute_pumpportal_local_trade(
 
         # A signature means broadcast was accepted. Confirm through the shared
         # read path so an exhausted/limited Helius response falls back to QuickNode.
+        confirmation_started = time.perf_counter()
+        log.info(
+            "Live execution phase=broadcast_accepted side=%s mint=%s prepare_signed_ms=%.1f primary_send_rpc_ms=%.1f",
+            side, mint, prepare_signed_ms, primary_broadcast_ms,
+        )
         # Helius-only polling caused false unknown orders when Helius stopped serving
         # status reads even though sendTransaction had returned a signature.
         for attempt in range(4):
@@ -1963,8 +1980,16 @@ async def execute_pumpportal_local_trade(
                 status = await fetch_signature_status(signature)
                 classification = classify_signature_status(status)
                 if classification == "failed":
+                    log.info(
+                        "Live execution phase=confirmation side=%s mint=%s outcome=failed elapsed_ms=%.1f",
+                        side, mint, (time.perf_counter() - confirmation_started) * 1000,
+                    )
                     return {"signature": signature, "status": "failed", "errorCode": "solana_transaction_failed", "slot": (status or {}).get("slot"), "side": side, "mint": mint}
                 if classification == "confirmed":
+                    log.info(
+                        "Live execution phase=confirmation side=%s mint=%s outcome=confirmed elapsed_ms=%.1f",
+                        side, mint, (time.perf_counter() - confirmation_started) * 1000,
+                    )
                     return {
                         "signature": signature,
                         "status": "confirmed",
@@ -1978,4 +2003,8 @@ async def execute_pumpportal_local_trade(
                 log.warning("Solana confirmation lookup inconclusive (%s)", type(exc).__name__)
             if attempt < 3:
                 await asyncio.sleep(1.0)
+        log.info(
+            "Live execution phase=confirmation side=%s mint=%s outcome=timeout elapsed_ms=%.1f",
+            side, mint, (time.perf_counter() - confirmation_started) * 1000,
+        )
         return {"signature": signature, "status": "unknown", "errorCode": "confirmation_timeout", "side": side, "mint": mint}
