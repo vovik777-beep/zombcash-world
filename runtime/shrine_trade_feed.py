@@ -26,6 +26,10 @@ SHRINE_TRADE_LANES = 4
 SHRINE_TRADE_LANE_CAPACITY = 128
 
 SHRINE_SOCKET_SHARDS = 2
+SHRINE_LAUNCH_CACHE_LIMIT = 2048
+SHRINE_LAUNCH_SUBSCRIPTION_RESERVE = 1
+SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS = 30
+SHRINE_LAUNCH_PREEMPT_QUIET_SECONDS = 5
 
 
 def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
@@ -35,7 +39,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "tradesReceived")
+    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -100,6 +104,22 @@ def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
     """Keep launch subscriptions fresh by evicting the oldest queued mint on overflow."""
     if not MINT_RE.fullmatch(str(mint or "")):
         return False
+    # Multiple launch providers may announce the exact same mint. A
+    # duplicate must not evict an unrelated first-buy subscription.
+    queued = []
+    duplicate = False
+    while True:
+        try:
+            item = queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        queue.task_done()
+        queued.append(item)
+        duplicate = duplicate or item[0] == mint
+    for item in queued:
+        queue.put_nowait(item)
+    if duplicate:
+        return True
     if queue.full():
         try:
             queue.get_nowait()
@@ -187,7 +207,104 @@ def trusted_shrine_event_quote(value):
     return None
 
 
-def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_usd_price=None, quote_usd_price=None):
+def _positive_finite(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) and number > 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def shrine_market_cap_sol(payload, quote, sol_amount, quote_price=None, total_supply=None):
+    """The documented Shrine marketcap is denominated in the pool's quote token."""
+    marketcap = _positive_finite(payload.get("marketcap"))
+    if marketcap is None:
+        supply = _positive_finite(total_supply)
+        if not supply or not quote_price:
+            return None
+        marketcap = _positive_finite(supply * quote_price)
+    if marketcap is None:
+        return None
+    if quote in {SOL_MINT, "SOL", "WSOL"}:
+        return marketcap
+    # Explicit SOL and quote amounts from the same trade give the conversion
+    # rate, including when the event omits the quote mint. Never assume SOL.
+    quote_amount = _positive_finite(payload.get("quote_amount"))
+    if quote_amount is None:
+        return None
+    if not quote and _positive_finite(payload.get("sol_amount")) is None:
+        return None
+    return _positive_finite(marketcap * sol_amount / quote_amount)
+
+
+def normalize_shrine_new_token(payload, now_ms=None):
+    """Use only actual PUMPFUN creates with verified identity and human-unit supply."""
+    if not isinstance(payload, dict) or str(payload.get("protocol") or "").upper() != "PUMPFUN":
+        return None
+    mint = str(payload.get("mint") or "").strip()
+    pool = str(payload.get("pool") or "").strip()
+    creator = str(payload.get("creator") or "").strip()
+    quote = str(payload.get("quote") or "").strip()
+    supply = _positive_finite(payload.get("supply"))
+    timestamp = _positive_finite(payload.get("timestamp"))
+    if not all(MINT_RE.fullmatch(value) for value in (mint, pool, creator, quote)) or not supply or not timestamp:
+        return None
+    observed = int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp)
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    if not now_ms - 60_000 <= observed <= now_ms + 5_000:
+        return None
+    return {
+        "mint": mint, "pool": pool, "quote": quote, "supply": supply,
+        "launch": {
+            "mint": mint, "source": "shrine", "creator": creator,
+            "pool": "pump" if supply == 1_000_000_000 else pool,
+            "name": str(payload.get("name") or "")[:96],
+            "symbol": str(payload.get("symbol") or "TOKEN")[:24],
+            "uri": str(payload.get("uri") or "")[:512] or None,
+            "eventType": "create", "eventAt": observed,
+            "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
+        },
+    }
+
+
+def remember_shrine_value(cache, mint, value, limit=SHRINE_LAUNCH_CACHE_LIMIT):
+    # Bounded insertion-order cache for long-running sockets.
+    cache.pop(mint, None)
+    cache[mint] = value
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)))
+
+
+def parse_shrine_subscription_ack(raw):
+    """Decode a Socket.IO ack, retaining the request id for empty error payloads."""
+    if not isinstance(raw, str) or not raw.startswith("43"):
+        return None
+    match = re.fullmatch(r"43(\d+)(\[.*\])", raw)
+    if not match:
+        return None
+    try:
+        values = json.loads(match.group(2))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(values, list) or not values or not isinstance(values[0], dict):
+        return None
+    return int(match.group(1)), values[0]
+
+
+def select_shrine_quiet_preemption(active, active_last_trade_at, now, protected=()):
+    """Reserve young launches; preempt only old quiet subscriptions not in open positions."""
+    choices = [
+        (started, mint) for mint, started in active.items()
+        if mint not in protected
+        and now - started >= SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS
+        and now - active_last_trade_at.get(mint, started) >= SHRINE_LAUNCH_PREEMPT_QUIET_SECONDS
+    ]
+    return min(choices)[1] if choices else None
+
+
+def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_usd_price=None, quote_usd_price=None, total_supply=None):
     """Map Shrine per-token events to a SOL-denominated shared trade schema."""
     if not isinstance(payload, dict):
         return None
@@ -253,7 +370,7 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_us
         "solAmount": sol_amount,
         "tokenAmount": token_amount,
         "priceSol": price_sol,
-        "marketCapSol": None,
+        "marketCapSol": shrine_market_cap_sol(payload, quote, sol_amount, quote_price, total_supply),
         "vSolInBondingCurve": None,
         "vTokensInBondingCurve": None,
         "eventAt": int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp),
@@ -339,7 +456,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     if paper_mint_queue is None:
@@ -348,6 +465,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         await launch_enabled.wait()
         active = {}
         active_last_trade_at = {}
+        active_params = {}
+        subscription_sequence = 0
+        pending_acks = {}
+        active_ack_ids = {}
+        launch_metadata = {}
+        launch_tasks = set()
+        registered_launches = {}
         expiry_tasks = set()
         metadata_tasks = set()
         retry_tasks = set()
@@ -357,6 +481,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         retry_attempts = {}
         retry_pending = set()
         quote_mints = {}
+        supply_by_mint = {}
         pending_trades = {}
         metadata_pending = set()
         metadata_lock = asyncio.Lock()
@@ -382,6 +507,25 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         "shrineTradeLastError": None,
                     })
                     log.info("[Sniper] Shrine free trade stream connected")
+                    # Use the same two free sockets, not a new paid stream. Each
+                    # shard consumes only its own launches to learn quote/supply
+                    # before the first trade and subscribes without mint lookup.
+                    max_active = SHRINE_MAX_ACTIVE_SUBSCRIPTIONS
+                    if shard_index is not None:
+                        launch_packet = "42" + json.dumps(["subscribe_new_tokens", {"protocols": ["PUMPFUN"]}], separators=(",", ":"))
+                        if not await _safe_ws_send(ws, launch_packet, send_lock):
+                            raise RuntimeError("shrine_new_token_subscribe_failed")
+                        max_active -= SHRINE_LAUNCH_SUBSCRIPTION_RESERVE
+
+                    async def persist_discovered_launch(event):
+                        try:
+                            await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            registered_launches.pop(event["mint"], None)
+                            feed_state["shrineLaunchPersistErrors"] = int(feed_state.get("shrineLaunchPersistErrors", 0)) + 1
+                            log.warning("[Sniper] Shrine launch persist failed (%s)", type(exc).__name__)
 
                     sol_usd_cache = {"price": None, "fetched_at": 0.0}
                     sol_usd_lock = asyncio.Lock()
@@ -557,6 +701,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             payload, quote_mint=quote_asset or None,
                             sol_usd_price=sol_usd, pump_usd_price=pump_usd,
                             quote_usd_price=quote_usd,
+                            total_supply=supply_by_mint.get(str(payload.get("mint") or "")),
                         )
                         if not normalized:
                             return None
@@ -565,6 +710,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
                             observe_shrine_timing(feed_state, "shrineTradePersist", (time.monotonic() - persist_started) * 1000)
                             feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
+                            cap_key = "shrineTradeMarketCapPresent" if normalized.get("marketCapSol") is not None else "shrineTradeMarketCapMissing"
+                            feed_state[cap_key] = int(feed_state.get(cap_key, 0)) + 1
                             feed_state["lastTradeAt"] = int(time.time() * 1000)
                             feed_state["shrineTradeLastError"] = None
                             feed_state["shrineTradeLastInvalidReason"] = None
@@ -693,7 +840,14 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             if not quote:
                                 raise RuntimeError("shrine_metadata_quote_missing")
                             async with lane_locks[shrine_trade_lane_index(mint)]:
-                                quote_mints[mint] = quote
+                                remember_shrine_value(quote_mints, mint, quote)
+                                # Only use a supply fallback from a verified mint
+                                # response; provider marketcap remains preferred.
+                                verified_supply = _positive_finite(metadata.get("total_supply"))
+                                if (str(metadata.get("mint") or "") == mint and verified_supply
+                                        and str(metadata.get("program") or "").upper() == "PUMPFUN"
+                                        and "mint_authority" in metadata and metadata.get("mint_authority") is None):
+                                    remember_shrine_value(supply_by_mint, mint, verified_supply)
                                 queued = pending_trades.get(mint, [])
                                 retry_queue = []
                                 for pending in queued:
@@ -739,7 +893,36 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         finally:
                             retry_pending.discard(target)
 
+                    def release_subscription(mint):
+                        active.pop(mint, None)
+                        active_last_trade_at.pop(mint, None)
+                        active_params.pop(mint, None)
+                        ack_id = active_ack_ids.pop(mint, None)
+                        if ack_id is not None:
+                            pending_acks.pop(ack_id, None)
+                        feed_state["shrineTradeSubscriptions"] = len(active)
+
+                    def fail_subscription(mint, context):
+                        feed_state["shrineTradeLastError"] = "subscription_error"
+                        feed_state["shrineTradeSubscriptionErrors"] = int(feed_state.get("shrineTradeSubscriptionErrors", 0)) + 1
+                        feed_state["shrineTradeLastSubscriptionError"] = context
+                        if not mint or mint not in active or mint in retry_pending:
+                            return
+                        release_subscription(mint)
+                        # Pool index may not be available yet. Retry by mint
+                        # after the first pool failure instead of sticking to
+                        # a failed pool lookup.
+                        launch_metadata.pop(mint, None)
+                        attempt = int(retry_attempts.get(mint, 0)) + 1
+                        if attempt <= 3:
+                            retry_attempts[mint] = attempt
+                            retry_pending.add(mint)
+                            task = asyncio.create_task(retry_failed_subscription(mint, attempt))
+                            retry_tasks.add(task)
+                            task.add_done_callback(retry_tasks.discard)
+
                     async def subscribe_dispatcher():
+                        nonlocal subscription_sequence
                         while launch_enabled.is_set() and not ws.closed:
                             # New launch subscriptions must win the free slots: otherwise
                             # a backlog of old Paper positions can occupy 18/20 slots and
@@ -760,7 +943,24 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 continue
                             if mint in active:
                                 continue
-                            if len(active) >= SHRINE_MAX_ACTIVE_SUBSCRIPTIONS:
+                            if len(active) >= max_active and queue_used is mint_queue:
+                                # Do not evict a live position or an actively
+                                # trading/young mint. The position snapshot is
+                                # maintained by the existing mark worker.
+                                snapshot_at = (position_state or {}).get("_shrineProtectedMintsAt")
+                                if isinstance(snapshot_at, (int, float)) and time.monotonic() - snapshot_at <= 60:
+                                    victim = select_shrine_quiet_preemption(
+                                        active, active_last_trade_at, time.monotonic(),
+                                        (position_state or {}).get("_shrineProtectedMints", ()),
+                                    )
+                                    if victim:
+                                        params = active_params.get(victim, {"mint": victim})
+                                        if not await _safe_ws_send(ws, "42" + json.dumps(["unsubscribe_trades", params], separators=(",", ":")), send_lock):
+                                            await ws.close()
+                                            return
+                                        release_subscription(victim)
+                                        feed_state["shrineTradeQuietPreemptions"] = int(feed_state.get("shrineTradeQuietPreemptions", 0)) + 1
+                            if len(active) >= max_active:
                                 feed_state["shrineTradeQueueDeferred"] = int(feed_state.get("shrineTradeQueueDeferred", 0)) + 1
                                 try:
                                     queue_used.put_nowait((mint, queued_at))
@@ -768,7 +968,17 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     feed_state["shrineTradeQueueDrops"] = int(feed_state.get("shrineTradeQueueDrops", 0)) + 1
                                 await asyncio.sleep(0.5)
                                 continue
-                            packet = "42" + json.dumps(["subscribe_trades", {"mint": mint}], separators=(",", ":"))
+                            discovered = launch_metadata.get(mint)
+                            params = {"pool": discovered["pool"]} if discovered else {"mint": mint}
+                            subscription_sequence += 1
+                            ack_id = subscription_sequence
+                            subscribed_at = time.monotonic()
+                            active[mint] = subscribed_at
+                            active_last_trade_at[mint] = subscribed_at
+                            active_params[mint] = params
+                            pending_acks[ack_id] = (mint, subscribed_at)
+                            active_ack_ids[mint] = ack_id
+                            packet = "42" + str(ack_id) + json.dumps(["subscribe_trades", params], separators=(",", ":"))
                             if not await _safe_ws_send(ws, packet, send_lock):
                                 feed_state["shrineTradeLastError"] = "subscription_send_disconnected"
                                 log.info("[Sniper] Shrine subscription send lost its WebSocket; reconnecting")
@@ -777,9 +987,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 except Exception:
                                     pass
                                 return
-                            subscribed_at = time.monotonic()
-                            active[mint] = subscribed_at
-                            active_last_trade_at[mint] = subscribed_at
+                            if active.get(mint) != subscribed_at:
+                                continue
                             feed_state["shrineTradeSubscriptions"] = len(active)
                             feed_state["shrineTradeSubscriptionsSent"] = int(feed_state.get("shrineTradeSubscriptionsSent", 0)) + 1
                             feed_state["shrineTradeLastSubscriptionAt"] = int(time.time() * 1000)
@@ -799,12 +1008,11 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         )
                                         if time.monotonic() - last_trade_at < quiet_limit:
                                             continue
-                                        active.pop(target, None)
-                                        active_last_trade_at.pop(target, None)
-                                        feed_state["shrineTradeSubscriptions"] = len(active)
+                                        params = active_params.get(target, {"mint": target})
+                                        release_subscription(target)
                                         await _safe_ws_send(
                                             ws,
-                                            "42" + json.dumps(["unsubscribe_trades", {"mint": target}], separators=(",", ":")),
+                                            "42" + json.dumps(["unsubscribe_trades", params], separators=(",", ":")),
                                             send_lock,
                                         )
                                         log.info("[Sniper] Shrine quiet subscription rotated mint=%s", target)
@@ -834,6 +1042,22 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 if not await _safe_ws_send(ws, "3" + raw[1:], send_lock):
                                     raise RuntimeError("shrine_websocket_pong_failed")
                                 continue
+                            if raw.startswith("43"):
+                                ack = parse_shrine_subscription_ack(raw)
+                                if ack:
+                                    ack_id, reply = ack
+                                    target = pending_acks.pop(ack_id, None)
+                                    if target:
+                                        mint, subscribed_at = target
+                                        if active.get(mint) == subscribed_at:
+                                            active_ack_ids.pop(mint, None)
+                                            if reply.get("ok") is True:
+                                                launch_metadata.pop(mint, None)
+                                            else:
+                                                context = shrine_subscription_error_context(reply)
+                                                context["mint"] = mint
+                                                fail_subscription(mint, context)
+                                continue
                             if not raw.startswith("42"):
                                 continue
                             try:
@@ -845,38 +1069,30 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             event_name, payload = packet[0], packet[1]
                             if event_name in {"subscription_error", "error"}:
                                 context = shrine_subscription_error_context(payload)
-                                feed_state["shrineTradeLastError"] = "subscription_error"
-                                feed_state["shrineTradeSubscriptionErrors"] = int(
-                                    feed_state.get("shrineTradeSubscriptionErrors", 0)
-                                ) + 1
-                                feed_state["shrineTradeLastSubscriptionError"] = context
-                                error_mint = context.get("mint")
-                                is_active = bool(error_mint and error_mint in active)
-                                log.warning(
-                                    "[Sniper] Shrine subscription error context=%s active=%s",
-                                    context, is_active,
-                                )
-                                # A failed subscribe must not occupy one of the 20
-                                # live slots for the full TTL. Retry only identified
-                                # mints, with at most three bounded attempts per mint.
-                                if is_active and error_mint not in retry_pending:
-                                    active.pop(error_mint, None)
-                                    active_last_trade_at.pop(error_mint, None)
-                                    feed_state["shrineTradeSubscriptions"] = len(active)
-                                    attempt = int(retry_attempts.get(error_mint, 0)) + 1
-                                    if attempt <= 3:
-                                        retry_attempts[error_mint] = attempt
-                                        retry_pending.add(error_mint)
-                                        task = asyncio.create_task(
-                                            retry_failed_subscription(error_mint, attempt)
-                                        )
-                                        retry_tasks.add(task)
-                                        task.add_done_callback(retry_tasks.discard)
-                                    else:
-                                        log.warning(
-                                            "[Sniper] Shrine subscription retries exhausted mint=%s",
-                                            error_mint,
-                                        )
+                                fail_subscription(context.get("mint"), context)
+                                log.warning("[Sniper] Shrine subscription error context=%s", context)
+                                continue
+                            if event_name == "new_token" and shard_index is not None:
+                                discovered = normalize_shrine_new_token(payload)
+                                if not discovered:
+                                    continue
+                                mint = discovered["mint"]
+                                if shrine_socket_shard_index(mint, shard_count) != int(shard_index):
+                                    continue
+                                remember_shrine_value(launch_metadata, mint, discovered)
+                                remember_shrine_value(quote_mints, mint, discovered["quote"])
+                                remember_shrine_value(supply_by_mint, mint, discovered["supply"])
+                                if mint not in active and mint not in registered_launches:
+                                    enqueue_fresh_launch_mint(mint_queue, mint, int(time.time() * 1000), feed_state)
+                                # Do not wait for the database before subscribing.
+                                # Limit outstanding create writes and retain the
+                                # established PumpDev/PumpPortal launch discovery.
+                                if mint not in registered_launches and len(launch_tasks) < 16:
+                                    remember_shrine_value(registered_launches, mint, True)
+                                    task = asyncio.create_task(persist_discovered_launch(discovered["launch"]))
+                                    launch_tasks.add(task)
+                                    task.add_done_callback(launch_tasks.discard)
+                                    feed_state["shrineNewTokensDiscovered"] = int(feed_state.get("shrineNewTokensDiscovered", 0)) + 1
                                 continue
                             if event_name != "trade":
                                 continue
@@ -888,6 +1104,12 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 retry_attempts.pop(mint_value, None)
                                 if mint_value in active:
                                     active_last_trade_at[mint_value] = time.monotonic()
+                                    # A real trade also proves the subscription
+                                    # succeeded if the ack was lost.
+                                    ack_id = active_ack_ids.pop(mint_value, None)
+                                    if ack_id is not None:
+                                        pending_acks.pop(ack_id, None)
+                                        launch_metadata.pop(mint_value, None)
                             received_mono = time.monotonic()
                             if isinstance(payload, dict):
                                 try:
@@ -922,7 +1144,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                 reconnect_delay = backoff
                 backoff = min(backoff * 2, 180)
         finally:
-            tasks = tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks) + tuple(lane_tasks)
+            tasks = tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks) + tuple(lane_tasks) + tuple(launch_tasks)
             if dispatcher is not None:
                 tasks += (dispatcher,)
             for task in tasks:
