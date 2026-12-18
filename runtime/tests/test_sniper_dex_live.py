@@ -4,12 +4,14 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime,timezone
 from solders.keypair import Keypair
+from solders.pubkey import Pubkey
 from solders.hash import Hash
 from solders.message import MessageV0
 from solders.transaction import VersionedTransaction
 import base64
 from sniper_execution import (
-    SOL_MINT, SPL_TOKEN_PROGRAM_ID, LiveExecutionError, LiveExecutionDisabled,
+    SOL_MINT, SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, LiveExecutionError, LiveExecutionDisabled,
+    _validate_dex_mint_account,
     _dex_exact_sol_lamports, _validate_dex_exact_in_quote, _validate_dex_buy_economics,
     _get_dex_mint_decimals, execute_jupiter_local_trade,
 )
@@ -58,12 +60,40 @@ class DexQuoteTests(unittest.TestCase):
 
 class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_mint_authority_gate(self):
-        info={"mintAuthority":None,"freezeAuthority":None,"decimals":6,"isInitialized":True}
-        payload={"value":{"owner":SPL_TOKEN_PROGRAM_ID,"data":{"parsed":{"type":"mint","info":info}}}}
-        with patch("sniper_execution._solana_rpc_call",new=AsyncMock(return_value=payload)):
+        raw = bytearray(82)
+        raw[44:46] = bytes([6,1])
+        def account(owner, data):
+            return {"owner":owner, "data":[base64.b64encode(data).decode(),"base64"]}
+        payload = {"value":account(SPL_TOKEN_PROGRAM_ID,raw)}
+        with patch("sniper_execution._solana_rpc_call",new=AsyncMock(return_value=payload)) as rpc:
             self.assertEqual(await _get_dex_mint_decimals(MINT),6)
-            info["freezeAuthority"]="authority"
-            with self.assertRaises(LiveExecutionDisabled):await _get_dex_mint_decimals(MINT)
+            self.assertEqual(rpc.call_args.args[1][1]["encoding"],"base64")
+            for i in (0,46):
+                bad = bytearray(raw);bad[i] = 1
+                payload["value"] = account(SPL_TOKEN_PROGRAM_ID,bad)
+                with self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_authority_active"):
+                    await _get_dex_mint_decimals(MINT)
+
+    async def test_token_2022_metadata_only(self):
+        raw = bytearray(166);raw[44:46] = bytes([6,1]);raw[165] = 1
+        def tlv(ext, data):
+            return ext.to_bytes(2,"little")+len(data).to_bytes(2,"little")+data
+        def account(data, owner=TOKEN_2022_PROGRAM_ID):
+            return {"owner":owner,"data":[base64.b64encode(data).decode(),"base64"]}
+        pointer = tlv(18,bytes(64))
+        metadata = tlv(19,bytes(32)+bytes(Pubkey.from_string(MINT))+bytes(16))
+        valid = raw+pointer+metadata
+        self.assertEqual(_validate_dex_mint_account(MINT,account(raw[:82])),6)
+        self.assertEqual(_validate_dex_mint_account(MINT,account(valid)),6)
+        for ext in (1,4,9,12,14,65535):
+            with self.subTest(ext=ext),self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_extension_unsafe"):
+                _validate_dex_mint_account(MINT,account(raw+tlv(ext,bytes(64))))
+        for bad in (valid[:-1],raw+pointer+pointer,raw+tlv(18,b"bad"),raw+tlv(19,bytes(80)),
+                    raw[:165]+bytes([2])+pointer,raw[:82]+bytes([1])+raw[83:]+pointer):
+            with self.subTest(bad=bytes(bad).hex()[:40]),self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_layout_unverified"):
+                _validate_dex_mint_account(MINT,account(bad))
+        with self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_layout_unverified"):
+            _validate_dex_mint_account(MINT,account(valid,SPL_TOKEN_PROGRAM_ID))
 
     async def test_buy_aborts_before_signing_on_reverse_quote_failure(self):
         key=Keypair();q=buy_quote()
