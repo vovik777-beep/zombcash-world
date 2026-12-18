@@ -1166,7 +1166,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
         )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index]), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
@@ -1374,6 +1374,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "shrineTradeLaneBackpressure": FEED_STATE.get("shrineTradeLaneBackpressure"),
                     "shrineTradeLaneErrors": FEED_STATE.get("shrineTradeLaneErrors"),
                     "shrineTradeLaneDisconnectPending": FEED_STATE.get("shrineTradeLaneDisconnectPending"),
+                    "shrineTradeMarketCapPresent": int(FEED_STATE.get("shrineTradeMarketCapPresent", 0)),
+                    "shrineTradeMarketCapMissing": int(FEED_STATE.get("shrineTradeMarketCapMissing", 0)),
+                    "shrineNewTokensDiscovered": int(FEED_STATE.get("shrineNewTokensDiscovered", 0)),
+                    "shrineLaunchPersistErrors": int(FEED_STATE.get("shrineLaunchPersistErrors", 0)),
+                    "shrineTradeQuietPreemptions": int(FEED_STATE.get("shrineTradeQuietPreemptions", 0)),
                     "shrineTradeInvalidEvents": int(FEED_STATE.get("shrineTradeInvalidEvents", 0)),
                     "shrineTradeLastInvalidReason": FEED_STATE.get("shrineTradeLastInvalidReason"),
                     "shrineTradeLastInvalidContext": FEED_STATE.get("shrineTradeLastInvalidContext"),
