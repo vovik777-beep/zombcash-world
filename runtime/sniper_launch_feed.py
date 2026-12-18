@@ -36,6 +36,15 @@ async def _drain_pumpportal_session_tasks(tasks) -> None:
         elif isinstance(result, BaseException):
             log.warning("[Sniper] PumpPortal subscription task stopped (%s)", type(result).__name__)
 
+def _pumpportal_reconnect_delay(previous: int, connected_seconds: float, status=None) -> tuple[int, int]:
+    """Fast recovery for transport loss; honor slower pacing on auth/rate-limit failures."""
+    if status in {401, 403, 429}:
+        delay = max(120, min(int(previous), 600))
+        return delay, min(600, delay * 2)
+    delay = 5 if connected_seconds >= 30 else max(5, min(int(previous), 60))
+    return delay, min(60, delay * 2)
+
+
 FEED_STATE = {
     "connected": False,
     "connectedAt": None,
@@ -808,11 +817,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def worker() -> None:
         """Free PumpPortal launch discovery only; connect only while the website switch is enabled."""
         nonlocal active_launch_ws
-        backoff = 120
+        backoff = 5
         while True:
             await launch_enabled.wait()
             dispatcher_task = None
             expiry_tasks = set()
+            connected_since = None
+            retry_delay = None
             try:
                 pumpportal_api_key = os.getenv("PUMPPORTAL_API_KEY", "").strip()
                 uri = "wss://pumpportal.fun/api/data" + ("?" + urlencode({"api-key": pumpportal_api_key}) if pumpportal_api_key else "")
@@ -821,10 +832,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     async with session.ws_connect(
                         uri,
                         heartbeat=30,
-                        receive_timeout=600,
+                        receive_timeout=45,
                         max_msg_size=1_000_000,
                     ) as ws:
                         active_launch_ws = ws
+                        connected_since = time.monotonic()
                         FEED_STATE.update({
                             "connected": True,
                             "connectedAt": int(time.time() * 1000),
@@ -873,7 +885,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     continue
                                 mint, queued_at_ms = next_item
                                 FEED_STATE["pumpportalTradePendingMints"] = len(pending)
-                                await ws.send_json({"method": "subscribeTokenTrade", "keys": [mint]})
+                                try:
+                                    await ws.send_json({"method": "subscribeTokenTrade", "keys": [mint]})
+                                except Exception:
+                                    # Ensure a dead dispatcher cannot leave discovery looking
+                                    # connected while no trade subscriptions are being sent.
+                                    try:
+                                        await ws.close()
+                                    except Exception:
+                                        pass
+                                    raise
                                 subscribed_mints[mint] = time.monotonic()
                                 FEED_STATE["pumpportalTradeSubscriptions"] = len(subscribed_mints)
                                 async def expire_trade_subscription(target_mint, target_ws):
@@ -889,7 +910,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 expiry_tasks.add(expiry)
                                 expiry.add_done_callback(expiry_tasks.discard)
                         dispatcher_task = asyncio.create_task(pumpportal_subscription_dispatcher())
-                        backoff = 120
+                        FEED_STATE["pumpportalReconnectDelaySeconds"] = 0
                         async for message in ws:
                             if message.type == WSMsgType.TEXT:
                                 try:
@@ -947,15 +968,20 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 raise ws.exception() or RuntimeError("PumpPortal websocket error")
                             elif message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE):
                                 raise RuntimeError("PumpPortal websocket closed")
+                        if launch_enabled.is_set():
+                            raise ConnectionError("pumpportal_stream_closed")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 FEED_STATE["connected"] = False
                 if launch_enabled.is_set():
                     FEED_STATE["lastError"] = type(exc).__name__
-                    log.warning("[Sniper] PumpPortal launch stream disconnected (%s: %s); retrying in %ss", type(exc).__name__, str(exc)[:160], backoff)
-                    await asyncio.sleep(backoff)
-                    backoff = min(backoff * 2, 600)
+                    status = getattr(exc, "status", None)
+                    connected_seconds = time.monotonic() - connected_since if connected_since is not None else 0
+                    retry_delay, backoff = _pumpportal_reconnect_delay(backoff, connected_seconds, status)
+                    FEED_STATE["pumpportalReconnectDelaySeconds"] = retry_delay
+                    # Do not print handshake exception strings that may contain API keys.
+                    log.warning("[Sniper] PumpPortal launch stream disconnected (%s http=%s); retrying in %ss", type(exc).__name__, status or "-", retry_delay)
             finally:
                 await _drain_pumpportal_session_tasks((dispatcher_task, *expiry_tasks))
                 active_launch_ws = None
@@ -967,6 +993,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 FEED_STATE["pumpPortalTradeEnabled"] = False
                 FEED_STATE["tradeStreamSource"] = None
                 FEED_STATE["subscribedMints"] = 0
+            # Clean up the old socket and all dispatcher/expiry tasks before
+            # waiting or opening another connection.
+            if retry_delay is not None and launch_enabled.is_set():
+                await asyncio.sleep(retry_delay)
 
     async def dexscreener_active_worker() -> None:
         """Discover active Solana pairs from public DexScreener endpoints; no API key."""
