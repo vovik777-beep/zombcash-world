@@ -655,7 +655,18 @@ async def submit_live_order(
     # Settings and the authoritative Pump curve read are independent. Fetch
     # them concurrently to remove one full network round-trip from the BUY path;
     # all fail-closed checks still run before order preparation.
-    if side == "buy":
+    dex_buy = side == "buy" and pool == "jupiter"
+    if dex_buy:
+        settings, authorized = await asyncio.gather(
+            supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
+            supabase_request("POST", "rpc/sniper_live_dex_entry_allowed", payload={
+                "p_telegram_id": telegram_id, "p_mint": mint, "p_amount": numeric_amount,
+            }),
+        )
+        if authorized is not True:
+            raise LiveExecutionDisabled("dex_entry_not_authorized")
+        curve_state = None
+    elif side == "buy":
         settings, curve_state = await asyncio.gather(
             supabase_request(
                 "POST",
@@ -679,7 +690,7 @@ async def submit_live_order(
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
     # before order preparation. Unknown state fails closed; sells are untouched.
-    if side == "buy":
+    if side == "buy" and not dex_buy:
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)
@@ -901,6 +912,7 @@ async def submit_live_order(
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
             pool=pool,
+            **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
         )
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
