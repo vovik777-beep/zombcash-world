@@ -374,6 +374,17 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 log.warning("[Sniper] Shrine SOL/USD quote conversion unavailable (%s)", type(exc).__name__)
                                 return None
 
+                    async def refresh_sol_usd_for_live_market_cap():
+                        while launch_enabled.is_set() and not ws.closed:
+                            await current_sol_usd_price()
+                            await asyncio.sleep(15)
+
+                    sol_usd_refresh_task = asyncio.create_task(
+                        refresh_sol_usd_for_live_market_cap()
+                    )
+                    metadata_tasks.add(sol_usd_refresh_task)
+                    sol_usd_refresh_task.add_done_callback(metadata_tasks.discard)
+
                     pump_usd_cache = {"price": None, "fetched_at": 0.0}
                     pump_usd_lock = asyncio.Lock()
 
