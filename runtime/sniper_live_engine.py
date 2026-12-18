@@ -195,7 +195,18 @@ async def process_live_entry_candidates(
                 log.info("[Sniper] Entry sweep reached one user's configured active-position limit")
                 continue
             errors += 1
-            log.warning("Live entry candidate failed (%s)", type(exc).__name__)
+            # Preserve exact safe policy/quality codes, not arbitrary exception text
+            # which can contain credentials or RPC response bodies.
+            safe_codes = {
+                "live_execution_globally_disabled", "live_buys_temporarily_disabled",
+                "live_user_settings_unavailable", "live_trading_not_armed",
+                "mayhem_status_unverified", "mayhem_token_excluded",
+                "pump_curve_already_completed", "pump_curve_reserves_unverified",
+                "pump_curve_real_reserves_below_minimum", "pump_curve_non_sol_quote_unsupported",
+                "helius_execution_rpc_not_configured",
+            }
+            reason = detail if detail in safe_codes else type(exc).__name__
+            log.warning("Live entry candidate failed (%s)", reason)
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
