@@ -1128,12 +1128,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         except Exception as exc:
                             log.warning("[Sniper] DexScreener candidate persist failed (%s)", type(exc).__name__)
                     if observations:
-                        try:
-                            await supabase_request("POST", "rpc/sniper_dex_signal_upsert_batch",
-                                                   payload={"p_rows": observations})
-                        except Exception as exc:
-                            # Discovery remains operational if the DEX migration is not deployed yet.
-                            log.warning("[Sniper] DEX observations unavailable (%s)", type(exc).__name__)
+                        # The database RPC deliberately caps each payload at 25 rows.
+                        # Split the expanded scanner result into valid bounded batches.
+                        for batch_start in range(0, len(observations), 25):
+                            try:
+                                await supabase_request(
+                                    "POST", "rpc/sniper_dex_signal_upsert_batch",
+                                    payload={"p_rows": observations[batch_start:batch_start + 25]},
+                                )
+                            except Exception as exc:
+                                log.warning("[Sniper] DEX observations batch unavailable (%s)", type(exc).__name__)
                     FEED_STATE.update({
                         "dexScreenerEnabled": True, "dexScreenerConnected": True,
                         "dexScreenerStatus": "connected_public",
