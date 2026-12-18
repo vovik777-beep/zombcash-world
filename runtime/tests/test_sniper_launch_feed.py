@@ -105,7 +105,7 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertIsNone(_dexscreener_pair_activity(thin))
         thin_reasons = {}
         self.assertIsNone(_dexscreener_pair_activity(thin, thin_reasons))
-        self.assertEqual(thin_reasons.get("liquidity_below_5k"), 1)
+        self.assertEqual(thin_reasons.get("liquidity_below_3k"), 1)
 
 
     def test_normalizes_seconds_and_milliseconds(self):
