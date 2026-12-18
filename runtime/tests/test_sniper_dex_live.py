@@ -69,7 +69,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_quote_quality_rejection_gets_one_fresh_quote(self):
         fresh=buy_quote()
         get_order=AsyncMock(return_value=fresh)
-        with patch("sniper_execution._jupiter_get_order",new=get_order), \\
+        with patch("sniper_execution._jupiter_get_order",new=get_order), \
              patch("sniper_execution._validate_dex_buy_economics",side_effect=[
                  LiveExecutionError("jupiter_dex_quote_quality_rejected"),1940000000
              ]) as validate:
@@ -87,7 +87,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_second_quote_quality_rejection_fails_closed(self):
         get_order=AsyncMock(return_value=buy_quote())
-        with patch("sniper_execution._jupiter_get_order",new=get_order), \\
+        with patch("sniper_execution._jupiter_get_order",new=get_order), \
              patch("sniper_execution._validate_dex_buy_economics",side_effect=LiveExecutionError(
                  "jupiter_dex_quote_quality_rejected")) as validate:
             with self.assertRaisesRegex(LiveExecutionError,"jupiter_dex_quote_quality_rejected"):
@@ -100,7 +100,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mint_safety_rejection_does_not_retry_quote(self):
         get_order=AsyncMock()
-        with patch("sniper_execution._jupiter_get_order",new=get_order), \\
+        with patch("sniper_execution._jupiter_get_order",new=get_order), \
              patch("sniper_execution._validate_dex_buy_economics",side_effect=LiveExecutionDisabled(
                  "dex_mint_safety_unverified")) as validate:
             with self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_safety_unverified"):
