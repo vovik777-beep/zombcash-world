@@ -256,7 +256,7 @@ async def _consume_helius_frame_budget(supabase_request, frame_bytes: int, looku
     return {"allowed": True, "providerQuotaEnforcedRemotely": True}
 
 
-async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state):
+async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state, *, priority_mints=None):
     """Use only Standard logsSubscribe, four mint filters, and persistent hard budgets."""
     backoff = 15
     seen_signatures = set()
@@ -295,6 +295,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
             for mint, started_ms in list(active_mints.items()):
                 if now_ms - int(started_ms) >= 60_000:
                     active_mints.pop(mint, None)
+                    if priority_mints is not None:
+                        priority_mints.discard(mint)
                     mints_changed.set()
             if active_mints:
                 break
@@ -329,6 +331,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                         for mint, started_ms in list(active_mints.items()):
                             if now_ms - int(started_ms) >= 60_000:
                                 active_mints.pop(mint, None)
+                                if priority_mints is not None:
+                                    priority_mints.discard(mint)
                                 mints_changed.set()
                         eligible = sorted(
                             (
@@ -336,7 +340,7 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                 for mint, started_ms in list(active_mints.items())
                                 if MINT_RE.fullmatch(mint) and now_ms - int(started_ms) < 60_000
                             ),
-                            key=lambda item: item[1],
+                            key=lambda item: (item[0] not in (priority_mints or ()), item[1]),
                         )[:4]
                         desired = {mint for mint, _started_ms in eligible}
                         for pending_id, pending_mint in list(pending_requests.items()):
@@ -393,18 +397,16 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                         ]
                                     except Exception:
                                         pumpfun_events = []
-                                looks_like_pumpswap_trade = any(
-                                    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA" in str(line)
-                                    for line in log_lines
-                                ) and any(
+                                looks_like_dex_trade = any(
                                     marker in str(line).lower()
                                     for line in log_lines
                                     for marker in ("instruction: buy", "instruction: sell", "instruction: swap")
                                 )
-                                # Pump.fun events are decoded from the log payload directly.
-                                # Only PumpSwap events fall back to a metered getTransaction lookup.
+                                # Pump.fun is decoded from logs without a transaction lookup.
+                                # Other DEX swaps use the conservative signer/token/SOL balance
+                                # delta parser, scoped to this subscribed mint.
                                 lookup = bool(signature and mint_for_signature and value.get("err") is None
-                                              and not pumpfun_events and looks_like_pumpswap_trade
+                                              and not pumpfun_events and looks_like_dex_trade
                                               and signature not in seen_signatures)
                             try:
                                 if provider == "helius":

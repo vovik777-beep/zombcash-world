@@ -99,6 +99,15 @@ class HeliusStandardWsTests(unittest.TestCase):
         self.assertEqual(buy["tokenAmount"], 1)
         self.assertEqual(sell["tokenAmount"], 1)
 
+    def test_normalizes_non_pump_dex_swap_from_balance_deltas(self):
+        tx = self._transaction("buy")
+        tx["meta"]["logMessages"] = ["Program log: Instruction: Swap"]
+        event = _normalize_helius_trade_event(tx, MINT)
+        self.assertIsNotNone(event)
+        self.assertEqual(event["side"], "buy")
+        self.assertEqual(event["source"], "helius_standard_ws")
+        self.assertAlmostEqual(event["solAmount"], 0.1)
+
     def test_ignores_non_signer_pool_token_balance_delta(self):
         tx = self._transaction("buy")
         tx["transaction"]["message"]["accountKeys"].append({"pubkey": "CurveAuthority", "signer": False})

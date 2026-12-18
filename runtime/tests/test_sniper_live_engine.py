@@ -622,7 +622,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         rows = [
             {"telegram_id": 7, "mint": mint, "launch_at": mint,
              "entry_at": (now - timedelta(seconds=age)).isoformat(), "max_trade_sol": .005}
-            for mint, age in (("older", 24), ("first_market_buy_priority", 3), ("freshest_tick", 1), ("stale", 6))
+            for mint, age in (("older", 24), ("first_market_buy_priority", 3), ("freshest_tick", 1), ("stale", 16))
         ]
 
         async def request(*args, **kwargs):

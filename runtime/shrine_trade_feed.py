@@ -153,9 +153,11 @@ def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
         return False
 
 
-def take_shrine_subscription(mint_queue, paper_mint_queue):
-    """Never block the launch queue waiting for a Paper subscription."""
-    for queue in (mint_queue, paper_mint_queue):
+def take_shrine_subscription(mint_queue, paper_mint_queue, dex_mint_queue=None):
+    """DEX signals first, then new launches, then Paper subscriptions."""
+    for queue in (dex_mint_queue, mint_queue, paper_mint_queue):
+        if queue is None:
+            continue
         try:
             return queue, queue.get_nowait()
         except asyncio.QueueEmpty:
@@ -530,7 +532,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     if paper_mint_queue is None:
@@ -1030,7 +1032,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # New launch subscriptions must win the free slots: otherwise
                             # a backlog of old Paper positions can occupy 18/20 slots and
                             # leave newly-created tokens without first-minute trade signals.
-                            next_subscription = take_shrine_subscription(mint_queue, paper_mint_queue)
+                            next_subscription = take_shrine_subscription(mint_queue, paper_mint_queue, dex_mint_queue)
                             if next_subscription is None:
                                 # A new launch waits at most one short idle poll, not
                                 # a two-second wait on an unrelated empty Paper queue.

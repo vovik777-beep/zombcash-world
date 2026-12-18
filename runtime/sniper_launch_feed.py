@@ -516,11 +516,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(2)]
+    # Dedicated high-priority DEX queue: DEX signals must not be dropped behind
+    # a burst of Pump launch notifications.
+    shrine_dex_mint_queues = [asyncio.Queue(maxsize=100) for _ in range(2)]
     shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(2)]
     shrine_feed_states = [{}, {}]
     active_launch_ws = None
     active_pumpdev_ws = None
     helius_active_mints = {}
+    helius_priority_mints = set()
     helius_mints_changed = asyncio.Event()
 
     async def set_enabled(enabled: bool) -> None:
@@ -543,6 +547,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return
         launch_enabled.clear()
         helius_active_mints.clear()
+        helius_priority_mints.clear()
         helius_mints_changed.set()
         FEED_STATE["paperEngineEnabled"] = False
         for ws in (active_launch_ws, active_pumpdev_ws):
@@ -718,6 +723,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         active.pop(old_mint, None)
                                         active_last_trade_at.pop(old_mint, None)
                                         helius_active_mints.pop(old_mint, None)
+                                        helius_priority_mints.discard(old_mint)
                                         helius_mints_changed.set()
                                     max_subs = subscription_limit
                                     while pending and len(active) < max_subs:
@@ -1071,8 +1077,19 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         best_by_mint.values(),
                         key=lambda x: (x["buysM5"] + x["sellsM5"], x["volumeH1Usd"]),
                         reverse=True,
-                    )[:25]
+                    )[:50]
                     now_ms = int(time.time() * 1000)
+                    # Promote the strongest DEX pairs into Helius' independent
+                    # mint-specific stream; PumpDev discovery is Pump-launch centric.
+                    dex_helius_queued = 0
+                    for dex_item in ranked[:4]:
+                        dex_mint = dex_item["mint"]
+                        if MINT_RE.fullmatch(dex_mint):
+                            helius_active_mints[dex_mint] = now_ms
+                            helius_priority_mints.add(dex_mint)
+                            dex_helius_queued += 1
+                    if dex_helius_queued:
+                        helius_mints_changed.set()
                     queued = 0
                     observations = []
                     for item in ranked:
@@ -1097,7 +1114,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     "buys_m5": item["buysM5"], "sells_m5": item["sellsM5"],
                                     "change_m5_pct": item["changeM5Pct"],
                                 })
-                            if enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_mint_queues))], item["mint"], now_ms, FEED_STATE):
+                            dex_queue = shrine_dex_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_dex_mint_queues))]
+                            if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}:
+                                if enqueue_fresh_launch_mint(dex_queue, item["mint"], now_ms, FEED_STATE):
+                                    queued += 1
+                            elif enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_mint_queues))], item["mint"], now_ms, FEED_STATE):
                                 queued += 1
                             if os.getenv("PUMPPORTAL_API_KEY", "").strip():
                                 try:
@@ -1107,22 +1128,27 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         except Exception as exc:
                             log.warning("[Sniper] DexScreener candidate persist failed (%s)", type(exc).__name__)
                     if observations:
-                        try:
-                            await supabase_request("POST", "rpc/sniper_dex_signal_upsert_batch",
-                                                   payload={"p_rows": observations})
-                        except Exception as exc:
-                            # Discovery remains operational if the DEX migration is not deployed yet.
-                            log.warning("[Sniper] DEX observations unavailable (%s)", type(exc).__name__)
+                        # The database RPC deliberately caps each payload at 25 rows.
+                        # Split the expanded scanner result into valid bounded batches.
+                        for batch_start in range(0, len(observations), 25):
+                            try:
+                                await supabase_request(
+                                    "POST", "rpc/sniper_dex_signal_upsert_batch",
+                                    payload={"p_rows": observations[batch_start:batch_start + 25]},
+                                )
+                            except Exception as exc:
+                                log.warning("[Sniper] DEX observations batch unavailable (%s)", type(exc).__name__)
                     FEED_STATE.update({
                         "dexScreenerEnabled": True, "dexScreenerConnected": True,
                         "dexScreenerStatus": "connected_public",
                         "dexScreenerLastScanAt": now_ms, "dexScreenerLastError": None,
                         "dexScreenerPairsScanned": pairs_seen,
                         "dexScreenerCandidatesQueued": int(FEED_STATE.get("dexScreenerCandidatesQueued", 0)) + queued,
+                        "dexScreenerHeliusQueued": int(FEED_STATE.get("dexScreenerHeliusQueued", 0)) + dex_helius_queued,
                     })
                     log.info(
-                        "[Sniper] DexScreener scan pairs=%s active=%s queued=%s rejected=%s",
-                        pairs_seen, len(ranked), queued, rejected,
+                        "[Sniper] DexScreener scan pairs=%s active=%s queued=%s helius_priority=%s rejected=%s",
+                        pairs_seen, len(ranked), queued, dex_helius_queued, rejected,
                     )
             except asyncio.CancelledError:
                 raise
@@ -1189,7 +1215,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
         )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index]), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
@@ -1199,7 +1225,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
         )
         application["helius_trade_feed_task"] = asyncio.create_task(
-            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE)
+            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, priority_mints=helius_priority_mints)
         )
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
         application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
