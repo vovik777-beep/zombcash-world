@@ -25,6 +25,45 @@ SHRINE_METADATA_MIN_INTERVAL_SECONDS = 2.0
 SHRINE_TRADE_LANES = 4
 SHRINE_TRADE_LANE_CAPACITY = 128
 
+SHRINE_SOCKET_SHARDS = 2
+
+
+def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
+    """Stable mint partition: each mint is subscribed on exactly one Shrine socket."""
+    return zlib.crc32(str(mint or "").encode("utf-8")) % max(1, int(shard_count))
+
+
+async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
+    """Aggregate isolated socket state for the existing API health response."""
+    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "tradesReceived")
+    latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
+    while True:
+        states = list(shard_states)
+        connected = any(bool(s.get("shrineTradeConnected")) for s in states)
+        feed_state["shrineTradeConnected"] = connected
+        feed_state["shrineTradeSubscriptions"] = sum(int(s.get("shrineTradeSubscriptions", 0) or 0) for s in states)
+        feed_state["shrineTradeLaneDepth"] = sum(int(s.get("shrineTradeLaneDepth", 0) or 0) for s in states)
+        feed_state["shrineTradeStatus"] = "connected_free" if connected else ("reconnecting" if any(s.get("shrineTradeStatus") == "reconnecting" for s in states) else "waiting")
+        for key in additive:
+            feed_state[key] = sum(int(s.get(key, 0) or 0) for s in states)
+        for key in latest:
+            values = [(s.get(key), s.get("shrineTradeLastEventAt", 0) or 0) for s in states if s.get(key) is not None]
+            if values:
+                feed_state[key] = max(values, key=lambda item: item[1])[0]
+        for key in ("shrineTradeIngressLagEwmaMs", "shrineTradeQueueDelayEwmaMs", "shrineTradePersistEwmaMs"):
+            values = [float(s[key]) for s in states if isinstance(s.get(key), (int, float))]
+            if values:
+                feed_state[key] = round(sum(values) / len(values), 1)
+        for key in ("shrineTradeIngressLagLastMs", "shrineTradeQueueDelayLastMs", "shrineTradePersistLastMs"):
+            values = [int(s[key]) for s in states if isinstance(s.get(key), (int, float))]
+            if values:
+                feed_state[key] = max(values)
+        for key in ("shrineSolUsdPrice", "shrineSolUsdPriceAt", "shrinePumpUsdPrice", "shrinePumpUsdPriceAt"):
+            values = [s.get(key) for s in states if s.get(key) is not None]
+            if values:
+                feed_state[key] = values[-1]
+        await asyncio.sleep(max(0.25, float(interval)))
+
 
 
 def shrine_trade_lane_index(mint, lane_count=SHRINE_TRADE_LANES):
@@ -258,18 +297,20 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
                 rows, offset, SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS
             )
             # Replace stale queued batches instead of accumulating duplicate mints.
-            while True:
-                try:
-                    paper_mint_queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
+            paper_queues = paper_mint_queue if isinstance(paper_mint_queue, (list, tuple)) else [paper_mint_queue]
+            for target_queue in paper_queues:
+                while True:
+                    try:
+                        target_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
             queued_at = int(time.time() * 1000)
             for mint in selected:
+                target_queue = paper_queues[shrine_socket_shard_index(mint, len(paper_queues))]
                 try:
-                    paper_mint_queue.put_nowait((mint, queued_at))
+                    target_queue.put_nowait((mint, queued_at))
                 except asyncio.QueueFull:
                     feed_state["shrinePaperMintQueueDrops"] = int(feed_state.get("shrinePaperMintQueueDrops", 0)) + 1
-                    break
             feed_state["shrinePaperMintTotal"] = total
             feed_state["shrinePaperMintsQueued"] = len(selected)
             feed_state["shrinePaperMintOffset"] = offset
