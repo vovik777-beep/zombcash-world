@@ -217,9 +217,12 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertIn("max_subs = subscription_limit", source)
         self.assertIn("heartbeat=30", source)
         self.assertIn("backoff = 30", source)
-        self.assertIn("backoff = 120", source)
+        # Ordinary transport outages reconnect quickly, but rate limits/auth
+        # retain the conservative 120s+ delay and single socket.
+        self.assertEqual(_pumpportal_reconnect_delay(5, 0, 429), (120, 240))
+        self.assertEqual(_pumpportal_reconnect_delay(5, 60), (5, 10))
         self.assertIn("backoff = min(backoff * 2, 300)", source)
-        self.assertIn("backoff = min(backoff * 2, 600)", source)
+        self.assertEqual(_pumpportal_reconnect_delay(600, 0, 429), (600, 600))
 
     def test_pumpdev_worker_waits_for_website_opt_in(self):
         from pathlib import Path
