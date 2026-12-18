@@ -1,0 +1,168 @@
+import os
+import unittest
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import datetime,timezone
+from solders.keypair import Keypair
+from solders.hash import Hash
+from solders.message import MessageV0
+from solders.transaction import VersionedTransaction
+import base64
+from sniper_execution import (
+    SOL_MINT, SPL_TOKEN_PROGRAM_ID, LiveExecutionError, LiveExecutionDisabled,
+    _dex_exact_sol_lamports, _validate_dex_exact_in_quote, _validate_dex_buy_economics,
+    _get_dex_mint_decimals, execute_jupiter_local_trade,
+)
+from sniper_live_engine import process_live_entry_candidates
+from sniper_live_lifecycle import submit_live_order
+from sniper_launch_feed import _dexscreener_pair_activity
+
+MINT="5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+def buy_quote():
+    return {"inputMint":SOL_MINT,"outputMint":MINT,"inAmount":"20000000","outAmount":"2000000000",
+            "otherAmountThreshold":"1940000000","swapMode":"ExactIn","slippageBps":300,
+            "priceImpact":-0.4,"routePlan":[{"swapInfo":{"label":"Raydium"}}],
+            "signatureFeeLamports":5000,"prioritizationFeeLamports":1000,"rentFeeLamports":2039280}
+
+class DexQuoteTests(unittest.TestCase):
+    def test_exact_lot(self):
+        self.assertEqual(_dex_exact_sol_lamports(0.02),"20000000")
+        with self.assertRaises(LiveExecutionError):
+            _dex_exact_sol_lamports("0.0000000001")
+
+    def test_mismatch_and_quote_threshold_fail_closed(self):
+        for change in ({"inAmount":"20000001"},{"outputMint":SOL_MINT},{"swapMode":"ExactOut"},
+                       {"priceImpact":-5},{"otherAmountThreshold":"1700000000"},{"slippageBps":301},{"routePlan":[]}):
+            q=buy_quote();q.update(change)
+            with self.subTest(change=change),self.assertRaises(LiveExecutionError):
+                _validate_dex_exact_in_quote(q,input_mint=SOL_MINT,output_mint=MINT,amount_raw="20000000",max_slippage_bps=300)
+
+    def test_drift_and_fee_guard(self):
+        q=buy_quote()
+        kwargs=dict(mint=MINT,amount=0.02,decimals=6,max_slippage_bps=300,public_key="wallet")
+        self.assertEqual(_validate_dex_buy_economics(q,entry_reference_price_sol=Decimal("0.00001"),**kwargs),1940000000)
+        with self.assertRaises(LiveExecutionError):
+            _validate_dex_buy_economics(q,entry_reference_price_sol=Decimal("0.000005"),**kwargs)
+        q["rentFeeLamports"]=10000000
+        with self.assertRaises(LiveExecutionError):
+            _validate_dex_buy_economics(q,entry_reference_price_sol=Decimal("0.00001"),**kwargs)
+
+    def test_dex_discovery_can_find_larger_move_without_relaxing_default(self):
+        pair={"chainId":"solana","dexId":"raydium","pairAddress":str(Keypair().pubkey()),
+              "baseToken":{"address":MINT,"name":"test","symbol":"T"},"quoteToken":{"address":SOL_MINT,"symbol":"SOL"},
+              "liquidity":{"usd":10000},"volume":{"h1":10000},"txns":{"m5":{"buys":20,"sells":5}},"priceChange":{"m5":25}}
+        self.assertIsNone(_dexscreener_pair_activity(pair))
+        result=_dexscreener_pair_activity(pair,max_move_pct=40.0)
+        self.assertEqual(result["dexId"],"raydium")
+        self.assertEqual(result["quoteMint"],SOL_MINT)
+
+class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mint_authority_gate(self):
+        info={"mintAuthority":None,"freezeAuthority":None,"decimals":6,"isInitialized":True}
+        payload={"value":{"owner":SPL_TOKEN_PROGRAM_ID,"data":{"parsed":{"type":"mint","info":info}}}}
+        with patch("sniper_execution._solana_rpc_call",new=AsyncMock(return_value=payload)):
+            self.assertEqual(await _get_dex_mint_decimals(MINT),6)
+            info["freezeAuthority"]="authority"
+            with self.assertRaises(LiveExecutionDisabled):await _get_dex_mint_decimals(MINT)
+
+    async def test_buy_aborts_before_signing_on_reverse_quote_failure(self):
+        key=Keypair();q=buy_quote()
+        with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
+             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
+             patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
+             patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
+             patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock(side_effect=LiveExecutionError("reverse"))) , \
+             patch("sniper_execution._sign_jupiter_transaction") as sign:
+            with self.assertRaisesRegex(LiveExecutionError,"reverse"):
+                await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
+                    mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
+            sign.assert_not_called()
+
+    async def test_buy_success_uses_verified_quote_and_no_requote(self):
+        key=Keypair();q=buy_quote();msg=MessageV0.try_compile(key.pubkey(),[],[],Hash.default())
+        tx=VersionedTransaction(msg,[key]);q.update(transaction=base64.b64encode(bytes(tx)).decode(),requestId="test-request")
+        with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
+             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
+             patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)) as get_order, \
+             patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
+             patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock()) as reverse, \
+             patch("sniper_execution._jupiter_api_key",return_value="test"), \
+             patch("sniper_execution.ClientSession") as factory:
+            session=factory.return_value.__aenter__.return_value
+            session.post=MagicMock()
+            response=session.post.return_value.__aenter__.return_value
+            response.status=200
+            response.json=AsyncMock(return_value={"status":"Success","code":0,"signature":str(tx.signatures[0]),"totalInputAmount":"20000000"})
+            result=await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
+                mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
+        self.assertEqual(result["status"],"confirmed")
+        get_order.assert_awaited_once()
+        self.assertEqual(get_order.call_args.kwargs["side"],"buy")
+        reverse.assert_awaited_once()
+        self.assertEqual(reverse.call_args.kwargs["min_tokens_raw"],1940000000)
+
+    async def test_unauthorized_dex_buy_never_reaches_pump_or_executor(self):
+        import uuid
+        async def req(method,path,payload=None):
+            if path.endswith("sniper_user_settings_get"):return {"mode":"live","enabled":True,"live_armed":True}
+            if path.endswith("sniper_live_dex_entry_allowed"):return False
+            raise AssertionError(path)
+        with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}),patch("sniper_live_lifecycle._get_pump_curve_state",new=AsyncMock()) as curve:
+            ex=AsyncMock()
+            with self.assertRaisesRegex(LiveExecutionDisabled,"dex_entry_not_authorized"):
+                await submit_live_order(telegram_id=1,client_order_id=str(uuid.uuid4()),mint=MINT,side="buy",amount=.02,
+                    supabase_request=req,pool="jupiter",executor=ex)
+            curve.assert_not_awaited();ex.assert_not_awaited()
+
+    async def test_mux_passes_dex_route(self):
+        now=datetime.now(timezone.utc).isoformat()
+        req=AsyncMock(return_value=[{"telegram_id":1,"mint":MINT,"launch_at":now,"entry_at":now,"max_trade_sol":.02,
+                                      "entry_price_sol":"0.00001","execution_route":"jupiter"}])
+        submit=AsyncMock(return_value={"status":"confirmed"})
+        result=await process_live_entry_candidates(req,submit_order=submit,include_dex=True)
+        self.assertEqual(result["confirmed"],1)
+        self.assertEqual(submit.call_args.kwargs["pool"],"jupiter")
+
+    async def test_mux_failure_preserves_legacy_pump(self):
+        req=AsyncMock(side_effect=[RuntimeError("not deployed"),[]])
+        result=await process_live_entry_candidates(req,include_dex=True)
+        self.assertEqual(result["checked"],0)
+        self.assertEqual(req.call_args_list[-1].args[1],"rpc/sniper_live_entry_candidates")
+
+    async def test_slow_dex_lane_does_not_block_next_pump_sweep(self):
+        import asyncio
+        from sniper_live_engine import live_entry_worker
+        pump_seen = asyncio.Event()
+        dex_started = asyncio.Event()
+        dex_hold = asyncio.Event()
+        calls = 0
+        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20):
+            nonlocal calls
+            if include_dex:
+                self.assertEqual(limit, 1)
+                self.assertEqual(prefetched_rows, [{"execution_route":"jupiter"}])
+                dex_started.set()
+                await dex_hold.wait()
+            else:
+                self.assertEqual(prefetched_rows, [{"execution_route":"pump"}])
+                calls += 1
+                if calls == 2:
+                    pump_seen.set()
+            return {"checked":0,"confirmed":0,"failed":0,"errors":0}
+        state = {}
+        with patch("sniper_live_engine.live_execution_ready", return_value=True), \
+             patch("sniper_live_engine.live_execution_enabled", return_value=True), \
+             patch("sniper_live_engine.live_buy_enabled", return_value=True), \
+             patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])), \
+             patch("sniper_live_engine._load_live_entry_candidate_rows", new=AsyncMock(return_value=[
+                 {"execution_route":"jupiter"},{"execution_route":"pump"}])), \
+             patch("sniper_live_engine.process_live_entry_candidates", side_effect=process):
+            task = asyncio.create_task(live_entry_worker(AsyncMock(), state))
+            try:
+                await asyncio.wait_for(dex_started.wait(), timeout=1)
+                await asyncio.wait_for(pump_seen.wait(), timeout=4)
+                self.assertFalse(dex_hold.is_set())
+                self.assertTrue(state["dexLiveEntryInFlight"])
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

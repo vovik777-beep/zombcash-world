@@ -328,7 +328,7 @@ def _dexscreener_discovery_mints(payload):
     return result[:90]
 
 
-def _dexscreener_pair_activity(pair, diagnostics=None):
+def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
     def reject(reason):
         if isinstance(diagnostics, dict):
             diagnostics[reason] = diagnostics.get(reason, 0) + 1
@@ -367,13 +367,15 @@ def _dexscreener_pair_activity(pair, diagnostics=None):
         return reject("buy_sell_ratio_below_1_2")
     if change_m5 < 0.5:
         return reject("m5_change_below_0_5pct")
-    if change_m5 > 12.0:
-        return reject("m5_change_above_12pct")
+    if change_m5 > max_move_pct:
+        return reject("m5_change_above_12pct" if max_move_pct == 12.0 else "m5_change_above_discovery_limit")
     return {
         "mint": mint,
         "name": str(base.get("name") or "")[:96],
         "symbol": str(base.get("symbol") or "TOKEN")[:24],
         "pair": str(pair.get("pairAddress") or "")[:64],
+        "dexId": str(pair.get("dexId") or "").lower(),
+        "quoteMint": quote_address,
         "liquidityUsd": liquidity,
         "volumeH1Usd": volume_h1,
         "buysM5": buys_m5,
@@ -1057,7 +1059,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             pairs = await response.json(content_type=None)
                         pairs_seen += len(pairs) if isinstance(pairs, list) else 0
                         for pair in pairs if isinstance(pairs, list) else []:
-                            item = _dexscreener_pair_activity(pair, rejected)
+                            item = _dexscreener_pair_activity(pair, rejected, max_move_pct=40.0)
                             if not item:
                                 continue
                             prev = best_by_mint.get(item["mint"])
@@ -1072,6 +1074,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     )[:25]
                     now_ms = int(time.time() * 1000)
                     queued = 0
+                    observations = []
                     for item in ranked:
                         event = {
                             "mint": item["mint"], "source": "dexscreener",
@@ -1081,6 +1084,19 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         }
                         try:
                             await persist_launch(event)
+                            if (item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}
+                                    and MINT_RE.fullmatch(item["pair"])
+                                    and item["quoteMint"] in {
+                                        DEXSCREENER_SOL_MINT,
+                                        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                                    }):
+                                observations.append({
+                                    "mint": item["mint"], "pair_address": item["pair"],
+                                    "dex_id": item["dexId"], "quote_mint": item["quoteMint"],
+                                    "liquidity_usd": item["liquidityUsd"], "volume_h1_usd": item["volumeH1Usd"],
+                                    "buys_m5": item["buysM5"], "sells_m5": item["sellsM5"],
+                                    "change_m5_pct": item["changeM5Pct"],
+                                })
                             if enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_mint_queues))], item["mint"], now_ms, FEED_STATE):
                                 queued += 1
                             if os.getenv("PUMPPORTAL_API_KEY", "").strip():
@@ -1090,6 +1106,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     pass
                         except Exception as exc:
                             log.warning("[Sniper] DexScreener candidate persist failed (%s)", type(exc).__name__)
+                    if observations:
+                        try:
+                            await supabase_request("POST", "rpc/sniper_dex_signal_upsert_batch",
+                                                   payload={"p_rows": observations})
+                        except Exception as exc:
+                            # Discovery remains operational if the DEX migration is not deployed yet.
+                            log.warning("[Sniper] DEX observations unavailable (%s)", type(exc).__name__)
                     FEED_STATE.update({
                         "dexScreenerEnabled": True, "dexScreenerConnected": True,
                         "dexScreenerStatus": "connected_public",
@@ -1109,7 +1132,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "dexScreenerStatus": "retrying", "dexScreenerLastError": type(exc).__name__,
                 })
                 log.warning("[Sniper] DexScreener scan failed (%s)", type(exc).__name__)
-            await asyncio.sleep(60 if launch_enabled.is_set() else 5)
+            await asyncio.sleep(20 if launch_enabled.is_set() else 5)
 
     async def paper_position_watchdog() -> None:
         """Check open Paper positions independently of incoming trade events."""

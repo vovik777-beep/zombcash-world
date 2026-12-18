@@ -786,9 +786,104 @@ def _token_amount_to_base_units(amount: float | Decimal, decimals: int) -> str:
     return str(int(raw))
 
 
+SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+
+def _dex_exact_sol_lamports(amount) -> str:
+    try:
+        value = Decimal(str(amount)) * Decimal(1_000_000_000)
+        if not value.is_finite() or value <= 0 or value != value.to_integral_value():
+            raise ValueError("invalid precision")
+        return str(int(value))
+    except (TypeError, ValueError, InvalidOperation) as exc:
+        raise LiveExecutionError("invalid_jupiter_buy_amount") from exc
+
+
+async def _get_dex_mint_decimals(mint: str) -> int:
+    """Initial DEX BUY support is limited to initialized, immutable legacy SPL mints."""
+    result = await _solana_rpc_call("getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+    value = result.get("value") if isinstance(result, dict) else None
+    data = value.get("data") if isinstance(value, dict) else None
+    parsed = data.get("parsed") if isinstance(data, dict) else None
+    info = parsed.get("info") if isinstance(parsed, dict) else None
+    if (not isinstance(info, dict) or value.get("owner") != SPL_TOKEN_PROGRAM_ID
+            or parsed.get("type") != "mint" or info.get("isInitialized") is not True
+            or "mintAuthority" not in info or "freezeAuthority" not in info):
+        raise LiveExecutionDisabled("dex_mint_safety_unverified")
+    if info["mintAuthority"] is not None or info["freezeAuthority"] is not None:
+        raise LiveExecutionDisabled("dex_mint_authority_active")
+    decimals = info.get("decimals")
+    if not isinstance(decimals, int) or isinstance(decimals, bool) or not 0 <= decimals <= 18:
+        raise LiveExecutionDisabled("dex_mint_safety_unverified")
+    return decimals
+
+
+def _validate_dex_exact_in_quote(order: dict, *, input_mint: str, output_mint: str,
+                                 amount_raw: str, max_slippage_bps: int) -> tuple[int, int]:
+    """Reject mismatched mints/amounts, excessive impact or an unprotected quote."""
+    if (not isinstance(order, dict) or order.get("inputMint") != input_mint
+            or order.get("outputMint") != output_mint or str(order.get("inAmount")) != amount_raw
+            or order.get("swapMode") != "ExactIn"
+            or not isinstance(order.get("routePlan"), list) or not order["routePlan"]):
+        raise LiveExecutionError("jupiter_dex_quote_mismatch")
+    try:
+        output, minimum = int(str(order.get("outAmount"))), int(str(order.get("otherAmountThreshold")))
+        slip = Decimal(str(order.get("slippageBps")))
+        impact = Decimal(str(order.get("priceImpact")))
+        floor = output * (10000-int(max_slippage_bps)) // 10000
+        if (output <= 0 or minimum <= 0 or minimum > output or minimum < floor
+                or not slip.is_finite() or not 0 <= slip <= max_slippage_bps
+                or not impact.is_finite() or abs(impact) > Decimal("3")):
+            raise ValueError("quote quality")
+    except (TypeError, ValueError, InvalidOperation) as exc:
+        raise LiveExecutionError("jupiter_dex_quote_quality_rejected") from exc
+    return output, minimum
+
+
+def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int,
+                                max_slippage_bps: int, entry_reference_price_sol, public_key: str) -> int:
+    raw = _dex_exact_sol_lamports(amount)
+    output, minimum = _validate_dex_exact_in_quote(order, input_mint=SOL_MINT, output_mint=mint,
+                                                   amount_raw=raw, max_slippage_bps=max_slippage_bps)
+    try:
+        reference = Decimal(str(entry_reference_price_sol))
+        quote_price = (Decimal(raw) / Decimal(1_000_000_000)) / (Decimal(output) / (Decimal(10) ** decimals))
+        if not reference.is_finite() or reference <= 0 or quote_price > reference*(1+Decimal(max_slippage_bps)/10000):
+            raise ValueError("stale reference")
+        for field, payer, cap in (
+            ("signatureFeeLamports", "signatureFeePayer", 50_000),
+            ("prioritizationFeeLamports", "prioritizationFeePayer", 1_000),
+            ("rentFeeLamports", "rentFeePayer", 5_000_000),
+        ):
+            value = Decimal(str(order.get(field)))
+            if not value.is_finite() or value<0 or (order.get(payer) in (None, "", public_key) and value>cap):
+                raise ValueError("fee ceiling")
+    except (TypeError, ValueError, InvalidOperation) as exc:
+        raise LiveExecutionError("jupiter_dex_buy_price_or_fee_rejected") from exc
+    return minimum
+
+
+async def _check_dex_reverse_quote(*, mint: str, min_tokens_raw: int, buy_lamports: str,
+                                  max_slippage_bps: int) -> None:
+    # Quote only (no taker, no transaction); a future sale still is not guaranteed.
+    params = {"inputMint": mint, "outputMint": SOL_MINT, "amount": str(min_tokens_raw),
+              "slippageBps": str(max_slippage_bps)}
+    async with ClientSession(timeout=ClientTimeout(total=5, connect=2)) as session:
+        async with session.get(JUPITER_SWAP_V2_URL + "/order", params=params,
+                               headers={"x-api-key": _jupiter_api_key()}) as response:
+            if response.status != 200:
+                raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
+            quote = await response.json(content_type=None)
+    output, _ = _validate_dex_exact_in_quote(quote, input_mint=mint, output_mint=SOL_MINT,
+                                             amount_raw=str(min_tokens_raw), max_slippage_bps=max_slippage_bps)
+    if Decimal(output) < Decimal(buy_lamports)*Decimal("0.94"):
+        raise LiveExecutionError("jupiter_dex_round_trip_too_expensive")
+
+
 async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
     priority_fee_sol: float | None = None,
+    side: str = "sell",
 ) -> dict:
     """Get one fresh Jupiter v2 order; this function never signs or broadcasts."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -798,15 +893,22 @@ async def _jupiter_get_order(
     if not 1 <= int(max_slippage_bps) <= 5000:
         raise LiveExecutionError("invalid_stored_slippage")
     api_key = _jupiter_api_key()
-    decimals = await _get_mint_decimals(mint)
-    amount_raw = _token_amount_to_base_units(amount, decimals)
+    if side == "buy":
+        amount_raw = _dex_exact_sol_lamports(amount)
+        input_mint, output_mint = SOL_MINT, mint
+    elif side == "sell":
+        decimals = await _get_mint_decimals(mint)
+        amount_raw = _token_amount_to_base_units(amount, decimals)
+        input_mint, output_mint = mint, SOL_MINT
+    else:
+        raise LiveExecutionError("invalid_jupiter_side")
     fee_sol = 0.000001 if priority_fee_sol is None else float(priority_fee_sol)
     if not math.isfinite(fee_sol) or fee_sol < 0 or fee_sol > 0.000001:
         raise LiveExecutionError("invalid_jupiter_priority_fee")
     fee_lamports = int(fee_sol * 1_000_000_000)
     params = {
-        "inputMint": mint,
-        "outputMint": SOL_MINT,
+        "inputMint": input_mint,
+        "outputMint": output_mint,
         "amount": amount_raw,
         "taker": public_key,
         "slippageBps": str(int(max_slippage_bps)),
@@ -841,8 +943,8 @@ async def _jupiter_get_order(
     transaction = payload.get("transaction")
     request_id = payload.get("requestId")
     if (
-        str(payload.get("inputMint") or "") != mint
-        or str(payload.get("outputMint") or "") != SOL_MINT
+        str(payload.get("inputMint") or "") != input_mint
+        or str(payload.get("outputMint") or "") != output_mint
         or str(payload.get("taker") or "") != public_key
         or str(payload.get("inAmount") or "") != amount_raw
     ):
@@ -970,12 +1072,15 @@ async def execute_jupiter_local_trade(
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     pool: str = "jupiter",
+    entry_reference_price_sol=None,
 ) -> dict:
-    """Freshly quote, simulate, locally sign and execute one Jupiter v2 SELL."""
+    """Freshly quote, simulate, locally sign and execute one Jupiter v2 swap."""
     if not live_execution_enabled():
         raise LiveExecutionDisabled("live_execution_globally_disabled")
-    if side != "sell":
-        raise LiveExecutionDisabled("jupiter_fallback_sell_only")
+    if side not in {"buy", "sell"}:
+        raise LiveExecutionDisabled("invalid_jupiter_side")
+    if side == "buy" and not live_buy_enabled():
+        raise LiveExecutionDisabled("live_buys_temporarily_disabled")
     try:
         keypair = Keypair.from_base58_string(secret_key_base58)
     except Exception as exc:
@@ -983,20 +1088,37 @@ async def execute_jupiter_local_trade(
     if str(keypair.pubkey()) != public_key:
         raise LiveExecutionError("wallet_key_mismatch")
 
-    order = await _jupiter_get_order(
-        public_key=public_key,
-        mint=mint,
-        amount=amount,
-        max_slippage_bps=max_slippage_bps,
-        priority_fee_sol=priority_fee_sol,
-    )
-    simulation = await _simulate_jupiter_order(order)
-    if simulation.get("ok") is not True:
-        log.warning(
-            "Jupiter SELL unsigned simulation rejected mint=%s router=%s",
-            mint, str(order.get("router") or "unknown"),
+    if side == "buy":
+        decimals, order = await asyncio.gather(
+            _get_dex_mint_decimals(mint),
+            _jupiter_get_order(public_key=public_key, mint=mint, amount=amount,
+                               max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+                               side="buy"),
         )
-        raise LiveExecutionError("jupiter_sell_preflight_failed")
+        quoted_at = time.monotonic()
+        min_tokens = _validate_dex_buy_economics(order, mint=mint, amount=amount, decimals=decimals,
+                      max_slippage_bps=max_slippage_bps, entry_reference_price_sol=entry_reference_price_sol,
+                      public_key=public_key)
+        simulation, _ = await asyncio.gather(
+            _simulate_jupiter_order(order),
+            _check_dex_reverse_quote(mint=mint, min_tokens_raw=min_tokens,
+                                      buy_lamports=_dex_exact_sol_lamports(amount),
+                                      max_slippage_bps=max_slippage_bps),
+        )
+        if time.monotonic()-quoted_at>5:
+            raise LiveExecutionError("jupiter_dex_buy_quote_expired")
+        if simulation.get("ok") is not True:
+            raise LiveExecutionError("jupiter_dex_buy_preflight_failed")
+    else:
+        order = await _jupiter_get_order(
+            public_key=public_key, mint=mint, amount=amount,
+            max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+        )
+        simulation = await _simulate_jupiter_order(order)
+        if simulation.get("ok") is not True:
+            log.warning("Jupiter SELL unsigned simulation rejected mint=%s router=%s",
+                        mint, str(order.get("router") or "unknown"))
+            raise LiveExecutionError("jupiter_sell_preflight_failed")
 
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
@@ -1237,6 +1359,15 @@ async def execute_jupiter_local_trade(
                 "mint": mint,
             }
 
+    if status == "failed" and side == "buy":
+        try:
+            chain = await fetch_signature_status(returned_signature) if returned_signature else None
+        except Exception:
+            chain = None
+        definitive = classify_signature_status(chain) == "failed"
+        return {"signature": returned_signature, "status": "failed" if definitive else "unknown",
+                "errorCode": "jupiter_dex_buy_chain_failed" if definitive else "jupiter_dex_buy_outcome_unverified",
+                "side": side, "mint": mint}
     if status == "failed":
         return {
             "signature": returned_signature,
@@ -1803,8 +1934,15 @@ async def execute_pumpportal_local_trade(
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     pool: str = "auto",
+    entry_reference_price_sol=None,
 ) -> dict:
-    """Build, locally sign and broadcast one PumpPortal trade, then confirm it."""
+    """Build, locally sign and broadcast one trade, then confirm it."""
+    if side == "buy" and pool == "jupiter":
+        return await execute_jupiter_local_trade(
+            public_key=public_key, secret_key_base58=secret_key_base58, mint=mint, side=side,
+            amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+            pool=pool, entry_reference_price_sol=entry_reference_price_sol,
+        )
     if side == "sell" and pool == "shrine":
         shrine_result = await execute_shrine_local_trade(
             public_key=public_key,

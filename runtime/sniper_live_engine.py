@@ -112,14 +112,29 @@ def _parse_datetime(value: Any) -> datetime | None:
 LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 5  # First independent-buy eligibility remains 25s in SQL.
 
 
+async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool = False):
+    rows = None
+    if include_dex:
+        try:
+            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+        except Exception:
+            log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
+    if not isinstance(rows, list):
+        rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
+    return rows
+
+
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
     submit_order: Callable[..., Awaitable[dict]] = submit_live_order,
     limit: int = 20,
+    include_dex: bool = False,
+    prefetched_rows: Any = None,
 ) -> dict:
     sweep_started = time.monotonic()
-    rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
+    rows = prefetched_rows if prefetched_rows is not None else await _load_live_entry_candidate_rows(
+        supabase_request, include_dex=include_dex)
     if not isinstance(rows, list):
         return {
             "checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0,
@@ -164,6 +179,14 @@ async def process_live_entry_candidates(
                 uuid.NAMESPACE_URL,
                 f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
             ))
+            route = row.get("execution_route", "pump")
+            if route not in {"pump", "jupiter"}:
+                errors += 1
+                continue
+            route_kwargs = {"pool": "jupiter"} if route == "jupiter" and include_dex else {}
+            if route == "jupiter" and not include_dex:
+                errors += 1
+                continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -172,6 +195,7 @@ async def process_live_entry_candidates(
                 amount=amount,
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
+                **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
             if status in {"prepared", "broadcasting", "submitted"}:
@@ -206,7 +230,8 @@ async def process_live_entry_candidates(
                 "mayhem_status_unverified", "mayhem_token_excluded",
                 "pump_curve_already_completed", "pump_curve_reserves_unverified",
                 "pump_curve_real_reserves_below_minimum", "pump_curve_non_sol_quote_unsupported",
-                "helius_execution_rpc_not_configured",
+                "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
+                "dex_mint_safety_unverified", "dex_mint_authority_active",
             }
             reason = detail if detail in safe_codes else type(exc).__name__
             log.warning("Live entry candidate failed (%s)", reason)
@@ -1642,44 +1667,70 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
 
 async def live_entry_worker(supabase_request, state) -> None:
     last_sweep_log_at = 0.0
-    while True:
-        cycle_started = time.monotonic()
-        active_cycle = False
-        try:
-            if not live_execution_ready() or not live_execution_enabled():
-                state["liveEntryStatus"] = "locked"
-            else:
-                missing = await _live_database_missing_checks(supabase_request, LIVE_ENTRY_DATABASE_CHECKS)
-                state["liveEntryMissingDatabaseChecks"] = missing
-                if missing:
-                    state["liveEntryStatus"] = "locked_database_migrations"
-                elif not live_buy_enabled():
-                    state["liveEntryStatus"] = "paused_buys_disabled"
+    dex_task = None
+    try:
+        while True:
+            cycle_started = time.monotonic()
+            active_cycle = False
+            try:
+                if not live_execution_ready() or not live_execution_enabled():
+                    state["liveEntryStatus"] = "locked"
                 else:
-                    result = await process_live_entry_candidates(supabase_request)
-                    active_cycle = not result.get("errors")
-                    state["liveEntryStatus"] = "active"
-                    state["liveEntryLastAt"] = int(time.time() * 1000)
-                    state["liveEntryLastSweep"] = result
-                    now_monotonic = time.monotonic()
-                    if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
-                        log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
-                        last_sweep_log_at = now_monotonic
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            state["liveEntryStatus"] = "error"
-            state["liveEntryLastError"] = type(exc).__name__
-            log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
-        try:
-            interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "2.0"))
-        except (TypeError, ValueError):
-            interval = 5.0
-        cadence = min(15.0, max(2.0, interval))
-        # No extra post-order pause: the normal idle cadence is unchanged, and
-        # a sweep that spent it confirming a trade can immediately check again.
-        elapsed = time.monotonic() - cycle_started if active_cycle else 0.0
-        await asyncio.sleep(max(0.0, cadence - elapsed))
+                    missing = await _live_database_missing_checks(supabase_request, LIVE_ENTRY_DATABASE_CHECKS)
+                    state["liveEntryMissingDatabaseChecks"] = missing
+                    if missing:
+                        state["liveEntryStatus"] = "locked_database_migrations"
+                    elif not live_buy_enabled():
+                        state["liveEntryStatus"] = "paused_buys_disabled"
+                    else:
+                        rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
+                        if dex_task is not None and dex_task.done():
+                            try:
+                                state["dexLiveEntryLastSweep"] = dex_task.result()
+                            except Exception as exc:
+                                log.warning("[Sniper] DEX entry lane failed (%s)", type(exc).__name__)
+                            dex_task = None
+                        if isinstance(rows, list):
+                            dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
+                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") != "jupiter"]
+                            # One bounded Jupiter entry lane. No wait on its quote,
+                            # simulation or confirmation in the existing Pump loop.
+                            if dex_rows and dex_task is None:
+                                dex_task = asyncio.create_task(process_live_entry_candidates(
+                                    supabase_request, include_dex=True, prefetched_rows=dex_rows, limit=1),
+                                    name="sniper-live-dex-entry")
+                            result = await process_live_entry_candidates(supabase_request, prefetched_rows=pump_rows)
+                        else:
+                            result = {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0,
+                                      "failed": 0, "errors": 1}
+                        state["dexLiveEntryInFlight"] = dex_task is not None and not dex_task.done()
+                        active_cycle = not result.get("errors")
+                        state["liveEntryStatus"] = "active"
+                        state["liveEntryLastAt"] = int(time.time() * 1000)
+                        state["liveEntryLastSweep"] = result
+                        now_monotonic = time.monotonic()
+                        if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
+                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                            last_sweep_log_at = now_monotonic
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                state["liveEntryStatus"] = "error"
+                state["liveEntryLastError"] = type(exc).__name__
+                log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
+            try:
+                interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "2.0"))
+            except (TypeError, ValueError):
+                interval = 5.0
+            cadence = min(15.0, max(2.0, interval))
+            # No extra post-order pause: the normal idle cadence is unchanged, and
+            # a sweep that spent it confirming a trade can immediately check again.
+            elapsed = time.monotonic() - cycle_started if active_cycle else 0.0
+            await asyncio.sleep(max(0.0, cadence - elapsed))
+    finally:
+        if dex_task is not None:
+            dex_task.cancel()
+            await asyncio.gather(dex_task, return_exceptions=True)
 
 
 async def live_exit_worker(supabase_request, state) -> None:
