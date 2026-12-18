@@ -95,27 +95,33 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_layout_unverified"):
             _validate_dex_mint_account(MINT,account(valid,SPL_TOKEN_PROGRAM_ID))
 
-    async def test_buy_aborts_before_signing_on_reverse_quote_failure(self):
-        key=Keypair();q=buy_quote()
+    async def test_buy_does_not_run_mint_safety_or_reverse_quote_gates(self):
+        key=Keypair();q=buy_quote();msg=MessageV0.try_compile(key.pubkey(),[],[],Hash.default())
+        tx=VersionedTransaction(msg,[key]);q.update(transaction=base64.b64encode(bytes(tx)).decode(),requestId="test-request")
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
+             patch("sniper_execution._get_mint_decimals",new=AsyncMock(return_value=6)), \
+             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(side_effect=AssertionError("mint safety called"))), \
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
-             patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock(side_effect=LiveExecutionError("reverse"))) , \
-             patch("sniper_execution._sign_jupiter_transaction") as sign:
-            with self.assertRaisesRegex(LiveExecutionError,"reverse"):
-                await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
-                    mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
-            sign.assert_not_called()
+             patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock(side_effect=AssertionError("reverse quote called"))), \
+             patch("sniper_execution._jupiter_api_key",return_value="test"), \
+             patch("sniper_execution.ClientSession") as factory:
+            session=factory.return_value.__aenter__.return_value
+            session.post=MagicMock()
+            response=session.post.return_value.__aenter__.return_value
+            response.status=200
+            response.json=AsyncMock(return_value={"status":"Success","code":0,"signature":str(tx.signatures[0]),"totalInputAmount":"20000000"})
+            result=await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
+                mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
+        self.assertEqual(result["status"],"confirmed")
 
     async def test_buy_success_uses_verified_quote_and_no_requote(self):
         key=Keypair();q=buy_quote();msg=MessageV0.try_compile(key.pubkey(),[],[],Hash.default())
         tx=VersionedTransaction(msg,[key]);q.update(transaction=base64.b64encode(bytes(tx)).decode(),requestId="test-request")
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
+             patch("sniper_execution._get_mint_decimals",new=AsyncMock(return_value=6)), \
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)) as get_order, \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
-             patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock()) as reverse, \
              patch("sniper_execution._jupiter_api_key",return_value="test"), \
              patch("sniper_execution.ClientSession") as factory:
             session=factory.return_value.__aenter__.return_value
@@ -128,8 +134,6 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"],"confirmed")
         get_order.assert_awaited_once()
         self.assertEqual(get_order.call_args.kwargs["side"],"buy")
-        reverse.assert_awaited_once()
-        self.assertEqual(reverse.call_args.kwargs["min_tokens_raw"],1940000000)
 
     async def test_unauthorized_dex_buy_never_reaches_pump_or_executor(self):
         import uuid
