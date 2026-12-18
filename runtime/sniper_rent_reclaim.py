@@ -199,13 +199,13 @@ async def _reconcile(batch,req):
     status=values[0] if isinstance(values,list) and values else None
     if not isinstance(status,dict):
         # The original transaction used a recent blockhash (not a durable nonce).
-        # After a conservative 20-minute window, require BOTH signature-history
+        # After a conservative 5-minute window, require BOTH signature-history
         # lookups to remain absent and every manifest account to match exactly
         # before releasing the signed intent. Never infer expiry from DB expiry.
         try:
             signed_at=datetime.fromisoformat(str(batch["updated_at"]).replace("Z","+00:00"))
             age=(datetime.now(timezone.utc)-signed_at).total_seconds()
-            if age < 1200:
+            if age < 300:
                 return False
             tx_probe=await _rpc("getTransaction",[sig,{"encoding":"json","commitment":"confirmed","maxSupportedTransactionVersion":0}])
             if tx_probe is not None:
