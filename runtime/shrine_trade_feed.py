@@ -217,26 +217,30 @@ def _positive_finite(value):
         return None
 
 
-def shrine_market_cap_sol(payload, quote, sol_amount, quote_price=None, total_supply=None):
+def shrine_market_cap_sol(payload, quote, sol_amount, quote_price=None, total_supply=None, price_sol=None):
     """The documented Shrine marketcap is denominated in the pool's quote token."""
+    supply = _positive_finite(total_supply)
     marketcap = _positive_finite(payload.get("marketcap"))
-    if marketcap is None:
-        supply = _positive_finite(total_supply)
-        if not supply or not quote_price:
-            return None
+    if marketcap is None and supply and quote_price:
         marketcap = _positive_finite(supply * quote_price)
-    if marketcap is None:
-        return None
-    if quote in {SOL_MINT, "SOL", "WSOL"}:
-        return marketcap
-    # Explicit SOL and quote amounts from the same trade give the conversion
-    # rate, including when the event omits the quote mint. Never assume SOL.
-    quote_amount = _positive_finite(payload.get("quote_amount"))
-    if quote_amount is None:
-        return None
-    if not quote and _positive_finite(payload.get("sol_amount")) is None:
-        return None
-    return _positive_finite(marketcap * sol_amount / quote_amount)
+    if marketcap is not None:
+        if quote in {SOL_MINT, "SOL", "WSOL"}:
+            return marketcap
+        # Explicit SOL and quote amounts from the same trade give the
+        # conversion rate, even if the quote mint is omitted.
+        quote_amount = _positive_finite(payload.get("quote_amount"))
+        if quote_amount is not None and (quote or _positive_finite(payload.get("sol_amount")) is not None):
+            converted = _positive_finite(marketcap * sol_amount / quote_amount)
+            if converted is not None:
+                return converted
+    # Live sparse packets may omit both marketcap and price. The already
+    # validated SOL/token trade price and verified supply are sufficient.
+    # This uses the existing entry gate's executed-price formula; never
+    # invent supply or interpret an unconverted quote as SOL.
+    actual_price = _positive_finite(price_sol)
+    if supply and actual_price:
+        return _positive_finite(supply * actual_price)
+    return None
 
 
 def normalize_shrine_new_token(payload, now_ms=None):
@@ -370,7 +374,7 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_us
         "solAmount": sol_amount,
         "tokenAmount": token_amount,
         "priceSol": price_sol,
-        "marketCapSol": shrine_market_cap_sol(payload, quote, sol_amount, quote_price, total_supply),
+        "marketCapSol": shrine_market_cap_sol(payload, quote, sol_amount, quote_price, total_supply, price_sol),
         "vSolInBondingCurve": None,
         "vTokensInBondingCurve": None,
         "eventAt": int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp),
