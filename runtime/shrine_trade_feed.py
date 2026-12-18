@@ -356,6 +356,16 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 if tick_time and abs(time.time() - tick_time) > 180:
                                     raise RuntimeError("shrine_sol_price_stale")
                                 sol_usd_cache.update({"price": price, "fetched_at": time.monotonic()})
+                                try:
+                                    await supabase_request(
+                                        "POST", "rpc/sniper_sol_usd_price_upsert",
+                                        payload={"p_price": price},
+                                    )
+                                except Exception as persist_exc:
+                                    log.warning(
+                                        "[Sniper] SOL/USD market-cap guard price persistence failed (%s)",
+                                        type(persist_exc).__name__,
+                                    )
                                 feed_state["shrineSolUsdPrice"] = price
                                 feed_state["shrineSolUsdPriceAt"] = int(time.time() * 1000)
                                 return price
