@@ -109,7 +109,7 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 
-LIVE_ENTRY_MAX_SIGNAL_AGE_SECONDS = 25
+LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 5  # First independent-buy eligibility remains 25s in SQL.
 
 
 async def process_live_entry_candidates(
@@ -130,11 +130,9 @@ async def process_live_entry_candidates(
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
-    candidates = sorted(
-        (row for row in rows if isinstance(row, dict)),
-        key=lambda row: _parse_datetime(row.get("entry_at")) or datetime.min.replace(tzinfo=timezone.utc),
-        reverse=True,
-    )[:max(1, min(int(limit), 50))]
+    # SQL prioritizes most recent first independent BUY, not the busiest token's
+    # last tick. Preserve that order; sorting by the last tick can chase an impulse.
+    candidates = [row for row in rows if isinstance(row, dict)][:max(1, min(int(limit), 50))]
     for row in candidates:
         if not isinstance(row, dict):
             continue
@@ -153,11 +151,12 @@ async def process_live_entry_candidates(
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
                 continue
-            # The SQL query applies this same 25s window. Earlier candidates may
-            # have consumed it while serial submissions waited for confirmation.
+            # SQL keeps the 25s first-buy window, but returns the latest actual
+            # independent BUY. A queued candidate must still have that fresh
+            # tick when its turn arrives; never submit an old impulse.
             entry_at = _parse_datetime(row.get("entry_at"))
             now = datetime.now(timezone.utc)
-            if entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_SIGNAL_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
+            if entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
@@ -1640,6 +1639,8 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
 async def live_entry_worker(supabase_request, state) -> None:
     last_sweep_log_at = 0.0
     while True:
+        cycle_started = time.monotonic()
+        active_cycle = False
         try:
             if not live_execution_ready() or not live_execution_enabled():
                 state["liveEntryStatus"] = "locked"
@@ -1652,6 +1653,7 @@ async def live_entry_worker(supabase_request, state) -> None:
                     state["liveEntryStatus"] = "paused_buys_disabled"
                 else:
                     result = await process_live_entry_candidates(supabase_request)
+                    active_cycle = not result.get("errors")
                     state["liveEntryStatus"] = "active"
                     state["liveEntryLastAt"] = int(time.time() * 1000)
                     state["liveEntryLastSweep"] = result
@@ -1669,7 +1671,11 @@ async def live_entry_worker(supabase_request, state) -> None:
             interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "2.0"))
         except (TypeError, ValueError):
             interval = 5.0
-        await asyncio.sleep(min(15.0, max(2.0, interval)))
+        cadence = min(15.0, max(2.0, interval))
+        # No extra post-order pause: the normal idle cadence is unchanged, and
+        # a sweep that spent it confirming a trade can immediately check again.
+        elapsed = time.monotonic() - cycle_started if active_cycle else 0.0
+        await asyncio.sleep(max(0.0, cadence - elapsed))
 
 
 async def live_exit_worker(supabase_request, state) -> None:
