@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import AsyncMock
 
 from sniper_neon_archive import TABLES, _clean_interval, _insert_sql, archive_once
 
@@ -11,12 +10,13 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_clean_interval(9000), 3600)
 
     def test_trade_observations_use_signature_idempotency(self):
-        sql = _insert_sql(
-            TABLES["sniper_smart_money_trade_observations"]["target"],
-            TABLES["sniper_smart_money_trade_observations"]["columns"],
-            "signature",
-        )
+        sql = _insert_sql(TABLES["sniper_smart_money_trade_observations"])
         self.assertIn("ON CONFLICT (signature) DO UPDATE", sql)
+
+    def test_discovery_rows_are_append_only_snapshots(self):
+        sql = _insert_sql(TABLES["sniper_discovery_candidates"])
+        self.assertIn("captured_at", sql)
+        self.assertNotIn("ON CONFLICT", sql)
 
     async def test_source_failure_is_isolated(self):
         class Acquire:
