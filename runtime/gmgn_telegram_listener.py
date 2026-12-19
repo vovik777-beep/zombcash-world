@@ -161,10 +161,8 @@ async def main():
                 @client.on(events.NewMessage(chats=entities))
                 async def on_new_message(event):
                     try:
-                        # Re-check immediately before forwarding to avoid storing
-                        # events that arrive just as the user presses PAUSE.
-                        if await _monitoring_enabled(http) is not True:
-                            return
+                        # The API endpoint enforces the in-process PAUSE gate,
+                        # so this listener does not add a status request per message.
                         chat = await event.get_chat()
                         item = parse_signal(event.message, chat)
                         if not item:
