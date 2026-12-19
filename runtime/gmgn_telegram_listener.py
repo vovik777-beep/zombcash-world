@@ -76,11 +76,11 @@ def parse_signal(message, chat):
         event_types = ["gmgn_other"]
 
     metrics = {
-        "price_change_5m_pct": _scaled_metric(r"5m[^\\n]*?([+-]?\\d+(?:\\.\\d+)?)\\s*%", signal_body),
-        "volume_5m_usd": _scaled_metric(r"5m\\s*TXs/Vol\\s*:?\\s*[\\d,]+\\s*/\\s*\\$?([\\d,.]+)\\s*([KMB]?)", signal_body),
-        "market_cap_usd": _scaled_metric(r"(?:MCP|MC|Market Cap)\\s*:?\\s*\\$?([\\d,.]+)\\s*([KMB]?)", signal_body),
-        "holders": _scaled_metric(r"(?:Holder|Holders)\\s*:?\\s*([\\d,]+)", signal_body, integer=True),
-        "top10_pct": _scaled_metric(r"TOP\\s*10\\s*:?\\s*([\\d.]+)\\s*%", signal_body),
+        "price_change_5m_pct": _scaled_metric(r"5m[^\n]*?([+-]?\d+(?:\.\d+)?)\s*%", signal_body),
+        "volume_5m_usd": _scaled_metric(r"5m\s*TXs/Vol\s*:?\s*[\d,]+\s*/\s*\$?([\d,.]+)\s*([KMB]?)", signal_body),
+        "market_cap_usd": _scaled_metric(r"(?:MCP|MC|Market Cap)\s*:?\s*\$?([\d,.]+)\s*([KMB]?)", signal_body),
+        "holders": _scaled_metric(r"(?:Holder|Holders)\s*:?\s*([\d,]+)", signal_body, integer=True),
+        "top10_pct": _scaled_metric(r"TOP\s*10\s*:?\s*([\d.]+)\s*%", signal_body),
         "telegram_views": int(message.views) if getattr(message, "views", None) is not None else None,
         "telegram_forwards": int(message.forwards) if getattr(message, "forwards", None) is not None else None,
     }
@@ -119,6 +119,7 @@ async def main():
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as http:
+        handler = None
         while True:
             try:
                 await client.connect()
@@ -151,6 +152,7 @@ async def main():
                     except Exception as exc:
                         log.warning("Signal handling failed (%s)", type(exc).__name__)
 
+                handler = on_new_message
                 await client.run_until_disconnected()
             except asyncio.CancelledError:
                 raise
@@ -158,6 +160,9 @@ async def main():
                 log.error("Telegram listener disconnected (%s); retrying in 20 seconds", type(exc).__name__)
                 await asyncio.sleep(20)
             finally:
+                if handler is not None:
+                    client.remove_event_handler(handler)
+                    handler = None
                 if client.is_connected():
                     await client.disconnect()
 
