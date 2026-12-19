@@ -2058,7 +2058,7 @@ def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str) -> 
 
 def _pump_buy_simulated_cost(value: dict, wallet: str, mint: str) -> int:
     """Read exact same-transaction balance deltas, never a moving wallet snapshot."""
-    return _pump_buy_simulated_cost_components(value, wallet, mint)
+    return _pump_buy_simulated_cost_components(value, wallet, mint)[0]
 
 
 async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
