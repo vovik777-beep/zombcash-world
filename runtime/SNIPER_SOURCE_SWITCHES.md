@@ -21,7 +21,7 @@ All switches are optional environment variables on the bot host. They default to
 
 ## GMGN signal feed
 
-- `GMGN_TG_ENABLED` — GMGN Telegram MTProto listener; defaults to enabled when credentials are configured.
+- `GMGN_TG_ENABLED` — startup-level master switch for the GMGN Telegram MTProto listener; defaults to enabled when credentials are configured. At runtime, the listener also follows the shared Auto Sniper ON/PAUSE state through the authenticated `/api/sniper/gmgn-status` endpoint. PAUSE disconnects the listener and rejects late GMGN ingestion; START reconnects it.
 
 ## Safety
 
@@ -29,4 +29,4 @@ All switches are optional environment variables on the bot host. They default to
 - Disabling Helius also removes that feed's QuickNode failover because both are managed by the same worker.
 - Disabling discovery does not delete historical candidate rows.
 - GMGN event ingestion has its own existing Telegram listener configuration and is not affected by these switches.
-- Live execution and order reconciliation are intentionally not switched off by source controls.
+- Live execution and order reconciliation are intentionally not switched off by source controls. Auto Sniper PAUSE blocks new Live BUY candidate submissions while preserving SELL/TP/SL monitoring, fill/order reconciliation, parked-position recovery, and approved SOL rent-reclaim processing.
