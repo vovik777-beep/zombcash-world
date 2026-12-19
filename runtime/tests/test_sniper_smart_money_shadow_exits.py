@@ -43,6 +43,17 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertIn("set qualified=false", sql)
         self.assertLess(sql.index("set qualified=false"), sql.index("with per_mint as"))
 
+    def test_observer_drains_existing_30_day_history_in_distinct_batches(self):
+        sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
+        ingest = sql.split("insert into sniper.smart_money_trade_observations", 1)[1].split(
+            "get diagnostics v_ingested", 1
+        )[0]
+        self.assertIn("received_at >= pg_catalog.now()-interval '30 days'", ingest)
+        self.assertIn("not exists", ingest)
+        self.assertIn("seen.signature=tt.signature", ingest)
+        self.assertIn("limit 10000", ingest)
+        self.assertIn("limit 250000", sql)
+
     def test_wallet_observation_is_not_limited_to_active_discovery_candidates(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
         ingest = sql.split("insert into sniper.smart_money_trade_observations", 1)[1].split(
