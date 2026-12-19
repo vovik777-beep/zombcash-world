@@ -23,6 +23,10 @@ API_URL = os.getenv(
     "GMGN_TG_API_URL",
     "https://zombcash-bot.fadehost.app/api/sniper/gmgn-event",
 ).strip()
+API_STATUS_URL = os.getenv(
+    "GMGN_TG_STATUS_URL",
+    API_URL.rsplit("/api/sniper/gmgn-event", 1)[0].rstrip("/") + "/api/sniper/gmgn-status",
+).strip()
 API_TOKEN = os.getenv("NEWS_PUBLISH_TOKEN", "").strip()
 CA_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
 SIGNAL_TERMS = (
@@ -105,6 +109,22 @@ def parse_signal(message, chat):
         "raw_text": raw[:12000],
     }
 
+async def _monitoring_enabled(http):
+    """Fail closed unless the API confirms at least one enabled Auto Sniper user."""
+    try:
+        headers = {"Authorization": "Bearer " + API_TOKEN}
+        async with http.get(API_STATUS_URL, headers=headers) as response:
+            if response.status != 200:
+                return None
+            payload = await response.json(content_type=None)
+            if not isinstance(payload, dict) or payload.get("available") is not True:
+                return None
+            return payload.get("enabled") if isinstance(payload.get("enabled"), bool) else None
+    except Exception as exc:
+        log.warning("Auto Sniper status check unavailable (%s)", type(exc).__name__)
+        return None
+
+
 async def main():
     missing = []
     if not API_ID: missing.append("GMGN_TG_API_ID")
@@ -120,8 +140,16 @@ async def main():
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as http:
         handler = None
+        pause_guard = None
         while True:
             try:
+                enabled = await _monitoring_enabled(http)
+                if enabled is not True:
+                    reason = "paused" if enabled is False else "status unavailable"
+                    log.info("Auto Sniper %s; GMGN Telegram collection remains disconnected", reason)
+                    await asyncio.sleep(20)
+                    continue
+
                 await client.connect()
                 if not await client.is_user_authorized():
                     raise RuntimeError("Telegram session is not authorized; regenerate it locally")
@@ -133,6 +161,10 @@ async def main():
                 @client.on(events.NewMessage(chats=entities))
                 async def on_new_message(event):
                     try:
+                        # Re-check immediately before forwarding to avoid storing
+                        # events that arrive just as the user presses PAUSE.
+                        if await _monitoring_enabled(http) is not True:
+                            return
                         chat = await event.get_chat()
                         item = parse_signal(event.message, chat)
                         if not item:
@@ -152,7 +184,16 @@ async def main():
                     except Exception as exc:
                         log.warning("Signal handling failed (%s)", type(exc).__name__)
 
+                async def pause_guard_worker():
+                    while client.is_connected():
+                        await asyncio.sleep(15)
+                        if await _monitoring_enabled(http) is not True:
+                            log.info("Auto Sniper paused or status unavailable; disconnecting GMGN Telegram feed")
+                            await client.disconnect()
+                            return
+
                 handler = on_new_message
+                pause_guard = asyncio.create_task(pause_guard_worker(), name="gmgn-pause-guard")
                 await client.run_until_disconnected()
             except asyncio.CancelledError:
                 raise
@@ -160,6 +201,10 @@ async def main():
                 log.error("Telegram listener disconnected (%s); retrying in 20 seconds", type(exc).__name__)
                 await asyncio.sleep(20)
             finally:
+                if pause_guard is not None:
+                    pause_guard.cancel()
+                    await asyncio.gather(pause_guard, return_exceptions=True)
+                    pause_guard = None
                 if handler is not None:
                     client.remove_event_handler(handler)
                     handler = None
