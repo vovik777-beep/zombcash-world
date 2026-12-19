@@ -1807,12 +1807,12 @@ async def handle_message(
                              message.chat_id, message.message_id)
             summary = ", ".join(gmgn_event["event_types"])
             if gmgn_event.get("mint"):
-                summary += "\\nCA: " + gmgn_event["mint"]
+                summary += "\nCA: " + gmgn_event["mint"]
             else:
-                summary += "\\nCA не найден — событие сохранено для разбора."
+                summary += "\nCA не найден — событие сохранено для разбора."
             await message.reply_text(
-                "☣️ GMGN-сигнал принят в журнал Shadow.\\n" + summary +
-                "\\nРеальная покупка не выполнялась."
+                "☣️ GMGN-сигнал принят в журнал Shadow.\n" + summary +
+                "\nРеальная покупка не выполнялась."
             )
         except Exception:
             logging.exception("GMGN signal capture failed")
