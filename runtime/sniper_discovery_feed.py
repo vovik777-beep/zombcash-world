@@ -28,6 +28,11 @@ DISCOVERY_SUBSCRIPTION_BATCH = 30
 DEX_SOURCE_BACKOFF_UNTIL = 0.0
 DEX_SOURCE_BACKOFF_SECONDS = 180
 
+
+def _smart_money_source_enabled():
+    """Allow operators to disable only the Smart Money source via environment."""
+    return os.getenv("SNIPER_SMART_MONEY_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off", "disabled"}
+
 DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
     "pumpfunnewpools",
@@ -375,23 +380,30 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             feed_state["discoveryStatus"] = "error"
             feed_state["discoveryLastError"] = type(exc).__name__
             log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
-        # Smart Money refresh is independent of whether Discovery found new candidates.
-        try:
-            smart_money = await supabase_request(
-                "POST", "rpc/sniper_smart_money_refresh", payload={}
-            )
-            feed_state["smartMoneyStatus"] = "shadow_collecting"
-            feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
-            feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
-        except Exception as exc:
-            feed_state["smartMoneyStatus"] = "unavailable"
-            log.info("[SmartMoney] Shadow refresh unavailable (%s)", type(exc).__name__)
-        try:
-            await _run_smart_money_shadow_positions(supabase_request, feed_state)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.info("[SmartMoney Shadow] position sweep unavailable (%s)", type(exc).__name__)
+        # Smart Money is an independently switchable Discovery source.
+        if not _smart_money_source_enabled():
+            feed_state["smartMoneyStatus"] = "disabled"
+            feed_state["smartMoneyShadowOpenPositions"] = 0
+            feed_state["smartMoneyShadowEntriesLastSweep"] = 0
+            feed_state["smartMoneyShadowExitsLastSweep"] = 0
+        else:
+            # Refresh independently of whether Discovery found new candidates.
+            try:
+                smart_money = await supabase_request(
+                    "POST", "rpc/sniper_smart_money_refresh", payload={}
+                )
+                feed_state["smartMoneyStatus"] = "shadow_collecting"
+                feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
+                feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
+            except Exception as exc:
+                feed_state["smartMoneyStatus"] = "unavailable"
+                log.info("[SmartMoney] Shadow refresh unavailable (%s)", type(exc).__name__)
+            try:
+                await _run_smart_money_shadow_positions(supabase_request, feed_state)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.info("[SmartMoney Shadow] position sweep unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(POLL_SECONDS)
 
 
