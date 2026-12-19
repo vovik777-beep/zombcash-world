@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hmac
 import logging
 import math
 import os
@@ -257,6 +258,84 @@ async def _read_launch_monitoring_opt_in(supabase_request, *, quiet=False):
         return None
     # An unavailable or malformed RPC result is not an explicit opt-out.
     return enabled if isinstance(enabled, bool) else None
+
+
+def _sniper_task_health(task):
+    """Return a safe task summary without exposing task reprs or exception messages."""
+    if task is None:
+        return {"present": False, "done": False, "cancelled": False, "exceptionType": None}
+    done = task.done()
+    cancelled = task.cancelled()
+    exception_type = None
+    if done and not cancelled:
+        try:
+            exc = task.exception()
+            exception_type = type(exc).__name__ if exc is not None else None
+        except asyncio.CancelledError:
+            cancelled = True
+    return {
+        "present": True,
+        "done": done,
+        "cancelled": cancelled,
+        "exceptionType": exception_type,
+    }
+
+
+async def sniper_feed_health(request):
+    """Authenticated, read-only diagnostics for Sniper trade-feed workers."""
+    token = os.getenv("NEWS_PUBLISH_TOKEN", "").strip()
+    if not token:
+        return web.json_response({"available": False}, status=503,
+                                 headers={"Cache-Control": "no-store"})
+    supplied = request.headers.get("Authorization", "")
+    if not supplied.startswith("Bearer ") or not hmac.compare_digest(
+        supplied[7:].strip(), token
+    ):
+        return web.json_response({"error": "Unauthorized"}, status=401,
+                                 headers={"Cache-Control": "no-store"})
+
+    app = request.app
+    shard_tasks = app.get("shrine_trade_feed_tasks", [])
+    shard_states = app.get("shrine_trade_feed_states", [])
+    feed_keys = (
+        "shrineTradeConnected", "shrineTradeStatus", "shrineTradeSubscriptions",
+        "shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeLastError",
+        "shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt",
+        "shrineTradeLastSubscriptionMint", "shrineTradeLastEventMint",
+        "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred",
+        "shrineTradeLaneDepth", "shrineTradeLaneErrors", "shrineTradeLaneBackpressure",
+        "shrineTradeStaleReconnects", "shrineTradeInvalidEvents",
+        "heliusEnabled", "heliusConnected", "heliusError", "heliusMessagesReceived",
+        "heliusTransactionsLookedUp", "heliusTradesPersisted", "heliusTradesSkipped",
+        "heliusPersistErrors", "heliusLookupBudgetSkips", "heliusBudgetBlockedUntil",
+        "quicknodeTradeConnected", "tradeFeedProvider",
+    )
+    feed = {key: FEED_STATE.get(key) for key in feed_keys}
+    launch_event = app.get("sniper_launch_enabled")
+    return web.json_response({
+        "available": True,
+        "launchMonitoringEnabled": bool(launch_event.is_set()) if launch_event is not None else None,
+        "workers": {
+            "shrineShards": [_sniper_task_health(task) for task in shard_tasks],
+            "shrineAggregate": _sniper_task_health(app.get("shrine_trade_aggregate_task")),
+            "shrinePaperSubscriptions": _sniper_task_health(app.get("shrine_paper_subscription_task")),
+            "helius": _sniper_task_health(app.get("helius_trade_feed_task")),
+        },
+        "shrineShards": [
+            {
+                "index": index,
+                "connected": bool(state.get("shrineTradeConnected")),
+                "status": state.get("shrineTradeStatus"),
+                "eventsSeen": int(state.get("shrineTradeEventsSeen", 0) or 0),
+                "persistErrors": int(state.get("shrineTradePersistErrors", 0) or 0),
+                "subscriptions": int(state.get("shrineTradeSubscriptions", 0) or 0),
+                "lastEventAt": state.get("shrineTradeLastEventAt"),
+                "lastError": state.get("shrineTradeLastError"),
+            }
+            for index, state in enumerate(shard_states)
+        ],
+        "feed": feed,
+    }, headers={"Cache-Control": "no-store"})
 
 
 async def _restore_launch_monitoring_opt_in(supabase_request, launch_enabled: asyncio.Event) -> bool:
@@ -1276,6 +1355,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def startup(application: web.Application) -> None:
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
+        application["sniper_feed_state"] = FEED_STATE
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
         application["sniper_monitoring_sync_task"] = asyncio.create_task(
             _run_launch_monitoring_sync(set_enabled, launch_enabled)
@@ -1307,6 +1387,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["shrine_paper_subscription_task"] = asyncio.create_task(
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
         )
+        application["shrine_trade_feed_states"] = shrine_feed_states
         application["shrine_trade_feed_tasks"] = [
             asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index]), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
@@ -1550,6 +1631,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             log.exception("[Sniper] Launch feed lookup failed")
             return web.json_response({"error": "Launch feed is temporarily unavailable"}, status=502)
 
+    app.router.add_get("/api/sniper/feed-health", sniper_feed_health)
     app.router.add_get("/api/sniper/launches", list_launches)
     app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)
