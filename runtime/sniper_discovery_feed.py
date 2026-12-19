@@ -12,6 +12,7 @@ from urllib.parse import quote
 from aiohttp import ClientSession, ClientTimeout
 
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
+from smart_money_shadow_policy import evaluate_shadow_exit
 
 log = logging.getLogger("zombcash.sniper.discovery")
 DEX_API = "https://api.dexscreener.com"
@@ -193,6 +194,22 @@ def _best_pair(rows, mint):
     return max(matches, key=lambda x: x[0])[1] if matches else None
 
 
+def _best_sol_pair(rows, mint):
+    matches = []
+    for pair in rows if isinstance(rows, list) else []:
+        if str(pair.get("chainId") or "").lower() != "solana":
+            continue
+        base = pair.get("baseToken") or {}
+        if str(base.get("address") or "") != mint:
+            continue
+        quote = pair.get("quoteToken") or {}
+        if str(quote.get("address") or "") != WRAPPED_SOL and str(quote.get("symbol") or "").upper() != "SOL":
+            continue
+        liquidity = _num((pair.get("liquidity") or {}).get("usd"))
+        matches.append((liquidity, pair))
+    return max(matches, key=lambda x: x[0])[1] if matches else None
+
+
 async def _enrich_candidates(session, bucket):
     mints = list(bucket.keys())[:MAX_MINTS]
     enriched = []
@@ -330,8 +347,185 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             feed_state["discoveryStatus"] = "error"
             feed_state["discoveryLastError"] = type(exc).__name__
             log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
+        try:
+            source_settings = await supabase_request(
+                "GET", "sniper_smart_money_source_settings",
+                params={"select": "enabled", "singleton": "eq.true", "limit": "1"},
+            )
+            smart_money_enabled = bool(isinstance(source_settings, list) and source_settings and source_settings[0].get("enabled") is True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            smart_money_enabled = False
+            feed_state["smartMoneyStatus"] = "settings_unavailable"
+            log.warning("[SmartMoney] Source setting unavailable; fail-closed (%s)", type(exc).__name__)
+        if not smart_money_enabled:
+            feed_state["smartMoneyStatus"] = "disabled"
+            feed_state["smartMoneyShadowOpenPositions"] = 0
+            feed_state["smartMoneyShadowEntriesLastSweep"] = 0
+            feed_state["smartMoneyShadowExitsLastSweep"] = 0
+        else:
+            try:
+                smart_money = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+                feed_state["smartMoneyStatus"] = "shadow_collecting"
+                feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
+                feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                feed_state["smartMoneyStatus"] = "unavailable"
+                log.info("[SmartMoney] Shadow refresh unavailable (%s)", type(exc).__name__)
+            try:
+                await _run_smart_money_shadow_positions(supabase_request, feed_state)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.info("[SmartMoney Shadow] position sweep unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(POLL_SECONDS)
 
+
+async def _smart_money_shadow_prices(session, mints):
+    prices = {}
+    unique = list(dict.fromkeys(str(m) for m in mints if MINT_RE.fullmatch(str(m or ""))))
+    for offset in range(0, len(unique), 25):
+        batch = unique[offset:offset + 25]
+        try:
+            rows = await _json(session, f"{DEX_API}/tokens/v1/solana/{','.join(batch)}")
+        except Exception as exc:
+            log.info("[SmartMoney Shadow] price batch unavailable (%s)", type(exc).__name__)
+            continue
+        for mint in batch:
+            pair = _best_sol_pair(rows, mint)
+            if not pair:
+                continue
+            price = _num(pair.get("priceNative"))
+            if price > 0:
+                prices[mint] = price
+    return prices
+
+
+async def _run_smart_money_shadow_positions(supabase_request, feed_state):
+    """Paper-only Smart Money copier: signal entries, independent SL/TP/trailing exits."""
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(seconds=180)).isoformat()
+    signals = await supabase_request(
+        "GET", "sniper_smart_money_copy_signals",
+        params={
+            "status": "eq.shadow_only",
+            "event_at": f"gte.{cutoff}",
+            "order": "event_at.asc",
+            "limit": "100",
+        },
+    )
+    opened = await supabase_request(
+        "GET", "sniper_smart_money_shadow_positions",
+        params={"status": "eq.open", "order": "opened_at.asc", "limit": "500"},
+    )
+    signals = signals if isinstance(signals, list) else []
+    opened = opened if isinstance(opened, list) else []
+    open_signatures = {str(p.get("signal_signature")) for p in opened}
+    fresh_signals = [
+        s for s in signals
+        if s.get("signature") and str(s.get("signature")) not in open_signatures
+    ]
+    mints = list(dict.fromkeys(
+        [str(p.get("mint") or "") for p in opened]
+        + [str(s.get("mint") or "") for s in fresh_signals]
+    ))
+    timeout = ClientTimeout(total=18, connect=5)
+    async with ClientSession(
+        timeout=timeout,
+        headers={"User-Agent": "ZombieCash-SmartMoney-Shadow/1.0", "accept": "application/json"},
+    ) as session:
+        prices = await _smart_money_shadow_prices(session, mints)
+
+    entries = 0
+    exits = 0
+    # New wallet BUY signals create virtual positions only. The unique signal
+    # constraint makes retries idempotent and prevents duplicate shadow entries.
+    for signal in fresh_signals:
+        mint = str(signal.get("mint") or "")
+        price = prices.get(mint, 0)
+        if price <= 0:
+            continue
+        try:
+            event_at = datetime.fromisoformat(str(signal.get("event_at")).replace("Z", "+00:00"))
+            if (now - event_at).total_seconds()  > 180:
+                continue
+        except Exception:
+            continue
+        row = {
+            "signal_signature": str(signal["signature"]),
+            "wallet": str(signal.get("wallet") or ""),
+            "mint": mint,
+            "virtual_notional_sol": 1.0,
+            "entry_price_sol": price,
+            "last_price_sol": price,
+            "peak_price_sol": price,
+            "stop_loss_pct": 30,
+            "take_profit_pct": 30,
+            "trailing_distance_pct": 15,
+            "trailing_armed": False,
+            "trailing_stop_price_sol": None,
+            "pnl_pct": 0,
+            "net_pnl_pct": 0,
+            "status": "open",
+        }
+        try:
+            await supabase_request("POST", "sniper_smart_money_shadow_positions", payload=row)
+            entries += 1
+        except Exception as exc:
+            # Duplicate signal_signature is expected when a previous sweep
+            # already inserted this virtual position.
+            log.debug("[SmartMoney Shadow] entry insert skipped (%s)", type(exc).__name__)
+
+    for position in opened:
+        mint = str(position.get("mint") or "")
+        price = prices.get(mint, 0)
+        entry = _num(position.get("entry_price_sol"))
+        peak_old = _num(position.get("peak_price_sol"), entry)
+        if price <= 0 or entry <= 0:
+            continue
+        decision = evaluate_shadow_exit(
+            entry, price, peak_old, position.get("trailing_armed"),
+            stop_loss_pct=30.0, trailing_trigger_pct=30.0,
+            trailing_distance_pct=15.0, fee_rate=0.01,
+        )
+        reason = decision["exit_reason"]
+        patch = {
+            "last_price_sol": price,
+            "peak_price_sol": decision["peak_price"],
+            "pnl_pct": decision["pnl_pct"],
+            "net_pnl_pct": decision["net_pnl_pct"],
+            "trailing_armed": decision["trailing_armed"],
+            "trailing_stop_price_sol": decision["trailing_stop_price"],
+            "updated_at": now.isoformat(),
+        }
+        if reason:
+            patch.update({"status": "closed", "exit_reason": reason, "closed_at": now.isoformat()})
+            exits += 1
+            log.info(
+                "[SmartMoney Shadow] exit mint=%s reason=%s pnl_pct=%.2f net_pnl_pct=%.2f",
+                mint, reason, decision["pnl_pct"], decision["net_pnl_pct"],
+            )
+        await supabase_request(
+            "PATCH", "sniper_smart_money_shadow_positions",
+            params={"id": f"eq.{position['id']}", "status": "eq.open"},
+            payload=patch,
+        )
+
+    feed_state["smartMoneyShadowOpenPositions"] = max(0, len(opened) + entries - exits)
+    feed_state["smartMoneyShadowEntriesLastSweep"] = entries
+    feed_state["smartMoneyShadowExitsLastSweep"] = exits
+    feed_state["smartMoneyShadowExitPolicy"] = {
+        "stop_loss_pct": 30,
+        "take_profit_trigger_pct": 30,
+        "trailing_distance_pct": 15,
+        "mode": "shadow_only",
+        "live_execution": False,
+    }
 
 async def _discovery_pair_prices(session, mints):
     prices = {}
