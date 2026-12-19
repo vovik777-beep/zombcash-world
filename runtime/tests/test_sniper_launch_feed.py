@@ -121,11 +121,30 @@ class SniperLaunchFeedTests(unittest.TestCase):
             "volume": {"h1": 18000},
             "txns": {"m5": {"buys": 8, "sells": 4}},
             "priceChange": {"m5": 4.2},
+            "marketCap": 125000,
+            "fdv": 180000,
         }
         item = _dexscreener_pair_activity(pair)
         self.assertIsNotNone(item)
         self.assertEqual(item["changeM5Pct"], 4.2)
         self.assertEqual(item["buysM5"], 8)
+        self.assertEqual(item["marketCapUsd"], 125000)
+
+    def test_dexscreener_does_not_substitute_fdv_for_market_cap(self):
+        pair = {
+            "chainId": "solana",
+            "baseToken": {"address": MINT},
+            "quoteToken": {"address": "So11111111111111111111111111111111111111112", "symbol": "SOL"},
+            "pairAddress": "PairAddress",
+            "liquidity": {"usd": 12000},
+            "volume": {"h1": 18000},
+            "txns": {"m5": {"buys": 8, "sells": 4}},
+            "priceChange": {"m5": 4.2},
+            "fdv": 180000,
+        }
+        item = _dexscreener_pair_activity(pair)
+        self.assertIsNotNone(item)
+        self.assertIsNone(item["marketCapUsd"])
 
     def test_dexscreener_rejects_thin_or_overextended_impulse(self):
         base = {
