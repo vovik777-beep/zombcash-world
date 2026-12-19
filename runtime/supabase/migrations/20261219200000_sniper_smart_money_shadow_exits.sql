@@ -1,8 +1,8 @@
 -- Independent Smart Money paper positions with autonomous SL/TP/trailing exits.
 -- Shadow only: virtual notional, no live orders, no user risk settings changed.
-create table if not exists sniper.smart_money_shadow_positions (
+create table if not exists public.sniper_smart_money_shadow_positions (
   id uuid primary key default gen_random_uuid(),
-  signal_signature text not null unique references sniper.smart_money_copy_signals(signature) on delete cascade,
+  signal_signature text not null unique references public.sniper_smart_money_copy_signals(signature) on delete cascade,
   wallet text not null,
   mint text not null,
   virtual_notional_sol numeric not null default 1.0 check (virtual_notional_sol > 0),
@@ -23,9 +23,9 @@ create table if not exists sniper.smart_money_shadow_positions (
   updated_at timestamptz not null default now()
 );
 create index if not exists smart_money_shadow_positions_open_idx
-  on sniper.smart_money_shadow_positions(status,opened_at desc) where status='open';
+  on public.sniper_smart_money_shadow_positions(status,opened_at desc) where status='open';
 create index if not exists smart_money_shadow_positions_wallet_idx
-  on sniper.smart_money_shadow_positions(wallet,opened_at desc);
-alter table sniper.smart_money_shadow_positions enable row level security;
-revoke all on sniper.smart_money_shadow_positions from public,anon,authenticated;
-grant select,insert,update,delete on sniper.smart_money_shadow_positions to service_role;
+  on public.sniper_smart_money_shadow_positions(wallet,opened_at desc);
+alter table public.sniper_smart_money_shadow_positions enable row level security;
+revoke all on public.sniper_smart_money_shadow_positions from public,anon,authenticated;
+grant select,insert,update,delete on public.sniper_smart_money_shadow_positions to service_role;
