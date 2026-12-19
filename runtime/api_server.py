@@ -191,7 +191,7 @@ def _sniper_candidate_from_pair(mint, pair, source, extra=None):
 async def sniper_candidate_sources(request):
     """Return selectable, labelled candidate sources; this endpoint never opens trades."""
     source = str(request.query.get("source") or "all").strip().lower()
-    allowed = {"all", "pumpportal", "boosts", "community"}
+    allowed = {"all", "pumpportal", "boosts", "community", "discovery"}
     if source not in allowed:
         return web.json_response({"error": "Unknown candidate source"}, status=400)
     try:
@@ -287,6 +287,43 @@ async def sniper_candidate_sources(request):
                     candidates.append(item)
             except Exception as exc:
                 log.warning("Sniper community candidate source unavailable (%s)", type(exc).__name__)
+        if source in {"all", "discovery"}:
+            try:
+                discovered = await _supabase_request(
+                    "GET", "sniper_discovery_candidates",
+                    params={
+                        "select": "mint,token_name,token_symbol,pair_address,price_usd,liquidity_usd,volume_h1_usd,buys_m5,sells_m5,change_m5_pct,source_keys,source_mentions,independent_buyers_5m,independent_buyers_15m,buy_sol_5m,sell_sol_5m,shadow_score,shadow_eligible,last_seen_at",
+                        "shadow_eligible": "eq.true",
+                        "order": "shadow_score.desc,last_seen_at.desc",
+                        "limit": str(limit),
+                    },
+                )
+                for row in discovered if isinstance(discovered, list) else []:
+                    mint = str(row.get("mint") or "")
+                    if not mint:
+                        continue
+                    candidates.append({
+                        "mint": mint,
+                        "source": "discovery",
+                        "sources": row.get("source_keys") or [],
+                        "name": row.get("token_name"),
+                        "symbol": row.get("token_symbol"),
+                        "priceUsd": row.get("price_usd"),
+                        "liquidityUsd": row.get("liquidity_usd"),
+                        "volume1hUsd": row.get("volume_h1_usd"),
+                        "buys5m": row.get("buys_m5"),
+                        "sells5m": row.get("sells_m5"),
+                        "independentBuyers5m": row.get("independent_buyers_5m"),
+                        "independentBuyers15m": row.get("independent_buyers_15m"),
+                        "buySol5m": row.get("buy_sol_5m"),
+                        "sellSol5m": row.get("sell_sol_5m"),
+                        "score": row.get("shadow_score"),
+                        "shadowEligible": bool(row.get("shadow_eligible")),
+                        "lastSeenAt": row.get("last_seen_at"),
+                        "url": f"https://dexscreener.com/solana/{row.get('pair_address') or mint}",
+                    })
+            except Exception as exc:
+                log.warning("Sniper social/listing discovery candidates unavailable (%s)", type(exc).__name__)
     # Interleave sources in all mode so PumpPortal cannot starve other feeds.
     if source == "all":
         candidates = _sniper_interleave_candidates(candidates)
@@ -333,7 +370,7 @@ async def sniper_candidate_sources(request):
 
     return web.json_response({
         "ok": True, "source": source, "candidates": list(merged.values())[:limit],
-        "sources": {"pumpportal": "PumpPortal new-token/migration feed", "boosts": "DexScreener latest Solana boosts", "community": "ZombieCash community submissions and ratings"},
+        "sources": {"pumpportal": "PumpPortal new-token/migration feed", "boosts": "DexScreener latest Solana boosts", "community": "ZombieCash community submissions and ratings", "discovery": "Telegram, X, DexScreener, GeckoTerminal and Birdeye Shadow discovery"},
         "updatedAt": int(time.time()),
     })
 
