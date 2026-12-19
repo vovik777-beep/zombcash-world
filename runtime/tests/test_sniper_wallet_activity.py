@@ -61,6 +61,38 @@ class SniperWalletActivityConcurrencyTests(unittest.TestCase):
 
         asyncio.run(run())
 
+
+    def test_transient_transaction_detail_failure_is_retried(self):
+        async def run():
+            calls = 0
+
+            async def solana_rpc(method, params, request_id):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("temporary gateway failure")
+                return {
+                    "meta": {
+                        "fee": 5000,
+                        "err": None,
+                        "preBalances": [100000],
+                        "postBalances": [125000],
+                    },
+                    "transaction": {"message": {"accountKeys": [PUBLIC_KEY]}},
+                }
+
+            async def supabase_request(method, path, payload):
+                return {}
+
+            result = await _sniper_enrich_wallet_activity(
+                [{"signature": "sig123", "slot": 1, "blockTime": 1001}],
+                PUBLIC_KEY, 12345, WALLET_ID,
+                solana_rpc, supabase_request, max_concurrency=1,
+            )
+            self.assertEqual(calls, 2)
+            self.assertEqual(result[0]["accountingStatus"], "confirmed")
+            self.assertEqual(result[0]["netLamports"], 25000)
+
     def test_detail_and_persistence_failures_do_not_abort_other_entries(self):
         async def run():
             persisted = []

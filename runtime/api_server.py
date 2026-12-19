@@ -4065,16 +4065,29 @@ async def _sniper_enrich_wallet_activity(
                 "accountingStatus": "unavailable",
                 "direction": "unknown",
             }
+            tx = None
+            # Public RPCs and provider gateways can transiently return null or
+            # throttle getTransaction even when the signature is confirmed.
+            # Retry a bounded number of times before marking the row unavailable.
+            for attempt in range(3):
+                try:
+                    tx = await solana_rpc(
+                        "getTransaction",
+                        [item["signature"], {
+                            "commitment": "confirmed",
+                            "encoding": "json",
+                            "maxSupportedTransactionVersion": 0,
+                        }],
+                        index,
+                    )
+                    if isinstance(tx, dict) and isinstance(tx.get("meta"), dict):
+                        break
+                except Exception as tx_exc:
+                    log.info("Sniper transaction detail retry %s/3 (%s)", attempt + 1, type(tx_exc).__name__)
+                tx = None
+                if attempt < 2:
+                    await asyncio.sleep(0.15 * (attempt + 1))
             try:
-                tx = await solana_rpc(
-                    "getTransaction",
-                    [item["signature"], {
-                        "commitment": "confirmed",
-                        "encoding": "json",
-                        "maxSupportedTransactionVersion": 0,
-                    }],
-                    index,
-                )
                 if isinstance(tx, dict) and isinstance(tx.get("meta"), dict):
                     meta = tx["meta"]
                     fee = meta.get("fee")
@@ -4191,6 +4204,18 @@ async def sniper_wallet_activity(request):
                 items, public_key, telegram_id, wallet_id, solana_rpc, _supabase_request,
                 max_concurrency=5,
             )
+            # Repair older rows whose signatures were saved but whose RPC detail
+            # lookup previously failed. Each request processes at most 25 rows;
+            # repeated page refreshes safely advance the backlog.
+            missing = await _supabase_request(
+                "POST", "rpc/sniper_wallet_missing_transaction_signatures",
+                payload={"p_telegram_id": int(telegram_id), "p_wallet_id": wallet_id, "p_limit": 25},
+            )
+            if isinstance(missing, list) and missing:
+                await _sniper_enrich_wallet_activity(
+                    missing, public_key, telegram_id, wallet_id, solana_rpc, _supabase_request,
+                    max_concurrency=3,
+                )
         next_cursor = items[-1].get("signature") if len(items) == 25 and isinstance(items[-1], dict) else None
         return web.json_response(
             {
