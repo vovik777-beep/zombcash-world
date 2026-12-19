@@ -3687,6 +3687,56 @@ async def sniper_live_dashboard(request):
         return web.json_response({"error": "Could not load the Live trading ledger."}, status=502)
 
 
+async def sniper_smart_money_source_setting(request):
+    """Read/update the global Smart Money Discovery source switch (admin only)."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    admin_ids = {
+        int(value.strip()) for value in (
+            os.getenv("ZOMBCASH_ADMIN_IDS", "") + "," +
+            os.getenv("SNIPER_SOURCE_SETTINGS_ADMIN_IDS", "")
+        ).split(",") if value.strip().isdigit()
+    }
+    primary_admin = os.getenv("ADMIN_USER_ID", "").strip()
+    if primary_admin.isdigit():
+        admin_ids.add(int(primary_admin))
+    if int(telegram_id) not in admin_ids:
+        return web.json_response({"error": "Administrator access is required."}, status=403)
+    try:
+        if request.method == "GET":
+            rows = await _supabase_request(
+                "GET", "sniper_smart_money_source_settings",
+                params={"select": "enabled,updated_at", "singleton": "eq.true", "limit": "1"},
+            )
+            row = rows[0] if isinstance(rows, list) and rows else {"enabled": False}
+            return web.json_response(
+                {"ok": True, "enabled": bool(row.get("enabled", False)), "updatedAt": row.get("updated_at")},
+                headers={"Cache-Control": "no-store"},
+            )
+        payload = await request.json()
+        enabled = payload.get("enabled") if isinstance(payload, dict) else None
+        if not isinstance(enabled, bool):
+            return web.json_response({"error": "A boolean enabled value is required."}, status=400)
+        rows = await _supabase_request(
+            "PATCH", "sniper_smart_money_source_settings",
+            params={"singleton": "eq.true"},
+            payload={"enabled": enabled, "updated_by": int(telegram_id),
+                     "updated_at": datetime.now(timezone.utc).isoformat()},
+        )
+        if isinstance(rows, list) and rows:
+            saved = bool(rows[0].get("enabled", enabled))
+        else:
+            saved = enabled
+        return web.json_response({"ok": True, "enabled": saved},
+                                 headers={"Cache-Control": "no-store"})
+    except Exception:
+        log.exception("Smart Money source setting request failed")
+        return web.json_response({"error": "Could not read or save Smart Money source setting."}, status=502)
+
+
 async def sniper_settings_update(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -5860,6 +5910,8 @@ app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconcilia
 app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_reconciliation_baseline)
 app.router.add_post("/api/sniper/wallet/reconciliation/scan", sniper_wallet_reconciliation_scan)
 app.router.add_post("/api/sniper/wallet/provision", sniper_wallet_provision)
+app.router.add_route("GET", "/api/sniper/smart-money-source", sniper_smart_money_source_setting)
+app.router.add_post("/api/sniper/smart-money-source", sniper_smart_money_source_setting)
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
 app.router.add_post("/api/sniper/settings/strategy", sniper_live_strategy_settings_update)
 app.router.add_post("/api/sniper/settings/mayhem", sniper_mayhem_setting_update)
