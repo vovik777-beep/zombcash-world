@@ -1,12 +1,22 @@
 from pathlib import Path
+import ast
+import asyncio
 import unittest
-
-from sniper_discovery_feed import _refresh_smart_money_phases
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "supabase" / "migrations" / "20261219180100_sniper_smart_money_copy_shadow.sql"
 WORKER = ROOT / "sniper_discovery_feed.py"
+
+
+def _load_refresh_helper():
+    # The lightweight shadow workflow intentionally installs no runtime dependencies.
+    module = ast.parse(WORKER.read_text(encoding="utf-8"))
+    node = next(item for item in module.body
+                if isinstance(item, ast.AsyncFunctionDef) and item.name == "_refresh_smart_money_phases")
+    namespace = {"asyncio": asyncio}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(WORKER), "exec"), namespace)
+    return namespace["_refresh_smart_money_phases"]
 
 
 class SmartMoneyShadowTests(unittest.TestCase):
@@ -80,7 +90,7 @@ class SmartMoneyRefreshPhaseTests(unittest.IsolatedAsyncioTestCase):
         async def request(method, path, payload):
             calls.append((method, path, payload))
             return responses[len(calls)-1]
-        result = await _refresh_smart_money_phases(request)
+        result = await _load_refresh_helper()(request)
         self.assertEqual(len(calls), expected_calls)
         self.assertTrue(all(call == ("POST", "rpc/sniper_smart_money_refresh", {}) for call in calls))
         self.assertEqual(result.get("ingested", 0), expected_ingested)
