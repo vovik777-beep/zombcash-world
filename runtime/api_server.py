@@ -525,7 +525,7 @@ async def ingest_gmgn_signal_event(request):
     metrics = body.get("metrics") if isinstance(body.get("metrics"), dict) else {}
     row = {
         "schema_version": 1,
-        "event_source": "gmgn_telegram_forward",
+        "event_source": str(body.get("event_source") or "gmgn_telegram_forward") if str(body.get("event_source") or "gmgn_telegram_forward") in ("gmgn_telegram_forward", "gmgn_telegram_mtproto") else "gmgn_telegram_forward",
         "event_types": [str(x)[:64] for x in event_types[:12]],
         "mint": mint or None,
         "source_name": str(body.get("source_name") or "GMGN Telegram")[:180],
