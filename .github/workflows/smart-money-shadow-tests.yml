@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/smart-money-copy-shadow
+      - feature/smart-money-copy-shadow-v2
   pull_request:
     branches:
       - main
