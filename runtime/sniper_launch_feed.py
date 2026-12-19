@@ -1480,6 +1480,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "shrineNewTokensDiscovered": int(FEED_STATE.get("shrineNewTokensDiscovered", 0)),
                     "shrineLaunchPersistErrors": int(FEED_STATE.get("shrineLaunchPersistErrors", 0)),
                     "shrineTradeQuietPreemptions": int(FEED_STATE.get("shrineTradeQuietPreemptions", 0)),
+                    "shrineTradeStaleReconnects": int(FEED_STATE.get("shrineTradeStaleReconnects", 0)),
                     "shrineTradeInvalidEvents": int(FEED_STATE.get("shrineTradeInvalidEvents", 0)),
                     "shrineTradeLastInvalidReason": FEED_STATE.get("shrineTradeLastInvalidReason"),
                     "shrineTradeLastInvalidContext": FEED_STATE.get("shrineTradeLastInvalidContext"),
