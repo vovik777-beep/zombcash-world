@@ -856,6 +856,10 @@ async def manual_close_live_position(
                 ):
                     raise RuntimeError("live_exit_already_pending_or_cooldown")
 
+        log.info(
+            "[Sniper] Manual SELL requested position_id=%s mint=%s route=%s quantity=%s",
+            normalized_position_id, mint, position.get("execution_route"), str(quantity),
+        )
         return await _submit_live_sell_in_chunks(
             supabase_request,
             telegram_id=telegram_id,
