@@ -46,6 +46,12 @@ $old$;
       AND t.price_sol>0 AND t.sol_amount>0 AND t.token_amount>0;
 $new$;
 
+  -- The target definition may already be present if the function was updated
+  -- out-of-band before this migration was recorded. Treat that state as done.
+  IF position(v_new in v_def)>0 THEN
+    RETURN;
+  END IF;
+
   IF position(v_old in v_def)=0 THEN
     RAISE EXCEPTION 'expected live-order market gate not found; migration stopped';
   END IF;
