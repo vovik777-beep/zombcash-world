@@ -1670,19 +1670,21 @@ def parse_gmgn_forwarded_message(message, text):
     raw = str(text or "").strip()
     if not raw:
         return None
-    lowered = raw.lower()
+    signal_body = re.split(r"\\n\\s*(?:🔥\\s*)?NEW:", raw, maxsplit=1, flags=re.IGNORECASE)[0]
+    lowered = signal_body.lower()
     signal_terms = (
-        "gmgn", "smart money", "kol fomo", "heavy bought", "large buy",
+        "smart money", "kol fomo", "kol buy", "heavy bought", "large buy",
         "fdv surge", "pump alert", "pump completed", "dexscreener",
-        "dev burnt", "cto", "all time high", "ath", "spent $"
+        "dev burnt", "dev burn", "cto", "all time high", "ath", "spent $"
     )
     if not any(term in lowered for term in signal_terms):
         return None
 
     mint_match = GMGN_CA_RE.search(raw)
     categories = (
-        ("smart_money_fomo", ("smart money",)),
+        ("smart_money_fomo", ("smart money fomo",)),
         ("kol_fomo", ("kol fomo",)),
+        ("kol_buy", ("kol buy", "kol inflow")),
         ("heavy_bought", ("heavy bought", "large buy", "large buys")),
         ("fdv_surge", ("fdv surge",)),
         ("dev_burn", ("dev burnt", "dev burn")),
@@ -1696,9 +1698,15 @@ def parse_gmgn_forwarded_message(message, text):
     if not event_types:
         event_types = ["gmgn_other"]
 
-    def metric(pattern):
+    def metric(pattern, *, scaled=False, integer=False):
         match = re.search(pattern, raw, re.IGNORECASE)
-        return match.group(1).replace(",", "") if match else None
+        if not match:
+            return None
+        value = float(match.group(1).replace(",", ""))
+        if scaled:
+            suffix = (match.group(2) or "").upper()
+            value *= {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}.get(suffix, 1)
+        return int(value) if integer else value
 
     def origin_value(value):
         return str(value)[:180] if value is not None else None
@@ -1709,7 +1717,7 @@ def parse_gmgn_forwarded_message(message, text):
         origin_value(getattr(forward_chat, "title", None) or getattr(forward_chat, "username", None))
         or origin_value(getattr(origin, "sender_name", None) if origin is not None else None)
         or origin_value(getattr(message, "forward_sender_name", None))
-        or "forwarded_telegram_message"
+        or "GMGN Featured Signals (Lv2) - SOL"
     )
     return {
         "schema_version": 1,
