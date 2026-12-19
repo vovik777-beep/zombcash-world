@@ -724,7 +724,7 @@ async def _submit_live_sell_in_chunks(
             }
 
         refreshed = await supabase_request(
-            "POST", "rpc/sniper_live_open_positions_v2", payload={}
+            "POST", "rpc/sniper_live_open_positions_v3", payload={}
         )
         # A malformed/failed read does not prove that the position closed.
         if not isinstance(refreshed, list):
@@ -799,7 +799,7 @@ async def manual_close_live_position(
     except (TypeError, ValueError, AttributeError) as exc:
         raise ValueError("invalid_live_position_id") from exc
 
-    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v3", payload={})
     if not isinstance(rows, list):
         raise RuntimeError("live_positions_unavailable")
     position = next((
@@ -822,7 +822,7 @@ async def manual_close_live_position(
     async with _live_sell_position_lock(telegram_id, mint):
         # Refresh after acquiring the lock: another worker may have sold a chunk
         # while this caller waited, so never reuse a stale token quantity.
-        rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+        rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v3", payload={})
         if not isinstance(rows, list):
             raise RuntimeError("live_positions_unavailable")
         position = next((
@@ -1210,7 +1210,7 @@ async def process_live_exit_positions(
     simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     unknown_sell_orders: list[dict] | None = None,
     stale_probe_schedule: dict[str, float] | None = None,
-    position_snapshot_rpc: str = "rpc/sniper_live_open_positions_v2",
+    position_snapshot_rpc: str = "rpc/sniper_live_open_positions_v3",
 ) -> dict:
     # Never auto-park an open position after a failed SELL. Failed orders are
     # terminal and can be retried after a fresh chain-balance + quote preflight.
