@@ -3,7 +3,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "supabase" / "migrations" / "20261219180000_sniper_smart_money_copy_shadow.sql"
+MIGRATION = ROOT / "supabase" / "migrations" / "20261219180100_sniper_smart_money_copy_shadow.sql"
 WORKER = ROOT / "sniper_discovery_feed.py"
 
 
