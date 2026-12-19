@@ -4512,6 +4512,40 @@ async def sniper_wallet_reconciliation_scan(request):
         target_slot = state.get("scanTargetSlot")
         target_balance_lamports = state.get("scanTargetBalanceLamports")
 
+        # A previous request may have persisted the history boundary but timed
+        # out while finalizing the balance comparison. Resume from that durable
+        # state directly; do not ask the RPC provider for another signature page.
+        if state.get("historyBoundaryReached") is True:
+            if (not isinstance(target_slot, int) or isinstance(target_slot, bool)
+                or not isinstance(target_balance_lamports, int)
+                or isinstance(target_balance_lamports, bool)):
+                raise RuntimeError("Persisted reconciliation finalization snapshot is invalid")
+            finalized = await _supabase_request(
+                "POST", "rpc/sniper_wallet_reconciliation_finalize",
+                payload={
+                    "p_telegram_id": int(telegram_id),
+                    "p_wallet_id": wallet_id,
+                    "p_observed_balance_lamports": target_balance_lamports,
+                    "p_target_slot": target_slot,
+                },
+            )
+            complete = isinstance(finalized, dict) and finalized.get("status") == "history_complete"
+            return web.json_response({
+                "ok": complete,
+                "complete": complete,
+                "pageTransactions": 0,
+                "progress": {
+                    "saved": True,
+                    "transactionCount": state.get("scannedTransactionCount", 0),
+                    "deltaLamports": state.get("scannedDeltaLamports", 0),
+                    "cursor": cursor,
+                    "boundaryReached": True,
+                    "status": finalized.get("status") if isinstance(finalized, dict) else "finalization_pending",
+                },
+                "finalization": finalized,
+                "note": "Finalization resumed from the persisted snapshot; no history page was re-read. A balance mismatch never enables live trading.",
+            }, headers={"Cache-Control": "no-store"})
+
         timeout = ClientTimeout(total=55, connect=5)
         async with ClientSession(timeout=timeout) as session:
             async def rpc(method, params, request_id):

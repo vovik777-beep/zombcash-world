@@ -55,6 +55,21 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
         source = ast.get_source_segment(API, FUNCTIONS["sniper_wallet_reconciliation_scan"])
         self.assertIn('"limit": 25', source)
 
+    def test_saved_history_boundary_resumes_finalization_without_rpc_page(self):
+        source = ast.get_source_segment(API, FUNCTIONS["sniper_wallet_reconciliation_scan"])
+        self.assertIn('state.get("historyBoundaryReached") is True', source)
+        self.assertIn('state.get("scanTargetSlot")', source)
+        self.assertIn('state.get("scanTargetBalanceLamports")', source)
+        self.assertIn('"rpc/sniper_wallet_reconciliation_finalize"', source)
+        boundary_branch = source.index('if state.get("historyBoundaryReached") is True:')
+        finalize_call = source.index('"rpc/sniper_wallet_reconciliation_finalize"', boundary_branch)
+        rpc_session = source.index('async with ClientSession(timeout=timeout) as session:', boundary_branch)
+        signature_page = source.index('"getSignaturesForAddress"', boundary_branch)
+        self.assertLess(finalize_call, rpc_session)
+        self.assertLess(rpc_session, signature_page)
+        self.assertIn('"pageTransactions": 0', source)
+        self.assertIn('"history page was re-read"', source)
+
 
     def test_wallet_balance_endpoint_includes_both_spl_token_programs(self):
         self.assertIn("sniper_wallet_balance", FUNCTIONS)
