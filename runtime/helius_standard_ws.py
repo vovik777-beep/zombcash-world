@@ -62,6 +62,15 @@ def _select_trade_provider(helius_ws_url, quicknode_ws_url, helius_blocked_until
     return "helius" if helius_ws_url else "quicknode"
 
 
+def _should_failover_helius(provider, quicknode_ws_url, error):
+    """Identify Helius RPC failures that must escape the per-transaction handler."""
+    return (
+        provider == "helius"
+        and bool(quicknode_ws_url)
+        and str(error).startswith("helius_get_transaction_")
+    )
+
+
 def _number(value):
     try:
         result = float(value)
@@ -595,6 +604,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                     except asyncio.CancelledError:
                                         raise
                                     except Exception as exc:
+                                        if _should_failover_helius(provider, quicknode_ws_url, exc):
+                                            raise
                                         state["heliusError"] = type(exc).__name__
                                         log.warning("[Sniper] Helius transaction processing failed (%s)", type(exc).__name__)
                         elif message.type == WSMsgType.ERROR:
