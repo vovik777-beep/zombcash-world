@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from collections import deque
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -18,6 +19,9 @@ log = logging.getLogger("zombcash.sniper.discovery")
 DEX_API = "https://api.dexscreener.com"
 GECKO_API = "https://api.geckoterminal.com/api/v2"
 POLL_SECONDS = 120
+GMGN_FAST_POLL_SECONDS = 25
+GMGN_FAST_MAX_MINTS = 25
+GMGN_RETRY_SECONDS = 60
 MAX_MINTS = 180
 MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
 WRAPPED_SOL = "So11111111111111111111111111111111111111112"
@@ -25,6 +29,9 @@ WRAPPED_SOL = "So11111111111111111111111111111111111111112"
 _DISCOVERY_SUBSCRIPTION_UNTIL: dict[str, float] = {}
 DISCOVERY_SUBSCRIPTION_TTL_SECONDS = 600
 DISCOVERY_SUBSCRIPTION_BATCH = 30
+DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS = 120
+_GMGN_SUBSCRIPTION_TIMES = deque()
+_OTHER_SUBSCRIPTION_TIMES = deque()
 DEX_SOURCE_BACKOFF_UNTIL = 0.0
 DEX_SOURCE_BACKOFF_SECONDS = 180
 
@@ -66,7 +73,9 @@ def _remember(bucket, mint, source, detail=None):
     row = bucket.setdefault(mint, {"sources": set(), "details": {}})
     row["sources"].add(source)
     if detail:
-        row["details"][source] = detail
+        previous = row["details"].get(source) or {}
+        if not previous.get("source_message_at") or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"]):
+            row["details"][source] = detail
 
 
 async def _json(session, url, *, headers=None, params=None):
@@ -181,29 +190,18 @@ async def _load_telegram_rss(session, bucket, stats):
 
 async def _load_gmgn_events(supabase_request, bucket, stats):
     """Merge fresh GMGN Telegram event alerts into the shared discovery candidate bucket."""
-    lookback_minutes = max(5, min(60, int(_num(os.getenv("SNIPER_GMGN_LOOKBACK_MINUTES"), 30))))
+    # The hot worker only revisits the recent recovery window; old messages
+    # must not repeatedly refresh a candidate's last_seen_at.
+    lookback_minutes = max(2, min(5, int(_num(os.getenv("SNIPER_GMGN_LOOKBACK_MINUTES"), 5))))
     cutoff = datetime.now(timezone.utc).timestamp() - lookback_minutes * 60
     try:
-        rows = await supabase_request(
-            "GET", "sniper_gmgn_signal_events",
-            params={
-                "select": "id,event_source,event_types,mint,source_name,source_message_at,received_at,metrics,telegram_message_id",
-                "mint": "not.is.null",
-                "received_at": "gte." + datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
-                "order": "received_at.desc",
-                "limit": "250",
-            },
-        )
         count = 0
         unique_mints = set()
-        try:
-            setting_rows = await supabase_request(
-                "GET", "sniper_smart_money_source_settings",
-                params={"select": "enabled,pump_alert_enabled,fdv_surge_enabled,kol_buy_enabled", "singleton": "eq.true", "limit": "1"},
-            )
-            settings = setting_rows[0] if isinstance(setting_rows, list) and setting_rows else {}
-        except Exception:
-            settings = {"enabled": False, "pump_alert_enabled": False, "fdv_surge_enabled": False, "kol_buy_enabled": False}
+        setting_rows = await supabase_request(
+            "GET", "sniper_smart_money_source_settings",
+            params={"select": "enabled,pump_alert_enabled,fdv_surge_enabled,kol_buy_enabled", "singleton": "eq.true", "limit": "1"},
+        )
+        settings = setting_rows[0] if isinstance(setting_rows, list) and setting_rows else {}
         strategy_events = {
             "pump_alert": {"pump_alert", "pump_completed"},
             "fdv_surge": {"fdv_surge"},
@@ -211,11 +209,28 @@ async def _load_gmgn_events(supabase_request, bucket, stats):
             "kol_buy": {"kol_buy", "kol_fomo"},
         }
         enabled_strategies = {
-            "pump_alert": settings.get("pump_alert_enabled", True) is True,
-            "fdv_surge": settings.get("fdv_surge_enabled", True) is True,
-            "smart_money": settings.get("enabled", True) is True,
-            "kol_buy": settings.get("kol_buy_enabled", True) is True,
+            "pump_alert": settings.get("pump_alert_enabled", False) is True,
+            "fdv_surge": settings.get("fdv_surge_enabled", False) is True,
+            "smart_money": settings.get("enabled", False) is True,
+            "kol_buy": settings.get("kol_buy_enabled", False) is True,
         }
+        wanted = sorted({kind for name, kinds in strategy_events.items()
+                         if enabled_strategies[name] for kind in kinds})
+        if not wanted:
+            stats["gmgn_telegram"] = 0
+            stats["gmgn_unique_mints"] = 0
+            return
+        rows = await supabase_request(
+            "GET", "sniper_gmgn_signal_events",
+            params={
+                "select": "id,event_source,event_types,mint,source_name,source_message_at,received_at,metrics,telegram_message_id",
+                "mint": "not.is.null",
+                "event_types": "ov.{" + ",".join(wanted) + "}",
+                "received_at": "gte." + datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
+                "order": "received_at.desc",
+                "limit": "250",
+            },
+        )
         for event in rows if isinstance(rows, list) else []:
             mint = str(event.get("mint") or "").strip()
             if not MINT_RE.fullmatch(mint):
@@ -308,18 +323,20 @@ def _best_sol_pair(rows, mint):
     return max(matches, key=lambda x: x[0])[1] if matches else None
 
 
-async def _enrich_candidates(session, bucket):
+async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
+    global DEX_SOURCE_BACKOFF_UNTIL
     # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
     gmgn_mints = [mint for mint, row in bucket.items() if any(key.startswith('gmgn_') for key in row.get('sources', set()))]
     other_mints = [mint for mint in bucket if mint not in set(gmgn_mints)]
-    mints = (gmgn_mints + other_mints)[:MAX_MINTS]
+    mints = (gmgn_mints + other_mints)[:max_mints]
     enriched = []
+    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+        return [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
     for offset in range(0, len(mints), 25):
         batch = mints[offset:offset + 25]
         try:
             rows = await _json(session, f"{DEX_API}/tokens/v1/solana/{','.join(batch)}")
         except Exception as exc:
-            global DEX_SOURCE_BACKOFF_UNTIL
             message = str(exc).lower()
             if "rate_limited" in message or "429" in message:
                 DEX_SOURCE_BACKOFF_UNTIL = max(
@@ -375,7 +392,156 @@ async def _enrich_candidates(session, bucket):
     return enriched
 
 
-async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues,
+async def _refresh_smart_money_phases(supabase_request):
+    """Keep scoring and ingestion in separate, bounded, sequential RPCs."""
+    result = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+    if not isinstance(result, dict) or result.get("phase") not in {"score", "ingest"}:
+        return result  # Compatible with old RPCs and advisory-lock busy responses.
+    totals = dict(result)
+    counters = ("ingested", "wallets_updated", "signals_created", "pruned_observations")
+    last = result
+    for _ in range(2):
+        if last.get("busy") or totals.get("ingested", 0) >= 3000:
+            break
+        if last.get("phase") == "ingest" and int(last.get("ingested") or 0) < int(last.get("batch_size") or 1500):
+            break
+        await asyncio.sleep(0.25)
+        last = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+        if not isinstance(last, dict) or last.get("phase") not in {"score", "ingest"}:
+            break
+        for key in counters:
+            totals[key] = int(totals.get(key) or 0) + int(last.get(key) or 0)
+        totals["phase"] = last["phase"]
+    return totals
+
+
+def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False):
+    """Preserve the old aggregate subscription budget; reserve capacity for each feed."""
+    now_mono = time.monotonic()
+    now_ms = int(time.time() * 1000)
+    for mint, until in list(_DISCOVERY_SUBSCRIPTION_UNTIL.items()):
+        if until <= now_mono:
+            _DISCOVERY_SUBSCRIPTION_UNTIL.pop(mint, None)
+    for history in (_GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES):
+        while history and history[0] <= now_mono - DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS:
+            history.popleft()
+    history = _GMGN_SUBSCRIPTION_TIMES if gmgn else _OTHER_SUBSCRIPTION_TIMES
+    # 20 GMGN + 10 general per 120 seconds: no increase in provider demand.
+    per_source_cap = 20 if gmgn else 10
+    per_sweep_cap = 6 if gmgn else DISCOVERY_SUBSCRIPTION_BATCH
+    queued = 0
+    for row in rows:
+        if (queued >= per_sweep_cap or len(history) >= per_source_cap
+                or len(_GMGN_SUBSCRIPTION_TIMES) + len(_OTHER_SUBSCRIPTION_TIMES) >= DISCOVERY_SUBSCRIPTION_BATCH):
+            break
+        mint = row["mint"]
+        if _DISCOVERY_SUBSCRIPTION_UNTIL.get(mint, 0) > now_mono:
+            continue
+        index = shrine_socket_shard_index(mint, shard_count)
+        if enqueue_fresh_launch_mint(dex_mint_queues[index], mint, now_ms, feed_state):
+            _DISCOVERY_SUBSCRIPTION_UNTIL[mint] = now_mono + DISCOVERY_SUBSCRIPTION_TTL_SECONDS
+            history.append(now_mono)
+            queued += 1
+    return queued
+
+
+def _gmgn_event_key(source_row):
+    details = source_row.get("details") or {}
+    return tuple(sorted({str(value.get("event_id")) for key, value in details.items()
+                         if key.startswith("gmgn_") and isinstance(value, dict) and value.get("event_id") is not None}))
+
+
+async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, *, shard_count):
+    """Observe new channel alerts before slow enrichment; keep requests bounded."""
+    seen = {}
+    fallback_seen = {}
+    retry_at = {}
+    timeout = ClientTimeout(total=8, connect=4)
+    headers = {"User-Agent": "ZombieCash-SocialDiscovery/1.0", "accept": "application/json"}
+    while True:
+        started = time.monotonic()
+        if not launch_enabled.is_set():
+            await asyncio.sleep(GMGN_FAST_POLL_SECONDS)
+            continue
+        if not _source_enabled("GMGN_TG_ENABLED", True):
+            feed_state["gmgnFastStatus"] = "disabled"
+            await asyncio.sleep(GMGN_FAST_POLL_SECONDS)
+            continue
+        try:
+            bucket, stats = {}, {}
+            await _load_gmgn_events(supabase_request, bucket, stats)
+            now = time.monotonic()
+            for cache in (seen, fallback_seen, retry_at):
+                for key, until in list(cache.items()):
+                    if until <= now:
+                        cache.pop(key, None)
+            # Observe eligible-source alerts immediately, before DEX HTTP or database writes.
+            queued = _queue_discovery_subscriptions(
+                ({"mint": mint} for mint in bucket), dex_mint_queues, feed_state, shard_count, gmgn=True)
+            selected = {}
+            for mint, source in bucket.items():
+                key = (mint, _gmgn_event_key(source))
+                if key in seen or retry_at.get(mint, 0) > now:
+                    continue
+                # During a provider backoff, persist each new alert once (fail-closed).
+                if now < DEX_SOURCE_BACKOFF_UNTIL and key in fallback_seen:
+                    continue
+                selected[mint] = source
+                if len(selected) >= GMGN_FAST_MAX_MINTS:
+                    break
+            if selected:
+                async with ClientSession(timeout=timeout, headers=headers) as session:
+                    rows = await _enrich_candidates(session, selected, max_mints=GMGN_FAST_MAX_MINTS)
+                rows_to_store = []
+                for row in rows:
+                    mint = row["mint"]
+                    key = (mint, _gmgn_event_key(selected[mint]))
+                    retry_at[mint] = now + GMGN_RETRY_SECONDS
+                    if row.get("pair_address") or key not in fallback_seen:
+                        rows_to_store.append(row)
+                if rows_to_store:
+                    stored = await supabase_request(
+                        "POST", "rpc/sniper_discovery_ingest_batch", payload={"p_rows": rows_to_store})
+                    for row in rows_to_store:
+                        mint = row["mint"]
+                        key = (mint, _gmgn_event_key(selected[mint]))
+                        if row.get("pair_address"):
+                            seen[key] = now + 600
+                        else:
+                            fallback_seen[key] = now + 600
+                else:
+                    stored = 0
+            else:
+                rows_to_store, stored = [], 0
+            feed_state["gmgnFastStatus"] = "collecting" if stats.get("gmgn_telegram") != "error" else "unavailable"
+            feed_state["gmgnFastLastAt"] = int(time.time() * 1000)
+            feed_state["gmgnFastMetrics"] = {**stats, "new_subscriptions": queued,
+                "stored": len(rows_to_store), "market_pairs": sum(bool(row.get("pair_address")) for row in rows_to_store)}
+            if queued or rows_to_store:
+                log.info("[Discovery GMGN] alerts=%s queued=%s stored=%s pairs=%s",
+                         len(bucket), queued, len(rows_to_store), feed_state["gmgnFastMetrics"]["market_pairs"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            feed_state["gmgnFastStatus"] = "unavailable"
+            log.info("[Discovery GMGN] Fast sweep unavailable (%s)", type(exc).__name__)
+        await asyncio.sleep(max(1, GMGN_FAST_POLL_SECONDS - (time.monotonic() - started)))
+
+
+async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, *, shard_count=2):
+    tasks = [
+        asyncio.create_task(_gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
+        asyncio.create_task(_general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
+    ]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues,
                                   feed_state, *, shard_count=2):
     """Collect published token addresses, enrich them, and observe trades in Shadow only."""
     timeout = ClientTimeout(total=22, connect=6)
@@ -401,46 +567,20 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                     await _load_telegram_rss(session, bucket, stats)
                 else:
                     stats["telegram_public"] = "disabled"
-                if _source_enabled("GMGN_TG_ENABLED", True):
-                    await _load_gmgn_events(supabase_request, bucket, stats)
-                else:
-                    stats["gmgn_telegram"] = "disabled"
+                fast_stats = feed_state.get("gmgnFastMetrics") or {}
+                stats["gmgn_telegram"] = fast_stats.get("gmgn_telegram", feed_state.get("gmgnFastStatus", "starting"))
+                stats["gmgn_unique_mints"] = fast_stats.get("gmgn_unique_mints", 0)
                 rows = await _enrich_candidates(session, bucket)
             if rows:
                 stored = await supabase_request(
                     "POST", "rpc/sniper_discovery_ingest_batch",
                     payload={"p_rows": rows},
                 )
-                queued = 0
                 now_ms = int(time.time() * 1000)
-                now_mono = time.monotonic()
-                # Persist every enriched address, but only subscribe to the strongest 30
-                # per sweep; avoid re-queuing the same mint every 45 seconds.
-                ranked_rows = sorted(
-                    rows,
-                    key=lambda item: (
-                        1 if any(str(key).startswith("gmgn_") for key in (item.get("source_keys") or [])) else 0,
-                        _num(item.get("liquidity_usd")),
-                        _num(item.get("volume_h1_usd")),
-                        int(item.get("buys_m5") or 0),
-                        len(item.get("source_keys") or []),
-                    ),
-                    reverse=True,
-                )
-                for mint, until in list(_DISCOVERY_SUBSCRIPTION_UNTIL.items()):
-                    if until <= now_mono:
-                        _DISCOVERY_SUBSCRIPTION_UNTIL.pop(mint, None)
-                for row in ranked_rows:
-                    if queued >= DISCOVERY_SUBSCRIPTION_BATCH:
-                        break
-                    mint = row["mint"]
-                    if _DISCOVERY_SUBSCRIPTION_UNTIL.get(mint, 0) > now_mono:
-                        continue
-                    index = shrine_socket_shard_index(mint, shard_count)
-                    queue = dex_mint_queues[index]
-                    if enqueue_fresh_launch_mint(queue, mint, now_ms, feed_state):
-                        _DISCOVERY_SUBSCRIPTION_UNTIL[mint] = now_mono + DISCOVERY_SUBSCRIPTION_TTL_SECONDS
-                        queued += 1
+                ranked_rows = sorted(rows, key=lambda item: (
+                    _num(item.get("liquidity_usd")), _num(item.get("volume_h1_usd")),
+                    int(item.get("buys_m5") or 0), len(item.get("source_keys") or [])), reverse=True)
+                queued = _queue_discovery_subscriptions(ranked_rows, dex_mint_queues, feed_state, shard_count)
                 feed_state["discoveryStatus"] = "shadow_collecting"
                 feed_state["discoveryLastAt"] = now_ms
                 feed_state["discoverySources"] = stats
@@ -481,7 +621,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             feed_state["smartMoneyShadowExitsLastSweep"] = 0
         else:
             try:
-                smart_money = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+                smart_money = await _refresh_smart_money_phases(supabase_request)
                 feed_state["smartMoneyStatus"] = "shadow_collecting"
                 feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
                 feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
