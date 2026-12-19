@@ -1748,7 +1748,7 @@ def save_gmgn_signal_event(event):
     except FileNotFoundError:
         pass
     with open(GMGN_SIGNAL_EVENTS_FILE, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(event, ensure_ascii=False) + "\\n")
+        handle.write(json.dumps(event, ensure_ascii=False) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
     return True
