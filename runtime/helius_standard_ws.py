@@ -542,9 +542,6 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                                     state["heliusError"] = type(fallback_exc).__name__
                                                     log.warning("[Sniper] Helius Pump.fun log trade persistence failed (%s)", type(fallback_exc).__name__)
                                 if lookup:
-                                    seen_signatures.add(signature)
-                                    if len(seen_signatures) > 2000:
-                                        seen_signatures.clear()
                                     state["heliusTransactionsLookedUp"] = int(state.get("heliusTransactionsLookedUp", 0)) + 1
                                     rpc_payload = {
                                         "jsonrpc": "2.0", "id": request_id,
@@ -583,6 +580,12 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                                 state["tradeFeedProvider"] = "quicknode"
                                                 raise RuntimeError(f"helius_get_transaction_http_{response_status}")
                                             continue
+                                        # Do not mark the signature as seen until getTransaction
+                                        # returned a valid JSON-RPC response. On 429/network/provider
+                                        # errors the notification can then be retried after failover.
+                                        seen_signatures.add(signature)
+                                        if len(seen_signatures) > 2000:
+                                            seen_signatures.clear()
                                         if not launch_enabled.is_set():
                                             break
                                         normalized = _normalize_helius_trade_event(
