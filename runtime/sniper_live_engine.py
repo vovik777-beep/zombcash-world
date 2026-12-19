@@ -724,7 +724,7 @@ async def _submit_live_sell_in_chunks(
             }
 
         refreshed = await supabase_request(
-            "POST", "rpc/sniper_live_open_positions_v2", payload={}
+            "POST", "rpc/sniper_live_open_positions_v3", payload={}
         )
         # A malformed/failed read does not prove that the position closed.
         if not isinstance(refreshed, list):
@@ -799,7 +799,7 @@ async def manual_close_live_position(
     except (TypeError, ValueError, AttributeError) as exc:
         raise ValueError("invalid_live_position_id") from exc
 
-    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+    rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v3", payload={})
     if not isinstance(rows, list):
         raise RuntimeError("live_positions_unavailable")
     position = next((
@@ -822,7 +822,7 @@ async def manual_close_live_position(
     async with _live_sell_position_lock(telegram_id, mint):
         # Refresh after acquiring the lock: another worker may have sold a chunk
         # while this caller waited, so never reuse a stale token quantity.
-        rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v2", payload={})
+        rows = await supabase_request("POST", "rpc/sniper_live_open_positions_v3", payload={})
         if not isinstance(rows, list):
             raise RuntimeError("live_positions_unavailable")
         position = next((
@@ -1210,7 +1210,7 @@ async def process_live_exit_positions(
     simulate_sell: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     unknown_sell_orders: list[dict] | None = None,
     stale_probe_schedule: dict[str, float] | None = None,
-    position_snapshot_rpc: str = "rpc/sniper_live_open_positions_v2",
+    position_snapshot_rpc: str = "rpc/sniper_live_open_positions_v3",
 ) -> dict:
     # Never auto-park an open position after a failed SELL. Failed orders are
     # terminal and can be retried after a fresh chain-balance + quote preflight.
@@ -1461,6 +1461,57 @@ async def process_live_exit_positions(
                         reason = fresh_price_reason
                     elif not _dex_idle_exit_due(fresh_row, fresh_now):
                         changed_signal += 1
+                        log.info(
+                            "[Sniper] Exit signal expired before SELL mint=%s reason=dex_stagnant",
+                            mint,
+                        )
+                        continue
+                elif reason == "stagnant":
+                    # The idle clock can advance/change while the worker waits
+                    # for the per-mint lock and fresh DB snapshot. Never reuse
+                    # the earlier snapshot's stagnant decision.
+                    fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+                    idle_seconds = int(fresh_row.get("idle_exit_seconds") or 0)
+                    last_movement_at = (
+                        _parse_datetime(fresh_row.get("last_movement_at"))
+                        or _parse_datetime(fresh_row.get("opened_at"))
+                    )
+                    if (
+                        fresh_row.get("execution_route") == "jupiter"
+                        or idle_seconds <= 0
+                        or last_movement_at is None
+                        or fresh_now < last_movement_at + timedelta(seconds=idle_seconds)
+                    ):
+                        changed_signal += 1
+                        log.info(
+                            "[Sniper] Exit signal expired before SELL mint=%s reason=stagnant idle_seconds=%s",
+                            mint, idle_seconds,
+                        )
+                        continue
+                elif reason == "flash_dump":
+                    # Flash-dump is computed by a DB RPC and may reverse while
+                    # this worker waits for the position lock. Re-read it under
+                    # the lock; a stale emergency flag must never liquidate.
+                    try:
+                        fresh_flash_rows = await supabase_request(
+                            "POST", "rpc/sniper_live_flash_dump_mints", payload={}
+                        )
+                    except Exception as exc:
+                        log.warning(
+                            "[Sniper] Flash-dump revalidation unavailable; SELL held mint=%s (%s)",
+                            mint, type(exc).__name__,
+                        )
+                        changed_signal += 1
+                        continue
+                    if not isinstance(fresh_flash_rows, list) or not any(
+                        isinstance(item, dict) and str(item.get("mint") or "") == mint
+                        for item in fresh_flash_rows
+                    ):
+                        changed_signal += 1
+                        log.info(
+                            "[Sniper] Exit signal expired before SELL mint=%s reason=flash_dump",
+                            mint,
+                        )
                         continue
 
                 # The current row's last_exit_order_id plus the database retry
@@ -1483,9 +1534,26 @@ async def process_live_exit_positions(
                         )
                         continue
 
+                fresh_mark_at = _parse_datetime(fresh_row.get("last_mark_at"))
+                fresh_movement_at = (
+                    _parse_datetime(fresh_row.get("last_movement_at"))
+                    or _parse_datetime(fresh_row.get("opened_at"))
+                )
+                fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+                mark_age_ms = (
+                    round(max(0.0, (fresh_now - fresh_mark_at).total_seconds()) * 1000)
+                    if fresh_mark_at else None
+                )
+                movement_age_s = (
+                    round(max(0.0, (fresh_now - fresh_movement_at).total_seconds()), 1)
+                    if fresh_movement_at else None
+                )
                 log.info(
-                    "[Sniper] Live SELL serialized preflight mint=%s quantity=%s reason=%s",
-                    mint, str(fresh_quantity), reason,
+                    "[Sniper] Live SELL serialized preflight mint=%s quantity=%s reason=%s route=%s net_pnl_pct=%s peak_net_pnl_pct=%s mark_price=%s entry_price=%s mark_age_ms=%s movement_age_s=%s idle_exit_seconds=%s",
+                    mint, str(fresh_quantity), reason, fresh_row.get("execution_route"),
+                    fresh_row.get("net_pnl_pct"), fresh_row.get("peak_net_pnl_pct"),
+                    fresh_row.get("last_mark_price"), fresh_row.get("entry_price"),
+                    mark_age_ms, movement_age_s, fresh_row.get("idle_exit_seconds"),
                 )
                 target_quantity = fresh_quantity
                 if reason == "take_profit_stage_1":
