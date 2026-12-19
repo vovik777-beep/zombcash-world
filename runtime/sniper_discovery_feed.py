@@ -53,6 +53,11 @@ def _csv_env(name, fallback):
         return list(fallback)
     return [x.strip().lstrip("@") for x in raw.split(",") if x.strip()]
 
+def _source_enabled(name: str, default: bool = True) -> bool:
+    """Per-source kill switch. Values 0/false/off/disabled turn a feed off."""
+    raw = os.getenv(name, str(default)).strip().lower()
+    return raw not in {"0", "false", "no", "off", "disabled"}
+
 
 def _remember(bucket, mint, source, detail=None):
     if not MINT_RE.fullmatch(str(mint or "")):
@@ -73,11 +78,22 @@ async def _json(session, url, *, headers=None, params=None):
 
 async def _load_dex_sources(session, bucket, stats):
     global DEX_SOURCE_BACKOFF_UNTIL
-    endpoints = (
-        ("dex_latest_boost", f"{DEX_API}/token-boosts/latest/v1"),
-        ("dex_top_boost", f"{DEX_API}/token-boosts/top/v1"),
-        ("dex_latest_ads", f"{DEX_API}/ads/latest/v1"),
+    endpoints = tuple(
+        (source, url) for source, url, switch in (
+            ("dex_latest_boost", f"{DEX_API}/token-boosts/latest/v1", "SNIPER_SOURCE_DEX_LATEST_BOOST"),
+            ("dex_top_boost", f"{DEX_API}/token-boosts/top/v1", "SNIPER_SOURCE_DEX_TOP_BOOST"),
+            ("dex_latest_ads", f"{DEX_API}/ads/latest/v1", "SNIPER_SOURCE_DEX_LATEST_ADS"),
+        ) if _source_enabled(switch)
     )
+    for source, _url, switch in (
+        ("dex_latest_boost", "", "SNIPER_SOURCE_DEX_LATEST_BOOST"),
+        ("dex_top_boost", "", "SNIPER_SOURCE_DEX_TOP_BOOST"),
+        ("dex_latest_ads", "", "SNIPER_SOURCE_DEX_LATEST_ADS"),
+    ):
+        if not _source_enabled(switch):
+            stats[source] = "disabled"
+    if not endpoints:
+        return
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         for source, _url in endpoints:
             stats[source] = "backoff"
@@ -133,6 +149,10 @@ async def _load_telegram_rss(session, bucket, stats):
     channels = _csv_env("SNIPER_DISCOVERY_TELEGRAM_CHANNELS", DEFAULT_TELEGRAM_CHANNELS)
     total = 0
     for channel in channels:
+        switch = "SNIPER_SOURCE_TELEGRAM_" + re.sub(r"[^A-Z0-9]+", "_", channel.upper()).strip("_")
+        if not _source_enabled(switch):
+            stats["telegram:" + channel] = "disabled"
+            continue
         source = "telegram:" + channel
         try:
             async with session.get(
@@ -234,8 +254,15 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             bucket = {}
             stats = {}
             async with ClientSession(timeout=timeout, headers=headers) as session:
-                await _load_dex_sources(session, bucket, stats)
-                await _load_telegram_rss(session, bucket, stats)
+                if _source_enabled("SNIPER_SOURCE_DEXSCREENER", True):
+                    await _load_dex_sources(session, bucket, stats)
+                else:
+                    for key in ("dex_latest_boost", "dex_top_boost", "dex_latest_ads"):
+                        stats[key] = "disabled"
+                if _source_enabled("SNIPER_SOURCE_TELEGRAM_PUBLIC", True):
+                    await _load_telegram_rss(session, bucket, stats)
+                else:
+                    stats["telegram_public"] = "disabled"
                 rows = await _enrich_candidates(session, bucket)
             if rows:
                 stored = await supabase_request(
