@@ -1670,7 +1670,7 @@ def parse_gmgn_forwarded_message(message, text):
     raw = str(text or "").strip()
     if not raw:
         return None
-    signal_body = re.split(r"\\n\\s*(?:🔥\\s*)?NEW:", raw, maxsplit=1, flags=re.IGNORECASE)[0]
+    signal_body = re.split(r"\n\s*(?:🔥\s*)?NEW:", raw, maxsplit=1, flags=re.IGNORECASE)[0]
     lowered = signal_body.lower()
     signal_terms = (
         "smart money", "kol fomo", "kol buy", "heavy bought", "large buy",
@@ -1732,9 +1732,9 @@ def parse_gmgn_forwarded_message(message, text):
         "forwarded_from_user": origin_value(getattr(forward_user, "username", None)) if forward_user else None,
         "metrics": {
             "price_change_5m_pct": metric(r"5m[^\n]*?([+-]?\d+(?:\.\d+)?)\s*%"),
-            "volume_5m_usd": metric(r"5m\s*TXs/Vol\s*:[^/]+/\s*\$?([\d,.]+)\s*([KMB]?)"),
-            "market_cap_usd": metric(r"(?:MCP|MC|Market Cap)\s*:\s*\$?([\d,.]+)\s*([KMB]?)"),
-            "holders": metric(r"(?:Holder|Holders)\s*:\s*([\d,]+)"),
+            "volume_5m_usd": metric(r"5m\s*TXs/Vol\s*:\s*[\d,]+\s*/\s*\$?([\d,.]+)\s*([KMB]?)", scaled=True),
+            "market_cap_usd": metric(r"(?:MCP|MC|Market Cap)\s*:\s*\$?([\d,.]+)\s*([KMB]?)", scaled=True),
+            "holders": metric(r"(?:Holder|Holders)\s*:\s*([\d,]+)", integer=True),
             "top10_pct": metric(r"TOP\s*10\s*:\s*([\d.]+)\s*%"),
         },
         "raw_text": raw[:12000],
