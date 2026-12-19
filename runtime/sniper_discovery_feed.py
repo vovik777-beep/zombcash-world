@@ -12,6 +12,7 @@ from urllib.parse import quote
 from aiohttp import ClientSession, ClientTimeout
 
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
+from smart_money_shadow_policy import evaluate_shadow_exit
 
 log = logging.getLogger("zombcash.sniper.discovery")
 DEX_API = "https://api.dexscreener.com"
@@ -480,24 +481,19 @@ async def _run_smart_money_shadow_positions(supabase_request, feed_state):
         peak_old = _num(position.get("peak_price_sol"), entry)
         if price <= 0 or entry <= 0:
             continue
-        peak = max(peak_old, price)
-        pnl_pct = (price / entry - 1.0) * 100.0
-        # Model 1% fee on each side for a conservative net paper result.
-        net_pnl_pct = ((price / entry) * 0.99 * 0.99 - 1.0) * 100.0
-        armed = bool(position.get("trailing_armed")) or net_pnl_pct >= 30.0
-        trailing_stop = peak * 0.85 if armed else None
-        reason = None
-        if net_pnl_pct <= -30.0:
-            reason = "stop_loss"
-        elif armed and price <= trailing_stop:
-            reason = "trailing_stop"
+        decision = evaluate_shadow_exit(
+            entry, price, peak_old, position.get("trailing_armed"),
+            stop_loss_pct=30.0, trailing_trigger_pct=30.0,
+            trailing_distance_pct=15.0, fee_rate=0.01,
+        )
+        reason = decision["exit_reason"]
         patch = {
             "last_price_sol": price,
-            "peak_price_sol": peak,
-            "pnl_pct": pnl_pct,
-            "net_pnl_pct": net_pnl_pct,
-            "trailing_armed": armed,
-            "trailing_stop_price_sol": trailing_stop,
+            "peak_price_sol": decision["peak_price"],
+            "pnl_pct": decision["pnl_pct"],
+            "net_pnl_pct": decision["net_pnl_pct"],
+            "trailing_armed": decision["trailing_armed"],
+            "trailing_stop_price_sol": decision["trailing_stop_price"],
             "updated_at": now.isoformat(),
         }
         if reason:
