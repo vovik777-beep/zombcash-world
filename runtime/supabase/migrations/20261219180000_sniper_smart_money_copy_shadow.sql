@@ -81,10 +81,17 @@ begin
   from (
     select tt.*
     from sniper.token_trades tt
-    where tt.received_at >= pg_catalog.now()-interval '15 minutes'
+    where tt.received_at >= pg_catalog.now()-interval '30 days'
       and tt.trader is not null and tt.signature is not null
       and lower(tt.side) in ('buy','sell')
       and coalesce(tt.sol_amount,0)>0 and coalesce(tt.token_amount,0)>0
+      -- Drain the 30-day backlog in non-overlapping batches, then keep up
+      -- with new trades. Without this anti-join every refresh repeats the
+      -- same newest 10k rows and permanently misses the rest.
+      and not exists (
+        select 1 from sniper.smart_money_trade_observations seen
+        where seen.signature=tt.signature
+      )
     order by tt.received_at desc
     limit 10000
   ) t
@@ -111,7 +118,7 @@ begin
       from sniper.smart_money_trade_observations
       where event_at >= pg_catalog.now()-interval '30 days'
       order by event_at desc
-      limit 100000
+      limit 250000
     ) observed
     group by trader,mint
     having sum(token_amount) filter(where side='buy')>0
