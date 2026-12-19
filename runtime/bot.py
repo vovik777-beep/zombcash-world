@@ -1723,11 +1723,11 @@ def parse_gmgn_forwarded_message(message, text):
         "telegram_message_id": int(message.message_id),
         "forwarded_from_user": origin_value(getattr(forward_user, "username", None)) if forward_user else None,
         "metrics": {
-            "price_change_5m_pct": metric(r"5m[^\\n]*?([+-]?\\d+(?:\\.\\d+)?)\\s*%"),
-            "volume_5m_usd": metric(r"5m\\s*TXs/Vol\\s*:[^/]+/\\s*\\$?([\\d,.]+)\\s*([KMB]?)"),
-            "market_cap_usd": metric(r"(?:MCP|MC|Market Cap)\\s*:\\s*\\$?([\\d,.]+)\\s*([KMB]?)"),
-            "holders": metric(r"(?:Holder|Holders)\\s*:\\s*([\\d,]+)"),
-            "top10_pct": metric(r"TOP\\s*10\\s*:\\s*([\\d.]+)\\s*%"),
+            "price_change_5m_pct": metric(r"5m[^\n]*?([+-]?\d+(?:\.\d+)?)\s*%"),
+            "volume_5m_usd": metric(r"5m\s*TXs/Vol\s*:[^/]+/\s*\$?([\d,.]+)\s*([KMB]?)"),
+            "market_cap_usd": metric(r"(?:MCP|MC|Market Cap)\s*:\s*\$?([\d,.]+)\s*([KMB]?)"),
+            "holders": metric(r"(?:Holder|Holders)\s*:\s*([\d,]+)"),
+            "top10_pct": metric(r"TOP\s*10\s*:\s*([\d.]+)\s*%"),
         },
         "raw_text": raw[:12000],
     }
