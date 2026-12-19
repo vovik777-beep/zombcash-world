@@ -76,7 +76,6 @@ async def _load_dex_sources(session, bucket, stats):
     endpoints = (
         ("dex_latest_boost", f"{DEX_API}/token-boosts/latest/v1"),
         ("dex_top_boost", f"{DEX_API}/token-boosts/top/v1"),
-        ("dex_latest_profiles", f"{DEX_API}/token-profiles/latest/v1"),
         ("dex_latest_ads", f"{DEX_API}/ads/latest/v1"),
     )
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
@@ -236,7 +235,6 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             stats = {}
             async with ClientSession(timeout=timeout, headers=headers) as session:
                 await _load_dex_sources(session, bucket, stats)
-                await _load_gecko_new_pools(session, bucket, stats)
                 await _load_telegram_rss(session, bucket, stats)
                 rows = await _enrich_candidates(session, bucket)
             if rows:
