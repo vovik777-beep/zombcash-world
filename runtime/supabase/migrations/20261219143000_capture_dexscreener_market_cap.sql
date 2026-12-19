@@ -111,3 +111,19 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
+
+-- Adding market_cap_usd to d.* introduces a duplicate name in the candidate
+-- CTE (which also computes a trade-derived fallback). Keep the two sources
+-- distinct and prefer DexScreener's direct estimate for ranking.
+DO $$
+DECLARE v text;
+BEGIN
+  SELECT pg_get_functiondef('public.sniper_live_dex_entry_candidates()'::regprocedure) INTO v;
+  IF position('AS market_cap_usd' in v)=0 OR position('d.market_cap_usd BETWEEN 100000 AND 150000' in v)=0 THEN
+    RAISE EXCEPTION 'unexpected_dex_candidate_function_shape';
+  END IF;
+  v:=replace(v,'AS market_cap_usd','AS trade_market_cap_usd');
+  v:=replace(v,'d.market_cap_usd BETWEEN 100000 AND 150000',
+               'coalesce(d.market_cap_usd,d.trade_market_cap_usd) BETWEEN 100000 AND 150000');
+  EXECUTE v;
+END $$;
