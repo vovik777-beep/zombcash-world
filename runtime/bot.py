@@ -1654,6 +1654,106 @@ async def update_command(
 # ОБЫЧНЫЕ СООБЩЕНИЯ
 # =========================
 
+GMGN_SIGNAL_EVENTS_FILE = "/data/gmgn_signal_events.jsonl"
+GMGN_CA_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
+
+
+def parse_gmgn_forwarded_message(message, text):
+    """Parse a forwarded GMGN alert as an observation, never as a trade instruction."""
+    origin = getattr(message, "forward_origin", None)
+    legacy_forward = any(getattr(message, key, None) is not None for key in (
+        "forward_date", "forward_from", "forward_from_chat", "forward_sender_name"
+    ))
+    if origin is None and not legacy_forward:
+        return None
+
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    lowered = raw.lower()
+    signal_terms = (
+        "gmgn", "smart money", "kol fomo", "heavy bought", "large buy",
+        "fdv surge", "pump alert", "pump completed", "dexscreener",
+        "dev burnt", "cto", "all time high", "ath", "spent $"
+    )
+    if not any(term in lowered for term in signal_terms):
+        return None
+
+    mint_match = GMGN_CA_RE.search(raw)
+    categories = (
+        ("smart_money_fomo", ("smart money",)),
+        ("kol_fomo", ("kol fomo",)),
+        ("heavy_bought", ("heavy bought", "large buy", "large buys")),
+        ("fdv_surge", ("fdv surge",)),
+        ("dev_burn", ("dev burnt", "dev burn")),
+        ("pump_completed", ("pump completed",)),
+        ("pump_alert", ("pump alert",)),
+        ("cto", ("cto",)),
+        ("dex_social_update", ("update dexscreener", "dexscreener: ad", "spent $")),
+        ("ath", ("all time high", "ath")),
+    )
+    event_types = [name for name, terms in categories if any(term in lowered for term in terms)]
+    if not event_types:
+        event_types = ["gmgn_other"]
+
+    def metric(pattern):
+        match = re.search(pattern, raw, re.IGNORECASE)
+        return match.group(1).replace(",", "") if match else None
+
+    def origin_value(value):
+        return str(value)[:180] if value is not None else None
+
+    forward_chat = getattr(origin, "chat", None) if origin is not None else None
+    forward_user = getattr(origin, "sender_user", None) if origin is not None else None
+    source = (
+        origin_value(getattr(forward_chat, "title", None) or getattr(forward_chat, "username", None))
+        or origin_value(getattr(origin, "sender_name", None) if origin is not None else None)
+        or origin_value(getattr(message, "forward_sender_name", None))
+        or "forwarded_telegram_message"
+    )
+    return {
+        "schema_version": 1,
+        "event_source": "gmgn_telegram_forward",
+        "event_types": event_types,
+        "mint": mint_match.group(0) if mint_match else None,
+        "source_name": source,
+        "source_message_at": message.date.isoformat() if getattr(message, "date", None) else None,
+        "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "telegram_chat_id": int(message.chat_id),
+        "telegram_message_id": int(message.message_id),
+        "forwarded_from_user": origin_value(getattr(forward_user, "username", None)) if forward_user else None,
+        "metrics": {
+            "price_change_5m_pct": metric(r"5m[^\\n]*?([+-]?\\d+(?:\\.\\d+)?)\\s*%"),
+            "volume_5m_usd": metric(r"5m\\s*TXs/Vol\\s*:[^/]+/\\s*\\$?([\\d,.]+)\\s*([KMB]?)"),
+            "market_cap_usd": metric(r"(?:MCP|MC|Market Cap)\\s*:\\s*\\$?([\\d,.]+)\\s*([KMB]?)"),
+            "holders": metric(r"(?:Holder|Holders)\\s*:\\s*([\\d,]+)"),
+            "top10_pct": metric(r"TOP\\s*10\\s*:\\s*([\\d.]+)\\s*%"),
+        },
+        "raw_text": raw[:12000],
+    }
+
+
+def save_gmgn_signal_event(event):
+    os.makedirs(os.path.dirname(GMGN_SIGNAL_EVENTS_FILE), exist_ok=True)
+    identity = f"{event['telegram_chat_id']}:{event['telegram_message_id']}"
+    try:
+        with open(GMGN_SIGNAL_EVENTS_FILE, "r", encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    existing = json.loads(line)
+                    if f"{existing.get('telegram_chat_id')}:{existing.get('telegram_message_id')}" == identity:
+                        return False
+                except (ValueError, TypeError):
+                    continue
+    except FileNotFoundError:
+        pass
+    with open(GMGN_SIGNAL_EVENTS_FILE, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event, ensure_ascii=False) + "\\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
 async def handle_message(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -1686,6 +1786,37 @@ async def handle_message(
 
     user_text = message.text or message.caption
     if not isinstance(user_text, str) or not user_text.strip():
+        return
+
+    # Capture GMGN forwards as market observations instead of generating a generic AI reply.
+    gmgn_event = parse_gmgn_forwarded_message(message, user_text)
+    if gmgn_event is not None:
+        try:
+            inserted = save_gmgn_signal_event(gmgn_event)
+            if inserted:
+                logging.info(
+                    "GMGN signal captured: types=%s mint=%s source=%s chat_id=%s message_id=%s",
+                    ",".join(gmgn_event["event_types"]),
+                    gmgn_event.get("mint") or "missing",
+                    gmgn_event.get("source_name"),
+                    message.chat_id,
+                    message.message_id,
+                )
+            else:
+                logging.info("Duplicate GMGN forwarded message ignored: chat_id=%s message_id=%s",
+                             message.chat_id, message.message_id)
+            summary = ", ".join(gmgn_event["event_types"])
+            if gmgn_event.get("mint"):
+                summary += "\\nCA: " + gmgn_event["mint"]
+            else:
+                summary += "\\nCA не найден — событие сохранено для разбора."
+            await message.reply_text(
+                "☣️ GMGN-сигнал принят в журнал Shadow.\\n" + summary +
+                "\\nРеальная покупка не выполнялась."
+            )
+        except Exception:
+            logging.exception("GMGN signal capture failed")
+            await message.reply_text("Не удалось сохранить GMGN-сигнал. Попробуй переслать ещё раз.")
         return
 
     # Ignore our own channel-response posts so they cannot trigger a loop.
