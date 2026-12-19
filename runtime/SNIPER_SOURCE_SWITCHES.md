@@ -28,5 +28,5 @@ All switches are optional environment variables on the bot host. They default to
 - These switches disable ingestion only; they do not alter entry filters, order sizing, TP/SL, loss limits, slippage, or wallet protections.
 - Disabling Helius also removes that feed's QuickNode failover because both are managed by the same worker.
 - Disabling discovery does not delete historical candidate rows.
-- GMGN event ingestion has its own existing Telegram listener configuration and is not affected by these switches.
+- GMGN has a separate Telegram listener process, but at runtime it now follows the shared Auto Sniper pause event; the API rejects late GMGN events while paused.
 - Live execution and order reconciliation are intentionally not switched off by source controls. Auto Sniper PAUSE blocks new Live BUY candidate submissions while preserving SELL/TP/SL monitoring, fill/order reconciliation, parked-position recovery, and approved SOL rent-reclaim processing.
