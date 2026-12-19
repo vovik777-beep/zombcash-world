@@ -1,14 +1,14 @@
-"""Best-effort, read-only Supabase -> Neon archive for Sniper analytics.
+"""Best-effort, resumable Supabase -> Neon archive for Sniper analytics.
 
-This module reads public analytics tables only. It never writes to Supabase and
-is never awaited by live BUY/SELL workers.
+Reads only public analytics tables from Supabase. Neon is an optional analytical
+sink and is never awaited by live BUY/SELL workers.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
-import json
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -16,11 +16,10 @@ log = logging.getLogger("zombcash.sniper.neon_archive")
 BATCH_SIZE = 250
 DEFAULT_INTERVAL = 300
 
-# Each tuple is (source column, Neon destination column).
+# Each mapping item is (Supabase source column, Neon destination column).
 TABLES = {
     "sniper_discovery_candidates": {
         "target": "sniper_discovery_snapshots",
-        "order": "updated_at",
         "mapping": tuple((name, name) for name in (
             "mint", "token_name", "token_symbol", "pair_address", "dex_id", "quote_mint",
             "price_usd", "liquidity_usd", "volume_m5_usd", "volume_h1_usd",
@@ -30,38 +29,35 @@ TABLES = {
             "max_buyer_share_5m", "shadow_eligible", "shadow_score", "status",
             "first_seen_at", "last_seen_at", "last_trade_at",
         )) + (("updated_at", "source_updated_at"),),
-        "conflict": None,
+        "key": "mint", "source_time": "updated_at", "target_time": "source_updated_at",
         "snapshot": True,
-        "key": "mint",
-        "source_time": "updated_at",
-        "target_time": "source_updated_at",
     },
     "sniper_smart_money_trade_observations": {
-        "target": "smart_money_trade_observations", "order": "received_at",
+        "target": "smart_money_trade_observations",
         "mapping": tuple((name, name) for name in (
             "signature", "mint", "trader", "side", "sol_amount", "token_amount",
             "event_at", "received_at", "source",
         )),
-        "conflict": "signature", "key": "signature",
-        "source_time": "received_at", "target_time": "received_at",
+        "key": "signature", "source_time": "received_at", "target_time": "received_at",
+        "conflict": "signature",
     },
     "sniper_smart_money_wallet_scores": {
-        "target": "smart_money_wallet_scores", "order": "updated_at",
+        "target": "smart_money_wallet_scores",
         "mapping": tuple((name, name) for name in (
             "wallet", "closed_mints", "winning_mints", "losing_mints",
             "estimated_realized_pnl_sol", "win_rate", "score", "qualified", "last_trade_at",
         )) + (("updated_at", "source_updated_at"),),
-        "conflict": "wallet", "key": "wallet",
-        "source_time": "updated_at", "target_time": "source_updated_at",
+        "key": "wallet", "source_time": "updated_at", "target_time": "source_updated_at",
+        "conflict": "wallet",
     },
     "sniper_smart_money_copy_signals": {
-        "target": "smart_money_copy_signals", "order": "created_at",
+        "target": "smart_money_copy_signals",
         "mapping": tuple((name, name) for name in (
             "signature", "wallet", "mint", "event_at", "wallet_score", "wallet_win_rate",
             "market_liquidity_usd", "market_volume_h1_usd", "status",
         )) + (("created_at", "source_created_at"),),
-        "conflict": "signature", "key": "signature",
-        "source_time": "created_at", "target_time": "source_created_at",
+        "key": "signature", "source_time": "created_at", "target_time": "source_created_at",
+        "conflict": "signature",
     },
 }
 
@@ -79,25 +75,21 @@ def _clean_interval(value: Any) -> int:
 
 def _insert_sql(spec: dict) -> str:
     mapping = spec["mapping"]
-    target_columns = [target for _, target in mapping]
+    columns = [target for _, target in mapping]
     binds = [f"${i}" for i in range(1, len(mapping) + 1)]
     if spec.get("snapshot"):
-        target_columns.append("captured_at")
+        columns.append("captured_at")
         binds.append("now()")
-    names = ", ".join(target_columns)
-    values = ", ".join(binds)
-    conflict = spec.get("conflict")
-    if not conflict:
-        return f"INSERT INTO analytics.{spec['target']} ({names}) VALUES ({values})"
-    updates = [
-        f"{column}=EXCLUDED.{column}" for column in target_columns
-        if column != conflict
-    ]
-    if spec.get("snapshot"):
-        updates.append("captured_at=now()")
+        return (
+            f"INSERT INTO analytics.{spec['target']} ({', '.join(columns)}) "
+            f"VALUES ({', '.join(binds)}) ON CONFLICT (mint, source_updated_at) DO NOTHING"
+        )
+    conflict = spec["conflict"]
+    updates = [f"{column}=EXCLUDED.{column}" for column in columns if column != conflict]
     return (
-        f"INSERT INTO analytics.{spec['target']} ({names}) VALUES ({values}) "
-        f"ON CONFLICT ({conflict}) DO UPDATE SET {', '.join(updates)}"
+        f"INSERT INTO analytics.{spec['target']} ({', '.join(columns)}) "
+        f"VALUES ({', '.join(binds)}) ON CONFLICT ({conflict}) "
+        f"DO UPDATE SET {', '.join(updates)}"
     )
 
 
@@ -108,7 +100,7 @@ _TIMESTAMP_COLUMNS = {
 
 
 def _adapt_value(column: str, value: Any) -> Any:
-    """Convert PostgREST JSON values to asyncpg's native parameter types."""
+    """Convert PostgREST JSON values to asyncpg-native parameter types."""
     if value is None:
         return None
     if column in _TIMESTAMP_COLUMNS and isinstance(value, str):
@@ -119,43 +111,70 @@ def _adapt_value(column: str, value: Any) -> Any:
 
 
 async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) -> dict[str, int]:
-    """Read bounded public analytics tables and idempotently archive them."""
+    """Archive one bounded page per source, persisting its keyset cursor atomically."""
     totals: dict[str, int] = {}
     for source, spec in TABLES.items():
-        mapping = spec["mapping"]
-        source_columns = [source_column for source_column, _ in mapping]
+        source_columns = [source_column for source_column, _ in spec["mapping"]]
         try:
-            # Resume by a stable (timestamp, primary-key) cursor stored in Neon.
             async with pool.acquire() as conn:
-                cursor = await conn.fetchrow(
-                    f'SELECT {spec["target_time"]} AS ts, {spec["key"]} AS item_key '
-                    f'FROM analytics.{spec["target"]} '
-                    f'WHERE {spec["target_time"]} IS NOT NULL '
-                    f'ORDER BY {spec["target_time"]} DESC, {spec["key"]} DESC LIMIT 1'
+                progress = await conn.fetchrow(
+                    "SELECT cursor_ts, cursor_key FROM analytics.archive_progress "
+                    "WHERE source_table=$1", source
                 )
             params = {
                 "select": ",".join(source_columns),
-                "order": f'{spec["source_time"]}.asc,{spec["key"]}.asc',
+                "order": f"{spec['source_time']}.asc,{spec['key']}.asc",
                 "limit": str(BATCH_SIZE),
             }
-            if cursor and cursor["ts"] is not None:
-                stamp = cursor["ts"].isoformat()
-                key = str(cursor["item_key"])
+            if progress and progress["cursor_ts"] is not None:
+                stamp = progress["cursor_ts"].isoformat()
+                key = str(progress["cursor_key"])
                 params["or"] = (
                     f'({spec["source_time"]}.gt.{stamp},'
                     f'and({spec["source_time"]}.eq.{stamp},{spec["key"]}.gt.{key}))'
                 )
             rows = await supabase_request("GET", source, params=params)
-            if not isinstance(rows, list) or not rows:
+            if not isinstance(rows, list):
+                raise TypeError("Supabase archive response was not a row list")
+            if not rows:
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "INSERT INTO analytics.archive_progress "
+                        "(source_table, backfill_complete, updated_at) VALUES ($1, TRUE, now()) "
+                        "ON CONFLICT (source_table) DO UPDATE SET "
+                        "backfill_complete=TRUE, updated_at=now()", source
+                    )
                 totals[source] = 0
                 continue
+
+            # Validate the page before opening the destination transaction. Never
+            # advance past a malformed row or silently skip part of a page.
+            prepared = []
+            last_cursor = None
+            for row in rows:
+                if not isinstance(row, dict) or not row.get(spec["source_time"]) or not row.get(spec["key"]):
+                    raise ValueError(f"Malformed source row in {source}")
+                stamp_value = _adapt_value(spec["source_time"], row[spec["source_time"]])
+                key_value = str(row[spec["key"]])
+                prepared.append(tuple(_adapt_value(name, row.get(name)) for name in source_columns))
+                last_cursor = (stamp_value, key_value)
+
             sql = _insert_sql(spec)
             async with pool.acquire() as conn:
                 async with conn.transaction():
-                    for row in rows:
-                        if isinstance(row, dict):
-                            await conn.execute(sql, *(_adapt_value(name, row.get(name)) for name in source_columns))
-            totals[source] = len(rows)
+                    for values in prepared:
+                        await conn.execute(sql, *values)
+                    await conn.execute(
+                        "INSERT INTO analytics.archive_progress "
+                        "(source_table, cursor_ts, cursor_key, backfill_complete, rows_archived, updated_at) "
+                        "VALUES ($1, $2, $3, FALSE, $4, now()) "
+                        "ON CONFLICT (source_table) DO UPDATE SET "
+                        "cursor_ts=EXCLUDED.cursor_ts, cursor_key=EXCLUDED.cursor_key, "
+                        "backfill_complete=FALSE, rows_archived=analytics.archive_progress.rows_archived "
+                        "+ EXCLUDED.rows_archived, updated_at=now()",
+                        source, last_cursor[0], last_cursor[1], len(prepared),
+                    )
+            totals[source] = len(prepared)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
