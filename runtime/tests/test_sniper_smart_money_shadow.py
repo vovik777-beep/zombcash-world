@@ -20,14 +20,19 @@ class SmartMoneyShadowTests(unittest.TestCase):
         self.assertNotIn("insert into sniper.live_orders", sql)
         self.assertNotIn("sniper_live_order_prepare", sql)
 
-    def test_worker_calls_smart_money_after_discovery_metrics(self):
+    def test_worker_refreshes_smart_money_once_per_sweep(self):
         source = WORKER.read_text(encoding="utf-8")
-        metrics = source.index('rpc/sniper_discovery_refresh_metrics')
-        smart_money = source.index('rpc/sniper_smart_money_refresh')
-        self.assertGreater(smart_money, metrics)
-        self.assertIn('feed_state["smartMoneyStatus"] = smart_money_status', source)
-        self.assertIn('smart_money_status = "unavailable"', source)
-        self.assertIn('SmartMoney] Shadow refresh unavailable', source)
+        worker_start = source.index("async def social_discovery_worker(")
+        worker_end = source.index("async def _discovery_pair_prices(", worker_start)
+        worker = source[worker_start:worker_end]
+        ingest = worker.index('rpc/sniper_discovery_ingest_batch')
+        refresh = worker.index('rpc/sniper_smart_money_refresh')
+        self.assertGreater(refresh, ingest)
+        self.assertEqual(worker.count('rpc/sniper_smart_money_refresh'), 1)
+        self.assertEqual(worker.count('_run_smart_money_shadow_positions('), 1)
+        self.assertIn('feed_state["smartMoneyStatus"] = "shadow_collecting"', worker)
+        self.assertIn('feed_state["smartMoneyStatus"] = "unavailable"', worker)
+        self.assertIn('SmartMoney] Shadow refresh unavailable', worker)
 
 
 if __name__ == "__main__":
