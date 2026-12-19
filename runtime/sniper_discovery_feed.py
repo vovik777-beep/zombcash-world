@@ -375,6 +375,29 @@ async def _enrich_candidates(session, bucket):
     return enriched
 
 
+async def _refresh_smart_money_phases(supabase_request):
+    """Keep scoring and ingestion in separate, bounded, sequential RPCs."""
+    result = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+    if not isinstance(result, dict) or result.get("phase") not in {"score", "ingest"}:
+        return result  # Compatible with old RPCs and advisory-lock busy responses.
+    totals = dict(result)
+    counters = ("ingested", "wallets_updated", "signals_created", "pruned_observations")
+    last = result
+    for _ in range(2):
+        if last.get("busy") or totals.get("ingested", 0) >= 3000:
+            break
+        if last.get("phase") == "ingest" and int(last.get("ingested") or 0) < int(last.get("batch_size") or 1500):
+            break
+        await asyncio.sleep(0.25)
+        last = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+        if not isinstance(last, dict) or last.get("phase") not in {"score", "ingest"}:
+            break
+        for key in counters:
+            totals[key] = int(totals.get(key) or 0) + int(last.get(key) or 0)
+        totals["phase"] = last["phase"]
+    return totals
+
+
 async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues,
                                   feed_state, *, shard_count=2):
     """Collect published token addresses, enrich them, and observe trades in Shadow only."""
@@ -481,7 +504,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             feed_state["smartMoneyShadowExitsLastSweep"] = 0
         else:
             try:
-                smart_money = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
+                smart_money = await _refresh_smart_money_phases(supabase_request)
                 feed_state["smartMoneyStatus"] = "shadow_collecting"
                 feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
                 feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
