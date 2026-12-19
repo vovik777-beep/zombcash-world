@@ -16,7 +16,7 @@ from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_ind
 log = logging.getLogger("zombcash.sniper.discovery")
 DEX_API = "https://api.dexscreener.com"
 GECKO_API = "https://api.geckoterminal.com/api/v2"
-POLL_SECONDS = 60
+POLL_SECONDS = 120
 MAX_MINTS = 180
 MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
 WRAPPED_SOL = "So11111111111111111111111111111111111111112"
@@ -24,6 +24,8 @@ WRAPPED_SOL = "So11111111111111111111111111111111111111112"
 _DISCOVERY_SUBSCRIPTION_UNTIL: dict[str, float] = {}
 DISCOVERY_SUBSCRIPTION_TTL_SECONDS = 600
 DISCOVERY_SUBSCRIPTION_BATCH = 30
+DEX_SOURCE_BACKOFF_UNTIL = 0.0
+DEX_SOURCE_BACKOFF_SECONDS = 180
 
 DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
@@ -70,12 +72,17 @@ async def _json(session, url, *, headers=None, params=None):
 
 
 async def _load_dex_sources(session, bucket, stats):
+    global DEX_SOURCE_BACKOFF_UNTIL
     endpoints = (
         ("dex_latest_boost", f"{DEX_API}/token-boosts/latest/v1"),
         ("dex_top_boost", f"{DEX_API}/token-boosts/top/v1"),
         ("dex_latest_profiles", f"{DEX_API}/token-profiles/latest/v1"),
         ("dex_latest_ads", f"{DEX_API}/ads/latest/v1"),
     )
+    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+        for source, _url in endpoints:
+            stats[source] = "backoff"
+        return
     for source, url in endpoints:
         try:
             raw = await _json(session, url)
@@ -92,6 +99,12 @@ async def _load_dex_sources(session, bucket, stats):
             stats[source] = len(rows)
         except Exception as exc:
             stats[source] = 0
+            message = str(exc).lower()
+            if "rate_limited" in message or "429" in message:
+                DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
+                log.warning("[Discovery] DexScreener rate limit; all DexScreener source calls paused for %ss",
+                            DEX_SOURCE_BACKOFF_SECONDS)
+                break
             log.info("[Discovery] %s unavailable (%s)", source, type(exc).__name__)
 
 
