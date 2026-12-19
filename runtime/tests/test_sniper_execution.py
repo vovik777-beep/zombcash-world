@@ -869,32 +869,42 @@ class PumpBuyCostGuardTests(unittest.TestCase):
         self.assertEqual(rent, 767_350)
         self.assertEqual(cost, 2_723_377)
 
-    def test_new_pump_user_volume_pda_rent_is_verified_and_excluded(self):
+    def test_new_pump_program_account_rent_is_verified_and_excluded(self):
         import base64
         from sniper_execution import (
-            PUMP_PROGRAM_ID, _verified_new_pump_user_volume_rent_lamports,
+            PUMP_PROGRAM_ID, _verified_new_pump_program_account_rent_lamports,
         )
-        post = {
+        account = {
             "owner": str(PUMP_PROGRAM_ID),
             "lamports": 900_000,
             "data": [base64.b64encode(b"pump-volume-state").decode("ascii"), "base64"],
         }
+        pre = [10_000_000, 0]
+        post = [9_100_000, 900_000]
         self.assertEqual(
-            _verified_new_pump_user_volume_rent_lamports(None, post, 800_000),
+            _verified_new_pump_program_account_rent_lamports(
+                pre, post, [None, account], ["wallet", "new-pda"], {17: 800_000},
+            ),
             800_000,
         )
-        # Existing PDAs, wrong owners, and non-rent-exempt deposits are spend.
+        # Existing accounts, wrong owners, and non-rent-exempt deposits are spend.
         self.assertEqual(
-            _verified_new_pump_user_volume_rent_lamports({"owner": str(PUMP_PROGRAM_ID)}, post, 800_000),
+            _verified_new_pump_program_account_rent_lamports(
+                [10_000_000, 1], post, [None, account], ["wallet", "new-pda"], {17: 800_000},
+            ),
             0,
         )
-        wrong_owner = dict(post, owner=WALLET)
+        wrong_owner = dict(account, owner=WALLET)
         self.assertEqual(
-            _verified_new_pump_user_volume_rent_lamports(None, wrong_owner, 800_000),
+            _verified_new_pump_program_account_rent_lamports(
+                pre, post, [None, wrong_owner], ["wallet", "new-pda"], {17: 800_000},
+            ),
             0,
         )
         self.assertEqual(
-            _verified_new_pump_user_volume_rent_lamports(None, dict(post, lamports=799_999), 800_000),
+            _verified_new_pump_program_account_rent_lamports(
+                pre, post, [None, dict(account, lamports=799_999)], ["wallet", "new-pda"], {17: 800_000},
+            ),
             0,
         )
 
