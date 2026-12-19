@@ -1733,6 +1733,30 @@ def parse_gmgn_forwarded_message(message, text):
     }
 
 
+def publish_gmgn_signal_event(event):
+    """Forward a parsed Telegram alert to the authenticated Sniper API."""
+    if not NEWS_PUBLISH_TOKEN:
+        logging.warning("GMGN API forwarding skipped: NEWS_PUBLISH_TOKEN is not configured")
+        return False
+    api_base = NEWS_PUBLISH_API_URL.rsplit("/api/news/published", 1)[0].rstrip("/")
+    endpoint = api_base + "/api/sniper/gmgn-event"
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(event, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + NEWS_PUBLISH_TOKEN,
+            "Content-Type": "application/json",
+            "User-Agent": "ZombieCash-GMGN-Shadow/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        result = json.loads(response.read(20000).decode("utf-8", errors="replace"))
+    if not result.get("ok"):
+        raise RuntimeError("Sniper API did not confirm GMGN event storage")
+    return True
+
+
 def save_gmgn_signal_event(event):
     os.makedirs(os.path.dirname(GMGN_SIGNAL_EVENTS_FILE), exist_ok=True)
     identity = f"{event['telegram_chat_id']}:{event['telegram_message_id']}"
@@ -1793,6 +1817,7 @@ async def handle_message(
     if gmgn_event is not None:
         try:
             inserted = save_gmgn_signal_event(gmgn_event)
+            api_stored = await asyncio.to_thread(publish_gmgn_signal_event, gmgn_event)
             if inserted:
                 logging.info(
                     "GMGN signal captured: types=%s mint=%s source=%s chat_id=%s message_id=%s",
@@ -1806,6 +1831,7 @@ async def handle_message(
                 logging.info("Duplicate GMGN forwarded message ignored: chat_id=%s message_id=%s",
                              message.chat_id, message.message_id)
             summary = ", ".join(gmgn_event["event_types"])
+            summary += "\\nЗапись: Supabase Shadow" if api_stored else "\\nЛокальный журнал; API пока недоступен."
             if gmgn_event.get("mint"):
                 summary += "\nCA: " + gmgn_event["mint"]
             else:
