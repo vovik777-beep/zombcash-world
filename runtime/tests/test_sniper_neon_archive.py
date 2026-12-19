@@ -130,5 +130,72 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["sniper_smart_money_copy_signals"], 0)
 
 
+    async def test_multiple_pages_timestamp_ties_and_restart_resume(self):
+        """A 251-row source with one timestamp resumes by key after a new pool."""
+        stamp = "2026-12-19T20:00:00Z"
+        rows = [
+            {"mint": f"mint-{i:04d}", "updated_at": stamp}
+            for i in range(251)
+        ]
+        state = {"cursor": {}, "archived": set(), "completed": set()}
+        requested_page_sizes = []
+
+        class Connection:
+            def __init__(self, shared):
+                self.shared = shared
+            async def fetchrow(self, _query, *args):
+                return self.shared["cursor"].get(args[0])
+            def transaction(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def execute(self, query, *args):
+                if "INSERT INTO analytics.sniper_discovery_snapshots" in query:
+                    self.shared["archived"].add(args[0])
+                if "INSERT INTO analytics.archive_progress" not in query:
+                    return
+                source = args[0]
+                if "cursor_ts" in query:
+                    self.shared["cursor"][source] = {
+                        "cursor_ts": args[1], "cursor_key": args[2]
+                    }
+                    self.shared["completed"].discard(source)
+                else:
+                    self.shared["completed"].add(source)
+
+        class Acquire:
+            def __init__(self, conn): self.conn = conn
+            async def __aenter__(self): return self.conn
+            async def __aexit__(self, *args): return False
+
+        class Pool:
+            def __init__(self, shared): self.conn = Connection(shared)
+            def acquire(self): return Acquire(self.conn)
+
+        async def request(method, path, *, payload=None, params=None):
+            if path != "sniper_discovery_candidates":
+                return []
+            cursor = None
+            if params and "or" in params:
+                import re
+                match = re.search(r"mint\\.gt\\.(mint-\\d+)", params["or"])
+                if match:
+                    cursor = match.group(1)
+            page = [row for row in rows if cursor is None or row["mint"] > cursor][:250]
+            requested_page_sizes.append(len(page))
+            return page
+
+        # First page, then resume from persisted state using a fresh pool.
+        first = await archive_once(request, Pool(state))
+        second = await archive_once(request, Pool(state))
+        third = await archive_once(request, Pool(state))
+
+        self.assertEqual(first["sniper_discovery_candidates"], 250)
+        self.assertEqual(second["sniper_discovery_candidates"], 1)
+        self.assertEqual(third["sniper_discovery_candidates"], 0)
+        self.assertEqual(requested_page_sizes, [250, 1, 0])
+        self.assertEqual(len(state["archived"]), 251)
+        self.assertIn("sniper_discovery_candidates", state["completed"])
+
+
 if __name__ == "__main__":
     unittest.main()
