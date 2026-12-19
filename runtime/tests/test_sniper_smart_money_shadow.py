@@ -25,7 +25,9 @@ class SmartMoneyShadowTests(unittest.TestCase):
         metrics = source.index('rpc/sniper_discovery_refresh_metrics')
         smart_money = source.index('rpc/sniper_smart_money_refresh')
         self.assertGreater(smart_money, metrics)
-        self.assertIn('feed_state["smartMoneyStatus"] = "shadow_collecting"', source)
+        self.assertIn('feed_state["smartMoneyStatus"] = smart_money_status', source)
+        self.assertIn('smart_money_status = "unavailable"', source)
+        self.assertIn('SmartMoney] Shadow refresh unavailable', source)
 
 
 if __name__ == "__main__":
