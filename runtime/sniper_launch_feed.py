@@ -357,14 +357,14 @@ def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
     # Third scenario discovery: modest positive 5m impulse, real two-sided activity,
     # enough liquidity/volume to avoid the thinnest pairs. On-chain confirmation
     # remains mandatory in the LIVE candidate SQL.
-    if liquidity < 3000:
-        return reject("liquidity_below_3k")
-    if volume_h1 < 2500:
-        return reject("volume_h1_below_2_5k")
-    if buys_m5 < 2:
-        return reject("fewer_than_2_buys_m5")
-    if buys_m5 < max(1, sells_m5) * 1.0:
-        return reject("buy_sell_ratio_below_1_0")
+    if liquidity < 5000:
+        return reject("liquidity_below_5k")
+    if volume_h1 < 5000:
+        return reject("volume_h1_below_5k")
+    if buys_m5 < 3:
+        return reject("fewer_than_3_buys_m5")
+    if buys_m5 < max(1, sells_m5) * 1.2:
+        return reject("buy_sell_ratio_below_1_2")
     if change_m5 < 0.5:
         return reject("m5_change_below_0_5pct")
     if change_m5 > max_move_pct:
@@ -1077,7 +1077,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         best_by_mint.values(),
                         key=lambda x: (x["buysM5"] + x["sellsM5"], x["volumeH1Usd"]),
                         reverse=True,
-                    )[:50]
+                    )[:25]
                     now_ms = int(time.time() * 1000)
                     # Promote the strongest DEX pairs into Helius' independent
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
@@ -1158,7 +1158,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "dexScreenerStatus": "retrying", "dexScreenerLastError": type(exc).__name__,
                 })
                 log.warning("[Sniper] DexScreener scan failed (%s)", type(exc).__name__)
-            await asyncio.sleep(20 if launch_enabled.is_set() else 5)
+            await asyncio.sleep(60 if launch_enabled.is_set() else 10)
 
     async def paper_position_watchdog() -> None:
         """Check open Paper positions independently of incoming trade events."""
