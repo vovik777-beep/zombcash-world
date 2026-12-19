@@ -34,6 +34,16 @@ SHRINE_LAUNCH_CACHE_LIMIT = 2048
 SHRINE_LAUNCH_SUBSCRIPTION_RESERVE = 1
 SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS = 30
 SHRINE_LAUNCH_PREEMPT_QUIET_SECONDS = 5
+SHRINE_MARKET_STALE_SECONDS = 60
+
+
+def shrine_market_stream_stale(now, last_fresh_trade, active_count, subscriptions_since_fresh):
+    """Detect a live transport that has stopped producing timely market trades."""
+    return (
+        now - last_fresh_trade >= SHRINE_MARKET_STALE_SECONDS
+        and active_count > 0
+        and (active_count >= 4 or subscriptions_since_fresh >= 8)
+    )
 
 
 def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
@@ -43,7 +53,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "tradesReceived")
+    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -1188,6 +1198,30 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         lane_tasks.add(task)
                     dispatcher = asyncio.create_task(subscribe_dispatcher())
                     backoff = 15
+                    last_fresh_trade_mono = time.monotonic()
+                    subscriptions_at_fresh = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
+                    stale_market_reconnect = False
+
+                    async def stale_market_watchdog():
+                        nonlocal stale_market_reconnect
+                        while launch_enabled.is_set() and not ws.closed:
+                            await asyncio.sleep(5)
+                            if not launch_enabled.is_set() or ws.closed:
+                                return
+                            sent = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
+                            if shrine_market_stream_stale(
+                                time.monotonic(), last_fresh_trade_mono, len(active),
+                                max(0, sent - subscriptions_at_fresh),
+                            ):
+                                stale_market_reconnect = True
+                                feed_state["shrineTradeStaleReconnects"] = int(
+                                    feed_state.get("shrineTradeStaleReconnects", 0) or 0
+                                ) + 1
+                                log.warning("[Sniper] Shrine market stream stale despite active subscriptions; reconnecting its socket")
+                                await ws.close()
+                                return
+
+                    lane_tasks.add(asyncio.create_task(stale_market_watchdog()))
                     while launch_enabled.is_set() and not ws.closed:
                         message = await ws.receive(timeout=90)
                         if message.type == WSMsgType.TEXT:
@@ -1274,7 +1308,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     timestamp = float(payload.get("timestamp"))
                                     if math.isfinite(timestamp) and timestamp > 0:
                                         event_ms = timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp
-                                        observe_shrine_timing(feed_state, "shrineTradeIngressLag", time.time() * 1000 - event_ms)
+                                        lag_ms = time.time() * 1000 - event_ms
+                                        observe_shrine_timing(feed_state, "shrineTradeIngressLag", lag_ms)
+                                        # Heartbeats, old backfill and future timestamps are
+                                        # not evidence that the current market feed is alive.
+                                        if -2000 <= lag_ms <= 5000:
+                                            last_fresh_trade_mono = received_mono
+                                            subscriptions_at_fresh = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
                                 except (TypeError, ValueError, OverflowError):
                                     pass
                             queue = trade_queues[shrine_trade_lane_index(mint_value)]
@@ -1286,6 +1326,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                         elif message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE, WSMsgType.ERROR):
                             raise RuntimeError("shrine_websocket_closed")
+                    if stale_market_reconnect:
+                        raise RuntimeError("shrine_market_stream_stale")
                     dispatcher.cancel()
                     try:
                         await dispatcher
