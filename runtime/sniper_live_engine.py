@@ -1172,6 +1172,14 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
         return "take_profit_stage_1"
     if staged and stage == 1 and net_pct >= 25.0:
         return "take_profit_stage_2"
+    if staged and stage < 2 and peak >= 15.0:
+        # Do not wait for both partial fills if the recorded gain has already
+        # retraced. Normal 15%/25% stages above retain priority while the
+        # current executable mark still qualifies. This guard also covers a
+        # missed/failed first partial and the remainder after stage one.
+        retrace = max(8.0, min(10.0, trailing or 9.0))
+        if net_pct <= max(0.0, peak - retrace):
+            return "profit_lock"
     if staged and stage >= 2 and peak >= 25.0 and net_pct <= peak - max(8.0, min(10.0, trailing or 9.0)):
         return "trailing_profit_exit"
     if not staged and take_profit > 0:
