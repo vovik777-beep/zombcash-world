@@ -800,5 +800,52 @@ class SniperExecutionTests(unittest.TestCase):
             self.assertFalse(live_execution_ready())
 
 
+
+
+class PumpBuyCostGuardTests(unittest.TestCase):
+    def _simulation(self, debit):
+        from sniper_execution import TOKEN_2022_PROGRAM_ID
+        return {
+            "err": None,
+            "preBalances": [10_000_000, 0, 1_000_000],
+            "postBalances": [10_000_000 - debit, 767_350, 1_000_000],
+            "preTokenBalances": [],
+            "postTokenBalances": [{
+                "accountIndex": 1, "owner": WALLET, "mint": MINT,
+                "programId": TOKEN_2022_PROGRAM_ID,
+                "uiTokenAmount": {"amount": "25240000", "decimals": 6},
+            }],
+        }
+
+    def test_real_fill_cost_cohorts_exclude_only_recoverable_target_rent(self):
+        from sniper_execution import _pump_buy_cost_cap_lamports, _pump_buy_simulated_cost
+        cap = _pump_buy_cost_cap_lamports(0.002, 300)
+        self.assertEqual(cap, 2_100_000)
+        cheap = _pump_buy_simulated_cost(self._simulation(2_808_352), WALLET, MINT)
+        costly = _pump_buy_simulated_cost(self._simulation(3_490_727), WALLET, MINT)
+        self.assertEqual(cheap, 2_041_002)
+        self.assertEqual(costly, 2_723_377)
+        self.assertLessEqual(cheap, cap)
+        self.assertGreater(costly, cap)
+
+    def test_unrelated_account_rent_is_not_deducted(self):
+        from sniper_execution import _pump_buy_simulated_cost
+        value = self._simulation(3_490_727)
+        value["postBalances"][2] = 1_600_000
+        self.assertEqual(_pump_buy_simulated_cost(value, WALLET, MINT), 2_723_377)
+
+    def test_no_delivery_rejected(self):
+        from sniper_execution import LiveExecutionError, _pump_buy_simulated_cost
+        value = self._simulation(2_808_352)
+        value["postTokenBalances"][0]["owner"] = MINT
+        with self.assertRaisesRegex(LiveExecutionError, "token_delivery_missing"):
+            _pump_buy_simulated_cost(value, WALLET, MINT)
+
+    def test_legacy_rpc_is_distinct_from_verified_cost(self):
+        from sniper_execution import LiveExecutionError, _pump_buy_simulated_cost
+        with self.assertRaisesRegex(LiveExecutionError, "balances_unavailable"):
+            _pump_buy_simulated_cost({"err": None}, WALLET, MINT)
+
+
 if __name__ == "__main__":
     unittest.main()
