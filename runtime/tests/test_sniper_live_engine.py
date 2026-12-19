@@ -1533,6 +1533,65 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["mint3", "mint4", "mint0", "mint1"])
         self.assertEqual(result["stale_deferred"], 1)
 
+    async def test_stagnant_signal_is_rechecked_against_fresh_movement_timestamp(self):
+        row = {
+            "position_id": "11111111-1111-4111-8111-111111111111",
+            "telegram_id": 7, "mint": MINT, "quantity": "1000",
+            "net_pnl_pct": "0", "stop_loss_pct": "60", "take_profit_pct": "12",
+            "idle_exit_seconds": 60,
+            "last_mark_at": NOW.isoformat(),
+            "last_movement_at": (NOW - timedelta(minutes=2)).isoformat(),
+            "last_exit_order_id": None,
+        }
+        reads = 0
+
+        async def request(method, path, payload=None):
+            nonlocal reads
+            if path == "rpc/sniper_live_open_positions_v2":
+                reads += 1
+                if reads == 1:
+                    return [row]
+                return [{**row, "last_movement_at": (NOW - timedelta(seconds=10)).isoformat()}]
+            if path == "rpc/sniper_live_flash_dump_mints":
+                return []
+            return []
+
+        async def submit_order(**kwargs):
+            self.fail("A refreshed movement timestamp must cancel the stale stagnant exit")
+
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["changed_signal"], 1)
+        self.assertEqual(result["triggered"], 0)
+
+    async def test_flash_dump_signal_is_rechecked_before_sell(self):
+        row = {
+            "position_id": "22222222-2222-4222-8222-222222222222",
+            "telegram_id": 7, "mint": MINT, "quantity": "1000",
+            "net_pnl_pct": "0", "stop_loss_pct": "60", "take_profit_pct": "12",
+            "idle_exit_seconds": 3600,
+            "last_mark_at": (NOW - timedelta(seconds=500)).isoformat(),
+            "last_movement_at": (NOW - timedelta(seconds=500)).isoformat(),
+            "last_exit_order_id": None,
+        }
+        flash_reads = 0
+
+        async def request(method, path, payload=None):
+            nonlocal flash_reads
+            if path == "rpc/sniper_live_open_positions_v2":
+                return [row]
+            if path == "rpc/sniper_live_flash_dump_mints":
+                flash_reads += 1
+                return [{"mint": MINT}] if flash_reads == 1 else []
+            return []
+
+        async def submit_order(**kwargs):
+            self.fail("A flash-dump signal that cleared must not broadcast SELL")
+
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(flash_reads, 2)
+        self.assertEqual(result["changed_signal"], 1)
+        self.assertEqual(result["triggered"], 0)
+
     async def test_old_take_profit_signal_is_not_submitted_after_price_reversal(self):
         row = {"position_id": "p", "telegram_id": 7, "mint": MINT, "quantity": "1000",
                "net_pnl_pct": "25", "stop_loss_pct": "20", "take_profit_pct": "15",
