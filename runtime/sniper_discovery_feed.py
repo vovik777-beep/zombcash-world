@@ -6,9 +6,7 @@ import logging
 import os
 import re
 import time
-import xml.etree.ElementTree as ET
 from collections import defaultdict
-from urllib.parse import quote
 
 from aiohttp import ClientSession, ClientTimeout
 
@@ -115,44 +113,26 @@ async def _load_gecko_new_pools(session, bucket, stats):
 
 async def _load_telegram_rss(session, bucket, stats):
     channels = _csv_env("SNIPER_DISCOVERY_TELEGRAM_CHANNELS", DEFAULT_TELEGRAM_CHANNELS)
-    base = os.getenv("SNIPER_DISCOVERY_RSSHUB_URL", "https://rsshub.app").rstrip("/")
     total = 0
     for channel in channels:
         source = "telegram:" + channel
         try:
-            url = f"{base}/telegram/channel/{quote(channel)}"
-            async with session.get(url) as response:
+            async with session.get(f"https://t.me/s/{quote(channel)}") as response:
                 response.raise_for_status()
                 body = await response.text()
-            root = ET.fromstring(body)
-            entries = root.findall(".//item")
-            for entry in entries:
-                title = (entry.findtext("title") or "")[:160]
-                description = (entry.findtext("description") or "")[:1800]
-                link = (entry.findtext("link") or "")[:300]
-                text = f"{title} {description}"
-                for mint in set(MINT_RE.findall(text)):
-                    _remember(bucket, mint, source, {
-                        "title": title, "link": link, "excerpt": description[:400],
-                    })
-                    total += 1
-        except Exception:
-            # RSSHub is optional; the public Telegram preview is the fallback.
-            try:
-                async with session.get(f"https://t.me/s/{quote(channel)}") as response:
-                    response.raise_for_status()
-                    body = await response.text()
-                for mint in set(MINT_RE.findall(body)):
-                    _remember(bucket, mint, source, {
-                        "link": f"https://t.me/s/{channel}",
-                        "excerpt": "Extracted from public Telegram channel preview",
-                    })
-                    total += 1
-            except Exception as exc:
-                log.info("[Discovery] Telegram channel=%s unavailable (%s)",
-                         channel, type(exc).__name__)
-    stats["telegram_rss"] = total
-
+            for mint in set(MINT_RE.findall(body)):
+                pos = body.find(mint)
+                excerpt = re.sub(r"<[^>]+>", " ", body[max(0, pos - 500):pos + 500])
+                excerpt = re.sub(r"\s+", " ", excerpt)[:400]
+                _remember(bucket, mint, source, {
+                    "link": f"https://t.me/s/{channel}",
+                    "excerpt": excerpt,
+                })
+                total += 1
+        except Exception as exc:
+            log.info("[Discovery] Telegram public channel=%s unavailable (%s)",
+                     channel, type(exc).__name__)
+    stats["telegram_public"] = total
 
 async def _load_x_recent_search(session, bucket, stats):
     bearer = (os.getenv("X_BEARER_TOKEN") or os.getenv("TWITTER_BEARER_TOKEN") or os.getenv("BEARER_TOKEN") or "").strip()
