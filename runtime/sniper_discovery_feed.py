@@ -16,7 +16,7 @@ from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_ind
 log = logging.getLogger("zombcash.sniper.discovery")
 DEX_API = "https://api.dexscreener.com"
 GECKO_API = "https://api.geckoterminal.com/api/v2"
-POLL_SECONDS = 45
+POLL_SECONDS = 60
 MAX_MINTS = 180
 MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
 WRAPPED_SOL = "So11111111111111111111111111111111111111112"
@@ -289,12 +289,9 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 await _load_birdeye_tokens(session, bucket, stats)
                 rows = await _enrich_candidates(session, bucket)
             if rows:
-                await supabase_request(
-                    "POST", "rpc/sniper_discovery_upsert_batch",
+                stored = await supabase_request(
+                    "POST", "rpc/sniper_discovery_ingest_batch",
                     payload={"p_rows": rows},
-                )
-                refreshed = await supabase_request(
-                    "POST", "rpc/sniper_discovery_refresh_metrics", payload={}
                 )
                 queued = 0
                 now_ms = int(time.time() * 1000)
@@ -331,7 +328,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 feed_state["discoveryMintsSeen"] = len(bucket)
                 feed_state["discoveryCandidatesStored"] = len(rows)
                 feed_state["discoverySubscriptionsQueued"] = queued
-                feed_state["discoveryMetricsUpdated"] = int(refreshed or 0) if isinstance(refreshed, (int, float)) else refreshed
+                feed_state["discoveryMetricsUpdated"] = int(stored or 0) if isinstance(stored, (int, float)) else stored
                 log.info("[Discovery] Shadow sweep sources=%s mints=%s enriched=%s queued=%s",
                          len(stats), len(bucket), len(rows), queued)
             else:
