@@ -177,7 +177,7 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
             cursor = None
             if params and "or" in params:
                 import re
-                match = re.search(r"mint\\.gt\\.(mint-\\d+)", params["or"])
+                match = re.search(r"mint\.gt\.(mint-\d+)", params["or"])
                 if match:
                     cursor = match.group(1)
             page = [row for row in rows if cursor is None or row["mint"] > cursor][:250]
