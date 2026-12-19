@@ -7,3 +7,4 @@ Pillow
 PyNaCl
 solders>=0.21,<1.0
 sol-parser-sdk-python==0.11.0
+Telethon>=1.36,<2
