@@ -25,6 +25,7 @@ DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
     "pumpfunnewpools",
     "solanadexscreeneralerts",
+    "solana_whales_tracker",
 )
 DEFAULT_X_ACCOUNTS = (
     "blknoiz06", "theunipcs", "SOLWHALEDYOR",
