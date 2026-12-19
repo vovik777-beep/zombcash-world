@@ -2,7 +2,7 @@
 -- Bounded batch ingestion only; no per-trade trigger and no live-order execution.
 create schema if not exists sniper;
 
-create table if not exists sniper.smart_money_trade_observations (
+create table if not exists public.sniper_smart_money_trade_observations (
   signature text primary key,
   mint text not null,
   trader text not null,
@@ -14,13 +14,13 @@ create table if not exists sniper.smart_money_trade_observations (
   source text not null default 'unknown'
 );
 create index if not exists smart_money_observations_wallet_time_idx
-  on sniper.smart_money_trade_observations(trader,event_at desc);
+  on public.sniper_smart_money_trade_observations(trader,event_at desc);
 create index if not exists smart_money_observations_mint_time_idx
-  on sniper.smart_money_trade_observations(mint,event_at desc);
+  on public.sniper_smart_money_trade_observations(mint,event_at desc);
 create index if not exists smart_money_observations_recent_idx
-  on sniper.smart_money_trade_observations(event_at desc);
+  on public.sniper_smart_money_trade_observations(event_at desc);
 
-create table if not exists sniper.smart_money_wallet_scores (
+create table if not exists public.sniper_smart_money_wallet_scores (
   wallet text primary key,
   closed_mints integer not null default 0,
   winning_mints integer not null default 0,
@@ -33,10 +33,10 @@ create table if not exists sniper.smart_money_wallet_scores (
   updated_at timestamptz not null default now()
 );
 create index if not exists smart_money_wallet_scores_rank_idx
-  on sniper.smart_money_wallet_scores(qualified,score desc,updated_at desc);
+  on public.sniper_smart_money_wallet_scores(qualified,score desc,updated_at desc);
 
-create table if not exists sniper.smart_money_copy_signals (
-  signature text primary key references sniper.smart_money_trade_observations(signature) on delete cascade,
+create table if not exists public.sniper_smart_money_copy_signals (
+  signature text primary key references public.sniper_smart_money_trade_observations(signature) on delete cascade,
   wallet text not null,
   mint text not null,
   event_at timestamptz not null,
@@ -49,16 +49,16 @@ create table if not exists sniper.smart_money_copy_signals (
   created_at timestamptz not null default now()
 );
 create index if not exists smart_money_copy_signals_recent_idx
-  on sniper.smart_money_copy_signals(event_at desc);
+  on public.sniper_smart_money_copy_signals(event_at desc);
 
-alter table sniper.smart_money_trade_observations enable row level security;
-alter table sniper.smart_money_wallet_scores enable row level security;
-alter table sniper.smart_money_copy_signals enable row level security;
-revoke all on sniper.smart_money_trade_observations,sniper.smart_money_wallet_scores,
-  sniper.smart_money_copy_signals from public,anon,authenticated;
-grant select,insert,update,delete on sniper.smart_money_trade_observations to service_role;
-grant select,insert,update,delete on sniper.smart_money_wallet_scores to service_role;
-grant select,insert,update,delete on sniper.smart_money_copy_signals to service_role;
+alter table public.sniper_smart_money_trade_observations enable row level security;
+alter table public.sniper_smart_money_wallet_scores enable row level security;
+alter table public.sniper_smart_money_copy_signals enable row level security;
+revoke all on public.sniper_smart_money_trade_observations,public.sniper_smart_money_wallet_scores,
+  public.sniper_smart_money_copy_signals from public,anon,authenticated;
+grant select,insert,update,delete on public.sniper_smart_money_trade_observations to service_role;
+grant select,insert,update,delete on public.sniper_smart_money_wallet_scores to service_role;
+grant select,insert,update,delete on public.sniper_smart_money_copy_signals to service_role;
 
 create or replace function public.sniper_smart_money_refresh()
 returns jsonb
@@ -78,7 +78,7 @@ begin
   -- Ingest the recent observed trade stream across all subscribed mints.
   -- Do not require a mint to remain in the active Discovery candidate list:
   -- that narrow join would systematically exclude older observed wallets.
-  insert into sniper.smart_money_trade_observations
+  insert into public.sniper_smart_money_trade_observations
     (signature,mint,trader,side,sol_amount,token_amount,event_at,received_at,source)
   select t.signature,t.mint,t.trader,lower(t.side),t.sol_amount,t.token_amount,
          t.event_at,t.received_at,coalesce(t.source,'unknown')
@@ -93,7 +93,7 @@ begin
       -- with new trades. Without this anti-join every refresh repeats the
       -- same newest 10k rows and permanently misses the rest.
       and not exists (
-        select 1 from sniper.smart_money_trade_observations seen
+        select 1 from public.sniper_smart_money_trade_observations seen
         where seen.signature=tt.signature
       )
     order by tt.received_at desc
@@ -106,7 +106,7 @@ begin
   -- an audited tax-lot ledger; only completed buy+sell cycles are considered.
   -- Recompute qualification as a complete snapshot. Wallets omitted by the
   -- bounded rolling sample must not retain an old qualified=true flag.
-  update sniper.smart_money_wallet_scores
+  update public.sniper_smart_money_wallet_scores
      set qualified=false, updated_at=pg_catalog.now()
    where qualified=true;
 
@@ -119,7 +119,7 @@ begin
       max(event_at) as last_trade_at
     from (
       select trader,mint,side,sol_amount,token_amount,event_at
-      from sniper.smart_money_trade_observations
+      from public.sniper_smart_money_trade_observations
       where event_at >= pg_catalog.now()-interval '30 days'
       order by event_at desc
       limit 250000
@@ -142,7 +142,7 @@ begin
     from closed
     group by trader
   )
-  insert into sniper.smart_money_wallet_scores
+  insert into public.sniper_smart_money_wallet_scores
     (wallet,closed_mints,winning_mints,losing_mints,estimated_realized_pnl_sol,
      win_rate,score,qualified,last_trade_at,updated_at)
   select trader,closed_mints,wins,losses,pnl,
@@ -162,13 +162,13 @@ begin
 
   -- Record only recent BUYs by qualified wallets. These remain shadow signals:
   -- they do not create an order and cannot bypass the existing Sniper candidate mux.
-  insert into sniper.smart_money_copy_signals
+  insert into public.sniper_smart_money_copy_signals
     (signature,wallet,mint,event_at,wallet_score,wallet_win_rate,
      market_liquidity_usd,market_volume_h1_usd,status)
   select o.signature,o.trader,o.mint,o.event_at,s.score,s.win_rate,
          dc.liquidity_usd,dc.volume_h1_usd,'shadow_only'
-  from sniper.smart_money_trade_observations o
-  join sniper.smart_money_wallet_scores s on s.wallet=o.trader and s.qualified
+  from public.sniper_smart_money_trade_observations o
+  join public.sniper_smart_money_wallet_scores s on s.wallet=o.trader and s.qualified
   join public.sniper_discovery_candidates dc
     on dc.mint=o.mint
    and dc.shadow_eligible is true
@@ -189,9 +189,9 @@ begin
   get diagnostics v_signals = row_count;
 
   -- Keep the observer bounded; retain enough history for a rolling 30-day score.
-  delete from sniper.smart_money_trade_observations
+  delete from public.sniper_smart_money_trade_observations
     where event_at < pg_catalog.now()-interval '30 days';
-  delete from sniper.smart_money_copy_signals
+  delete from public.sniper_smart_money_copy_signals
     where created_at < pg_catalog.now()-interval '30 days';
 
   return pg_catalog.jsonb_build_object(
