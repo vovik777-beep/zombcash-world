@@ -3087,7 +3087,8 @@ async def sniper_wallet_parked_sell(request):
             return web.json_response({"error": "Live SELL execution is not armed or configured."}, status=503)
         if not await check_execution_rpc():
             return web.json_response({"error": "Solana execution RPC is unavailable."}, status=503)
-        health = await _supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
+        from sniper_live_engine import get_live_database_health
+        health = await get_live_database_health(_supabase_request)
         checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
         required = ("fill_ledger","wallet_bound_orders","cost_basis","order_prepare","order_transition",
                     "order_wallet_secret","fill_accounting","fill_reconciliation","unknown_order_reconciliation")
@@ -3326,7 +3327,8 @@ async def sniper_live_manual_close(request):
         if not await check_execution_rpc():
             return web.json_response({"error": "The Solana execution RPC is unavailable. Manual sell is locked."}, status=503)
 
-        health = await _supabase_request("POST", "rpc/sniper_live_engine_health", payload={})
+        from sniper_live_engine import get_live_database_health
+        health = await get_live_database_health(_supabase_request)
         checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
         missing = [name for name in LIVE_EXIT_DATABASE_CHECKS if checks.get(name) is not True]
         if missing:
@@ -3483,8 +3485,9 @@ async def sniper_live_dashboard_stream(request):
                 pending_change = True
 
             # Coalesce bursts across positions, orders, fills and wallet transactions.
-            # At most one expensive DB snapshot per 3 seconds per stream; keep 60s refresh.
-            if (pending_change and now - last_snapshot >= 3) or now - last_snapshot >= 60:
+            # Dashboard snapshots aggregate fills and wallet history; enforce a
+            # 10s per-stream floor and retain the 60s safety refresh.
+            if (pending_change and now - last_snapshot >= 10) or now - last_snapshot >= 60:
                 try:
                     await send_snapshot()
                     pending_change = False
