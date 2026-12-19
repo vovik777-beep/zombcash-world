@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from sniper_launch_feed import (
     _drain_pumpportal_session_tasks,
+    _run_trade_history_pruner,
     _pumpportal_reconnect_delay,
     _event_time_ms,
     _normalize_launch_event,
@@ -22,6 +23,44 @@ from sniper_launch_feed import (
 
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+
+
+
+class TradeHistoryRetentionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_adaptive_retention_and_outage_backoff(self):
+        responses = iter([
+            {"ok": True, "deleted": 2000, "retention_hours": 3, "table_bytes": 123},
+            {"ok": True, "deleted": 2, "retention_hours": 3},
+            {"ok": True, "deleted": 0, "retention_hours": 3},
+            ConnectionError("database unavailable"),
+            None,
+            {"ok": False},
+            {"ok": True, "deleted": 2000},
+            {"ok": True, "deleted": 2000, "retention_hours": 3},
+        ])
+        delays = []
+        async def rpc(method, path, payload):
+            self.assertEqual((method, path, payload),
+                             ("POST", "rpc/sniper_trade_prune", {"p_batch_size": 2000}))
+            value = next(responses)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        async def sleep(seconds):
+            delays.append(seconds)
+            if len(delays) == 8:
+                raise asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await _run_trade_history_pruner(rpc, sleep=sleep)
+        self.assertEqual(delays, [20, 60, 60, 120, 240, 300, 300, 20])
+
+    async def test_cancelled_rpc_propagates_without_retry(self):
+        async def rpc(*args, **kwargs):
+            raise asyncio.CancelledError()
+        async def sleep(seconds):
+            self.fail("cancelled worker must not sleep or retry")
+        with self.assertRaises(asyncio.CancelledError):
+            await _run_trade_history_pruner(rpc, sleep=sleep)
 
 
 class PumpPortalSessionCleanupTests(unittest.IsolatedAsyncioTestCase):

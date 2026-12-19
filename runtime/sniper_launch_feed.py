@@ -45,6 +45,49 @@ def _pumpportal_reconnect_delay(previous: int, connected_seconds: float, status=
     return delay, min(60, delay * 2)
 
 
+async def _run_trade_history_pruner(supabase_request, *, sleep=asyncio.sleep) -> None:
+    """Keep retention outside ingestion; catch up only with the new bounded RPC."""
+    failures = 0
+    last_report = -float("inf")
+    while True:
+        try:
+            result = await supabase_request(
+                "POST", "rpc/sniper_trade_prune", payload={"p_batch_size": 2000}
+            )
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                raise RuntimeError("trade retention RPC unavailable")
+            deleted = int(result.get("deleted") or 0)
+            if deleted < 0 or deleted > 2000:
+                raise ValueError("unexpected trade prune count")
+            failures = 0
+            if result.get("retention_hours") != 3:
+                # Do not hammer a legacy 48-hour RPC while migration is pending.
+                delay = 300
+                if time.monotonic() - last_report >= 900:
+                    log.warning("[Sniper] Trade retention RPC migration pending")
+                    last_report = time.monotonic()
+            else:
+                # A full batch means more stale rows may remain. Back off when caught up.
+                delay = 20 if deleted == 2000 else 60
+                if time.monotonic() - last_report >= 900:
+                    size = int(result.get("table_bytes") or 0)
+                    if size > 300 * 1024 * 1024:
+                        log.warning("[Sniper] Trade tick table remains large: bytes=%s", size)
+                        last_report = time.monotonic()
+                    elif deleted == 2000:
+                        log.info("[Sniper] Trade history catching up in bounded batches")
+                        last_report = time.monotonic()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failures = min(failures + 1, 3)
+            delay = min(300, 120 * (2 ** (failures - 1)))
+            if time.monotonic() - last_report >= 900:
+                log.warning("[Sniper] Trade history pruning deferred (%s)", type(exc).__name__)
+                last_report = time.monotonic()
+        await sleep(delay)
+
+
 FEED_STATE = {
     "connected": False,
     "connectedAt": None,
@@ -1189,21 +1232,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             await asyncio.sleep(min(120.0, max(30.0, watchdog_interval)))
 
     async def trade_history_pruner() -> None:
-        """Prune the bounded trade-history table in small batches, outside trade ingestion."""
-        while True:
-            try:
-                result = await supabase_request(
-                    "POST", "rpc/sniper_trade_prune", payload={"p_batch_size": 2000}
-                )
-                if isinstance(result, dict):
-                    deleted = int(result.get("deleted") or 0)
-                    if deleted:
-                        log.info("[Sniper] Trade history pruned in background: deleted=%s", deleted)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log.warning("[Sniper] Trade history pruning failed (%s)", type(exc).__name__)
-            await asyncio.sleep(300)
+        await _run_trade_history_pruner(supabase_request)
 
     async def startup(application: web.Application) -> None:
         application["sniper_launch_feed_set_enabled"] = set_enabled
