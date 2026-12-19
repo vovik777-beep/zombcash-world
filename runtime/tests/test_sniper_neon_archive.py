@@ -19,9 +19,20 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ON CONFLICT", sql)
 
     async def test_source_failure_is_isolated(self):
+        class Connection:
+            async def fetchrow(self, _query):
+                return None
+            def transaction(self):
+                return self
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def execute(self, *_args):
+                raise RuntimeError("neon down")
         class Acquire:
             async def __aenter__(self):
-                raise RuntimeError("neon down")
+                return Connection()
             async def __aexit__(self, *args):
                 return False
         class Pool:
@@ -34,6 +45,8 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
         result = await archive_once(request, Pool())
         self.assertEqual(result["sniper_discovery_candidates"], -1)
         self.assertEqual(result["sniper_smart_money_trade_observations"], 0)
+        self.assertEqual(result["sniper_smart_money_wallet_scores"], 0)
+        self.assertEqual(result["sniper_smart_money_copy_signals"], 0)
 
 
 if __name__ == "__main__":
