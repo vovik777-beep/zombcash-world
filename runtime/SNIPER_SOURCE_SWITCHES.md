@@ -19,6 +19,10 @@ All switches are optional environment variables on the bot host. They default to
 - `SNIPER_SOURCE_HELIUS` — Helius standard websocket trade feed (its existing QuickNode fallback remains inside this provider worker).
 - `SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE` — PublicNode Yellowstone shadow observer.
 
+## GMGN signal feed
+
+- `GMGN_TG_ENABLED` — GMGN Telegram MTProto listener; defaults to enabled when credentials are configured.
+
 ## Safety
 
 - These switches disable ingestion only; they do not alter entry filters, order sizing, TP/SL, loss limits, slippage, or wallet protections.
