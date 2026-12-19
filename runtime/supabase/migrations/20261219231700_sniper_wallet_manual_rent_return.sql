@@ -124,30 +124,14 @@ BEGIN
      INSERT INTO sniper.wallet_rent_requests(request_id,wallet_id,telegram_id,items,status,fee_lamports) VALUES(p_request_id,w.id,p_telegram_id,p_items,'claimed',p_fee) RETURNING * INTO r;
      RETURN pg_catalog.to_jsonb(r)||pg_catalog.jsonb_build_object('new_claim',true,'ok',true);
    END IF;
-   IF p_signature IS NULL OR p_signature !~ '^[1-9A-HJ-NP-Za-km-z]{80,100} WHERE request_id=r.request_id;
+   IF p_signature IS NULL OR p_signature !~ '^[1-9A-HJ-NP-Za-km-z]{80,100}$' OR p_block_height IS NULL OR p_block_height<=0 THEN RAISE EXCEPTION 'rent_signature_invalid'; END IF;
+   UPDATE sniper.wallet_rent_requests SET status='signed',signature=p_signature,last_valid_block_height=p_block_height,updated_at=pg_catalog.now() WHERE request_id=r.request_id;
    RETURN pg_catalog.jsonb_build_object('ok',true);
  ELSIF p_action='skip' AND r.status='claimed' AND r.signature IS NULL THEN
    UPDATE sniper.wallet_rent_requests SET status='skipped',error_code=left(p_error,120),updated_at=pg_catalog.now() WHERE request_id=r.request_id;
  ELSIF p_action='abandon_expired' AND r.status='signed' AND r.signature=p_signature
    AND r.updated_at<pg_catalog.now()-interval '20 minutes' AND r.last_valid_block_height IS NOT NULL AND p_block_height>r.last_valid_block_height THEN
    UPDATE sniper.wallet_rent_requests SET status='skipped',error_code='expired_signature_absent_accounts_unchanged',updated_at=pg_catalog.now() WHERE request_id=r.request_id;
- ELSIF p_action='fail' AND r.status='signed' AND r.signature=p_signature THEN
-   UPDATE sniper.wallet_rent_requests SET status='failed',error_code='confirmed_chain_failure',updated_at=pg_catalog.now() WHERE request_id=r.request_id;
- ELSIF p_action='confirm' AND r.status='signed' AND r.signature=p_signature THEN
-   SELECT sum((v->>'rent')::bigint) INTO gross FROM pg_catalog.jsonb_array_elements(r.items) v;
-   IF p_fee IS NULL OR p_fee<>r.fee_lamports OR p_net IS NULL OR p_net<=0 OR p_net+p_fee<>gross THEN RETURN pg_catalog.jsonb_build_object('ok',false); END IF;
-   UPDATE sniper.wallet_rent_requests SET status='confirmed',net_lamports=p_net,updated_at=pg_catalog.now() WHERE request_id=r.request_id;
- ELSE RETURN pg_catalog.jsonb_build_object('ok',false);
- END IF;
- RETURN pg_catalog.jsonb_build_object('ok',true);
-END $f$;
-REVOKE ALL ON FUNCTION public.sniper_wallet_rent_control(text,bigint,uuid,jsonb,text,bigint,bigint,text,bigint) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sniper_wallet_rent_control(text,bigint,uuid,jsonb,text,bigint,bigint,text,bigint) TO service_role;
- OR p_block_height IS NULL OR p_block_height<=0 THEN RAISE EXCEPTION 'rent_signature_invalid'; END IF;
-   UPDATE sniper.wallet_rent_requests SET status='signed',signature=p_signature,last_valid_block_height=p_block_height,updated_at=pg_catalog.now() WHERE request_id=r.request_id;
-   RETURN pg_catalog.jsonb_build_object('ok',true);
- ELSIF p_action='skip' AND r.status='claimed' AND r.signature IS NULL THEN
-   UPDATE sniper.wallet_rent_requests SET status='skipped',error_code=left(p_error,120),updated_at=pg_catalog.now() WHERE request_id=r.request_id;
  ELSIF p_action='fail' AND r.status='signed' AND r.signature=p_signature THEN
    UPDATE sniper.wallet_rent_requests SET status='failed',error_code='confirmed_chain_failure',updated_at=pg_catalog.now() WHERE request_id=r.request_id;
  ELSIF p_action='confirm' AND r.status='signed' AND r.signature=p_signature THEN
