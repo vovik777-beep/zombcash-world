@@ -31,6 +31,18 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertIn('reason = "trailing_stop"', source)
         self.assertIn('"live_execution": False', source)
 
+    def test_shadow_prices_require_a_sol_quoted_pair(self):
+        source = WORKER.read_text(encoding="utf-8")
+        helper = source.split("def _best_sol_pair", 1)[1].split("async def _enrich_candidates", 1)[0]
+        self.assertIn("WRAPPED_SOL", helper)
+        self.assertIn('upper() == "SOL"', helper)
+        self.assertIn("_best_sol_pair(rows, mint)", source)
+
+    def test_wallet_qualification_is_recomputed_as_a_snapshot(self):
+        sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
+        self.assertIn("set qualified=false", sql)
+        self.assertLess(sql.index("set qualified=false"), sql.index("with per_mint as"))
+
     def test_wallet_observation_is_not_limited_to_active_discovery_candidates(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
         ingest = sql.split("insert into sniper.smart_money_trade_observations", 1)[1].split(
