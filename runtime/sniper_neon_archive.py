@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable
 log = logging.getLogger("zombcash.sniper.neon_archive")
 BATCH_SIZE = 250
 DEFAULT_INTERVAL = 300
+DEFAULT_RECONCILE_DAYS = 30
 
 # Each mapping item is (Supabase source column, Neon destination column).
 TABLES = {
@@ -118,17 +119,30 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
         try:
             async with pool.acquire() as conn:
                 progress = await conn.fetchrow(
-                    "SELECT cursor_ts, cursor_key FROM analytics.archive_progress "
-                    "WHERE source_table=$1", source
+                    "SELECT cursor_ts, cursor_key, backfill_complete, "
+                    "reconcile_cursor_ts, reconcile_cursor_key, reconcile_started_at "
+                    "FROM analytics.archive_progress WHERE source_table=$1", source
                 )
             params = {
                 "select": ",".join(source_columns),
                 "order": f"{spec['source_time']}.asc,{spec['key']}.asc",
                 "limit": str(BATCH_SIZE),
             }
-            if progress and progress["cursor_ts"] is not None:
-                stamp = progress["cursor_ts"].isoformat()
-                key = str(progress["cursor_key"])
+            reconciling = bool(progress and progress["backfill_complete"])
+            if reconciling:
+                started_at = progress["reconcile_started_at"]
+                if started_at is None:
+                    days = max(1, min(90, int(os.getenv("NEON_ARCHIVE_RECONCILE_DAYS", DEFAULT_RECONCILE_DAYS))))
+                    started_at = datetime.now(timezone.utc) - __import__("datetime").timedelta(days=days)
+                params[spec["source_time"]] = f"gte.{started_at.isoformat()}"
+                cursor_ts = progress["reconcile_cursor_ts"]
+                cursor_key = progress["reconcile_cursor_key"]
+            else:
+                cursor_ts = progress["cursor_ts"] if progress else None
+                cursor_key = progress["cursor_key"] if progress else None
+            if cursor_ts is not None:
+                stamp = cursor_ts.isoformat()
+                key = str(cursor_key)
                 params["or"] = (
                     f'({spec["source_time"]}.gt.{stamp},'
                     f'and({spec["source_time"]}.eq.{stamp},{spec["key"]}.gt.{key}))'
@@ -138,12 +152,19 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
                 raise TypeError("Supabase archive response was not a row list")
             if not rows:
                 async with pool.acquire() as conn:
-                    await conn.execute(
-                        "INSERT INTO analytics.archive_progress "
-                        "(source_table, backfill_complete, updated_at) VALUES ($1, TRUE, now()) "
-                        "ON CONFLICT (source_table) DO UPDATE SET "
-                        "backfill_complete=TRUE, updated_at=now()", source
-                    )
+                    if reconciling:
+                        await conn.execute(
+                            "UPDATE analytics.archive_progress SET reconcile_cursor_ts=NULL, "
+                            "reconcile_cursor_key=NULL, reconcile_started_at=NULL, updated_at=now() "
+                            "WHERE source_table=$1", source
+                        )
+                    else:
+                        await conn.execute(
+                            "INSERT INTO analytics.archive_progress "
+                            "(source_table, backfill_complete, updated_at) VALUES ($1, TRUE, now()) "
+                            "ON CONFLICT (source_table) DO UPDATE SET "
+                            "backfill_complete=TRUE, updated_at=now()", source
+                        )
                 totals[source] = 0
                 continue
 
@@ -164,16 +185,26 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
                 async with conn.transaction():
                     for values in prepared:
                         await conn.execute(sql, *values)
-                    await conn.execute(
-                        "INSERT INTO analytics.archive_progress "
-                        "(source_table, cursor_ts, cursor_key, backfill_complete, rows_archived, updated_at) "
-                        "VALUES ($1, $2, $3, FALSE, $4, now()) "
-                        "ON CONFLICT (source_table) DO UPDATE SET "
-                        "cursor_ts=EXCLUDED.cursor_ts, cursor_key=EXCLUDED.cursor_key, "
-                        "backfill_complete=FALSE, rows_archived=analytics.archive_progress.rows_archived "
-                        "+ EXCLUDED.rows_archived, updated_at=now()",
-                        source, last_cursor[0], last_cursor[1], len(prepared),
-                    )
+                    if reconciling:
+                        await conn.execute(
+                            "UPDATE analytics.archive_progress SET reconcile_cursor_ts=$2, "
+                            "reconcile_cursor_key=$3, reconcile_started_at=COALESCE(reconcile_started_at,$4), "
+                            "rows_archived=rows_archived+$5, updated_at=now() WHERE source_table=$1",
+                            source, last_cursor[0], last_cursor[1],
+                            progress["reconcile_started_at"] or datetime.now(timezone.utc),
+                            len(prepared),
+                        )
+                    else:
+                        await conn.execute(
+                            "INSERT INTO analytics.archive_progress "
+                            "(source_table, cursor_ts, cursor_key, backfill_complete, rows_archived, updated_at) "
+                            "VALUES ($1, $2, $3, FALSE, $4, now()) "
+                            "ON CONFLICT (source_table) DO UPDATE SET "
+                            "cursor_ts=EXCLUDED.cursor_ts, cursor_key=EXCLUDED.cursor_key, "
+                            "backfill_complete=FALSE, rows_archived=analytics.archive_progress.rows_archived "
+                            "+ EXCLUDED.rows_archived, updated_at=now()",
+                            source, last_cursor[0], last_cursor[1], len(prepared),
+                        )
             totals[source] = len(prepared)
         except asyncio.CancelledError:
             raise
