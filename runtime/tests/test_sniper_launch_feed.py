@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from sniper_launch_feed import (
     _drain_pumpportal_session_tasks,
+    _sniper_task_health,
+    sniper_feed_health,
     _run_trade_history_pruner,
     _pumpportal_reconnect_delay,
     _event_time_ms,
@@ -88,6 +90,77 @@ class PumpPortalSessionCleanupTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             await _drain_pumpportal_session_tasks([task])
         self.assertTrue(any("subscription task stopped" in msg for msg in messages.output))
+
+
+class SniperFeedHealthEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_task_health_reports_done_exception_type_only(self):
+        async def fail():
+            raise RuntimeError("sensitive exception detail")
+        task = asyncio.create_task(fail())
+        await asyncio.sleep(0)
+        health = _sniper_task_health(task)
+        self.assertTrue(health["present"])
+        self.assertTrue(health["done"])
+        self.assertEqual(health["exceptionType"], "RuntimeError")
+        self.assertNotIn("sensitive", str(health))
+
+    async def test_endpoint_requires_configured_bearer_token(self):
+        from types import SimpleNamespace
+        request = SimpleNamespace(headers={}, app={})
+        with patch.dict("os.environ", {"NEWS_PUBLISH_TOKEN": ""}, clear=False):
+            response = await sniper_feed_health(request)
+        self.assertEqual(response.status, 503)
+
+    async def test_endpoint_rejects_invalid_bearer_token(self):
+        from types import SimpleNamespace
+        request = SimpleNamespace(headers={"Authorization": "Bearer wrong"}, app={})
+        with patch.dict("os.environ", {"NEWS_PUBLISH_TOKEN": "expected"}, clear=False):
+            response = await sniper_feed_health(request)
+        self.assertEqual(response.status, 401)
+
+    async def test_endpoint_returns_allowlisted_worker_health(self):
+        import json
+        from types import SimpleNamespace
+        launch_enabled = asyncio.Event()
+        launch_enabled.set()
+        async def wait_forever():
+            await asyncio.sleep(60)
+        task = asyncio.create_task(wait_forever())
+        shard_state = {
+            "shrineTradeConnected": True,
+            "shrineTradeStatus": "connected_free",
+            "shrineTradeEventsSeen": 12,
+            "shrineTradePersistErrors": 1,
+            "shrineTradeSubscriptions": 3,
+            "shrineTradeLastEventAt": 123456,
+            "shrineTradeLastError": None,
+            "secret": "must-not-leak",
+        }
+        request = SimpleNamespace(
+            headers={"Authorization": "Bearer expected"},
+            app={
+                "sniper_launch_enabled": launch_enabled,
+                "shrine_trade_feed_tasks": [task],
+                "shrine_trade_feed_states": [shard_state],
+                "shrine_trade_aggregate_task": task,
+                "shrine_paper_subscription_task": None,
+                "helius_trade_feed_task": None,
+            },
+        )
+        try:
+            with patch.dict("os.environ", {"NEWS_PUBLISH_TOKEN": "expected"}, clear=False):
+                response = await sniper_feed_health(request)
+            payload = json.loads(response.text)
+            self.assertEqual(response.status, 200)
+            self.assertTrue(payload["launchMonitoringEnabled"])
+            self.assertTrue(payload["workers"]["shrineShards"][0]["present"])
+            self.assertEqual(payload["shrineShards"][0]["eventsSeen"], 12)
+            self.assertNotIn("secret", response.text)
+            self.assertNotIn("must-not-leak", response.text)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
 
 
 class SniperLaunchFeedTests(unittest.TestCase):
