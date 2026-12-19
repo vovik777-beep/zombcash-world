@@ -490,6 +490,69 @@ def save_published_news(rows):
     os.replace(temp, PUBLISHED_NEWS_FILE)
 
 
+async def ingest_gmgn_signal_event(request):
+    """Store a forwarded GMGN alert as an immutable Shadow observation."""
+    if not NEWS_PUBLISH_TOKEN:
+        return web.json_response({"error": "GMGN ingestion is not configured."}, status=503)
+    supplied = request.headers.get("Authorization", "")
+    if not supplied.startswith("Bearer ") or not hmac.compare_digest(
+        supplied[7:].strip(), NEWS_PUBLISH_TOKEN
+    ):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+
+    event_types = body.get("event_types")
+    if not isinstance(event_types, list) or not event_types:
+        return web.json_response({"error": "Missing event_types"}, status=400)
+    try:
+        chat_id = int(body.get("telegram_chat_id"))
+        message_id = int(body.get("telegram_message_id"))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Invalid Telegram message identity"}, status=400)
+
+    mint = str(body.get("mint") or "").strip()
+    if mint and not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint):
+        mint = ""
+    source_at = str(body.get("source_message_at") or "").strip()
+    if source_at:
+        try:
+            datetime.fromisoformat(source_at.replace("Z", "+00:00"))
+        except ValueError:
+            source_at = ""
+    metrics = body.get("metrics") if isinstance(body.get("metrics"), dict) else {}
+    row = {
+        "schema_version": 1,
+        "event_source": "gmgn_telegram_forward",
+        "event_types": [str(x)[:64] for x in event_types[:12]],
+        "mint": mint or None,
+        "source_name": str(body.get("source_name") or "GMGN Telegram")[:180],
+        "source_message_at": source_at or None,
+        "received_at": str(body.get("received_at") or datetime.now(timezone.utc).isoformat())[:64],
+        "telegram_chat_id": chat_id,
+        "telegram_message_id": message_id,
+        "forwarded_from_user": str(body.get("forwarded_from_user") or "")[:180] or None,
+        "metrics": metrics,
+        "raw_text": str(body.get("raw_text") or "")[:12000],
+    }
+    try:
+        saved = await _supabase_request(
+            "POST", "sniper_gmgn_signal_events",
+            payload=row,
+            params={"on_conflict": "telegram_chat_id,telegram_message_id"},
+        )
+        log.info(
+            "GMGN Shadow event stored: types=%s mint=%s telegram_message_id=%s",
+            ",".join(row["event_types"]), row["mint"] or "missing", message_id,
+        )
+        return web.json_response({"ok": True, "stored": bool(saved), "mint": row["mint"]}, status=202)
+    except Exception as exc:
+        log.warning("GMGN Shadow event storage failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not store GMGN event."}, status=503)
+
+
 async def publish_news(request):
     """Accept an enriched news item only from the trusted Telegram worker."""
     if not NEWS_PUBLISH_TOKEN:
@@ -5827,6 +5890,7 @@ app.router.add_get("/api/radar", radar)
 app.router.add_get("/api/zombcash", zombcash)
 app.router.add_get("/api/news", news)
 app.router.add_post("/api/news/published", publish_news)
+app.router.add_post("/api/sniper/gmgn-event", ingest_gmgn_signal_event)
 app.router.add_get("/api/line/insights", line_insights)
 app.router.add_get("/api/news/image/{article_id}", published_news_image)
 app.router.add_get("/api/activity", purchase_activity)
