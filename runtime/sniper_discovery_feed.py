@@ -422,7 +422,7 @@ async def discovery_paper_worker(supabase_request):
                                 if reason:
                                     patch.update({
                                         "status": "closed", "exit_reason": reason,
-                                        "closed_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+                                        "closed_at": datetime.now(timezone.utc).isoformat(),
                                     })
                                 await supabase_request(
                                     "PATCH", "sniper_discovery_paper_positions",
@@ -495,4 +495,4 @@ async def discovery_paper_worker(supabase_request):
             raise
         except Exception as exc:
             log.warning("[Discovery Paper] sweep failed (%s)", type(exc).__name__)
-            await asyncio.sleep(30)
+            await asyncio.sleep(60)
