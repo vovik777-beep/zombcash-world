@@ -147,7 +147,7 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
 
 
 async def neon_analytics_archive_worker(supabase_request, feed_state: dict) -> None:
-    """Optional archive loop; Neon failures never propagate into trading workers."""
+    """Optional archive loop with reconnect; Neon failures never affect trading."""
     if not _archive_enabled():
         feed_state["neonArchiveStatus"] = "disabled_no_connection"
         return
@@ -158,30 +158,31 @@ async def neon_analytics_archive_worker(supabase_request, feed_state: dict) -> N
         log.warning("[Sniper] Neon archive disabled: asyncpg unavailable (%s)", type(exc).__name__)
         return
 
-    pool = None
-    try:
-        pool = await asyncpg.create_pool(
-            dsn=os.environ["NEON_DATABASE_URL"], min_size=1, max_size=2,
-            command_timeout=12,
-            server_settings={"application_name": "zombcash-sniper-analytics-archive"},
-        )
-        feed_state["neonArchiveStatus"] = "connected"
-        interval = _clean_interval(os.getenv("NEON_ARCHIVE_INTERVAL_SECONDS", DEFAULT_INTERVAL))
-        while True:
-            started = datetime.now(timezone.utc)
-            counts = await archive_once(supabase_request, pool)
-            feed_state["neonArchiveLastRunAt"] = started.isoformat()
-            feed_state["neonArchiveRows"] = counts
-            feed_state["neonArchiveStatus"] = (
-                "ok" if all(value >= 0 for value in counts.values()) else "partial"
+    interval = _clean_interval(os.getenv("NEON_ARCHIVE_INTERVAL_SECONDS", DEFAULT_INTERVAL))
+    while True:
+        pool = None
+        try:
+            pool = await asyncpg.create_pool(
+                dsn=os.environ["NEON_DATABASE_URL"], min_size=1, max_size=2,
+                command_timeout=12,
+                server_settings={"application_name": "zombcash-sniper-analytics-archive"},
             )
-            await asyncio.sleep(interval)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        feed_state["neonArchiveStatus"] = "retrying"
-        log.warning("[Sniper] Neon archive worker unavailable (%s)", type(exc).__name__)
-        await asyncio.sleep(60)
-    finally:
-        if pool is not None:
-            await pool.close()
+            feed_state["neonArchiveStatus"] = "connected"
+            while True:
+                started = datetime.now(timezone.utc)
+                counts = await archive_once(supabase_request, pool)
+                feed_state["neonArchiveLastRunAt"] = started.isoformat()
+                feed_state["neonArchiveRows"] = counts
+                feed_state["neonArchiveStatus"] = (
+                    "ok" if all(value >= 0 for value in counts.values()) else "partial"
+                )
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            feed_state["neonArchiveStatus"] = "retrying"
+            log.warning("[Sniper] Neon archive worker unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(60)
+        finally:
+            if pool is not None:
+                await pool.close()
