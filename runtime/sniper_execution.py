@@ -2169,7 +2169,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         return
     cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
     log.info(
-        "Live BUY cost check mint=%s net_cost_lamports=%d verified_token_rent_lamports=%d "
+        "Live BUY cost check mint=%s net_cost_lamports=%d verified_account_rent_lamports=%d "
         "gross_debit_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
         mint, cost, rent, gross_debit, cap, (time.perf_counter() - started) * 1000,
     )
