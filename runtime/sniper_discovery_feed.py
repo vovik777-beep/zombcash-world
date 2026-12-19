@@ -118,30 +118,44 @@ async def _load_telegram_rss(session, bucket, stats):
     base = os.getenv("SNIPER_DISCOVERY_RSSHUB_URL", "https://rsshub.app").rstrip("/")
     total = 0
     for channel in channels:
+        source = "telegram:" + channel
         try:
             url = f"{base}/telegram/channel/{quote(channel)}"
             async with session.get(url) as response:
                 response.raise_for_status()
                 body = await response.text()
             root = ET.fromstring(body)
-            for entry in root.findall(".//item"):
+            entries = root.findall(".//item")
+            for entry in entries:
                 title = (entry.findtext("title") or "")[:160]
                 description = (entry.findtext("description") or "")[:1800]
                 link = (entry.findtext("link") or "")[:300]
                 text = f"{title} {description}"
                 for mint in set(MINT_RE.findall(text)):
-                    _remember(bucket, mint, "telegram:" + channel, {
+                    _remember(bucket, mint, source, {
                         "title": title, "link": link, "excerpt": description[:400],
                     })
                     total += 1
-        except Exception as exc:
-            log.info("[Discovery] Telegram RSS channel=%s unavailable (%s)",
-                     channel, type(exc).__name__)
+        except Exception:
+            # RSSHub is optional; the public Telegram preview is the fallback.
+            try:
+                async with session.get(f"https://t.me/s/{quote(channel)}") as response:
+                    response.raise_for_status()
+                    body = await response.text()
+                for mint in set(MINT_RE.findall(body)):
+                    _remember(bucket, mint, source, {
+                        "link": f"https://t.me/s/{channel}",
+                        "excerpt": "Extracted from public Telegram channel preview",
+                    })
+                    total += 1
+            except Exception as exc:
+                log.info("[Discovery] Telegram channel=%s unavailable (%s)",
+                         channel, type(exc).__name__)
     stats["telegram_rss"] = total
 
 
 async def _load_x_recent_search(session, bucket, stats):
-    bearer = os.getenv("X_BEARER_TOKEN", "").strip()
+    bearer = (os.getenv("X_BEARER_TOKEN") or os.getenv("TWITTER_BEARER_TOKEN") or os.getenv("BEARER_TOKEN") or "").strip()
     if not bearer:
         stats["x_recent_search"] = "disabled_no_X_BEARER_TOKEN"
         return
@@ -178,11 +192,13 @@ async def _load_birdeye_tokens(session, bucket, stats):
         return
     try:
         raw = await _json(
-            session, "https://public-api.birdeye.so/defi/tokenlist",
+            session, "https://public-api.birdeye.so/defi/v3/token/list",
             headers={"X-API-KEY": key, "x-chain": "solana"},
-            params={"sort_by": "v24hUSD", "sort_type": "desc", "offset": "0", "limit": "50"},
+            params={"sort_by": "volume_24h_change_percent", "sort_type": "desc",
+                    "min_liquidity": "5000", "min_trade_24h_count": "20", "limit": "50"},
         )
-        rows = ((raw.get("data") or {}).get("tokens") or []) if isinstance(raw, dict) else []
+        data = (raw.get("data") or {}) if isinstance(raw, dict) else {}
+        rows = data.get("items") or data.get("tokens") or []
         for item in rows:
             _remember(bucket, str(item.get("address") or ""), "birdeye_tokenlist", {
                 "symbol": str(item.get("symbol") or "")[:24],
