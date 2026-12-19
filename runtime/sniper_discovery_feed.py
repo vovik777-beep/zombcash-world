@@ -201,6 +201,18 @@ async def _enrich_candidates(session, bucket):
         try:
             rows = await _json(session, f"{DEX_API}/tokens/v1/solana/{','.join(batch)}")
         except Exception as exc:
+            global DEX_SOURCE_BACKOFF_UNTIL
+            message = str(exc).lower()
+            if "rate_limited" in message or "429" in message:
+                DEX_SOURCE_BACKOFF_UNTIL = max(
+                    DEX_SOURCE_BACKOFF_UNTIL,
+                    time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS,
+                )
+                log.warning(
+                    "[Discovery] DexScreener enrichment rate-limited; pausing discovery source calls for %ss",
+                    DEX_SOURCE_BACKOFF_SECONDS,
+                )
+                break
             log.info("[Discovery] DexScreener enrichment batch unavailable (%s)", type(exc).__name__)
             continue
         for mint in batch:
