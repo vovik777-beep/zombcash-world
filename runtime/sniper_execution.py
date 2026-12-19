@@ -2002,31 +2002,71 @@ def _pump_buy_cost_cap_lamports(amount: float, max_slippage_bps: int) -> int:
     return requested + requested * tolerance_bps // 10_000 + 20_000
 
 
-def _verified_new_pump_user_volume_rent_lamports(pre_account: Any, post_account: Any,
-                                                       minimum_rent: Any) -> int:
-    """Return rent only when this simulation created the wallet's Pump volume PDA.
+def _verified_new_pump_program_account_rent_lamports(
+    pre_balances: Any, post_balances: Any, post_accounts: Any,
+    account_keys: list[str], minimum_rent_by_data_length: dict[int, int],
+) -> int:
+    """Sum only rent-exempt minimums for newly-created Pump-owned accounts."""
+    if (not isinstance(pre_balances, list) or not isinstance(post_balances, list)
+            or not isinstance(post_accounts, list)
+            or len(pre_balances) != len(post_balances)
+            or len(post_accounts) != len(account_keys)
+            or len(account_keys) != len(pre_balances)):
+        return 0
+    verified = 0
+    for index, account in enumerate(post_accounts):
+        if (pre_balances[index] != 0 or post_balances[index] <= 0
+                or not isinstance(account, dict)
+                or account.get("owner") != str(PUMP_PROGRAM_ID)):
+            continue
+        data = account.get("data")
+        if (not isinstance(data, list) or len(data) < 2
+                or data[1] != "base64" or not isinstance(data[0], str)):
+            continue
+        try:
+            raw = base64.b64decode(data[0], validate=True)
+        except Exception:
+            continue
+        if not raw:
+            continue
+        minimum_rent = minimum_rent_by_data_length.get(len(raw))
+        lamports = account.get("lamports")
+        if (isinstance(minimum_rent, int) and not isinstance(minimum_rent, bool)
+                and minimum_rent > 0 and type(lamports) is int
+                and lamports >= minimum_rent):
+            verified += minimum_rent
+    return verified
 
-    The PDA is deterministic for the wallet and owned by the Pump program. We
-    exempt only its rent-exempt minimum, never an arbitrary balance increase.
-    """
-    if pre_account is not None or not isinstance(post_account, dict):
-        return 0
-    if post_account.get("owner") != str(PUMP_PROGRAM_ID):
-        return 0
-    lamports = post_account.get("lamports")
-    data = post_account.get("data")
-    if (type(lamports) is not int or lamports <= 0
-            or not isinstance(minimum_rent, int) or isinstance(minimum_rent, bool)
-            or minimum_rent <= 0 or lamports < minimum_rent
-            or not isinstance(data, list) or len(data) < 2
-            or data[1] != "base64" or not isinstance(data[0], str)):
-        return 0
-    try:
-        account_data = base64.b64decode(data[0], validate=True)
-    except Exception:
-        return 0
-    return minimum_rent if account_data else 0
 
+async def _pump_new_program_account_rent(value: dict, account_keys: list[str]) -> int:
+    """Verify rent for new Pump-owned PDAs using post-simulation account state."""
+    pre = value.get("preBalances")
+    post = value.get("postBalances")
+    accounts = value.get("accounts")
+    if (not isinstance(pre, list) or not isinstance(post, list)
+            or not isinstance(accounts, list) or len(accounts) != len(account_keys)
+            or len(pre) != len(account_keys) or len(post) != len(account_keys)):
+        return 0
+    lengths = set()
+    for index, account in enumerate(accounts):
+        if (pre[index] == 0 and post[index] > 0 and isinstance(account, dict)
+                and account.get("owner") == str(PUMP_PROGRAM_ID)):
+            data = account.get("data")
+            if isinstance(data, list) and len(data) >= 2 and data[1] == "base64" and isinstance(data[0], str):
+                try:
+                    raw = base64.b64decode(data[0], validate=True)
+                    if raw:
+                        lengths.add(len(raw))
+                except Exception:
+                    pass
+    minimums = {}
+    for length in lengths:
+        result = await _solana_rpc_call("getMinimumBalanceForRentExemption", [length])
+        if isinstance(result, int) and not isinstance(result, bool):
+            minimums[length] = result
+    return _verified_new_pump_program_account_rent_lamports(
+        pre, post, accounts, account_keys, minimums,
+    )
 
 def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str, *,
                                         verified_program_rent_lamports: int = 0) -> tuple[int, int, int]:
@@ -2098,26 +2138,29 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
                               max_slippage_bps: int) -> None:
     """Reject verified excessive BUY costs before relay; preserve old RPC compatibility."""
     async def simulate():
-        # Pump's user-volume accumulator is a wallet-derived PDA. The first
-        # BUY can create it and charge its rent to the wallet in addition to
-        # the configured SOL lot. Request its post-simulation account state so
-        # only a newly-created, Pump-owned, rent-exempt PDA is excluded.
-        volume_pda, _ = Pubkey.find_program_address(
-            [b"user_volume_accumulator", bytes(Pubkey.from_string(public_key))],
-            PUMP_PROGRAM_ID,
+        transaction = VersionedTransaction.from_bytes(signed_bytes)
+        message = transaction.message
+        if isinstance(message, MessageV0):
+            resolved_keys = await _resolve_message_v0_account_keys(message)
+        else:
+            resolved_keys = list(message.account_keys)
+        account_addresses = [str(key) for key in resolved_keys]
+        # Request post-simulation states for the transaction's accounts. This
+        # lets us identify new Pump-owned PDAs funded by the wallet without
+        # exempting arbitrary transfers or deposits to existing accounts.
+        request_accounts = (
+            {"encoding": "base64", "addresses": account_addresses}
+            if 0 < len(account_addresses) <= 100 else None
         )
-        pre_info_result = await _solana_rpc_call(
-            "getAccountInfo",
-            [str(volume_pda), {"encoding": "base64", "commitment": "confirmed"}],
-        )
-        pre_info = pre_info_result.get("value") if isinstance(pre_info_result, dict) else None
+        config = {
+            "encoding": "base64", "commitment": "confirmed",
+            "sigVerify": True, "replaceRecentBlockhash": False,
+        }
+        if request_accounts is not None:
+            config["accounts"] = request_accounts
         payload = {
             "jsonrpc": "2.0", "id": 1, "method": "simulateTransaction",
-            "params": [base64.b64encode(signed_bytes).decode("ascii"), {
-                "encoding": "base64", "commitment": "confirmed",
-                "sigVerify": True, "replaceRecentBlockhash": False,
-                "accounts": {"encoding": "base64", "addresses": [str(volume_pda)]},
-            }],
+            "params": [base64.b64encode(signed_bytes).decode("ascii"), config],
         }
         async with session.post(rpc_url, json=payload) as response:
             if response.status != 200:
@@ -2130,30 +2173,17 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             raise LiveExecutionError("pump_buy_cost_check_unavailable")
         if value["err"] is not None:
             raise LiveExecutionError("pump_buy_cost_simulation_rejected")
-        value["_pump_user_volume_pre_account"] = pre_info
+        value["_pump_simulation_account_keys"] = account_addresses if request_accounts is not None else []
         return value
 
     started = time.perf_counter()
     try:
         value = await asyncio.wait_for(simulate(), timeout=2.5)
-        program_rent = 0
-        simulated_accounts = value.get("accounts")
-        post_volume_account = simulated_accounts[0] if isinstance(simulated_accounts, list) and simulated_accounts else None
-        if isinstance(post_volume_account, dict):
-            account_data = post_volume_account.get("data")
-            data_length = 0
-            if isinstance(account_data, list) and len(account_data) >= 2 and account_data[1] == "base64" and isinstance(account_data[0], str):
-                try:
-                    data_length = len(base64.b64decode(account_data[0], validate=True))
-                except Exception:
-                    data_length = 0
-            minimum_rent = 0
-            if data_length > 0:
-                rent_result = await _solana_rpc_call("getMinimumBalanceForRentExemption", [data_length])
-                minimum_rent = rent_result if isinstance(rent_result, int) and not isinstance(rent_result, bool) else 0
-            program_rent = _verified_new_pump_user_volume_rent_lamports(
-                value.get("_pump_user_volume_pre_account"), post_volume_account, minimum_rent,
-            )
+        account_keys = value.get("_pump_simulation_account_keys")
+        program_rent = (
+            await _pump_new_program_account_rent(value, account_keys)
+            if isinstance(account_keys, list) and account_keys else 0
+        )
         cost, rent, gross_debit = _pump_buy_simulated_cost_components(
             value, public_key, mint, verified_program_rent_lamports=program_rent,
         )
