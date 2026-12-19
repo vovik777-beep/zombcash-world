@@ -31,6 +31,9 @@ TABLES = {
         )) + (("updated_at", "source_updated_at"),),
         "conflict": None,
         "snapshot": True,
+        "key": "mint",
+        "source_time": "updated_at",
+        "target_time": "source_updated_at",
     },
     "sniper_smart_money_trade_observations": {
         "target": "smart_money_trade_observations", "order": "received_at",
@@ -38,7 +41,8 @@ TABLES = {
             "signature", "mint", "trader", "side", "sol_amount", "token_amount",
             "event_at", "received_at", "source",
         )),
-        "conflict": "signature",
+        "conflict": "signature", "key": "signature",
+        "source_time": "received_at", "target_time": "received_at",
     },
     "sniper_smart_money_wallet_scores": {
         "target": "smart_money_wallet_scores", "order": "updated_at",
@@ -46,7 +50,8 @@ TABLES = {
             "wallet", "closed_mints", "winning_mints", "losing_mints",
             "estimated_realized_pnl_sol", "win_rate", "score", "qualified", "last_trade_at",
         )) + (("updated_at", "source_updated_at"),),
-        "conflict": "wallet",
+        "conflict": "wallet", "key": "wallet",
+        "source_time": "updated_at", "target_time": "source_updated_at",
     },
     "sniper_smart_money_copy_signals": {
         "target": "smart_money_copy_signals", "order": "created_at",
@@ -54,7 +59,8 @@ TABLES = {
             "signature", "wallet", "mint", "event_at", "wallet_score", "wallet_win_rate",
             "market_liquidity_usd", "market_volume_h1_usd", "status",
         )) + (("created_at", "source_created_at"),),
-        "conflict": "signature",
+        "conflict": "signature", "key": "signature",
+        "source_time": "created_at", "target_time": "source_created_at",
     },
 }
 
@@ -101,14 +107,27 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
         mapping = spec["mapping"]
         source_columns = [source_column for source_column, _ in mapping]
         try:
-            rows = await supabase_request(
-                "GET", source,
-                params={
-                    "select": ",".join(source_columns),
-                    "order": f'{spec["order"]}.desc',
-                    "limit": str(BATCH_SIZE),
-                },
-            )
+            # Resume by a stable (timestamp, primary-key) cursor stored in Neon.
+            async with pool.acquire() as conn:
+                cursor = await conn.fetchrow(
+                    f'SELECT {spec["target_time"]} AS ts, {spec["key"]} AS item_key '
+                    f'FROM analytics.{spec["target"]} '
+                    f'WHERE {spec["target_time"]} IS NOT NULL '
+                    f'ORDER BY {spec["target_time"]} DESC, {spec["key"]} DESC LIMIT 1'
+                )
+            params = {
+                "select": ",".join(source_columns),
+                "order": f'{spec["source_time"]}.asc,{spec["key"]}.asc',
+                "limit": str(BATCH_SIZE),
+            }
+            if cursor and cursor["ts"] is not None:
+                stamp = cursor["ts"].isoformat()
+                key = str(cursor["item_key"])
+                params["or"] = (
+                    f'({spec["source_time"]}.gt.{stamp},'
+                    f'and({spec["source_time"]}.eq.{stamp},{spec["key"]}.gt.{key}))'
+                )
+            rows = await supabase_request("GET", source, params=params)
             if not isinstance(rows, list) or not rows:
                 totals[source] = 0
                 continue
