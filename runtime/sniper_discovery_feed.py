@@ -265,7 +265,10 @@ def _best_pair(rows, mint):
 
 
 async def _enrich_candidates(session, bucket):
-    mints = list(bucket.keys())[:MAX_MINTS]
+    # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
+    gmgn_mints = [mint for mint, row in bucket.items() if any(key.startswith('gmgn_') for key in row.get('sources', set()))]
+    other_mints = [mint for mint in bucket if mint not in set(gmgn_mints)]
+    mints = (gmgn_mints + other_mints)[:MAX_MINTS]
     enriched = []
     for offset in range(0, len(mints), 25):
         batch = mints[offset:offset + 25]
@@ -285,7 +288,7 @@ async def _enrich_candidates(session, bucket):
                 )
                 break
             log.info("[Discovery] DexScreener enrichment batch unavailable (%s)", type(exc).__name__)
-            for mint in batch:
+            for mint in mints:
                 if any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
                     enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
             break
