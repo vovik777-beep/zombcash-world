@@ -464,10 +464,10 @@ async def _run_smart_money_shadow_positions(supabase_request, feed_state):
         pnl_pct = (price / entry - 1.0) * 100.0
         # Model 1% fee on each side for a conservative net paper result.
         net_pnl_pct = ((price / entry) * 0.99 * 0.99 - 1.0) * 100.0
-        armed = bool(position.get("trailing_armed")) or pnl_pct >= 30.0
+        armed = bool(position.get("trailing_armed")) or net_pnl_pct >= 30.0
         trailing_stop = peak * 0.85 if armed else None
         reason = None
-        if pnl_pct <= -30.0:
+        if net_pnl_pct <= -30.0:
             reason = "stop_loss"
         elif armed and price <= trailing_stop:
             reason = "trailing_stop"
