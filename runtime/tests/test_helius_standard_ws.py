@@ -5,6 +5,7 @@ from helius_standard_ws import (
     _helius_rpc_url_from_env,
     _helius_ws_url_from_rpc,
     _quicknode_rpc_config_from_env,
+    _select_trade_provider,
     _normalize_helius_trade_event,
     _normalize_pumpfun_log_trade,
     _consume_helius_frame_budget,
@@ -87,6 +88,22 @@ class HeliusStandardWsTests(unittest.TestCase):
             "QUICKNODE_AUTH_TOKEN": "token-value",
         }, clear=False):
             self.assertEqual(_quicknode_rpc_config_from_env(), (None, None, {}))
+
+    def test_helius_cooldown_switches_to_quicknode_and_recovers(self):
+        helius_ws = "wss://mainnet.helius-rpc.com/"
+        quicknode_ws = "wss://example.solana-mainnet.quiknode.pro/"
+        self.assertEqual(
+            _select_trade_provider(helius_ws, quicknode_ws, helius_blocked_until=200, now=150),
+            "quicknode",
+        )
+        self.assertEqual(
+            _select_trade_provider(helius_ws, quicknode_ws, helius_blocked_until=200, now=201),
+            "helius",
+        )
+        self.assertEqual(
+            _select_trade_provider(helius_ws, None, helius_blocked_until=200, now=150),
+            "helius",
+        )
 
     def test_normalizes_buy_and_sell_from_balance_deltas(self):
         buy = _normalize_helius_trade_event(self._transaction("buy"), MINT)
