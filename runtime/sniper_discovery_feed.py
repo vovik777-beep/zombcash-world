@@ -118,10 +118,15 @@ async def _load_telegram_rss(session, bucket, stats):
     for channel in channels:
         source = "telegram:" + channel
         try:
-            async with session.get(f"https://t.me/s/{quote(channel)}") as response:
+            async with session.get(
+                f"https://t.me/s/{quote(channel)}",
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36",
+                         "Accept": "text/html,application/xhtml+xml,*/*"},
+            ) as response:
                 response.raise_for_status()
                 body = await response.text()
-            for mint in set(MINT_RE.findall(body)):
+            hits = set(MINT_RE.findall(body))
+            for mint in hits:
                 pos = body.find(mint)
                 excerpt = re.sub(r"<[^>]+>", " ", body[max(0, pos - 500):pos + 500])
                 excerpt = re.sub(r"\s+", " ", excerpt)[:400]
@@ -130,13 +135,14 @@ async def _load_telegram_rss(session, bucket, stats):
                     "excerpt": excerpt,
                 })
                 total += 1
+            log.info("[Discovery] Telegram public channel=%s mint_hits=%s", channel, len(hits))
         except Exception as exc:
             log.info("[Discovery] Telegram public channel=%s unavailable (%s)",
                      channel, type(exc).__name__)
     stats["telegram_public"] = total
 
 async def _load_x_recent_search(session, bucket, stats):
-    bearer = (os.getenv("X_BEARER_TOKEN") or os.getenv("TWITTER_BEARER_TOKEN") or os.getenv("BEARER_TOKEN") or "").strip()
+    bearer = (os.getenv("X_BEARER_TOKEN") or os.getenv("X_API_BEARER_TOKEN") or os.getenv("TWITTER_BEARER_TOKEN") or os.getenv("BEARER_TOKEN") or "").strip()
     if not bearer:
         stats["x_recent_search"] = "disabled_no_X_BEARER_TOKEN"
         return
