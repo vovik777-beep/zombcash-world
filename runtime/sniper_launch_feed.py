@@ -411,6 +411,10 @@ def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
     sells_m5 = int(_safe_number(m5.get("sells")) or 0)
     price_change = pair.get("priceChange") if isinstance(pair.get("priceChange"), dict) else {}
     change_m5 = _safe_number(price_change.get("m5")) or 0.0
+    # DexScreener's marketCap is the market-cap estimate; do not relabel FDV as market cap.
+    market_cap_usd = _safe_number(pair.get("marketCap"))
+    if market_cap_usd is not None and market_cap_usd <= 0:
+        market_cap_usd = None
     # Third scenario discovery: modest positive 5m impulse, real two-sided activity,
     # enough liquidity/volume to avoid the thinnest pairs. On-chain confirmation
     # remains mandatory in the LIVE candidate SQL.
@@ -434,6 +438,7 @@ def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
         "dexId": str(pair.get("dexId") or "").lower(),
         "quoteMint": quote_address,
         "liquidityUsd": liquidity,
+        "marketCapUsd": market_cap_usd,
         "volumeH1Usd": volume_h1,
         "buysM5": buys_m5,
         "sellsM5": sells_m5,
@@ -1175,6 +1180,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     "liquidity_usd": item["liquidityUsd"], "volume_h1_usd": item["volumeH1Usd"],
                                     "buys_m5": item["buysM5"], "sells_m5": item["sellsM5"],
                                     "change_m5_pct": item["changeM5Pct"],
+                                    "market_cap_usd": item["marketCapUsd"],
                                 })
                             dex_queue = shrine_dex_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_dex_mint_queues))]
                             if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}:
