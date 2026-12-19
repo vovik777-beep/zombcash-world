@@ -212,6 +212,26 @@ def _best_pair(rows, mint):
         matches.append((liquidity + (1e12 if is_sol else 0), pair))
     return max(matches, key=lambda x: x[0])[1] if matches else None
 
+def _best_sol_pair(rows, mint):
+    """Return only SOL-quoted pairs so priceNative is always denominated in SOL."""
+    matches = []
+    for pair in rows if isinstance(rows, list) else []:
+        if str(pair.get("chainId") or "").lower() != "solana":
+            continue
+        base = pair.get("baseToken") or {}
+        quote = pair.get("quoteToken") or {}
+        if str(base.get("address") or "") != mint:
+            continue
+        is_sol = (
+            str(quote.get("address") or "") == WRAPPED_SOL
+            or str(quote.get("symbol") or "").upper() == "SOL"
+        )
+        if not is_sol:
+            continue
+        liquidity = _num((pair.get("liquidity") or {}).get("usd"))
+        matches.append((liquidity, pair))
+    return max(matches, key=lambda x: x[0])[1] if matches else None
+
 
 async def _enrich_candidates(session, bucket):
     mints = list(bucket.keys())[:MAX_MINTS]
@@ -367,7 +387,7 @@ async def _smart_money_shadow_prices(session, mints):
             log.info("[SmartMoney Shadow] price batch unavailable (%s)", type(exc).__name__)
             continue
         for mint in batch:
-            pair = _best_pair(rows, mint)
+            pair = _best_sol_pair(rows, mint)
             if not pair:
                 continue
             price = _num(pair.get("priceNative"))
