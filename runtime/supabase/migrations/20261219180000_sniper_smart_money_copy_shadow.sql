@@ -63,7 +63,7 @@ grant select,insert,update,delete on sniper.smart_money_copy_signals to service_
 create or replace function public.sniper_smart_money_refresh()
 returns jsonb
 language plpgsql
-security definer
+security invoker
 set search_path = ''
 as $$
 declare
