@@ -6,8 +6,6 @@ import logging
 import os
 import re
 import time
-from collections import defaultdict
-from urllib.parse import quote
 
 from aiohttp import ClientSession, ClientTimeout
 
@@ -321,3 +319,178 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             feed_state["discoveryLastError"] = type(exc).__name__
             log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
         await asyncio.sleep(POLL_SECONDS)
+
+
+async def _discovery_pair_prices(session, mints):
+    prices = {}
+    unique = list(dict.fromkeys(str(m) for m in mints if MINT_RE.fullmatch(str(m or ""))))
+    for offset in range(0, len(unique), 25):
+        batch = unique[offset:offset + 25]
+        try:
+            rows = await _json(session, f"{DEX_API}/tokens/v1/solana/{','.join(batch)}")
+        except Exception as exc:
+            log.info("[Discovery Paper] price batch unavailable (%s)", type(exc).__name__)
+            continue
+        for mint in batch:
+            pair = _best_pair(rows, mint)
+            if not pair:
+                continue
+            price = _num(pair.get("priceNative"))
+            if price > 0:
+                prices[mint] = {
+                    "price_sol": price,
+                    "price_usd": _num(pair.get("priceUsd")),
+                    "liquidity_usd": _num((pair.get("liquidity") or {}).get("usd")),
+                    "volume_h1_usd": _num((pair.get("volume") or {}).get("h1")),
+                    "buys_m5": int(_num(((pair.get("txns") or {}).get("m5") or {}).get("buys"))),
+                    "sells_m5": int(_num(((pair.get("txns") or {}).get("m5") or {}).get("sells"))),
+                    "change_m5_pct": _num((pair.get("priceChange") or {}).get("m5")),
+                    "pair_address": str(pair.get("pairAddress") or "")[:128],
+                }
+    return prices
+
+
+async def discovery_paper_worker(supabase_request):
+    """Independent paper execution for C; reads live DEX risk settings but never submits orders."""
+    timeout = ClientTimeout(total=18, connect=5)
+    log.info("[Discovery Paper] worker started (poll=30s, source=Shadow C)")
+    while True:
+        try:
+            settings_rows = await supabase_request(
+                "POST", "rpc/sniper_discovery_paper_settings", payload={}
+            )
+            settings_rows = settings_rows if isinstance(settings_rows, list) else []
+            active = [x for x in settings_rows if x.get("enabled") is True]
+            if active:
+                async with ClientSession(
+                    timeout=timeout,
+                    headers={"User-Agent": "ZombieCash-DiscoveryPaper/1.0", "accept": "application/json"},
+                ) as session:
+                    for settings in active:
+                        try:
+                            telegram_id = int(settings["telegram_id"])
+                            open_rows = await supabase_request(
+                                "GET", "sniper_discovery_paper_positions",
+                                params={
+                                    "select": "*", "telegram_id": f"eq.{telegram_id}",
+                                    "status": "eq.open", "order": "opened_at.asc", "limit": "100",
+                                },
+                            )
+                            opened = open_rows if isinstance(open_rows, list) else []
+                            candidate_rows = await supabase_request(
+                                "GET", "sniper_discovery_candidates",
+                                params={
+                                    "select": "mint,token_name,token_symbol,source_keys,liquidity_usd,volume_h1_usd,buys_m5,sells_m5,change_m5_pct,independent_buyers_5m,independent_buyers_15m,buy_sol_5m,sell_sol_5m,max_buyer_share_5m,shadow_score,shadow_eligible,last_seen_at",
+                                    "shadow_eligible": "eq.true",
+                                    "order": "shadow_score.desc,last_seen_at.desc",
+                                    "limit": "100",
+                                },
+                            )
+                            candidates = candidate_rows if isinstance(candidate_rows, list) else []
+                            by_mint = {str(x.get("mint")): x for x in candidates if x.get("mint")}
+                            all_mints = list(dict.fromkeys(
+                                [str(x.get("mint")) for x in opened if x.get("mint")]
+                                + list(by_mint.keys())
+                            ))
+                            prices = await _discovery_pair_prices(session, all_mints)
+                            fee_rate = min(0.05, max(0.0, _num(settings.get("paper_fee_bps"), 100) / 10000))
+                            network_fee = max(0.0, _num(settings.get("paper_network_fee_sol"), 0.00005))
+                            take_profit = max(0.1, _num(settings.get("take_profit_pct"), 10))
+                            stop_loss = max(0.1, _num(settings.get("stop_loss_pct"), 50))
+
+                            for position in opened:
+                                mint = str(position.get("mint") or "")
+                                mark = prices.get(mint)
+                                if not mark:
+                                    continue
+                                price = mark["price_sol"]
+                                quantity = _num(position.get("token_quantity"))
+                                invested = _num(position.get("buy_amount_sol"))
+                                if price <= 0 or quantity <= 0 or invested <= 0:
+                                    continue
+                                net_sale = quantity * price * (1.0 - fee_rate) - network_fee
+                                pnl = net_sale - invested
+                                pnl_pct = pnl / invested * 100.0
+                                reason = "target" if pnl_pct >= take_profit else ("stop" if pnl_pct <= -stop_loss else None)
+                                patch = {
+                                    "last_price_sol": price, "net_pnl_sol": pnl,
+                                    "net_pnl_pct": pnl_pct, "last_metrics": mark,
+                                    "updated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+                                }
+                                if reason:
+                                    patch.update({
+                                        "status": "closed", "exit_reason": reason,
+                                        "closed_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+                                    })
+                                await supabase_request(
+                                    "PATCH", "sniper_discovery_paper_positions",
+                                    params={"id": f"eq.{position['id']}", "status": "eq.open"},
+                                    payload=patch,
+                                )
+                                if reason:
+                                    log.info("[Discovery Paper] exit user=%s mint=%s reason=%s pnl_pct=%.2f",
+                                             telegram_id, mint, reason, pnl_pct)
+
+                            refreshed_open = await supabase_request(
+                                "GET", "sniper_discovery_paper_positions",
+                                params={
+                                    "select": "mint", "telegram_id": f"eq.{telegram_id}",
+                                    "status": "eq.open", "limit": "100",
+                                },
+                            )
+                            open_mints = {str(x.get("mint")) for x in refreshed_open or [] if x.get("mint")}
+                            max_open = max(1, min(6, int(_num(settings.get("max_open_positions"), 6))))
+                            amount = max(0.0001, min(0.002, _num(settings.get("buy_amount_sol"), 0.002)))
+                            slots = max(0, max_open - len(open_mints))
+                            now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+                            for mint, candidate in by_mint.items():
+                                if slots <= 0:
+                                    break
+                                mark = prices.get(mint)
+                                if mint in open_mints or not mark:
+                                    continue
+                                last_seen = str(candidate.get("last_seen_at") or "")
+                                if not last_seen:
+                                    continue
+                                # Reject stale Shadow decisions; the market gate must have been refreshed recently.
+                                try:
+                                    age = (__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                                           - __import__("datetime").datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
+                                except Exception:
+                                    continue
+                                if age > 100:
+                                    continue
+                                entry = mark["price_sol"]
+                                if entry <= 0:
+                                    continue
+                                quantity = amount * (1.0 - fee_rate) / entry
+                                row = {
+                                    "telegram_id": telegram_id, "mint": mint,
+                                    "token_symbol": candidate.get("token_symbol"),
+                                    "token_name": candidate.get("token_name"),
+                                    "buy_amount_sol": amount, "entry_price_sol": entry,
+                                    "last_price_sol": entry, "token_quantity": quantity,
+                                    "net_pnl_sol": 0, "net_pnl_pct": 0, "status": "open",
+                                    "source_keys": candidate.get("source_keys") or [],
+                                    "entry_metrics": candidate, "last_metrics": mark,
+                                    "opened_at": now, "updated_at": now,
+                                }
+                                try:
+                                    await supabase_request(
+                                        "POST", "sniper_discovery_paper_positions", payload=row
+                                    )
+                                    open_mints.add(mint)
+                                    slots -= 1
+                                    log.info("[Discovery Paper] entry user=%s mint=%s symbol=%s amount=%.4f SOL",
+                                             telegram_id, mint, candidate.get("token_symbol"), amount)
+                                except Exception as exc:
+                                    log.info("[Discovery Paper] entry skipped mint=%s (%s)",
+                                             mint, type(exc).__name__)
+                        except Exception as exc:
+                            log.warning("[Discovery Paper] user sweep failed (%s)", type(exc).__name__)
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("[Discovery Paper] sweep failed (%s)", type(exc).__name__)
+            await asyncio.sleep(30)
