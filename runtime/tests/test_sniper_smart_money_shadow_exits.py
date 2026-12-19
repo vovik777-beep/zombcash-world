@@ -26,9 +26,9 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertIn('"stop_loss_pct": 30', source)
         self.assertIn('"take_profit_pct": 30', source)
         self.assertIn('"trailing_distance_pct": 15', source)
-        self.assertIn('net_pnl_pct >= 30.0', source)
-        self.assertIn('net_pnl_pct <= -30.0', source)
-        self.assertIn('reason = "trailing_stop"', source)
+        self.assertIn("evaluate_shadow_exit(", source)
+        self.assertIn('"exit_reason"', source)
+        self.assertIn('reason = decision["exit_reason"]', source)
         self.assertIn('"live_execution": False', source)
 
     def test_shadow_prices_require_a_sol_quoted_pair(self):
