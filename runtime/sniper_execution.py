@@ -1997,7 +1997,7 @@ async def simulate_pumpportal_sell(
 def _pump_buy_cost_cap_lamports(amount: float, max_slippage_bps: int) -> int:
     requested = int(Decimal(str(amount)) * Decimal(1_000_000_000))
     # Allow configured slippage (up to 5% with a small buffer) and 20k
-    # lamports of fees. Only verified target-token rent is exempt.
+    # lamports of fees. Only rent verified from same-transaction account state is exempt.
     tolerance_bps = min(500, max_slippage_bps + 100)
     return requested + requested * tolerance_bps // 10_000 + 20_000
 
