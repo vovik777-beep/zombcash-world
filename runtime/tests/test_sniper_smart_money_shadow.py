@@ -23,7 +23,7 @@ class SmartMoneyShadowTests(unittest.TestCase):
     def test_smart_money_signals_must_pass_shared_discovery_gates(self):
         sql = MIGRATION.read_text(encoding="utf-8").lower()
         signal_insert = sql.split(
-            "insert into sniper.smart_money_copy_signals", 1
+            "insert into public.sniper_smart_money_copy_signals", 1
         )[1].split("get diagnostics v_signals", 1)[0]
         self.assertIn("perform public.sniper_discovery_refresh_metrics()", sql)
         self.assertIn("join public.sniper_discovery_candidates dc", signal_insert)
