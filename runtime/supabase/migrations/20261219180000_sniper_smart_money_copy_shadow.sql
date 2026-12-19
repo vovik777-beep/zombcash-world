@@ -163,12 +163,12 @@ begin
      market_liquidity_usd,market_volume_h1_usd,status)
   select o.signature,o.trader,o.mint,o.event_at,s.score,s.win_rate,
          coalesce(dc.liquidity_usd,0),coalesce(dc.volume_h1_usd,0),
-         case when o.event_at < pg_catalog.now()-interval '60 seconds'
+         case when o.event_at < pg_catalog.now()-interval '180 seconds'
               then 'rejected_stale' else 'shadow_only' end
   from sniper.smart_money_trade_observations o
   join sniper.smart_money_wallet_scores s on s.wallet=o.trader and s.qualified
   left join public.sniper_discovery_candidates dc on dc.mint=o.mint
-  where o.side='buy' and o.event_at >= pg_catalog.now()-interval '90 seconds'
+  where o.side='buy' and o.event_at >= pg_catalog.now()-interval '180 seconds'
   on conflict(signature) do nothing;
   get diagnostics v_signals = row_count;
 
