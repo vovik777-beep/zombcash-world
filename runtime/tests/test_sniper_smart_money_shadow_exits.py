@@ -5,7 +5,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 EXIT_MIGRATION = ROOT / "supabase" / "migrations" / "20261219200000_sniper_smart_money_shadow_exits.sql"
 WORKER = ROOT / "sniper_discovery_feed.py"
-SCORING_MIGRATION = ROOT / "supabase" / "migrations" / "20261219180000_sniper_smart_money_copy_shadow.sql"
+SCORING_MIGRATION = ROOT / "supabase" / "migrations" / "20261219180100_sniper_smart_money_copy_shadow.sql"
 
 
 class SmartMoneyShadowExitTests(unittest.TestCase):
