@@ -29,10 +29,6 @@ DEX_SOURCE_BACKOFF_UNTIL = 0.0
 DEX_SOURCE_BACKOFF_SECONDS = 180
 
 
-def _smart_money_source_enabled():
-    """Allow operators to disable only the Smart Money source via environment."""
-    return os.getenv("SNIPER_SMART_MONEY_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off", "disabled"}
-
 DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
     "pumpfunnewpools",
@@ -380,8 +376,22 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             feed_state["discoveryStatus"] = "error"
             feed_state["discoveryLastError"] = type(exc).__name__
             log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
-        # Smart Money is an independently switchable Discovery source.
-        if not _smart_money_source_enabled():
+        # Read the persistent UI-controlled source switch every Discovery sweep.
+        # Fail closed if the setting row cannot be read.
+        try:
+            source_settings = await supabase_request(
+                "GET", "sniper_smart_money_source_settings",
+                params={"select": "enabled", "singleton": "eq.true", "limit": "1"},
+            )
+            smart_money_enabled = bool(
+                isinstance(source_settings, list) and source_settings
+                and source_settings[0].get("enabled") is True
+            )
+        except Exception as exc:
+            smart_money_enabled = False
+            feed_state["smartMoneyStatus"] = "settings_unavailable"
+            log.warning("[SmartMoney] Source setting unavailable; fail-closed (%s)", type(exc).__name__)
+        if not smart_money_enabled:
             feed_state["smartMoneyStatus"] = "disabled"
             feed_state["smartMoneyShadowOpenPositions"] = 0
             feed_state["smartMoneyShadowEntriesLastSweep"] = 0
