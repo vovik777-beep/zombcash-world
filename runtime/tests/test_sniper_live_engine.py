@@ -538,6 +538,28 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["liveExitStatus"], "active")
         self.assertEqual(state["liveExitMissingDatabaseChecks"], [])
 
+    async def test_entry_sweep_does_not_submit_candidates_when_auto_sniper_paused(self):
+        calls = []
+        async def request(method, path, payload=None):
+            raise AssertionError("paused sweep must not fetch candidates")
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        paused = asyncio.Event()
+        rows = [{
+            "telegram_id": 7, "mint": MINT,
+            "launch_at": "2026-11-28T19:59:00+00:00",
+            "max_trade_sol": 0.02,
+            "entry_at": datetime.now(timezone.utc).isoformat(),
+        }]
+        result = await process_live_entry_candidates(
+            request, submit_order=submit_order, prefetched_rows=rows,
+            launch_enabled=paused,
+        )
+        self.assertEqual(result["checked"], 0)
+        self.assertEqual(result["submitted"], 0)
+        self.assertEqual(calls, [])
+
     async def test_entry_candidates_use_deterministic_order_id(self):
         calls = []
         async def request(method, path, payload=None):
