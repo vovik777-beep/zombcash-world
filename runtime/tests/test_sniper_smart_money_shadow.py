@@ -44,13 +44,18 @@ class SmartMoneyShadowTests(unittest.TestCase):
             with self.subTest(gate=gate):
                 self.assertIn(gate, signal_insert)
 
-    def test_smart_money_source_can_be_disabled_independently(self):
+    def test_smart_money_source_uses_persistent_ui_setting(self):
         source = WORKER.read_text(encoding="utf-8")
-        self.assertIn('SNIPER_SMART_MONEY_ENABLED', source)
-        self.assertIn('return os.getenv("SNIPER_SMART_MONEY_ENABLED", "true")', source)
-        self.assertIn('if not _smart_money_source_enabled():', source)
+        self.assertIn('"sniper_smart_money_source_settings"', source)
+        self.assertIn('"select": "enabled"', source)
+        self.assertIn('if not smart_money_enabled:', source)
         self.assertIn('feed_state["smartMoneyStatus"] = "disabled"', source)
         self.assertIn('await _run_smart_money_shadow_positions(supabase_request, feed_state)', source)
+
+    def test_smart_money_source_setting_is_fail_closed(self):
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn('smart_money_enabled = False', source)
+        self.assertIn('feed_state["smartMoneyStatus"] = "settings_unavailable"', source)
 
     def test_worker_refreshes_smart_money_once_per_sweep(self):
         source = WORKER.read_text(encoding="utf-8")
