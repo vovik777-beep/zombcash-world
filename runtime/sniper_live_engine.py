@@ -1818,6 +1818,8 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                         state["liveEntryStatus"] = "locked_database_migrations"
                     elif not live_buy_enabled():
                         state["liveEntryStatus"] = "paused_buys_disabled"
+                    elif launch_enabled is not None and not launch_enabled.is_set():
+                        state["liveEntryStatus"] = "paused_auto_sniper"
                     else:
                         rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
                         for key, dex_task in list(dex_tasks.items()):
