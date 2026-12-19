@@ -1,0 +1,29 @@
+name: Smart Money Shadow Tests
+
+on:
+  push:
+    branches:
+      - feature/smart-money-copy-shadow
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "runtime/sniper_discovery_feed.py"
+      - "runtime/smart_money_shadow_policy.py"
+      - "runtime/supabase/migrations/**"
+      - "runtime/tests/test_sniper_smart_money_shadow*.py"
+      - ".github/workflows/smart-money-shadow-tests.yml"
+
+jobs:
+  shadow-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Smart Money shadow tests
+        run: |
+          python -m unittest discover -s runtime/tests -p "test_sniper_smart_money_shadow*.py" -v
