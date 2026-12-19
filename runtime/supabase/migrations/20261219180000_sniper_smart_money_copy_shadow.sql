@@ -93,6 +93,12 @@ begin
 
   -- Per-wallet/per-mint VWAP approximation. This is a ranking signal, not
   -- an audited tax-lot ledger; only completed buy+sell cycles are considered.
+  -- Recompute qualification as a complete snapshot. Wallets omitted by the
+  -- bounded rolling sample must not retain an old qualified=true flag.
+  update sniper.smart_money_wallet_scores
+     set qualified=false, updated_at=pg_catalog.now()
+   where qualified=true;
+
   with per_mint as (
     select trader,mint,
       sum(token_amount) filter(where side='buy') as bought_tokens,
