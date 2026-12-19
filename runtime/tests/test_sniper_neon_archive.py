@@ -111,8 +111,9 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
             def transaction(self): return self
             async def __aenter__(self): return self
             async def __aexit__(self, *args): return False
-            async def execute(self, *_args):
-                raise RuntimeError("neon down")
+            async def execute(self, query, *_args):
+                if "INSERT INTO analytics.archive_progress" not in query:
+                    raise RuntimeError("neon down")
         class Acquire:
             async def __aenter__(self): return Connection()
             async def __aexit__(self, *args): return False
