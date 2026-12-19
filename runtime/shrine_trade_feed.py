@@ -622,8 +622,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
                             now = time.monotonic()
                             if now - last_launch_prune_at >= 300.0:
-                                await supabase_request("POST", "rpc/sniper_launch_prune", payload={"p_batch_size": 100})
                                 last_launch_prune_at = now
+                                try:
+                                    await supabase_request("POST", "rpc/sniper_launch_prune", payload={"p_batch_size": 100})
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as prune_exc:
+                                    log.warning("[Sniper] Launch retention prune deferred (%s)", type(prune_exc).__name__)
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:
