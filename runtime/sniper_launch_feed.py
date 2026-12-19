@@ -1275,6 +1275,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def startup(application: web.Application) -> None:
         application["sniper_launch_feed_set_enabled"] = set_enabled
+        application["sniper_launch_enabled"] = launch_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
         application["sniper_monitoring_sync_task"] = asyncio.create_task(
             _run_launch_monitoring_sync(set_enabled, launch_enabled)
