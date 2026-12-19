@@ -2002,8 +2002,13 @@ def _pump_buy_cost_cap_lamports(amount: float, max_slippage_bps: int) -> int:
     return requested + requested * tolerance_bps // 10_000 + 20_000
 
 
-def _pump_buy_simulated_cost(value: dict, wallet: str, mint: str) -> int:
-    """Read exact same-transaction balance deltas, never a moving wallet snapshot."""
+def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str) -> tuple[int, int, int]:
+    """Return (net spend, verified wallet token-account rent, gross wallet debit).
+
+    PumpPortal transactions can create more than the bought token's ATA. Only
+    newly-created, wallet-owned SPL/Token-2022 accounts are treated as
+    recoverable rent; deposits to existing or third-party accounts are spend.
+    """
     pre, post = value.get("preBalances"), value.get("postBalances")
     if (not isinstance(pre, list) or not isinstance(post, list)
             or not pre or len(pre) != len(post)
@@ -2018,25 +2023,42 @@ def _pump_buy_simulated_cost(value: dict, wallet: str, mint: str) -> int:
         for row in rows:
             if not isinstance(row, dict):
                 raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
-            if row.get("owner") != wallet or row.get("mint") != mint:
+            if row.get("owner") != wallet:
                 continue
             index = row.get("accountIndex")
+            token_mint = row.get("mint")
             amount = (row.get("uiTokenAmount") or {}).get("amount")
             if (type(index) is not int or not 0 < index < len(pre) or index in owned
+                    or not isinstance(token_mint, str) or not MINT_RE.fullmatch(token_mint)
                     or not isinstance(amount, str) or not amount.isdigit()
                     or row.get("programId") not in (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID)):
                 raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
-            owned[index] = int(amount)
+            owned[index] = (token_mint, int(amount))
         return owned
 
     before, after = owned_tokens(pre_tokens), owned_tokens(post_tokens)
-    if sum(after.values()) <= sum(before.values()):
+    target_before = sum(amount for token_mint, amount in before.values() if token_mint == mint)
+    target_after = sum(amount for token_mint, amount in after.values() if token_mint == mint)
+    if target_after <= target_before:
         raise LiveExecutionError("pump_buy_simulation_token_delivery_missing")
-    rent = sum(max(0, post[i] - pre[i]) for i in after if i in before or pre[i] == 0)
-    cost = pre[0] - post[0] - rent
+
+    # Count rent only for wallet-owned token accounts created by this tx:
+    # absent from preTokenBalances and funded from a zero-lamport account.
+    rent = sum(
+        max(0, post[index] - pre[index])
+        for index in after
+        if index not in before and pre[index] == 0
+    )
+    gross_debit = pre[0] - post[0]
+    cost = gross_debit - rent
     if cost <= 0:
         raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
-    return cost
+    return cost, rent, gross_debit
+
+
+def _pump_buy_simulated_cost(value: dict, wallet: str, mint: str) -> int:
+    """Read exact same-transaction balance deltas, never a moving wallet snapshot."""
+    return _pump_buy_simulated_cost_components(value, wallet, mint)[0]
 
 
 async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
@@ -2067,7 +2089,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
     started = time.perf_counter()
     try:
         value = await asyncio.wait_for(simulate(), timeout=2.5)
-        cost = _pump_buy_simulated_cost(value, public_key, mint)
+        cost, rent, gross_debit = _pump_buy_simulated_cost_components(value, public_key, mint)
     except LiveExecutionError as exc:
         if str(exc) not in {"pump_buy_simulation_balances_unavailable", "pump_buy_cost_check_unavailable"}:
             raise
@@ -2079,8 +2101,11 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         log.info("Live BUY cost check unavailable; standard RPC preflight still required type=%s", type(exc).__name__)
         return
     cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
-    log.info("Live BUY cost check mint=%s cost_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
-             mint, cost, cap, (time.perf_counter() - started) * 1000)
+    log.info(
+        "Live BUY cost check mint=%s net_cost_lamports=%d verified_token_rent_lamports=%d "
+        "gross_debit_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
+        mint, cost, rent, gross_debit, cap, (time.perf_counter() - started) * 1000,
+    )
     if cost > cap:
         raise LiveExecutionError("pump_buy_cost_over_cap")
 

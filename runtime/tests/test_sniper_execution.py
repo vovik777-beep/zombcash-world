@@ -828,6 +828,47 @@ class PumpBuyCostGuardTests(unittest.TestCase):
         self.assertLessEqual(cheap, cap)
         self.assertGreater(costly, cap)
 
+    def test_new_wallet_owned_secondary_token_account_rent_is_excluded(self):
+        from sniper_execution import (
+            TOKEN_2022_PROGRAM_ID, _pump_buy_cost_cap_lamports,
+            _pump_buy_simulated_cost_components,
+        )
+        value = self._simulation(3_490_727)
+        value["preBalances"][2] = 0
+        value["postBalances"][2] = 700_000
+        value["postTokenBalances"].append({
+            "accountIndex": 2, "owner": WALLET, "mint": WRAPPED_SOL_MINT,
+            "programId": TOKEN_2022_PROGRAM_ID,
+            "uiTokenAmount": {"amount": "1", "decimals": 9},
+        })
+        cost, rent, gross_debit = _pump_buy_simulated_cost_components(value, WALLET, MINT)
+        self.assertEqual(gross_debit, 3_490_727)
+        self.assertEqual(rent, 1_467_350)
+        self.assertEqual(cost, 2_023_377)
+        self.assertLessEqual(cost, _pump_buy_cost_cap_lamports(0.002, 300))
+
+    def test_existing_wallet_token_account_deposit_is_not_exempted_as_rent(self):
+        from sniper_execution import (
+            TOKEN_2022_PROGRAM_ID, _pump_buy_simulated_cost_components,
+        )
+        value = self._simulation(3_490_727)
+        value["preBalances"][2] = 700_000
+        value["postBalances"][2] = 1_400_000
+        value["preTokenBalances"] = [{
+            "accountIndex": 2, "owner": WALLET, "mint": WRAPPED_SOL_MINT,
+            "programId": TOKEN_2022_PROGRAM_ID,
+            "uiTokenAmount": {"amount": "0", "decimals": 9},
+        }]
+        value["postTokenBalances"].append({
+            "accountIndex": 2, "owner": WALLET, "mint": WRAPPED_SOL_MINT,
+            "programId": TOKEN_2022_PROGRAM_ID,
+            "uiTokenAmount": {"amount": "1", "decimals": 9},
+        })
+        cost, rent, gross_debit = _pump_buy_simulated_cost_components(value, WALLET, MINT)
+        self.assertEqual(gross_debit, 3_490_727)
+        self.assertEqual(rent, 767_350)
+        self.assertEqual(cost, 2_723_377)
+
     def test_unrelated_account_rent_is_not_deducted(self):
         from sniper_execution import _pump_buy_simulated_cost
         value = self._simulation(3_490_727)
