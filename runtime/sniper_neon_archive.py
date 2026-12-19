@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 log = logging.getLogger("zombcash.sniper.neon_archive")
@@ -133,7 +133,7 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
                 started_at = progress.get("reconcile_started_at")
                 if started_at is None:
                     days = max(1, min(90, int(os.getenv("NEON_ARCHIVE_RECONCILE_DAYS", DEFAULT_RECONCILE_DAYS))))
-                    started_at = datetime.now(timezone.utc) - __import__("datetime").timedelta(days=days)
+                    started_at = datetime.now(timezone.utc) - timedelta(days=days)
                 params[spec["source_time"]] = f"gte.{started_at.isoformat()}"
                 cursor_ts = progress.get("reconcile_cursor_ts")
                 cursor_key = progress.get("reconcile_cursor_key")
