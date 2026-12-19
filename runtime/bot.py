@@ -1817,7 +1817,12 @@ async def handle_message(
     if gmgn_event is not None:
         try:
             inserted = save_gmgn_signal_event(gmgn_event)
-            api_stored = await asyncio.to_thread(publish_gmgn_signal_event, gmgn_event)
+            try:
+                api_stored = await asyncio.to_thread(publish_gmgn_signal_event, gmgn_event)
+            except Exception as api_exc:
+                api_stored = False
+                logging.warning("GMGN event kept in local journal; Shadow API forwarding failed (%s)",
+                                type(api_exc).__name__)
             if inserted:
                 logging.info(
                     "GMGN signal captured: types=%s mint=%s source=%s chat_id=%s message_id=%s",
