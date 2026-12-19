@@ -2073,8 +2073,10 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             raise
         log.info("Live BUY cost check unavailable; standard RPC preflight still required code=%s", str(exc))
         return
-    except (asyncio.TimeoutError, OSError, ValueError):
-        log.info("Live BUY cost check unavailable; standard RPC preflight still required")
+    except Exception as exc:
+        # Still before any broadcast. Older RPC versions or transport/shape
+        # errors must not leave a durable order in the unknown state.
+        log.info("Live BUY cost check unavailable; standard RPC preflight still required type=%s", type(exc).__name__)
         return
     cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
     log.info("Live BUY cost check mint=%s cost_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
