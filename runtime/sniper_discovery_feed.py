@@ -203,7 +203,8 @@ def _best_sol_pair(rows, mint):
         if str(base.get("address") or "") != mint:
             continue
         quote = pair.get("quoteToken") or {}
-        if str(quote.get("address") or "") != WRAPPED_SOL and str(quote.get("symbol") or "").upper() != "SOL":
+        is_sol = str(quote.get("address") or "") == WRAPPED_SOL or str(quote.get("symbol") or "").upper() == "SOL"
+        if not is_sol:
             continue
         liquidity = _num((pair.get("liquidity") or {}).get("usd"))
         matches.append((liquidity, pair))
@@ -382,6 +383,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
             except Exception as exc:
                 log.info("[SmartMoney Shadow] position sweep unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(POLL_SECONDS)
+
 
 
 async def _smart_money_shadow_prices(session, mints):
@@ -680,3 +682,4 @@ async def discovery_paper_worker(supabase_request):
         except Exception as exc:
             log.warning("[Discovery Paper] sweep failed (%s)", type(exc).__name__)
             await asyncio.sleep(60)
+
