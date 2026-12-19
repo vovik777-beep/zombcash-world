@@ -14,7 +14,7 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertIn("stop_loss_pct numeric not null default 30", sql)
         self.assertIn("take_profit_pct numeric not null default 30", sql)
         self.assertIn("trailing_distance_pct numeric not null default 15", sql)
-        self.assertIn("references sniper.smart_money_copy_signals(signature)", sql)
+        self.assertIn("references public.sniper_smart_money_copy_signals(signature)", sql)
         self.assertIn("enable row level security", sql)
         self.assertNotIn("sniper.live_orders", sql)
         self.assertNotIn("sniper.positions", sql)
@@ -45,7 +45,7 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
 
     def test_observer_drains_existing_30_day_history_in_distinct_batches(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
-        ingest = sql.split("insert into sniper.smart_money_trade_observations", 1)[1].split(
+        ingest = sql.split("insert into public.sniper_smart_money_trade_observations", 1)[1].split(
             "get diagnostics v_ingested", 1
         )[0]
         self.assertIn("received_at >= pg_catalog.now()-interval '30 days'", ingest)
@@ -65,7 +65,7 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
 
     def test_wallet_observation_is_not_limited_to_active_discovery_candidates(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
-        ingest = sql.split("insert into sniper.smart_money_trade_observations", 1)[1].split(
+        ingest = sql.split("insert into public.sniper_smart_money_trade_observations", 1)[1].split(
             "get diagnostics v_ingested", 1
         )[0]
         self.assertIn("from sniper.token_trades tt", ingest)
