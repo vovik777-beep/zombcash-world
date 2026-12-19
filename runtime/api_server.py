@@ -490,6 +490,35 @@ def save_published_news(rows):
     os.replace(temp, PUBLISHED_NEWS_FILE)
 
 
+async def _gmgn_launch_monitoring_enabled():
+    """Return the persisted aggregate Auto Sniper switch; unknown is fail-closed."""
+    try:
+        enabled = await _supabase_request(
+            "POST", "rpc/sniper_any_launch_monitoring_enabled", payload={}
+        )
+    except Exception as exc:
+        log.warning("GMGN monitoring status unavailable (%s)", type(exc).__name__)
+        return None
+    return enabled if isinstance(enabled, bool) else None
+
+
+async def gmgn_listener_status(request):
+    """Authenticated status endpoint used by the optional MTProto listener."""
+    if not NEWS_PUBLISH_TOKEN:
+        return web.json_response({"available": False, "enabled": False}, status=503)
+    supplied = request.headers.get("Authorization", "")
+    if not supplied.startswith("Bearer ") or not hmac.compare_digest(
+        supplied[7:].strip(), NEWS_PUBLISH_TOKEN
+    ):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    enabled = await _gmgn_launch_monitoring_enabled()
+    if enabled is None:
+        return web.json_response({"available": False, "enabled": False}, status=503,
+                                 headers={"Cache-Control": "no-store"})
+    return web.json_response({"available": True, "enabled": enabled},
+                             headers={"Cache-Control": "no-store"})
+
+
 async def ingest_gmgn_signal_event(request):
     """Store a forwarded GMGN alert as an immutable Shadow observation."""
     if not NEWS_PUBLISH_TOKEN:
@@ -499,6 +528,12 @@ async def ingest_gmgn_signal_event(request):
         supplied[7:].strip(), NEWS_PUBLISH_TOKEN
     ):
         return web.json_response({"error": "Unauthorized"}, status=401)
+    monitoring_enabled = await _gmgn_launch_monitoring_enabled()
+    if monitoring_enabled is not True:
+        if monitoring_enabled is False:
+            log.info("GMGN event rejected: Auto Sniper monitoring is paused")
+            return web.json_response({"ok": False, "paused": True}, status=409)
+        return web.json_response({"ok": False, "error": "monitoring_status_unavailable"}, status=503)
     try:
         body = await request.json()
     except Exception:
@@ -6002,6 +6037,7 @@ app.router.add_get("/api/zombcash", zombcash)
 app.router.add_get("/api/news", news)
 app.router.add_post("/api/news/published", publish_news)
 app.router.add_post("/api/sniper/gmgn-event", ingest_gmgn_signal_event)
+app.router.add_get("/api/sniper/gmgn-status", gmgn_listener_status)
 app.router.add_get("/api/line/insights", line_insights)
 app.router.add_get("/api/news/image/{article_id}", published_news_image)
 app.router.add_get("/api/activity", purchase_activity)
