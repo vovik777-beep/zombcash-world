@@ -71,6 +71,10 @@ declare
   v_wallets integer := 0;
   v_signals integer := 0;
 begin
+  -- Refresh the shared Discovery gates immediately before evaluating Smart Money
+  -- signals. A wallet BUY is never allowed to bypass the common token checks.
+  perform public.sniper_discovery_refresh_metrics();
+
   -- Ingest the recent observed trade stream across all subscribed mints.
   -- Do not require a mint to remain in the active Discovery candidate list:
   -- that narrow join would systematically exclude older observed wallets.
@@ -162,13 +166,25 @@ begin
     (signature,wallet,mint,event_at,wallet_score,wallet_win_rate,
      market_liquidity_usd,market_volume_h1_usd,status)
   select o.signature,o.trader,o.mint,o.event_at,s.score,s.win_rate,
-         coalesce(dc.liquidity_usd,0),coalesce(dc.volume_h1_usd,0),
-         case when o.event_at < pg_catalog.now()-interval '180 seconds'
-              then 'rejected_stale' else 'shadow_only' end
+         dc.liquidity_usd,dc.volume_h1_usd,'shadow_only'
   from sniper.smart_money_trade_observations o
   join sniper.smart_money_wallet_scores s on s.wallet=o.trader and s.qualified
-  left join public.sniper_discovery_candidates dc on dc.mint=o.mint
-  where o.side='buy' and o.event_at >= pg_catalog.now()-interval '180 seconds'
+  join public.sniper_discovery_candidates dc
+    on dc.mint=o.mint
+   and dc.shadow_eligible is true
+   and dc.status='shadow_eligible'
+   and dc.last_seen_at >= pg_catalog.now()-interval '10 minutes'
+  where o.side='buy'
+    and o.event_at >= pg_catalog.now()-interval '180 seconds'
+    -- Explicitly repeat the shared Discovery gates as a fail-closed guard.
+    and dc.liquidity_usd >= 5000
+    and dc.volume_h1_usd >= 3000
+    and dc.buys_m5 >= 4
+    and dc.independent_buyers_5m >= 3
+    and dc.buys_m5 > dc.sells_m5
+    and dc.buy_sol_5m >= 1.5 * greatest(dc.sell_sol_5m,0.001)
+    and dc.max_buyer_share_5m <= 0.65
+    and dc.change_m5_pct > 0 and dc.change_m5_pct <= 25
   on conflict(signature) do nothing;
   get diagnostics v_signals = row_count;
 
