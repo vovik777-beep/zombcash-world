@@ -178,6 +178,130 @@ async def _load_telegram_rss(session, bucket, stats):
                      channel, type(exc).__name__)
     stats["telegram_public"] = total
 
+def _load_gmgn_events(supabase_request, bucket, stats):
+    """Merge fresh GMGN Telegram event alerts into the shared discovery candidate bucket."""
+    lookback_minutes = max(5, min(60, int(_num(os.getenv("SNIPER_GMGN_LOOKBACK_MINUTES"), 30))))
+    cutoff = datetime.now(timezone.utc).timestamp() - lookback_minutes * 60
+    try:
+        rows = await supabase_request(
+            "GET", "sniper_gmgn_signal_events",
+            params={
+                "select": "id,event_source,event_types,mint,source_name,source_message_at,received_at,metrics,telegram_message_id",
+                "mint": "not.is.null",
+                "received_at": "gte." + datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
+                "order": "received_at.desc",
+                "limit": "250",
+            },
+        )
+        count = 0
+        unique_mints = set()
+        for event in rows if isinstance(rows, list) else []:
+            mint = str(event.get("mint") or "").strip()
+            if not MINT_RE.fullmatch(mint):
+                continue
+            source_at = event.get("source_message_at") or event.get("received_at")
+            try:
+                parsed_at = datetime.fromisoformat(str(source_at).replace("Z", "+00:00"))
+                if parsed_at.tzinfo is None:
+                    parsed_at = parsed_at.replace(tzinfo=timezone.utc)
+                if parsed_at.timestamp() < cutoff:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            event_types = [str(x).lower() for x in (event.get("event_types") or []) if str(x).strip()]
+            metrics = event.get("metrics") if isinstance(event.get("metrics"), dict) else {}
+            detail = {
+                "event_id": event.get("id"),
+                "event_types": event_types[:12],
+                "source_name": str(event.get("source_name") or "GMGN Telegram")[:180],
+                "source_message_at": str(source_at)[:64],
+                "telegram_message_id": event.get("telegram_message_id"),
+                "metrics": metrics,
+            }
+            source_keys = {"gmgn_telegram"}
+            source_keys.update("gmgn_" + re.sub(r"[^a-z0-9]+", "_", kind).strip("_") for kind in event_types)
+            for source in source_keys:
+                _remember(bucket, mint, source, detail)
+            count += 1
+            unique_mints.add(mint)
+        stats["gmgn_telegram"] = count
+        stats["gmgn_unique_mints"] = len(unique_mints)
+    except Exception as exc:
+        stats["gmgn_telegram"] = "error"
+        log.warning("[Discovery] GMGN event import unavailable (%s)", type(exc).__name__)
+
+
+async def _load_gmgn_events(supabase_request, bucket, stats):
+    """Merge fresh GMGN Telegram event alerts into the shared discovery candidate bucket."""
+    lookback_minutes = max(5, min(60, int(_num(os.getenv("SNIPER_GMGN_LOOKBACK_MINUTES"), 30))))
+    cutoff = datetime.now(timezone.utc).timestamp() - lookback_minutes * 60
+    try:
+        rows = await supabase_request(
+            "GET", "sniper_gmgn_signal_events",
+            params={
+                "select": "id,event_source,event_types,mint,source_name,source_message_at,received_at,metrics,telegram_message_id",
+                "mint": "not.is.null",
+                "received_at": "gte." + datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
+                "order": "received_at.desc",
+                "limit": "250",
+            },
+        )
+        count = 0
+        unique_mints = set()
+        for event in rows if isinstance(rows, list) else []:
+            mint = str(event.get("mint") or "").strip()
+            if not MINT_RE.fullmatch(mint):
+                continue
+            source_at = event.get("source_message_at") or event.get("received_at")
+            try:
+                parsed_at = datetime.fromisoformat(str(source_at).replace("Z", "+00:00"))
+                if parsed_at.tzinfo is None:
+                    parsed_at = parsed_at.replace(tzinfo=timezone.utc)
+                if parsed_at.timestamp() < cutoff:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            event_types = [str(x).lower() for x in (event.get("event_types") or []) if str(x).strip()]
+            metrics = event.get("metrics") if isinstance(event.get("metrics"), dict) else {}
+            detail = {
+                "event_id": event.get("id"),
+                "event_types": event_types[:12],
+                "source_name": str(event.get("source_name") or "GMGN Telegram")[:180],
+                "source_message_at": str(source_at)[:64],
+                "telegram_message_id": event.get("telegram_message_id"),
+                "metrics": metrics,
+            }
+            source_keys = {"gmgn_telegram"}
+            source_keys.update("gmgn_" + re.sub(r"[^a-z0-9]+", "_", kind).strip("_") for kind in event_types)
+            for source in source_keys:
+                _remember(bucket, mint, source, detail)
+            count += 1
+            unique_mints.add(mint)
+        stats["gmgn_telegram"] = count
+        stats["gmgn_unique_mints"] = len(unique_mints)
+    except Exception as exc:
+        stats["gmgn_telegram"] = "error"
+        log.warning("[Discovery] GMGN event import unavailable (%s)", type(exc).__name__)
+
+
+def _gmgn_fallback_candidate(mint, source_row):
+    details = source_row.get("details") or {}
+    gmgn_details = [value for key, value in details.items() if key.startswith("gmgn_") and isinstance(value, dict)]
+    gmgn_details.sort(key=lambda value: str(value.get("source_message_at") or ""), reverse=True)
+    metrics = next((value.get("metrics") for value in gmgn_details if isinstance(value.get("metrics"), dict)), {})
+    base = {
+        "mint": mint, "token_name": None, "token_symbol": None, "pair_address": None,
+        "dex_id": None, "quote_mint": None, "price_usd": None, "liquidity_usd": 0,
+        "volume_m5_usd": _num(metrics.get("volume_5m_usd")),
+        "volume_h1_usd": 0, "buys_m5": 0, "sells_m5": 0,
+        "change_m5_pct": _num(metrics.get("price_change_5m_pct")),
+        "market_cap_usd": _num(metrics.get("market_cap_usd"), None),
+        "source_keys": sorted(source_row.get("sources") or []),
+        "source_details": details, "source_mentions": len(source_row.get("sources") or []),
+    }
+    return base
+
+
 def _best_pair(rows, mint):
     matches = []
     for pair in rows if isinstance(rows, list) else []:
@@ -214,10 +338,15 @@ async def _enrich_candidates(session, bucket):
                 )
                 break
             log.info("[Discovery] DexScreener enrichment batch unavailable (%s)", type(exc).__name__)
-            continue
+            for mint in batch:
+                if any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
+                    enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
+            break
         for mint in batch:
             pair = _best_pair(rows, mint)
             if not pair:
+                if any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
+                    enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
                 continue
             base = pair.get("baseToken") or {}
             quote = pair.get("quoteToken") or {}
@@ -275,6 +404,10 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                     await _load_telegram_rss(session, bucket, stats)
                 else:
                     stats["telegram_public"] = "disabled"
+                if _source_enabled("GMGN_TG_ENABLED", True):
+                    await _load_gmgn_events(supabase_request, bucket, stats)
+                else:
+                    stats["gmgn_telegram"] = "disabled"
                 rows = await _enrich_candidates(session, bucket)
             if rows:
                 stored = await supabase_request(
