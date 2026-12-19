@@ -61,7 +61,7 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertNotIn("interval '90 seconds'", sql)
         source = WORKER.read_text(encoding="utf-8")
         self.assertIn("timedelta(seconds=180)", source)
-        self.assertIn("total_seconds() > 180", source)
+        self.assertRegex(source, r"total_seconds\(\)\s*>\s*180")
 
     def test_wallet_observation_is_not_limited_to_active_discovery_candidates(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
