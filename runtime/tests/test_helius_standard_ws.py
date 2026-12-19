@@ -105,6 +105,13 @@ class HeliusStandardWsTests(unittest.TestCase):
             "helius",
         )
 
+    def test_helius_rpc_errors_escape_inner_handler_only_when_fallback_is_configured(self):
+        from helius_standard_ws import _should_failover_helius
+        self.assertTrue(_should_failover_helius("helius", "wss://quicknode/", RuntimeError("helius_get_transaction_non_json")))
+        self.assertTrue(_should_failover_helius("helius", "wss://quicknode/", RuntimeError("helius_get_transaction_http_429")))
+        self.assertFalse(_should_failover_helius("helius", None, RuntimeError("helius_get_transaction_non_json")))
+        self.assertFalse(_should_failover_helius("quicknode", "wss://quicknode/", RuntimeError("helius_get_transaction_non_json")))
+
     def test_normalizes_buy_and_sell_from_balance_deltas(self):
         buy = _normalize_helius_trade_event(self._transaction("buy"), MINT)
         sell = _normalize_helius_trade_event(self._transaction("sell"), MINT)
