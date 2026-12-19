@@ -7,6 +7,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from aiohttp import ClientSession, ClientTimeout
 
@@ -354,7 +355,7 @@ async def _discovery_pair_prices(session, mints):
 async def discovery_paper_worker(supabase_request):
     """Independent paper execution for C; reads live DEX risk settings but never submits orders."""
     timeout = ClientTimeout(total=18, connect=5)
-    log.info("[Discovery Paper] worker started (poll=30s, source=Shadow C)")
+    log.info("[Discovery Paper] worker started (poll=60s, source=Shadow C)")
     while True:
         try:
             settings_rows = await supabase_request(
@@ -459,7 +460,7 @@ async def discovery_paper_worker(supabase_request):
                                            - datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
                                 except Exception:
                                     continue
-                                if age > 100:
+                                if age > 180:
                                     continue
                                 entry = mark["price_sol"]
                                 if entry <= 0:
@@ -489,7 +490,7 @@ async def discovery_paper_worker(supabase_request):
                                              mint, type(exc).__name__)
                         except Exception as exc:
                             log.warning("[Discovery Paper] user sweep failed (%s)", type(exc).__name__)
-            await asyncio.sleep(30)
+            await asyncio.sleep(60)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
