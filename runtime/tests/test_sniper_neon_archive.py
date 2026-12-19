@@ -197,5 +197,47 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sniper_discovery_candidates", state["completed"])
 
 
+    async def test_completed_backfill_uses_separate_bounded_reconciliation_cursor(self):
+        started = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        progress = {
+            "cursor_ts": datetime(2026, 11, 1, tzinfo=timezone.utc),
+            "cursor_key": "old-main-cursor",
+            "backfill_complete": True,
+            "reconcile_cursor_ts": None,
+            "reconcile_cursor_key": None,
+            "reconcile_started_at": started,
+        }
+        requests = []
+        writes = []
+
+        class Connection:
+            async def fetchrow(self, *_args): return progress
+            def transaction(self): return self
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def execute(self, query, *args): writes.append((query, args))
+
+        class Acquire:
+            async def __aenter__(self): return Connection()
+            async def __aexit__(self, *args): return False
+
+        class Pool:
+            def acquire(self): return Acquire()
+
+        async def request(method, path, *, payload=None, params=None):
+            requests.append((path, params))
+            if path == "sniper_discovery_candidates":
+                return [{"mint": "late-mint", "updated_at": "2026-12-10T00:00:00Z"}]
+            return []
+
+        result = await archive_once(request, Pool())
+        self.assertEqual(result["sniper_discovery_candidates"], 1)
+        discovery_params = requests[0][1]
+        self.assertEqual(discovery_params["updated_at"], "gte.2026-12-01T00:00:00+00:00")
+        self.assertNotIn("old-main-cursor", discovery_params.get("or", ""))
+        reconcile_write = next(q for q, _ in writes if "reconcile_cursor_ts=$2" in q)
+        self.assertIn("reconcile_started_at=COALESCE", reconcile_write)
+
+
 if __name__ == "__main__":
     unittest.main()
