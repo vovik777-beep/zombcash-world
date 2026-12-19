@@ -128,15 +128,15 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
                 "order": f"{spec['source_time']}.asc,{spec['key']}.asc",
                 "limit": str(BATCH_SIZE),
             }
-            reconciling = bool(progress and progress["backfill_complete"])
+            reconciling = bool(progress and progress.get("backfill_complete", False))
             if reconciling:
-                started_at = progress["reconcile_started_at"]
+                started_at = progress.get("reconcile_started_at")
                 if started_at is None:
                     days = max(1, min(90, int(os.getenv("NEON_ARCHIVE_RECONCILE_DAYS", DEFAULT_RECONCILE_DAYS))))
                     started_at = datetime.now(timezone.utc) - __import__("datetime").timedelta(days=days)
                 params[spec["source_time"]] = f"gte.{started_at.isoformat()}"
-                cursor_ts = progress["reconcile_cursor_ts"]
-                cursor_key = progress["reconcile_cursor_key"]
+                cursor_ts = progress.get("reconcile_cursor_ts")
+                cursor_key = progress.get("reconcile_cursor_key")
             else:
                 cursor_ts = progress["cursor_ts"] if progress else None
                 cursor_key = progress["cursor_key"] if progress else None
@@ -191,7 +191,7 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
                             "reconcile_cursor_key=$3, reconcile_started_at=COALESCE(reconcile_started_at,$4), "
                             "rows_archived=rows_archived+$5, updated_at=now() WHERE source_table=$1",
                             source, last_cursor[0], last_cursor[1],
-                            progress["reconcile_started_at"] or datetime.now(timezone.utc),
+                            started_at,
                             len(prepared),
                         )
                     else:
