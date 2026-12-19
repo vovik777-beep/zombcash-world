@@ -447,6 +447,17 @@ def ready_shrine_trade_batch(payloads, quote_mints, supply_by_mint, pending_trad
     return normalized
 
 
+def ready_shrine_trade_prefix(payloads, quote_mints, supply_by_mint, pending_trades):
+    """Return only the contiguous network-free prefix; preserve FIFO at slow events."""
+    events = []
+    for payload in payloads[:SHRINE_TRADE_BATCH_SIZE]:
+        ready = ready_shrine_trade_batch([payload], quote_mints, supply_by_mint, pending_trades)
+        if ready is None:
+            break
+        events.extend(ready)
+    return events
+
+
 async def persist_shrine_trade_batch(events, supabase_request, feed_state):
     """Same idempotent per-event DB function in one bounded RPC transaction."""
     if not 2 <= len(events) <= SHRINE_TRADE_BATCH_SIZE:
@@ -919,30 +930,34 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                     async def handle_trade_batch(payloads):
                         nonlocal batch_retry_after
-                        # Every payload belongs to the same FIFO lane. Hold its lock
-                        # while reading quote state and writing the single batch.
-                        # Unknown quotes, metadata retries or invalid payloads keep
-                        # the old path in original order.
-                        if time.monotonic() >= batch_retry_after:
-                            mint = str(payloads[0].get("mint") or "").strip() if isinstance(payloads[0], dict) else ""
-                            async with lane_locks[shrine_trade_lane_index(mint)]:
-                                events = ready_shrine_trade_batch(
-                                    payloads, quote_mints, supply_by_mint, pending_trades,
-                                )
-                                if events is not None:
-                                    if await persist_shrine_trade_batch(events, supabase_request, feed_state):
-                                        return
-                                    # Avoid an extra failing network round trip per
-                                    # batch during migration/RPC outages.
-                                    batch_retry_after = time.monotonic() + 60.0
-                        for payload in payloads:
+                        # A single unknown quote must not disable batching for
+                        # every other ready event in the FIFO lane. Persist
+                        # contiguous ready runs, then process slow events via
+                        # the existing path; never overtake an earlier event.
+                        offset = 0
+                        while offset < len(payloads):
+                            if time.monotonic() >= batch_retry_after:
+                                payload = payloads[offset]
+                                mint = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
+                                async with lane_locks[shrine_trade_lane_index(mint)]:
+                                    events = ready_shrine_trade_prefix(
+                                        payloads[offset:], quote_mints, supply_by_mint, pending_trades,
+                                    )
+                                    if len(events) >= 2:
+                                        if await persist_shrine_trade_batch(events, supabase_request, feed_state):
+                                            offset += len(events)
+                                            continue
+                                        # Idempotent fallback; throttle only genuine RPC failure,
+                                        # not a packet requiring quote metadata.
+                                        batch_retry_after = time.monotonic() + 60.0
                             try:
-                                await handle_trade(payload)
+                                await handle_trade(payloads[offset])
                             except asyncio.CancelledError:
                                 raise
                             except Exception as exc:
                                 feed_state["shrineTradeLaneErrors"] = int(feed_state.get("shrineTradeLaneErrors", 0)) + 1
                                 log.warning("[Sniper] Shrine FIFO fallback event failed (%s)", type(exc).__name__)
+                            offset += 1
 
                     async def resolve_quote_mint(mint):
                         retry_delay = None

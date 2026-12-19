@@ -17,6 +17,7 @@ from shrine_trade_feed import (
     take_shrine_subscription,
     shrine_trade_lane,
     ready_shrine_trade_batch,
+    ready_shrine_trade_prefix,
     persist_shrine_trade_batch,
     SHRINE_TRADE_BATCH_SIZE,
     shrine_trade_lane_index,
@@ -624,6 +625,23 @@ class ShrineTradeLaneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(ready_shrine_trade_batch([raw, second], {}, {}, {MINT: [raw]}))
         unknown = dict(raw, quote="unverified", sol_amount=None)
         self.assertIsNone(ready_shrine_trade_batch([raw, unknown], {}, {}, {}))
+
+    def test_mixed_batch_retains_ready_runs_on_each_side_of_unknown_quote(self):
+        raw = {"mint": MINT, "signature": "first", "is_buy": True, "quote": SOL,
+               "sol_amount": 1, "token_amount": 1000, "price": 0.001, "timestamp": 1760000000}
+        second = dict(raw, signature="second")
+        unknown = dict(raw, mint="7P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump",
+                       signature="slow", quote="unverified", sol_amount=None)
+        third = dict(raw, signature="third")
+        fourth = dict(raw, signature="fourth")
+        mixed = [raw, second, unknown, third, fourth]
+        self.assertIsNone(ready_shrine_trade_batch(mixed, {}, {}, {}))
+        self.assertEqual([event["signature"] for event in ready_shrine_trade_prefix(mixed, {}, {}, {})],
+                         ["first", "second"])
+        self.assertEqual(ready_shrine_trade_prefix(mixed[2:], {}, {}, {}), [])
+        self.assertEqual([event["signature"] for event in ready_shrine_trade_prefix(mixed[3:], {}, {}, {})],
+                         ["third", "fourth"])
+        self.assertEqual(ready_shrine_trade_prefix([raw, second], {}, {}, {MINT: [raw]}), [])
 
     def test_timing_metrics_keep_actual_lag(self):
         state = {}
