@@ -1342,7 +1342,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_fill_reconciliation_worker(supabase_request, FEED_STATE)
         )
         application["sniper_live_entry_task"] = asyncio.create_task(
-            live_entry_worker(supabase_request, FEED_STATE)
+            live_entry_worker(supabase_request, FEED_STATE, launch_enabled)
         )
         application["sniper_live_exit_task"] = asyncio.create_task(
             live_exit_worker(supabase_request, FEED_STATE)
