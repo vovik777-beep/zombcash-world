@@ -20,6 +20,30 @@ class SmartMoneyShadowTests(unittest.TestCase):
         self.assertNotIn("insert into sniper.live_orders", sql)
         self.assertNotIn("sniper_live_order_prepare", sql)
 
+    def test_smart_money_signals_must_pass_shared_discovery_gates(self):
+        sql = MIGRATION.read_text(encoding="utf-8").lower()
+        signal_insert = sql.split(
+            "insert into sniper.smart_money_copy_signals", 1
+        )[1].split("get diagnostics v_signals", 1)[0]
+        self.assertIn("perform public.sniper_discovery_refresh_metrics()", sql)
+        self.assertIn("join public.sniper_discovery_candidates dc", signal_insert)
+        self.assertIn("dc.shadow_eligible is true", signal_insert)
+        self.assertIn("dc.status='shadow_eligible'", signal_insert)
+        self.assertIn("dc.last_seen_at >= pg_catalog.now()-interval '10 minutes'", signal_insert)
+        for gate in (
+            "dc.liquidity_usd >= 5000",
+            "dc.volume_h1_usd >= 3000",
+            "dc.buys_m5 >= 4",
+            "dc.independent_buyers_5m >= 3",
+            "dc.buys_m5 > dc.sells_m5",
+            "dc.buy_sol_5m >= 1.5 * greatest(dc.sell_sol_5m,0.001)",
+            "dc.max_buyer_share_5m <= 0.65",
+            "dc.change_m5_pct > 0",
+            "dc.change_m5_pct <= 25",
+        ):
+            with self.subTest(gate=gate):
+                self.assertIn(gate, signal_insert)
+
     def test_worker_refreshes_smart_money_once_per_sweep(self):
         source = WORKER.read_text(encoding="utf-8")
         worker_start = source.index("async def social_discovery_worker(")
