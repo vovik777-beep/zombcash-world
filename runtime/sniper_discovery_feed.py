@@ -501,7 +501,7 @@ async def _run_smart_money_shadow_positions(supabase_request, feed_state):
             exits += 1
             log.info(
                 "[SmartMoney Shadow] exit mint=%s reason=%s pnl_pct=%.2f net_pnl_pct=%.2f",
-                mint, reason, pnl_pct, net_pnl_pct,
+                mint, reason, decision["pnl_pct"], decision["net_pnl_pct"],
             )
         await supabase_request(
             "PATCH", "sniper_smart_money_shadow_positions",
