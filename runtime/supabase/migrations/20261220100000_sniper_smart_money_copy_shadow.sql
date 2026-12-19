@@ -17,6 +17,8 @@ create index if not exists smart_money_observations_wallet_time_idx
   on sniper.smart_money_trade_observations(trader,event_at desc);
 create index if not exists smart_money_observations_mint_time_idx
   on sniper.smart_money_trade_observations(mint,event_at desc);
+create index if not exists smart_money_observations_recent_idx
+  on sniper.smart_money_trade_observations(event_at desc);
 
 create table if not exists sniper.smart_money_wallet_scores (
   wallet text primary key,
@@ -79,7 +81,8 @@ begin
     select tt.*
     from sniper.token_trades tt
     join public.sniper_discovery_candidates dc on dc.mint=tt.mint
-    where tt.received_at >= pg_catalog.now()-interval '15 minutes'
+    where dc.last_seen_at >= pg_catalog.now()-interval '3 minutes'
+      and tt.received_at >= pg_catalog.now()-interval '15 minutes'
       and tt.trader is not null and tt.signature is not null
       and lower(tt.side) in ('buy','sell')
       and coalesce(tt.sol_amount,0)>0 and coalesce(tt.token_amount,0)>0
@@ -98,8 +101,13 @@ begin
       sum(token_amount) filter(where side='sell') as sold_tokens,
       sum(sol_amount) filter(where side='sell') as sell_sol,
       max(event_at) as last_trade_at
-    from sniper.smart_money_trade_observations
-    where event_at >= pg_catalog.now()-interval '30 days'
+    from (
+      select trader,mint,side,sol_amount,token_amount,event_at
+      from sniper.smart_money_trade_observations
+      where event_at >= pg_catalog.now()-interval '30 days'
+      order by event_at desc
+      limit 100000
+    ) observed
     group by trader,mint
     having sum(token_amount) filter(where side='buy')>0
        and sum(token_amount) filter(where side='sell')>0
