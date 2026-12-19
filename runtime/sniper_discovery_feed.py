@@ -21,6 +21,10 @@ MAX_MINTS = 180
 MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
 WRAPPED_SOL = "So11111111111111111111111111111111111111112"
 
+_DISCOVERY_SUBSCRIPTION_UNTIL: dict[str, float] = {}
+DISCOVERY_SUBSCRIPTION_TTL_SECONDS = 600
+DISCOVERY_SUBSCRIPTION_BATCH = 30
+
 DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
     "pumpfunnewpools",
@@ -294,11 +298,32 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 )
                 queued = 0
                 now_ms = int(time.time() * 1000)
-                for row in rows:
+                now_mono = time.monotonic()
+                # Persist every enriched address, but only subscribe to the strongest 30
+                # per sweep; avoid re-queuing the same mint every 45 seconds.
+                ranked_rows = sorted(
+                    rows,
+                    key=lambda item: (
+                        _num(item.get("liquidity_usd")),
+                        _num(item.get("volume_h1_usd")),
+                        int(item.get("buys_m5") or 0),
+                        len(item.get("source_keys") or []),
+                    ),
+                    reverse=True,
+                )
+                for mint, until in list(_DISCOVERY_SUBSCRIPTION_UNTIL.items()):
+                    if until <= now_mono:
+                        _DISCOVERY_SUBSCRIPTION_UNTIL.pop(mint, None)
+                for row in ranked_rows:
+                    if queued >= DISCOVERY_SUBSCRIPTION_BATCH:
+                        break
                     mint = row["mint"]
+                    if _DISCOVERY_SUBSCRIPTION_UNTIL.get(mint, 0) > now_mono:
+                        continue
                     index = shrine_socket_shard_index(mint, shard_count)
                     queue = dex_mint_queues[index]
                     if enqueue_fresh_launch_mint(queue, mint, now_ms, feed_state):
+                        _DISCOVERY_SUBSCRIPTION_UNTIL[mint] = now_mono + DISCOVERY_SUBSCRIPTION_TTL_SECONDS
                         queued += 1
                 feed_state["discoveryStatus"] = "shadow_collecting"
                 feed_state["discoveryLastAt"] = now_ms
