@@ -63,10 +63,10 @@ supervise "Meme Radar" python -u runtime/radar_bot.py
 supervise "Boost Monitor" python -u runtime/boost_monitor.py
 
 # Optional GMGN MTProto listener; starts only when its secrets and channel allowlist are configured.
-if [ -n "${GMGN_TG_API_ID:-}" ] && [ -n "${GMGN_TG_API_HASH:-}" ] && [ -n "${GMGN_TG_SESSION:-}" ] && [ -n "${GMGN_TG_CHANNELS:-}" ]; then
+if [ -n "${GMGN_TG_API_ID:-}" ] && [ -n "${GMGN_TG_API_HASH:-}" ] && [ -n "${GMGN_TG_SESSION:-}" ]; then
     supervise "GMGN Telegram listener" python -u runtime/gmgn_telegram_listener.py
 else
-    echo "[runtime] GMGN Telegram listener disabled: configure GMGN_TG_API_ID, GMGN_TG_API_HASH, GMGN_TG_SESSION and GMGN_TG_CHANNELS"
+    echo "[runtime] GMGN Telegram listener disabled: configure GMGN_TG_API_ID, GMGN_TG_API_HASH and GMGN_TG_SESSION"
 fi
 
 # Optional service remains opt-in, matching the previous deployment.
