@@ -305,7 +305,7 @@ async def sniper_candidate_sources(request):
                     candidates.append({
                         "mint": mint,
                         "source": "discovery",
-                        "sources": row.get("source_keys") or [],
+                        "discoverySources": row.get("source_keys") or [],
                         "name": row.get("token_name"),
                         "symbol": row.get("token_symbol"),
                         "priceUsd": row.get("price_usd"),
