@@ -146,63 +146,6 @@ async def _load_telegram_rss(session, bucket, stats):
                      channel, type(exc).__name__)
     stats["telegram_public"] = total
 
-async def _load_x_recent_search(session, bucket, stats):
-    bearer = (os.getenv("X_BEARER_TOKEN") or os.getenv("X_API_BEARER_TOKEN") or os.getenv("TWITTER_BEARER_TOKEN") or os.getenv("BEARER_TOKEN") or "").strip()
-    if not bearer:
-        stats["x_recent_search"] = "disabled_no_X_BEARER_TOKEN"
-        return
-    accounts = _csv_env("SNIPER_DISCOVERY_X_ACCOUNTS", DEFAULT_X_ACCOUNTS)
-    from_query = " OR ".join(f"from:{account}" for account in accounts)
-    query = f"({from_query}) (solana OR pump OR token OR CA OR mint) -is:retweet"
-    try:
-        raw = await _json(
-            session, "https://api.x.com/2/tweets/search/recent",
-            headers={"Authorization": "Bearer " + bearer},
-            params={"query": query, "max_results": "100",
-                    "tweet.fields": "created_at,author_id,entities"},
-        )
-        rows = raw.get("data") or []
-        for item in rows:
-            text = str(item.get("text") or "")
-            author = str(item.get("author_id") or "")
-            for mint in set(MINT_RE.findall(text)):
-                _remember(bucket, mint, "x_recent_search", {
-                    "post_id": str(item.get("id") or ""),
-                    "author_id": author,
-                    "excerpt": text[:500],
-                })
-        stats["x_recent_search"] = len(rows)
-    except Exception as exc:
-        stats["x_recent_search"] = 0
-        log.info("[Discovery] X recent search unavailable (%s)", type(exc).__name__)
-
-
-async def _load_birdeye_tokens(session, bucket, stats):
-    key = os.getenv("BIRDEYE_API_KEY", "").strip()
-    if not key:
-        stats["birdeye_tokenlist"] = "disabled_no_BIRDEYE_API_KEY"
-        return
-    try:
-        raw = await _json(
-            session, "https://public-api.birdeye.so/defi/v3/token/list",
-            headers={"X-API-KEY": key, "x-chain": "solana"},
-            params={"sort_by": "volume_24h_change_percent", "sort_type": "desc",
-                    "min_liquidity": "5000", "min_trade_24h_count": "20", "limit": "50"},
-        )
-        data = (raw.get("data") or {}) if isinstance(raw, dict) else {}
-        rows = data.get("items") or data.get("tokens") or []
-        for item in rows:
-            _remember(bucket, str(item.get("address") or ""), "birdeye_tokenlist", {
-                "symbol": str(item.get("symbol") or "")[:24],
-                "name": str(item.get("name") or "")[:96],
-                "volume_24h_usd": _num(item.get("v24hUSD")),
-            })
-        stats["birdeye_tokenlist"] = len(rows)
-    except Exception as exc:
-        stats["birdeye_tokenlist"] = 0
-        log.info("[Discovery] Birdeye unavailable (%s)", type(exc).__name__)
-
-
 def _best_pair(rows, mint):
     matches = []
     for pair in rows if isinstance(rows, list) else []:
@@ -267,7 +210,6 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
     """Collect published token addresses, enrich them, and observe trades in Shadow only."""
     timeout = ClientTimeout(total=22, connect=6)
     headers = {"User-Agent": "ZombieCash-SocialDiscovery/1.0", "accept": "application/json"}
-    last_x_poll = 0.0
     log.info("[Discovery] Social & Listing Shadow worker scheduled")
     while True:
         if not launch_enabled.is_set():
@@ -283,10 +225,6 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 await _load_dex_sources(session, bucket, stats)
                 await _load_gecko_new_pools(session, bucket, stats)
                 await _load_telegram_rss(session, bucket, stats)
-                if time.monotonic() - last_x_poll >= 120:
-                    await _load_x_recent_search(session, bucket, stats)
-                    last_x_poll = time.monotonic()
-                await _load_birdeye_tokens(session, bucket, stats)
                 rows = await _enrich_candidates(session, bucket)
             if rows:
                 stored = await supabase_request(
