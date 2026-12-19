@@ -291,6 +291,9 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 refreshed = await supabase_request(
                     "POST", "rpc/sniper_discovery_refresh_metrics", payload={}
                 )
+                smart_money = await supabase_request(
+                    "POST", "rpc/sniper_smart_money_refresh", payload={}
+                )
                 queued = 0
                 now_ms = int(time.time() * 1000)
                 for row in rows:
@@ -306,8 +309,12 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 feed_state["discoveryCandidatesStored"] = len(rows)
                 feed_state["discoverySubscriptionsQueued"] = queued
                 feed_state["discoveryMetricsUpdated"] = int(refreshed or 0) if isinstance(refreshed, (int, float)) else refreshed
-                log.info("[Discovery] Shadow sweep sources=%s mints=%s enriched=%s queued=%s",
-                         len(stats), len(bucket), len(rows), queued)
+                feed_state["smartMoneyStatus"] = "shadow_collecting"
+                feed_state["smartMoneyLastAt"] = now_ms
+                feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
+                log.info("[Discovery] Shadow sweep sources=%s mints=%s enriched=%s queued=%s smart_money=%s",
+                         len(stats), len(bucket), len(rows), queued,
+                         smart_money if isinstance(smart_money, dict) else "ok")
             else:
                 feed_state["discoveryStatus"] = "no_enriched_candidates"
                 feed_state["discoverySources"] = stats
