@@ -54,6 +54,15 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertIn("limit 10000", ingest)
         self.assertIn("limit 250000", sql)
 
+    def test_signal_freshness_matches_120_second_discovery_poll(self):
+        sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
+        self.assertIn("interval '180 seconds'", sql)
+        self.assertNotIn("interval '60 seconds'", sql)
+        self.assertNotIn("interval '90 seconds'", sql)
+        source = WORKER.read_text(encoding="utf-8")
+        self.assertIn("timedelta(seconds=180)", source)
+        self.assertIn("total_seconds() > 180", source)
+
     def test_wallet_observation_is_not_limited_to_active_discovery_candidates(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
         ingest = sql.split("insert into sniper.smart_money_trade_observations", 1)[1].split(
