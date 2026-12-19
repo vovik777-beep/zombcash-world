@@ -328,7 +328,7 @@ async def _discovery_pair_prices(session, mints):
 async def discovery_paper_worker(supabase_request):
     """Independent paper execution for C; reads live DEX risk settings but never submits orders."""
     timeout = ClientTimeout(total=18, connect=5)
-    log.info("[Discovery Paper] worker started (poll=60s, source=Shadow C)")
+    log.info("[Discovery Paper] worker started (poll=120s, source=Shadow C)")
     while True:
         try:
             snapshots = await supabase_request(
@@ -443,7 +443,7 @@ async def discovery_paper_worker(supabase_request):
                                              mint, type(exc).__name__)
                         except Exception as exc:
                             log.warning("[Discovery Paper] user sweep failed (%s)", type(exc).__name__)
-            await asyncio.sleep(60)
+            await asyncio.sleep(120)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
