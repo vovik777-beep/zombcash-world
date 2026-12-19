@@ -24,6 +24,7 @@ from shrine_trade_feed import (
     observe_shrine_timing,
     SHRINE_TRADE_LANES,
     shrine_socket_shard_index,
+    shrine_market_stream_stale,
     trusted_shrine_event_quote,
     normalize_shrine_new_token,
     parse_shrine_subscription_ack,
@@ -33,6 +34,17 @@ from shrine_trade_feed import (
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 SOL = "So11111111111111111111111111111111111111112"
+
+
+class ShrineMarketWatchdogTests(unittest.TestCase):
+    def test_stale_stream_with_active_subscriptions(self):
+        self.assertTrue(shrine_market_stream_stale(160, 100, 4, 0))
+        self.assertTrue(shrine_market_stream_stale(161, 100, 1, 8))
+
+    def test_fresh_or_quiet_stream_is_not_reconnected(self):
+        self.assertFalse(shrine_market_stream_stale(159, 100, 50, 50))
+        self.assertFalse(shrine_market_stream_stale(200, 100, 0, 20))
+        self.assertFalse(shrine_market_stream_stale(200, 100, 2, 3))
 
 
 class ShrineSubscriptionErrorDiagnosticsTests(unittest.TestCase):
