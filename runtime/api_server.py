@@ -3981,6 +3981,7 @@ async def sniper_wallet_info(request):
                 "solReserveLamports": withdrawal_config.get("sol_reserve_lamports"),
             },
             "wallet": wallet if isinstance(wallet, dict) and wallet.get("publicKey") else None,
+            "rentReclaimAvailable": bool(isinstance(wallet, dict) and wallet.get("publicKey") == "2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA" and wallet.get("status") == "active" and wallet.get("custodyMode") == "managed"),
             "trading": {
                 "enabled": bool(row.get("enabled", False)),
                 "mode": str(row.get("mode") or "paper"),
@@ -4083,6 +4084,49 @@ async def sniper_wallet_withdrawal_status(request):
     except Exception as exc:
         log.warning("Manual wallet withdrawal status lookup failed (%s)", type(exc).__name__)
         return web.json_response({"ok": False, "error": "withdrawal_status_unavailable"}, status=503, headers={"Cache-Control": "no-store"})
+
+async def sniper_wallet_rent_preview(request):
+    """Read-only estimate of returnable deposits in the authenticated wallet."""
+    return await _sniper_wallet_rent_action(request, "preview")
+
+
+async def sniper_wallet_rent_status(request):
+    """Reconcile a stored signature, never broadcast a transaction."""
+    return await _sniper_wallet_rent_action(request, "status")
+
+
+async def sniper_wallet_rent_execute(request):
+    """Close only the exact fresh, explicitly confirmed empty-account batch."""
+    return await _sniper_wallet_rent_action(request, "execute")
+
+
+async def _sniper_wallet_rent_action(request, action):
+    headers = {"Cache-Control": "no-store"}
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403, headers=headers)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401, headers=headers)
+    from sniper_wallet_rent import rent_preview, rent_status, rent_execute, ReclaimRejected
+    try:
+        if action == "preview":
+            result = await rent_preview(int(telegram_id), _supabase_request)
+        elif action == "status":
+            result = await rent_status(int(telegram_id), _supabase_request)
+        else:
+            try:
+                body = await request.json()
+            except Exception:
+                return web.json_response({"error": "Expected JSON"}, status=400, headers=headers)
+            result = await rent_execute(int(telegram_id), body, _supabase_request)
+        pending = isinstance(result.get("request"), dict) and result["request"].get("status") in ("claimed", "signed")
+        return web.json_response(result, status=200 if result.get("ok") else (202 if pending else 409), headers=headers)
+    except ReclaimRejected as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=409, headers=headers)
+    except Exception as exc:
+        log.warning("Manual wallet rent %s failed (%s)", action, type(exc).__name__)
+        return web.json_response({"ok": False, "error": "rent_service_unavailable_check_status"}, status=503, headers=headers)
+
 
 async def sniper_wallet_balance(request):
     """Return confirmed native SOL and all SPL/Token-2022 balances for the authenticated wallet."""
@@ -5914,6 +5958,9 @@ app.router.add_get("/api/sniper/wallet/parked-balances", sniper_parked_wallet_ba
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
 app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
+app.router.add_get("/api/sniper/wallet/rent-preview", sniper_wallet_rent_preview)
+app.router.add_get("/api/sniper/wallet/rent-status", sniper_wallet_rent_status)
+app.router.add_post("/api/sniper/wallet/rent-execute", sniper_wallet_rent_execute)
 app.router.add_post("/api/sniper/wallet/withdraw", sniper_wallet_withdraw)
 app.router.add_get("/api/sniper/wallet/withdrawal-status", sniper_wallet_withdrawal_status)
 app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
