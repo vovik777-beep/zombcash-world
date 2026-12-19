@@ -1,6 +1,6 @@
 import unittest
 
-from sniper_neon_archive import TABLES, _clean_interval, _insert_sql, archive_once
+from sniper_neon_archive import TABLES, _adapt_value, _clean_interval, _insert_sql, archive_once
 
 
 class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
@@ -8,6 +8,16 @@ class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_clean_interval(5), 60)
         self.assertEqual(_clean_interval(300), 300)
         self.assertEqual(_clean_interval(9000), 3600)
+
+    def test_postgrest_json_values_are_adapted_for_asyncpg(self):
+        import json
+        from datetime import datetime, timezone
+
+        payload = {"gmgn": {"event_id": 123}}
+        self.assertEqual(json.loads(_adapt_value("source_details", payload)), payload)
+        parsed = _adapt_value("updated_at", "2026-12-19T20:02:32.214401+00:00")
+        self.assertIsInstance(parsed, datetime)
+        self.assertEqual(parsed.tzinfo, timezone.utc)
 
     def test_trade_observations_use_signature_idempotency(self):
         sql = _insert_sql(TABLES["sniper_smart_money_trade_observations"])
