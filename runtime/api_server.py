@@ -293,8 +293,7 @@ async def sniper_candidate_sources(request):
                     "GET", "sniper_discovery_candidates",
                     params={
                         "select": "mint,token_name,token_symbol,pair_address,price_usd,liquidity_usd,volume_h1_usd,buys_m5,sells_m5,change_m5_pct,source_keys,source_mentions,independent_buyers_5m,independent_buyers_15m,buy_sol_5m,sell_sol_5m,max_buyer_share_5m,shadow_score,shadow_eligible,last_seen_at",
-                        "shadow_eligible": "eq.true",
-                        "order": "shadow_score.desc,last_seen_at.desc",
+                        "order": "shadow_eligible.desc,shadow_score.desc,last_seen_at.desc",
                         "limit": str(limit),
                     },
                 )
@@ -320,6 +319,7 @@ async def sniper_candidate_sources(request):
                         "maxBuyerShare5m": row.get("max_buyer_share_5m"),
                         "score": row.get("shadow_score"),
                         "shadowEligible": bool(row.get("shadow_eligible")),
+                        "selectionStatus": row.get("status") or "shadow_watch",
                         "lastSeenAt": row.get("last_seen_at"),
                         "url": f"https://dexscreener.com/solana/{row.get('pair_address') or mint}",
                     })
