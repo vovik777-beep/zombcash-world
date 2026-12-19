@@ -1,0 +1,28 @@
+# Sniper source switches
+
+All switches are optional environment variables on the bot host. They default to enabled, preserving the existing source mix. Set a value to `false`, `0`, `off`, or `disabled` to stop only that source; restart the app after changing a value.
+
+## Candidate discovery
+
+- `SNIPER_SOURCE_SOCIAL_DISCOVERY` — master switch for the social/listing discovery worker.
+- `SNIPER_SOURCE_DEXSCREENER` — master switch for the DexScreener discovery family.
+- `SNIPER_SOURCE_DEX_LATEST_BOOST` — latest token boosts.
+- `SNIPER_SOURCE_DEX_TOP_BOOST` — top token boosts.
+- `SNIPER_SOURCE_DEX_LATEST_ADS` — latest ads.
+- `SNIPER_SOURCE_TELEGRAM_PUBLIC` — public Telegram channel scraping.
+- `SNIPER_SOURCE_TELEGRAM_<CHANNEL>` — one public Telegram channel, where channel name is uppercased and non-alphanumeric characters become underscores. Example: `SNIPER_SOURCE_TELEGRAM_SOLANA_WHALES_TRACKER=false`.
+
+## Trade/event feeds
+
+- `SNIPER_SOURCE_PUMPDEV` — PumpDev websocket source.
+- `SNIPER_SOURCE_DEXSCREENER_ACTIVE` — active DexScreener scanner.
+- `SNIPER_SOURCE_HELIUS` — Helius standard websocket trade feed (its existing QuickNode fallback remains inside this provider worker).
+- `SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE` — PublicNode Yellowstone shadow observer.
+
+## Safety
+
+- These switches disable ingestion only; they do not alter entry filters, order sizing, TP/SL, loss limits, slippage, or wallet protections.
+- Disabling Helius also removes that feed's QuickNode failover because both are managed by the same worker.
+- Disabling discovery does not delete historical candidate rows.
+- GMGN event ingestion has its own existing Telegram listener configuration and is not affected by these switches.
+- Live execution and order reconciliation are intentionally not switched off by source controls.
