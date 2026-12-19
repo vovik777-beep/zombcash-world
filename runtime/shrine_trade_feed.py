@@ -91,10 +91,17 @@ async def shrine_trade_lane(queue, handler, feed_state, all_queues=None, *, batc
     while True:
         entries = [await queue.get()]
         if batch_handler is not None:
+            # Give concurrent ticks a tiny coalescing window. Without this,
+            # a fast feed often reaches the consumer one event at a time and
+            # defeats the batch RPC even while the database is under pressure.
+            deadline = time.monotonic() + 0.015
             while len(entries) < SHRINE_TRADE_BATCH_SIZE:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
                 try:
-                    entries.append(queue.get_nowait())
-                except asyncio.QueueEmpty:
+                    entries.append(await asyncio.wait_for(queue.get(), timeout=remaining))
+                except asyncio.TimeoutError:
                     break
         if all_queues is not None:
             feed_state["shrineTradeLaneDepth"] = sum(q.qsize() for q in all_queues)
