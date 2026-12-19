@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+from urllib.parse import quote
+
+from aiohttp import ClientSession, ClientTimeout
+
+from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
+
+log = logging.getLogger("zombcash.sniper.discovery")
+DEX_API = "https://api.dexscreener.com"
+GECKO_API = "https://api.geckoterminal.com/api/v2"
+POLL_SECONDS = 45
+MAX_MINTS = 180
+MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
+WRAPPED_SOL = "So11111111111111111111111111111111111111112"
+
+DEFAULT_TELEGRAM_CHANNELS = (
+    "solanatokensnew",
+    "pumpfunnewpools",
+    "solanadexscreeneralerts",
+)
+DEFAULT_X_ACCOUNTS = (
+    "blknoiz06", "theunipcs", "SOLWHALEDYOR",
+    "Pumpfun", "dexscreener", "birdeye_so",
+)
+
+
+def _num(value, default=0.0):
+    try:
+        result = float(value)
+        return result if result == result and abs(result) != float("inf") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _csv_env(name, fallback):
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return list(fallback)
+    return [x.strip().lstrip("@") for x in raw.split(",") if x.strip()]
+
+
+def _remember(bucket, mint, source, detail=None):
+    if not MINT_RE.fullmatch(str(mint or "")):
+        return
+    row = bucket.setdefault(mint, {"sources": set(), "details": {}})
+    row["sources"].add(source)
+    if detail:
+        row["details"][source] = detail
+
+
+async def _json(session, url, *, headers=None, params=None):
+    async with session.get(url, headers=headers, params=params) as response:
+        if response.status == 429:
+            raise RuntimeError("provider_rate_limited")
+        response.raise_for_status()
+        return await response.json(content_type=None)
+
+
+async def _load_dex_sources(session, bucket, stats):
+    endpoints = (
+        ("dex_latest_boost", f"{DEX_API}/token-boosts/latest/v1"),
+        ("dex_top_boost", f"{DEX_API}/token-boosts/top/v1"),
+        ("dex_latest_profiles", f"{DEX_API}/token-profiles/latest/v1"),
+        ("dex_latest_ads", f"{DEX_API}/ads/latest/v1"),
+    )
+    for source, url in endpoints:
+        try:
+            raw = await _json(session, url)
+            rows = raw if isinstance(raw, list) else []
+            for item in rows:
+                if str(item.get("chainId") or "").lower() != "solana":
+                    continue
+                mint = str(item.get("tokenAddress") or "").strip()
+                _remember(bucket, mint, source, {
+                    "url": str(item.get("url") or "")[:300],
+                    "amount": _num(item.get("amount") or item.get("totalAmount")),
+                    "description": str(item.get("description") or "")[:240],
+                })
+            stats[source] = len(rows)
+        except Exception as exc:
+            stats[source] = 0
+            log.info("[Discovery] %s unavailable (%s)", source, type(exc).__name__)
+
+
+async def _load_gecko_new_pools(session, bucket, stats):
+    source = "geckoterminal_new_pools"
+    try:
+        raw = await _json(session, f"{GECKO_API}/networks/solana/new_pools",
+                          headers={"accept": "application/json"})
+        rows = (raw.get("data") or []) if isinstance(raw, dict) else []
+        for item in rows:
+            attrs = item.get("attributes") or {}
+            relationships = item.get("relationships") or {}
+            base = ((relationships.get("base_token") or {}).get("data") or {}).get("id") or ""
+            mint = str(base).removeprefix("solana_")
+            _remember(bucket, mint, source, {
+                "pool": str(attrs.get("address") or "")[:128],
+                "name": str(attrs.get("name") or "")[:120],
+                "reserve_usd": _num(attrs.get("reserve_in_usd")),
+            })
+        stats[source] = len(rows)
+    except Exception as exc:
+        stats[source] = 0
+        log.info("[Discovery] GeckoTerminal unavailable (%s)", type(exc).__name__)
+
+
+async def _load_telegram_rss(session, bucket, stats):
+    channels = _csv_env("SNIPER_DISCOVERY_TELEGRAM_CHANNELS", DEFAULT_TELEGRAM_CHANNELS)
+    base = os.getenv("SNIPER_DISCOVERY_RSSHUB_URL", "https://rsshub.app").rstrip("/")
+    total = 0
+    for channel in channels:
+        try:
+            url = f"{base}/telegram/channel/{quote(channel)}"
+            async with session.get(url) as response:
+                response.raise_for_status()
+                body = await response.text()
+            root = ET.fromstring(body)
+            for entry in root.findall(".//item"):
+                title = (entry.findtext("title") or "")[:160]
+                description = (entry.findtext("description") or "")[:1800]
+                link = (entry.findtext("link") or "")[:300]
+                text = f"{title} {description}"
+                for mint in set(MINT_RE.findall(text)):
+                    _remember(bucket, mint, "telegram:" + channel, {
+                        "title": title, "link": link, "excerpt": description[:400],
+                    })
+                    total += 1
+        except Exception as exc:
+            log.info("[Discovery] Telegram RSS channel=%s unavailable (%s)",
+                     channel, type(exc).__name__)
+    stats["telegram_rss"] = total
+
+
+async def _load_x_recent_search(session, bucket, stats):
+    bearer = os.getenv("X_BEARER_TOKEN", "").strip()
+    if not bearer:
+        stats["x_recent_search"] = "disabled_no_X_BEARER_TOKEN"
+        return
+    accounts = _csv_env("SNIPER_DISCOVERY_X_ACCOUNTS", DEFAULT_X_ACCOUNTS)
+    from_query = " OR ".join(f"from:{account}" for account in accounts)
+    query = f"({from_query}) (solana OR pump OR token OR CA OR mint) -is:retweet"
+    try:
+        raw = await _json(
+            session, "https://api.x.com/2/tweets/search/recent",
+            headers={"Authorization": "Bearer " + bearer},
+            params={"query": query, "max_results": "100",
+                    "tweet.fields": "created_at,author_id,entities"},
+        )
+        rows = raw.get("data") or []
+        for item in rows:
+            text = str(item.get("text") or "")
+            author = str(item.get("author_id") or "")
+            for mint in set(MINT_RE.findall(text)):
+                _remember(bucket, mint, "x_recent_search", {
+                    "post_id": str(item.get("id") or ""),
+                    "author_id": author,
+                    "excerpt": text[:500],
+                })
+        stats["x_recent_search"] = len(rows)
+    except Exception as exc:
+        stats["x_recent_search"] = 0
+        log.info("[Discovery] X recent search unavailable (%s)", type(exc).__name__)
+
+
+async def _load_birdeye_tokens(session, bucket, stats):
+    key = os.getenv("BIRDEYE_API_KEY", "").strip()
+    if not key:
+        stats["birdeye_tokenlist"] = "disabled_no_BIRDEYE_API_KEY"
+        return
+    try:
+        raw = await _json(
+            session, "https://public-api.birdeye.so/defi/tokenlist",
+            headers={"X-API-KEY": key, "x-chain": "solana"},
+            params={"sort_by": "v24hUSD", "sort_type": "desc", "offset": "0", "limit": "50"},
+        )
+        rows = ((raw.get("data") or {}).get("tokens") or []) if isinstance(raw, dict) else []
+        for item in rows:
+            _remember(bucket, str(item.get("address") or ""), "birdeye_tokenlist", {
+                "symbol": str(item.get("symbol") or "")[:24],
+                "name": str(item.get("name") or "")[:96],
+                "volume_24h_usd": _num(item.get("v24hUSD")),
+            })
+        stats["birdeye_tokenlist"] = len(rows)
+    except Exception as exc:
+        stats["birdeye_tokenlist"] = 0
+        log.info("[Discovery] Birdeye unavailable (%s)", type(exc).__name__)
+
+
+def _best_pair(rows, mint):
+    matches = []
+    for pair in rows if isinstance(rows, list) else []:
+        if str(pair.get("chainId") or "").lower() != "solana":
+            continue
+        base = pair.get("baseToken") or {}
+        if str(base.get("address") or "") != mint:
+            continue
+        liquidity = _num((pair.get("liquidity") or {}).get("usd"))
+        quote = pair.get("quoteToken") or {}
+        is_sol = str(quote.get("address") or "") == WRAPPED_SOL or str(quote.get("symbol") or "").upper() == "SOL"
+        matches.append((liquidity + (1e12 if is_sol else 0), pair))
+    return max(matches, key=lambda x: x[0])[1] if matches else None
+
+
+async def _enrich_candidates(session, bucket):
+    mints = list(bucket.keys())[:MAX_MINTS]
+    enriched = []
+    for offset in range(0, len(mints), 25):
+        batch = mints[offset:offset + 25]
+        try:
+            rows = await _json(session, f"{DEX_API}/tokens/v1/solana/{','.join(batch)}")
+        except Exception as exc:
+            log.info("[Discovery] DexScreener enrichment batch unavailable (%s)", type(exc).__name__)
+            continue
+        for mint in batch:
+            pair = _best_pair(rows, mint)
+            if not pair:
+                continue
+            base = pair.get("baseToken") or {}
+            quote = pair.get("quoteToken") or {}
+            volume = pair.get("volume") or {}
+            txns = pair.get("txns") or {}
+            m5 = txns.get("m5") or {}
+            changes = pair.get("priceChange") or {}
+            source_row = bucket[mint]
+            details = source_row["details"]
+            enriched.append({
+                "mint": mint,
+                "token_name": str(base.get("name") or "")[:96],
+                "token_symbol": str(base.get("symbol") or "")[:24],
+                "pair_address": str(pair.get("pairAddress") or "")[:128],
+                "dex_id": str(pair.get("dexId") or "")[:48],
+                "quote_mint": str(quote.get("address") or "")[:64],
+                "price_usd": _num(pair.get("priceUsd"), None),
+                "liquidity_usd": _num((pair.get("liquidity") or {}).get("usd")),
+                "volume_m5_usd": _num(volume.get("m5")),
+                "volume_h1_usd": _num(volume.get("h1")),
+                "buys_m5": int(_num(m5.get("buys"))),
+                "sells_m5": int(_num(m5.get("sells"))),
+                "change_m5_pct": _num(changes.get("m5")),
+                "market_cap_usd": _num(pair.get("marketCap"), None),
+                "source_keys": sorted(source_row["sources"]),
+                "source_details": details,
+                "source_mentions": len(source_row["sources"]),
+            })
+    return enriched
+
+
+async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues,
+                                  feed_state, *, shard_count=2):
+    """Collect published token addresses, enrich them, and observe trades in Shadow only."""
+    timeout = ClientTimeout(total=22, connect=6)
+    headers = {"User-Agent": "ZombieCash-SocialDiscovery/1.0", "accept": "application/json"}
+    last_x_poll = 0.0
+    log.info("[Discovery] Social & Listing Shadow worker scheduled")
+    while True:
+        if not launch_enabled.is_set():
+            feed_state["discoveryStatus"] = "waiting_for_sniper_opt_in"
+            try:
+                await asyncio.wait_for(launch_enabled.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                continue
+        try:
+            bucket = {}
+            stats = {}
+            async with ClientSession(timeout=timeout, headers=headers) as session:
+                await _load_dex_sources(session, bucket, stats)
+                await _load_gecko_new_pools(session, bucket, stats)
+                await _load_telegram_rss(session, bucket, stats)
+                if time.monotonic() - last_x_poll >= 120:
+                    await _load_x_recent_search(session, bucket, stats)
+                    last_x_poll = time.monotonic()
+                await _load_birdeye_tokens(session, bucket, stats)
+                rows = await _enrich_candidates(session, bucket)
+            if rows:
+                await supabase_request(
+                    "POST", "rpc/sniper_discovery_upsert_batch",
+                    payload={"p_rows": rows},
+                )
+                refreshed = await supabase_request(
+                    "POST", "rpc/sniper_discovery_refresh_metrics", payload={}
+                )
+                queued = 0
+                now_ms = int(time.time() * 1000)
+                for row in rows:
+                    mint = row["mint"]
+                    index = shrine_socket_shard_index(mint, shard_count)
+                    queue = dex_mint_queues[index]
+                    if enqueue_fresh_launch_mint(queue, mint, now_ms, feed_state):
+                        queued += 1
+                feed_state["discoveryStatus"] = "shadow_collecting"
+                feed_state["discoveryLastAt"] = now_ms
+                feed_state["discoverySources"] = stats
+                feed_state["discoveryMintsSeen"] = len(bucket)
+                feed_state["discoveryCandidatesStored"] = len(rows)
+                feed_state["discoverySubscriptionsQueued"] = queued
+                feed_state["discoveryMetricsUpdated"] = int(refreshed or 0) if isinstance(refreshed, (int, float)) else refreshed
+                log.info("[Discovery] Shadow sweep sources=%s mints=%s enriched=%s queued=%s",
+                         len(stats), len(bucket), len(rows), queued)
+            else:
+                feed_state["discoveryStatus"] = "no_enriched_candidates"
+                feed_state["discoverySources"] = stats
+                feed_state["discoveryMintsSeen"] = len(bucket)
+                log.info("[Discovery] Shadow sweep no enriched candidates; source_mints=%s", len(bucket))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            feed_state["discoveryStatus"] = "error"
+            feed_state["discoveryLastError"] = type(exc).__name__
+            log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
+        await asyncio.sleep(POLL_SECONDS)
