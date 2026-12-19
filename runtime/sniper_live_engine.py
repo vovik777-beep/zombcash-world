@@ -42,7 +42,7 @@ LIVE_EXIT_DATABASE_CHECKS = (
 _LIVE_DB_HEALTH_CACHE: dict[Callable[..., Awaitable[Any]], tuple[float, dict[str, Any] | None]] = {}
 _LIVE_DB_HEALTH_INFLIGHT: dict[Callable[..., Awaitable[Any]], asyncio.Task] = {}
 _LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS = 30.0
-_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 30.0
+_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 15.0
 
 
 async def get_live_database_health(supabase_request):
