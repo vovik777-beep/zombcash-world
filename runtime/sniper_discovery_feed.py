@@ -291,9 +291,17 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 refreshed = await supabase_request(
                     "POST", "rpc/sniper_discovery_refresh_metrics", payload={}
                 )
-                smart_money = await supabase_request(
-                    "POST", "rpc/sniper_smart_money_refresh", payload={}
-                )
+                try:
+                    smart_money = await supabase_request(
+                        "POST", "rpc/sniper_smart_money_refresh", payload={}
+                    )
+                    smart_money_status = "shadow_collecting"
+                except Exception as exc:
+                    # Smart Money is an auxiliary observer; its failure must not
+                    # interrupt existing discovery, DEX subscriptions or Sniper feeds.
+                    smart_money = {}
+                    smart_money_status = "unavailable"
+                    log.info("[SmartMoney] Shadow refresh unavailable (%s)", type(exc).__name__)
                 queued = 0
                 now_ms = int(time.time() * 1000)
                 for row in rows:
@@ -309,7 +317,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 feed_state["discoveryCandidatesStored"] = len(rows)
                 feed_state["discoverySubscriptionsQueued"] = queued
                 feed_state["discoveryMetricsUpdated"] = int(refreshed or 0) if isinstance(refreshed, (int, float)) else refreshed
-                feed_state["smartMoneyStatus"] = "shadow_collecting"
+                feed_state["smartMoneyStatus"] = smart_money_status
                 feed_state["smartMoneyLastAt"] = now_ms
                 feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
                 log.info("[Discovery] Shadow sweep sources=%s mints=%s enriched=%s queued=%s smart_money=%s",
