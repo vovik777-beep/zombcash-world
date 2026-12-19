@@ -229,19 +229,20 @@ FEED_STATE = {
 }
 
 
-async def _read_launch_monitoring_opt_in(supabase_request):
+async def _read_launch_monitoring_opt_in(supabase_request, *, quiet=False):
     """Read aggregate Auto Sniper opt-in without exposing individual users."""
     try:
         enabled = await supabase_request(
             "POST", "rpc/sniper_any_launch_monitoring_enabled", payload={}
         )
     except Exception as exc:
-        log.warning(
+        (log.debug if quiet else log.warning)(
             "[Sniper] Could not read persisted monitoring preference (%s)",
             type(exc).__name__,
         )
         return None
-    return enabled is True
+    # An unavailable or malformed RPC result is not an explicit opt-out.
+    return enabled if isinstance(enabled, bool) else None
 
 
 async def _restore_launch_monitoring_opt_in(supabase_request, launch_enabled: asyncio.Event) -> bool:
@@ -252,6 +253,19 @@ async def _restore_launch_monitoring_opt_in(supabase_request, launch_enabled: as
         FEED_STATE["paperEngineEnabled"] = True
         return True
     return False
+
+
+
+async def _run_launch_monitoring_sync(sync, launch_enabled: asyncio.Event, *, sleep=asyncio.sleep) -> None:
+    """Recover the feed after startup/outage without ever overriding persisted opt-in."""
+    while True:
+        await sleep(120 if launch_enabled.is_set() else 20)
+        try:
+            await sync(True, reconcile=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.debug("[Sniper] Monitoring preference reconciliation deferred (%s)", type(exc).__name__)
 
 
 # PumpDev account dashboard confirmed the free-key monthly trade quota is exhausted.
@@ -570,34 +584,39 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     helius_priority_mints = set()
     helius_mints_changed = asyncio.Event()
 
-    async def set_enabled(enabled: bool) -> None:
+    monitoring_lock = asyncio.Lock()
+
+    async def set_enabled(enabled: bool, *, reconcile: bool = False) -> None:
         nonlocal active_launch_ws, active_pumpdev_ws
-        persisted = await _read_launch_monitoring_opt_in(supabase_request)
-        if persisted is None:
-            # If the database cannot confirm a new opt-in, do not start new feeds.
-            # An explicit opt-out still stops this process immediately.
-            if enabled:
+        async with monitoring_lock:
+            persisted = await _read_launch_monitoring_opt_in(supabase_request, quiet=reconcile)
+            if persisted is None:
+                # If the database cannot confirm a new opt-in, do not start new feeds.
+                # An explicit opt-out still stops this process immediately.
+                if enabled or reconcile:
+                    return
+                effective_enabled = False
+            else:
+                # Feeds are shared by all registered users: one user's opt-out must not
+                # stop monitoring while another Paper-mode user remains opted in.
+                effective_enabled = persisted
+            if reconcile and effective_enabled == launch_enabled.is_set():
                 return
-            effective_enabled = False
-        else:
-            # Feeds are shared by all registered users: one user's opt-out must not
-            # stop monitoring while another Paper-mode user remains opted in.
-            effective_enabled = persisted
-        if effective_enabled:
-            launch_enabled.set()
-            FEED_STATE["paperEngineEnabled"] = True
-            log.info("[Sniper] Launch monitoring active from persisted enabled Auto Sniper settings")
-            return
-        launch_enabled.clear()
-        helius_active_mints.clear()
-        helius_priority_mints.clear()
-        helius_mints_changed.set()
-        FEED_STATE["paperEngineEnabled"] = False
-        for ws in (active_launch_ws, active_pumpdev_ws):
-            if ws is not None and not ws.closed:
-                await ws.close()
-        FEED_STATE.update({"connected": False, "lastError": None})
-        log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
+            if effective_enabled:
+                launch_enabled.set()
+                FEED_STATE["paperEngineEnabled"] = True
+                log.info("[Sniper] Launch monitoring active from persisted enabled Auto Sniper settings")
+                return
+            launch_enabled.clear()
+            helius_active_mints.clear()
+            helius_priority_mints.clear()
+            helius_mints_changed.set()
+            FEED_STATE["paperEngineEnabled"] = False
+            for ws in (active_launch_ws, active_pumpdev_ws):
+                if ws is not None and not ws.closed:
+                    await ws.close()
+            FEED_STATE.update({"connected": False, "lastError": None})
+            log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
 
     async def persist_launch(event: dict) -> None:
         await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
@@ -1237,6 +1256,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def startup(application: web.Application) -> None:
         application["sniper_launch_feed_set_enabled"] = set_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
+        application["sniper_monitoring_sync_task"] = asyncio.create_task(
+            _run_launch_monitoring_sync(set_enabled, launch_enabled)
+        )
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
         application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         application["dexscreener_active_feed_task"] = asyncio.create_task(dexscreener_active_worker())
@@ -1282,6 +1304,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             log.info("[Sniper] Launch monitoring remains OFF (no enabled Auto Sniper user); position watchdogs run independently")
 
     async def cleanup(application: web.Application) -> None:
+        monitoring_sync_task = application.get("sniper_monitoring_sync_task")
         task = application.get("sniper_launch_feed_task")
         trade_task = application.get("pumpdev_trade_feed_task")
         dex_task = application.get("dexscreener_active_feed_task")
@@ -1298,7 +1321,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (task, trade_task, dex_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (monitoring_sync_task, task, trade_task, dex_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:

@@ -16,6 +16,7 @@ from sniper_launch_feed import (
     _pumpdev_safe_subscription_limit,
     _pumpdev_subscription_should_rotate,
     _read_launch_monitoring_opt_in,
+    _run_launch_monitoring_sync,
     _restore_launch_monitoring_opt_in,
     _safe_number,
     _dexscreener_pair_activity,
@@ -311,6 +312,34 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertIn("backoff = min(backoff * 2, 300)", worker)
 
 class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_malformed_rpc_result_is_unknown_not_opt_out(self):
+        async def fake_supabase(*args, **kwargs):
+            return None
+        self.assertIsNone(await _read_launch_monitoring_opt_in(fake_supabase))
+
+    async def test_monitoring_sync_retries_after_outage_and_slows_when_active(self):
+        event = asyncio.Event()
+        requested = []
+        delays = []
+        async def sync(enabled, *, reconcile):
+            requested.append((enabled, reconcile))
+            # outage, explicit opt-out, confirmed opt-in, and opt-out again
+            if len(requested) == 1:
+                raise ConnectionError("outage")
+            if len(requested) == 3:
+                event.set()
+            if len(requested) == 4:
+                event.clear()
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) == 5:
+                raise asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await _run_launch_monitoring_sync(sync, event, sleep=sleep)
+        self.assertEqual(delays, [20, 20, 20, 120, 20])
+        self.assertEqual(requested, [(True, True)] * 4)
+        self.assertFalse(event.is_set())
+
     async def test_aggregate_opt_in_reads_true_without_user_data(self):
         async def fake_supabase(method, path, *, payload=None):
             return True
