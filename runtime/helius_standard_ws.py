@@ -52,6 +52,16 @@ def _quicknode_rpc_config_from_env():
     return rpc_url, ws_url, ({"x-token": token} if token else {})
 
 
+def _select_trade_provider(helius_ws_url, quicknode_ws_url, helius_blocked_until=0, now=None):
+    """Honor the temporary Helius circuit breaker and use QuickNode when available."""
+    current_time = time.time() if now is None else float(now)
+    if helius_ws_url and (not quicknode_ws_url or current_time >= float(helius_blocked_until or 0)):
+        return "helius"
+    if quicknode_ws_url:
+        return "quicknode"
+    return "helius" if helius_ws_url else "quicknode"
+
+
 def _number(value):
     try:
         result = float(value)
@@ -265,7 +275,10 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
         helius_rpc_url = _helius_rpc_url_from_env()
         helius_ws_url = _helius_ws_url_from_rpc(helius_rpc_url)
         quicknode_rpc_url, quicknode_ws_url, provider_headers = _quicknode_rpc_config_from_env()
-        provider = "helius" if helius_ws_url else "quicknode"
+        provider = _select_trade_provider(
+            helius_ws_url, quicknode_ws_url,
+            state.get("heliusBudgetBlockedUntil", 0),
+        )
         if provider == "quicknode":
             rpc_url, ws_url = quicknode_rpc_url, quicknode_ws_url
             if not ws_url:
@@ -539,9 +552,27 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                             rpc_url, json=rpc_payload, headers=provider_headers,
                                             timeout=ClientTimeout(total=8)
                                         ) as response:
-                                            tx_response = await response.json(content_type=None)
-                                        if response.status != 200 or not isinstance(tx_response, dict) or tx_response.get("error"):
+                                            response_status = response.status
+                                            response_body = await response.text()
+                                        try:
+                                            tx_response = json.loads(response_body)
+                                        except (TypeError, ValueError) as decode_exc:
+                                            state["heliusError"] = "get_transaction_non_json"
+                                            log.warning(
+                                                "[Sniper] %s getTransaction returned non-JSON HTTP %s",
+                                                provider.capitalize(), response_status,
+                                            )
+                                            if provider == "helius" and quicknode_ws_url:
+                                                state["heliusBudgetBlockedUntil"] = time.time() + 60
+                                                state["tradeFeedProvider"] = "quicknode"
+                                                raise RuntimeError("helius_get_transaction_non_json") from decode_exc
+                                            continue
+                                        if response_status != 200 or not isinstance(tx_response, dict) or tx_response.get("error"):
                                             state["heliusError"] = "get_transaction_failed"
+                                            if provider == "helius" and quicknode_ws_url and response_status in (429, 502, 503, 504):
+                                                state["heliusBudgetBlockedUntil"] = time.time() + 60
+                                                state["tradeFeedProvider"] = "quicknode"
+                                                raise RuntimeError(f"helius_get_transaction_http_{response_status}")
                                             continue
                                         if not launch_enabled.is_set():
                                             break
