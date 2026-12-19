@@ -288,9 +288,6 @@ async def _enrich_candidates(session, bucket):
                 )
                 break
             log.info("[Discovery] DexScreener enrichment batch unavailable (%s)", type(exc).__name__)
-            for mint in mints:
-                if any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
-                    enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
             break
         for mint in batch:
             pair = _best_pair(rows, mint)
@@ -325,6 +322,12 @@ async def _enrich_candidates(session, bucket):
                 "source_details": details,
                 "source_mentions": len(source_row["sources"]),
             })
+    # Always persist fresh GMGN alerts even when DexScreener is rate-limited or has no pair yet.
+    existing_mints = {row.get('mint') for row in enriched}
+    for mint in mints:
+        if mint not in existing_mints and any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
+            enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
+            existing_mints.add(mint)
     return enriched
 
 
