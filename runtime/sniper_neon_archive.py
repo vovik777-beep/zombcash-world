@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import json
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -100,6 +101,23 @@ def _insert_sql(spec: dict) -> str:
     )
 
 
+_TIMESTAMP_COLUMNS = {
+    "updated_at", "event_at", "received_at", "created_at",
+    "first_seen_at", "last_seen_at", "last_trade_at",
+}
+
+
+def _adapt_value(column: str, value: Any) -> Any:
+    """Convert PostgREST JSON values to asyncpg's native parameter types."""
+    if value is None:
+        return None
+    if column in _TIMESTAMP_COLUMNS and isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if column == "source_details" and isinstance(value, (dict, list)):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return value
+
+
 async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) -> dict[str, int]:
     """Read bounded public analytics tables and idempotently archive them."""
     totals: dict[str, int] = {}
@@ -136,7 +154,7 @@ async def archive_once(supabase_request: Callable[..., Awaitable[Any]], pool) ->
                 async with conn.transaction():
                     for row in rows:
                         if isinstance(row, dict):
-                            await conn.execute(sql, *(row.get(name) for name in source_columns))
+                            await conn.execute(sql, *(_adapt_value(name, row.get(name)) for name in source_columns))
             totals[source] = len(rows)
         except asyncio.CancelledError:
             raise
