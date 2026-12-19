@@ -71,8 +71,9 @@ declare
   v_wallets integer := 0;
   v_signals integer := 0;
 begin
-  -- Ingest only trades belonging to currently tracked discovery candidates.
-  -- The bounded recent window and unique signature make repeated sweeps idempotent.
+  -- Ingest the recent observed trade stream across all subscribed mints.
+  -- Do not require a mint to remain in the active Discovery candidate list:
+  -- that narrow join would systematically exclude older observed wallets.
   insert into sniper.smart_money_trade_observations
     (signature,mint,trader,side,sol_amount,token_amount,event_at,received_at,source)
   select t.signature,t.mint,t.trader,lower(t.side),t.sol_amount,t.token_amount,
@@ -80,9 +81,7 @@ begin
   from (
     select tt.*
     from sniper.token_trades tt
-    join public.sniper_discovery_candidates dc on dc.mint=tt.mint
-    where dc.last_seen_at >= pg_catalog.now()-interval '3 minutes'
-      and tt.received_at >= pg_catalog.now()-interval '15 minutes'
+    where tt.received_at >= pg_catalog.now()-interval '15 minutes'
       and tt.trader is not null and tt.signature is not null
       and lower(tt.side) in ('buy','sell')
       and coalesce(tt.sol_amount,0)>0 and coalesce(tt.token_amount,0)>0
@@ -151,13 +150,12 @@ begin
      market_liquidity_usd,market_volume_h1_usd,status)
   select o.signature,o.trader,o.mint,o.event_at,s.score,s.win_rate,
          coalesce(dc.liquidity_usd,0),coalesce(dc.volume_h1_usd,0),
-         case when o.event_at < pg_catalog.now()-interval '15 seconds'
+         case when o.event_at < pg_catalog.now()-interval '60 seconds'
               then 'rejected_stale' else 'shadow_only' end
   from sniper.smart_money_trade_observations o
   join sniper.smart_money_wallet_scores s on s.wallet=o.trader and s.qualified
-  join public.sniper_discovery_candidates dc on dc.mint=o.mint
-  where o.side='buy' and o.event_at >= pg_catalog.now()-interval '60 seconds'
-    and dc.last_seen_at >= pg_catalog.now()-interval '3 minutes'
+  left join public.sniper_discovery_candidates dc on dc.mint=o.mint
+  where o.side='buy' and o.event_at >= pg_catalog.now()-interval '90 seconds'
   on conflict(signature) do nothing;
   get diagnostics v_signals = row_count;
 
