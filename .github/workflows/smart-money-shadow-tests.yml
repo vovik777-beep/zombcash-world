@@ -9,6 +9,7 @@ on:
       - main
     paths:
       - "runtime/sniper_discovery_feed.py"
+      - "runtime/smart_money_shadow_policy.py"
       - "runtime/supabase/migrations/**"
       - "runtime/tests/test_sniper_smart_money_shadow*.py"
       - ".github/workflows/smart-money-shadow-tests.yml"
