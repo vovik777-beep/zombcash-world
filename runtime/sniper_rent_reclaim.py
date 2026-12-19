@@ -199,13 +199,14 @@ async def _reconcile(batch,req):
     status=values[0] if isinstance(values,list) and values else None
     if not isinstance(status,dict):
         # The original transaction used a recent blockhash (not a durable nonce).
-        # After a conservative 5-minute window, require BOTH signature-history
-        # lookups to remain absent and every manifest account to match exactly
-        # before releasing the signed intent. Never infer expiry from DB expiry.
+        # Match the database's 20-minute abandon_expired guard. Require BOTH
+        # signature-history lookups to remain absent and every manifest account
+        # to match exactly before releasing the signed intent. Never infer expiry
+        # from DB expiry.
         try:
             signed_at=datetime.fromisoformat(str(batch["updated_at"]).replace("Z","+00:00"))
             age=(datetime.now(timezone.utc)-signed_at).total_seconds()
-            if age < 300:
+            if age < 1200:
                 return False
             tx_probe=await _rpc("getTransaction",[sig,{"encoding":"json","commitment":"confirmed","maxSupportedTransactionVersion":0}])
             if tx_probe is not None:
@@ -219,6 +220,7 @@ async def _reconcile(batch,req):
             if isinstance(released,dict) and released.get("ok") is True:
                 log.warning("Expired rent intent safely released batch=%s after %.0f seconds; account snapshot unchanged",batch["batch_no"],age)
                 return True
+            log.warning("Expired rent intent still locked batch=%s age=%.0f seconds; database guard has not released it",batch["batch_no"],age)
         except Exception as exc:
             log.warning("Expired rent intent remains locked batch=%s reason=%s",batch.get("batch_no"),type(exc).__name__)
         return False
