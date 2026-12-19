@@ -490,16 +490,12 @@ def save_published_news(rows):
     os.replace(temp, PUBLISHED_NEWS_FILE)
 
 
-async def _gmgn_launch_monitoring_enabled():
-    """Return the persisted aggregate Auto Sniper switch; unknown is fail-closed."""
-    try:
-        enabled = await _supabase_request(
-            "POST", "rpc/sniper_any_launch_monitoring_enabled", payload={}
-        )
-    except Exception as exc:
-        log.warning("GMGN monitoring status unavailable (%s)", type(exc).__name__)
+def _gmgn_launch_monitoring_enabled(request):
+    """Read the launch-feed's reconciled in-process switch without another DB poll."""
+    event = request.app.get("sniper_launch_enabled")
+    if event is None:
         return None
-    return enabled if isinstance(enabled, bool) else None
+    return bool(event.is_set())
 
 
 async def gmgn_listener_status(request):
@@ -511,7 +507,7 @@ async def gmgn_listener_status(request):
         supplied[7:].strip(), NEWS_PUBLISH_TOKEN
     ):
         return web.json_response({"error": "Unauthorized"}, status=401)
-    enabled = await _gmgn_launch_monitoring_enabled()
+    enabled = _gmgn_launch_monitoring_enabled(request)
     if enabled is None:
         return web.json_response({"available": False, "enabled": False}, status=503,
                                  headers={"Cache-Control": "no-store"})
@@ -528,7 +524,7 @@ async def ingest_gmgn_signal_event(request):
         supplied[7:].strip(), NEWS_PUBLISH_TOKEN
     ):
         return web.json_response({"error": "Unauthorized"}, status=401)
-    monitoring_enabled = await _gmgn_launch_monitoring_enabled()
+    monitoring_enabled = _gmgn_launch_monitoring_enabled(request)
     if monitoring_enabled is not True:
         if monitoring_enabled is False:
             log.info("GMGN event rejected: Auto Sniper monitoring is paused")
