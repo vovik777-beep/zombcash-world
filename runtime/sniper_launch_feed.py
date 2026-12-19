@@ -89,6 +89,11 @@ async def _run_trade_history_pruner(supabase_request, *, sleep=asyncio.sleep) ->
         await sleep(delay)
 
 
+def _source_enabled(name: str, default: bool = True) -> bool:
+    raw = os.getenv(name, str(default)).strip().lower()
+    return raw not in {"0", "false", "no", "off", "disabled"}
+
+
 FEED_STATE = {
     "connected": False,
     "connectedAt": None,
@@ -1275,12 +1280,26 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             _run_launch_monitoring_sync(set_enabled, launch_enabled)
         )
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
-        application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
-        application["dexscreener_active_feed_task"] = asyncio.create_task(dexscreener_active_worker())
-        application["sniper_social_discovery_task"] = asyncio.create_task(
-            social_discovery_worker(launch_enabled, supabase_request, shrine_dex_mint_queues,
-                                    FEED_STATE, shard_count=len(shrine_dex_mint_queues))
-        )
+        if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
+            application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
+        else:
+            FEED_STATE["pumpdevEnabled"] = False
+            FEED_STATE["pumpdevStatus"] = "disabled_by_config"
+            log.warning("[Sniper] PumpDev source disabled by SNIPER_SOURCE_PUMPDEV")
+        if _source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True):
+            application["dexscreener_active_feed_task"] = asyncio.create_task(dexscreener_active_worker())
+        else:
+            FEED_STATE["dexScreenerEnabled"] = False
+            FEED_STATE["dexScreenerStatus"] = "disabled_by_config"
+            log.warning("[Sniper] DexScreener active source disabled by SNIPER_SOURCE_DEXSCREENER_ACTIVE")
+        if _source_enabled("SNIPER_SOURCE_SOCIAL_DISCOVERY", True):
+            application["sniper_social_discovery_task"] = asyncio.create_task(
+                social_discovery_worker(launch_enabled, supabase_request, shrine_dex_mint_queues,
+                                        FEED_STATE, shard_count=len(shrine_dex_mint_queues))
+            )
+        else:
+            FEED_STATE["discoveryStatus"] = "disabled_by_config"
+            log.warning("[Sniper] Social discovery disabled by SNIPER_SOURCE_SOCIAL_DISCOVERY")
         application["sniper_discovery_paper_task"] = asyncio.create_task(
             discovery_paper_worker(supabase_request)
         )
@@ -1294,12 +1313,23 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
             aggregate_shrine_feed_states(shrine_feed_states, FEED_STATE)
         )
-        application["publicnode_yellowstone_shadow_task"] = asyncio.create_task(
-            publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
-        )
-        application["helius_trade_feed_task"] = asyncio.create_task(
-            helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, priority_mints=helius_priority_mints)
-        )
+        if _source_enabled("SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE", True):
+            application["publicnode_yellowstone_shadow_task"] = asyncio.create_task(
+                publicnode_yellowstone_shadow_worker(launch_enabled, FEED_STATE)
+            )
+        else:
+            FEED_STATE["publicnodeEnabled"] = False
+            FEED_STATE["publicnodeStatus"] = "disabled_by_config"
+            log.warning("[Sniper] PublicNode Yellowstone disabled by SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE")
+        if _source_enabled("SNIPER_SOURCE_HELIUS", True):
+            application["helius_trade_feed_task"] = asyncio.create_task(
+                helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, priority_mints=helius_priority_mints)
+            )
+        else:
+            FEED_STATE["heliusEnabled"] = False
+            FEED_STATE["heliusConnected"] = False
+            FEED_STATE["heliusError"] = "disabled_by_config"
+            log.warning("[Sniper] Helius trade source disabled by SNIPER_SOURCE_HELIUS")
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
         application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
         application["sniper_paper_price_feed_task"] = asyncio.create_task(
