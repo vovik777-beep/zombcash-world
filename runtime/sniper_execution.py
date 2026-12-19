@@ -1994,6 +1994,95 @@ async def simulate_pumpportal_sell(
     }
 
 
+def _pump_buy_cost_cap_lamports(amount: float, max_slippage_bps: int) -> int:
+    requested = int(Decimal(str(amount)) * Decimal(1_000_000_000))
+    # Allow configured slippage (up to 5% with a small buffer) and 20k
+    # lamports of fees. Only verified target-token rent is exempt.
+    tolerance_bps = min(500, max_slippage_bps + 100)
+    return requested + requested * tolerance_bps // 10_000 + 20_000
+
+
+def _pump_buy_simulated_cost(value: dict, wallet: str, mint: str) -> int:
+    """Read exact same-transaction balance deltas, never a moving wallet snapshot."""
+    pre, post = value.get("preBalances"), value.get("postBalances")
+    if (not isinstance(pre, list) or not isinstance(post, list)
+            or not pre or len(pre) != len(post)
+            or any(type(x) is not int or x < 0 for x in pre + post)):
+        raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
+    pre_tokens, post_tokens = value.get("preTokenBalances"), value.get("postTokenBalances")
+    if not isinstance(pre_tokens, list) or not isinstance(post_tokens, list):
+        raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
+
+    def owned_tokens(rows):
+        owned = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
+            if row.get("owner") != wallet or row.get("mint") != mint:
+                continue
+            index = row.get("accountIndex")
+            amount = (row.get("uiTokenAmount") or {}).get("amount")
+            if (type(index) is not int or not 0 < index < len(pre) or index in owned
+                    or not isinstance(amount, str) or not amount.isdigit()
+                    or row.get("programId") not in (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID)):
+                raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
+            owned[index] = int(amount)
+        return owned
+
+    before, after = owned_tokens(pre_tokens), owned_tokens(post_tokens)
+    if sum(after.values()) <= sum(before.values()):
+        raise LiveExecutionError("pump_buy_simulation_token_delivery_missing")
+    rent = sum(max(0, post[i] - pre[i]) for i in after if i in before or pre[i] == 0)
+    cost = pre[0] - post[0] - rent
+    if cost <= 0:
+        raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
+    return cost
+
+
+async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
+                              public_key: str, mint: str, amount: float,
+                              max_slippage_bps: int) -> None:
+    """Reject verified excessive BUY costs before relay; preserve old RPC compatibility."""
+    async def simulate():
+        payload = {
+            "jsonrpc": "2.0", "id": 1, "method": "simulateTransaction",
+            "params": [base64.b64encode(signed_bytes).decode("ascii"), {
+                "encoding": "base64", "commitment": "confirmed",
+                "sigVerify": True, "replaceRecentBlockhash": False,
+            }],
+        }
+        async with session.post(rpc_url, json=payload) as response:
+            if response.status != 200:
+                raise LiveExecutionError("pump_buy_cost_check_unavailable")
+            result = await response.json(content_type=None)
+        if not isinstance(result, dict) or result.get("error"):
+            raise LiveExecutionError("pump_buy_cost_check_unavailable")
+        value = (result.get("result") or {}).get("value")
+        if not isinstance(value, dict) or "err" not in value:
+            raise LiveExecutionError("pump_buy_cost_check_unavailable")
+        if value["err"] is not None:
+            raise LiveExecutionError("pump_buy_cost_simulation_rejected")
+        return value
+
+    started = time.perf_counter()
+    try:
+        value = await asyncio.wait_for(simulate(), timeout=2.5)
+        cost = _pump_buy_simulated_cost(value, public_key, mint)
+    except LiveExecutionError as exc:
+        if str(exc) not in {"pump_buy_simulation_balances_unavailable", "pump_buy_cost_check_unavailable"}:
+            raise
+        log.info("Live BUY cost check unavailable; standard RPC preflight still required code=%s", str(exc))
+        return
+    except (asyncio.TimeoutError, OSError, ValueError):
+        log.info("Live BUY cost check unavailable; standard RPC preflight still required")
+        return
+    cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
+    log.info("Live BUY cost check mint=%s cost_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
+             mint, cost, cap, (time.perf_counter() - started) * 1000)
+    if cost > cap:
+        raise LiveExecutionError("pump_buy_cost_over_cap")
+
+
 async def execute_pumpportal_local_trade(
     *,
     public_key: str,
@@ -2092,6 +2181,9 @@ async def execute_pumpportal_local_trade(
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
         signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+        if side == "buy":
+            await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
+                                       mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
         prepare_signed_ms = (time.perf_counter() - execution_started) * 1000
         log.info(
             "Live execution phase=prepare_signed side=%s mint=%s elapsed_ms=%.1f",
@@ -2170,6 +2262,9 @@ async def execute_pumpportal_local_trade(
                     log.warning("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage mint=%s", retry_reason, mint)
                     try:
                         retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                        if side == "buy":
+                            await _guard_pump_buy_cost(session, rpc_url, retry_signed, public_key=public_key,
+                                                       mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
                         retry_transaction = VersionedTransaction.from_bytes(retry_signed)
                         retry_signature = str(retry_transaction.signatures[0]) if retry_transaction.signatures else None
                         if not retry_signature or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", retry_signature):
