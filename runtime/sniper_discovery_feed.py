@@ -358,11 +358,11 @@ async def discovery_paper_worker(supabase_request):
     log.info("[Discovery Paper] worker started (poll=60s, source=Shadow C)")
     while True:
         try:
-            settings_rows = await supabase_request(
-                "POST", "rpc/sniper_discovery_paper_settings", payload={}
+            snapshots = await supabase_request(
+                "POST", "rpc/sniper_discovery_paper_snapshot", payload={}
             )
-            settings_rows = settings_rows if isinstance(settings_rows, list) else []
-            active = [x for x in settings_rows if x.get("enabled") is True]
+            snapshots = snapshots if isinstance(snapshots, list) else []
+            active = [x for x in snapshots if x.get("enabled") is True]
             if active:
                 async with ClientSession(
                     timeout=timeout,
@@ -371,28 +371,16 @@ async def discovery_paper_worker(supabase_request):
                     for settings in active:
                         try:
                             telegram_id = int(settings["telegram_id"])
-                            open_rows = await supabase_request(
-                                "GET", "sniper_discovery_paper_positions",
-                                params={
-                                    "select": "*", "telegram_id": f"eq.{telegram_id}",
-                                    "status": "eq.open", "order": "opened_at.asc", "limit": "100",
-                                },
-                            )
-                            opened = open_rows if isinstance(open_rows, list) else []
-                            candidate_rows = await supabase_request(
-                                "GET", "sniper_discovery_candidates",
-                                params={
-                                    "select": "mint,token_name,token_symbol,source_keys,liquidity_usd,volume_h1_usd,buys_m5,sells_m5,change_m5_pct,independent_buyers_5m,independent_buyers_15m,buy_sol_5m,sell_sol_5m,max_buyer_share_5m,shadow_score,shadow_eligible,last_seen_at",
-                                    "shadow_eligible": "eq.true",
-                                    "order": "shadow_score.desc,last_seen_at.desc",
-                                    "limit": "100",
-                                },
-                            )
-                            candidates = candidate_rows if isinstance(candidate_rows, list) else []
+                            opened = settings.get("open_positions") or []
+                            candidates = settings.get("eligible_candidates") or []
+                            if not isinstance(opened, list):
+                                opened = []
+                            if not isinstance(candidates, list):
+                                candidates = []
                             by_mint = {str(x.get("mint")): x for x in candidates if x.get("mint")}
+                            open_mints = {str(x.get("mint")) for x in opened if x.get("mint")}
                             all_mints = list(dict.fromkeys(
-                                [str(x.get("mint")) for x in opened if x.get("mint")]
-                                + list(by_mint.keys())
+                                list(open_mints) + list(by_mint.keys())
                             ))
                             prices = await _discovery_pair_prices(session, all_mints)
                             fee_rate = min(0.05, max(0.0, _num(settings.get("paper_fee_bps"), 100) / 10000))
@@ -430,21 +418,14 @@ async def discovery_paper_worker(supabase_request):
                                     payload=patch,
                                 )
                                 if reason:
+                                    open_mints.discard(mint)
                                     log.info("[Discovery Paper] exit user=%s mint=%s reason=%s pnl_pct=%.2f",
                                              telegram_id, mint, reason, pnl_pct)
 
-                            refreshed_open = await supabase_request(
-                                "GET", "sniper_discovery_paper_positions",
-                                params={
-                                    "select": "mint", "telegram_id": f"eq.{telegram_id}",
-                                    "status": "eq.open", "limit": "100",
-                                },
-                            )
-                            open_mints = {str(x.get("mint")) for x in refreshed_open or [] if x.get("mint")}
                             max_open = max(1, min(6, int(_num(settings.get("max_open_positions"), 6))))
                             amount = max(0.0001, min(0.002, _num(settings.get("buy_amount_sol"), 0.002)))
                             slots = max(0, max_open - len(open_mints))
-                            now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+                            now = datetime.now(timezone.utc).isoformat()
                             for mint, candidate in by_mint.items():
                                 if slots <= 0:
                                     break
@@ -454,9 +435,8 @@ async def discovery_paper_worker(supabase_request):
                                 last_seen = str(candidate.get("last_seen_at") or "")
                                 if not last_seen:
                                     continue
-                                # Reject stale Shadow decisions; the market gate must have been refreshed recently.
                                 try:
-                                    age = (__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                                    age = (datetime.now(timezone.utc)
                                            - datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
                                 except Exception:
                                     continue
