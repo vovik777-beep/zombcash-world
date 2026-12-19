@@ -211,6 +211,31 @@ async def _load_gmgn_events(supabase_request, bucket, stats):
                 continue
             event_types = [str(x).lower() for x in (event.get("event_types") or []) if str(x).strip()]
             metrics = event.get("metrics") if isinstance(event.get("metrics"), dict) else {}
+            # Each strategy is independently switchable from the authenticated Sniper Settings panel.
+            try:
+                setting_rows = await supabase_request(
+                    "GET", "sniper_smart_money_source_settings",
+                    params={"select": "enabled,pump_alert_enabled,fdv_surge_enabled,kol_buy_enabled", "singleton": "eq.true", "limit": "1"},
+                )
+                settings = setting_rows[0] if isinstance(setting_rows, list) and setting_rows else {}
+            except Exception:
+                settings = {"enabled": False, "pump_alert_enabled": False, "fdv_surge_enabled": False, "kol_buy_enabled": False}
+            strategy_events = {
+                "pump_alert": {"pump_alert", "pump_completed"},
+                "fdv_surge": {"fdv_surge"},
+                "smart_money": {"smart_money_fomo", "heavy_bought"},
+                "kol_buy": {"kol_buy", "kol_fomo"},
+            }
+            enabled_strategies = {
+                "pump_alert": settings.get("pump_alert_enabled", True) is True,
+                "fdv_surge": settings.get("fdv_surge_enabled", True) is True,
+                "smart_money": settings.get("enabled", True) is True,
+                "kol_buy": settings.get("kol_buy_enabled", True) is True,
+            }
+            matched = [name for name, kinds in strategy_events.items()
+                       if enabled_strategies[name] and any(kind in event_types for kind in kinds)]
+            if not matched:
+                continue
             detail = {
                 "event_id": event.get("id"),
                 "event_types": event_types[:12],
@@ -219,8 +244,10 @@ async def _load_gmgn_events(supabase_request, bucket, stats):
                 "telegram_message_id": event.get("telegram_message_id"),
                 "metrics": metrics,
             }
-            source_keys = {"gmgn_telegram"}
-            source_keys.update("gmgn_" + re.sub(r"[^a-z0-9]+", "_", kind).strip("_") for kind in event_types)
+            source_keys = {"gmgn_" + name for name in matched}
+            source_keys.update("gmgn_" + re.sub(r"[^a-z0-9]+", "_", kind).strip("_")
+                               for kind in event_types
+                               if any(kind in strategy_events[name] for name in matched))
             for source in source_keys:
                 _remember(bucket, mint, source, detail)
             count += 1
