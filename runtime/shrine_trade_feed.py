@@ -569,6 +569,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         launch_metadata = {}
         launch_tasks = set()
         registered_launches = {}
+        last_launch_prune_at = 0.0
         expiry_tasks = set()
         metadata_tasks = set()
         retry_tasks = set()
@@ -616,8 +617,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         max_active -= SHRINE_LAUNCH_SUBSCRIPTION_RESERVE
 
                     async def persist_discovered_launch(event):
+                        nonlocal last_launch_prune_at
                         try:
                             await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
+                            now = time.monotonic()
+                            if now - last_launch_prune_at >= 300.0:
+                                await supabase_request("POST", "rpc/sniper_launch_prune", payload={"p_batch_size": 100})
+                                last_launch_prune_at = now
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:
