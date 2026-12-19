@@ -1997,13 +1997,80 @@ async def simulate_pumpportal_sell(
 def _pump_buy_cost_cap_lamports(amount: float, max_slippage_bps: int) -> int:
     requested = int(Decimal(str(amount)) * Decimal(1_000_000_000))
     # Allow configured slippage (up to 5% with a small buffer) and 20k
-    # lamports of fees. Only verified target-token rent is exempt.
+    # lamports of fees. Only rent verified from same-transaction account state is exempt.
     tolerance_bps = min(500, max_slippage_bps + 100)
     return requested + requested * tolerance_bps // 10_000 + 20_000
 
 
-def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str) -> tuple[int, int, int]:
-    """Return (net spend, verified wallet token-account rent, gross wallet debit).
+def _verified_new_pump_program_account_rent_lamports(
+    pre_balances: Any, post_balances: Any, post_accounts: Any,
+    account_keys: list[str], minimum_rent_by_data_length: dict[int, int],
+) -> int:
+    """Sum only rent-exempt minimums for newly-created Pump-owned accounts."""
+    if (not isinstance(pre_balances, list) or not isinstance(post_balances, list)
+            or not isinstance(post_accounts, list)
+            or len(pre_balances) != len(post_balances)
+            or len(post_accounts) != len(account_keys)
+            or len(account_keys) != len(pre_balances)):
+        return 0
+    verified = 0
+    for index, account in enumerate(post_accounts):
+        if (pre_balances[index] != 0 or post_balances[index] <= 0
+                or not isinstance(account, dict)
+                or account.get("owner") != str(PUMP_PROGRAM_ID)):
+            continue
+        data = account.get("data")
+        if (not isinstance(data, list) or len(data) < 2
+                or data[1] != "base64" or not isinstance(data[0], str)):
+            continue
+        try:
+            raw = base64.b64decode(data[0], validate=True)
+        except Exception:
+            continue
+        if not raw:
+            continue
+        minimum_rent = minimum_rent_by_data_length.get(len(raw))
+        lamports = account.get("lamports")
+        if (isinstance(minimum_rent, int) and not isinstance(minimum_rent, bool)
+                and minimum_rent > 0 and type(lamports) is int
+                and lamports >= minimum_rent):
+            verified += minimum_rent
+    return verified
+
+
+async def _pump_new_program_account_rent(value: dict, account_keys: list[str]) -> int:
+    """Verify rent for new Pump-owned PDAs using post-simulation account state."""
+    pre = value.get("preBalances")
+    post = value.get("postBalances")
+    accounts = value.get("accounts")
+    if (not isinstance(pre, list) or not isinstance(post, list)
+            or not isinstance(accounts, list) or len(accounts) != len(account_keys)
+            or len(pre) != len(account_keys) or len(post) != len(account_keys)):
+        return 0
+    lengths = set()
+    for index, account in enumerate(accounts):
+        if (pre[index] == 0 and post[index] > 0 and isinstance(account, dict)
+                and account.get("owner") == str(PUMP_PROGRAM_ID)):
+            data = account.get("data")
+            if isinstance(data, list) and len(data) >= 2 and data[1] == "base64" and isinstance(data[0], str):
+                try:
+                    raw = base64.b64decode(data[0], validate=True)
+                    if raw:
+                        lengths.add(len(raw))
+                except Exception:
+                    pass
+    minimums = {}
+    for length in lengths:
+        result = await _solana_rpc_call("getMinimumBalanceForRentExemption", [length])
+        if isinstance(result, int) and not isinstance(result, bool):
+            minimums[length] = result
+    return _verified_new_pump_program_account_rent_lamports(
+        pre, post, accounts, account_keys, minimums,
+    )
+
+def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str, *,
+                                        verified_program_rent_lamports: int = 0) -> tuple[int, int, int]:
+    """Return (net spend, verified account rent, gross wallet debit).
 
     PumpPortal transactions can create more than the bought token's ATA. Only
     newly-created, wallet-owned SPL/Token-2022 accounts are treated as
@@ -2049,6 +2116,11 @@ def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str) -> 
         for index in after
         if index not in before and pre[index] == 0
     )
+    if (type(verified_program_rent_lamports) is not int
+            or isinstance(verified_program_rent_lamports, bool)
+            or verified_program_rent_lamports < 0):
+        raise LiveExecutionError("pump_buy_simulation_balances_unavailable")
+    rent += verified_program_rent_lamports
     gross_debit = pre[0] - post[0]
     cost = gross_debit - rent
     if cost <= 0:
@@ -2066,12 +2138,29 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
                               max_slippage_bps: int) -> None:
     """Reject verified excessive BUY costs before relay; preserve old RPC compatibility."""
     async def simulate():
+        transaction = VersionedTransaction.from_bytes(signed_bytes)
+        message = transaction.message
+        if isinstance(message, MessageV0):
+            resolved_keys = await _resolve_message_v0_account_keys(message)
+        else:
+            resolved_keys = list(message.account_keys)
+        account_addresses = [str(key) for key in resolved_keys]
+        # Request post-simulation states for the transaction's accounts. This
+        # lets us identify new Pump-owned PDAs funded by the wallet without
+        # exempting arbitrary transfers or deposits to existing accounts.
+        request_accounts = (
+            {"encoding": "base64", "addresses": account_addresses}
+            if 0 < len(account_addresses) <= 100 else None
+        )
+        config = {
+            "encoding": "base64", "commitment": "confirmed",
+            "sigVerify": True, "replaceRecentBlockhash": False,
+        }
+        if request_accounts is not None:
+            config["accounts"] = request_accounts
         payload = {
             "jsonrpc": "2.0", "id": 1, "method": "simulateTransaction",
-            "params": [base64.b64encode(signed_bytes).decode("ascii"), {
-                "encoding": "base64", "commitment": "confirmed",
-                "sigVerify": True, "replaceRecentBlockhash": False,
-            }],
+            "params": [base64.b64encode(signed_bytes).decode("ascii"), config],
         }
         async with session.post(rpc_url, json=payload) as response:
             if response.status != 200:
@@ -2084,12 +2173,20 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             raise LiveExecutionError("pump_buy_cost_check_unavailable")
         if value["err"] is not None:
             raise LiveExecutionError("pump_buy_cost_simulation_rejected")
+        value["_pump_simulation_account_keys"] = account_addresses if request_accounts is not None else []
         return value
 
     started = time.perf_counter()
     try:
         value = await asyncio.wait_for(simulate(), timeout=2.5)
-        cost, rent, gross_debit = _pump_buy_simulated_cost_components(value, public_key, mint)
+        account_keys = value.get("_pump_simulation_account_keys")
+        program_rent = (
+            await _pump_new_program_account_rent(value, account_keys)
+            if isinstance(account_keys, list) and account_keys else 0
+        )
+        cost, rent, gross_debit = _pump_buy_simulated_cost_components(
+            value, public_key, mint, verified_program_rent_lamports=program_rent,
+        )
     except LiveExecutionError as exc:
         if str(exc) not in {"pump_buy_simulation_balances_unavailable", "pump_buy_cost_check_unavailable"}:
             raise
@@ -2102,7 +2199,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         return
     cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
     log.info(
-        "Live BUY cost check mint=%s net_cost_lamports=%d verified_token_rent_lamports=%d "
+        "Live BUY cost check mint=%s net_cost_lamports=%d verified_account_rent_lamports=%d "
         "gross_debit_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
         mint, cost, rent, gross_debit, cap, (time.perf_counter() - started) * 1000,
     )

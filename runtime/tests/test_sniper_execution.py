@@ -869,6 +869,58 @@ class PumpBuyCostGuardTests(unittest.TestCase):
         self.assertEqual(rent, 767_350)
         self.assertEqual(cost, 2_723_377)
 
+    def test_new_pump_program_account_rent_is_verified_and_excluded(self):
+        import base64
+        from sniper_execution import (
+            PUMP_PROGRAM_ID, _verified_new_pump_program_account_rent_lamports,
+        )
+        account = {
+            "owner": str(PUMP_PROGRAM_ID),
+            "lamports": 900_000,
+            "data": [base64.b64encode(b"pump-volume-state").decode("ascii"), "base64"],
+        }
+        pre = [10_000_000, 0]
+        post = [9_100_000, 900_000]
+        self.assertEqual(
+            _verified_new_pump_program_account_rent_lamports(
+                pre, post, [None, account], ["wallet", "new-pda"], {17: 800_000},
+            ),
+            800_000,
+        )
+        # Existing accounts, wrong owners, and non-rent-exempt deposits are spend.
+        self.assertEqual(
+            _verified_new_pump_program_account_rent_lamports(
+                [10_000_000, 1], post, [None, account], ["wallet", "new-pda"], {17: 800_000},
+            ),
+            0,
+        )
+        wrong_owner = dict(account, owner=WALLET)
+        self.assertEqual(
+            _verified_new_pump_program_account_rent_lamports(
+                pre, post, [None, wrong_owner], ["wallet", "new-pda"], {17: 800_000},
+            ),
+            0,
+        )
+        self.assertEqual(
+            _verified_new_pump_program_account_rent_lamports(
+                pre, post, [None, dict(account, lamports=799_999)], ["wallet", "new-pda"], {17: 800_000},
+            ),
+            0,
+        )
+
+    def test_verified_pump_program_rent_is_excluded_from_buy_cost(self):
+        from sniper_execution import (
+            _pump_buy_cost_cap_lamports, _pump_buy_simulated_cost_components,
+        )
+        value = self._simulation(3_490_727)
+        cost, rent, gross_debit = _pump_buy_simulated_cost_components(
+            value, WALLET, MINT, verified_program_rent_lamports=723_377,
+        )
+        self.assertEqual(gross_debit, 3_490_727)
+        self.assertEqual(rent, 1_490_727)
+        self.assertEqual(cost, 2_000_000)
+        self.assertLessEqual(cost, _pump_buy_cost_cap_lamports(0.002, 300))
+
     def test_unrelated_account_rent_is_not_deducted(self):
         from sniper_execution import _pump_buy_simulated_cost
         value = self._simulation(3_490_727)
