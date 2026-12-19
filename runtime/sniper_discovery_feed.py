@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timezone
 
 from aiohttp import ClientSession, ClientTimeout
 
@@ -415,7 +416,7 @@ async def discovery_paper_worker(supabase_request):
                                 patch = {
                                     "last_price_sol": price, "net_pnl_sol": pnl,
                                     "net_pnl_pct": pnl_pct, "last_metrics": mark,
-                                    "updated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+                                    "updated_at": datetime.now(timezone.utc).isoformat(),
                                 }
                                 if reason:
                                     patch.update({
@@ -455,7 +456,7 @@ async def discovery_paper_worker(supabase_request):
                                 # Reject stale Shadow decisions; the market gate must have been refreshed recently.
                                 try:
                                     age = (__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-                                           - __import__("datetime").datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
+                                           - datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
                                 except Exception:
                                     continue
                                 if age > 100:
