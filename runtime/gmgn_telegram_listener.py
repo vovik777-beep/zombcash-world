@@ -18,7 +18,7 @@ log = logging.getLogger("gmgn_telegram_listener")
 API_ID = int(os.getenv("GMGN_TG_API_ID", "0") or 0)
 API_HASH = os.getenv("GMGN_TG_API_HASH", "").strip()
 SESSION = os.getenv("GMGN_TG_SESSION", "").strip()
-CHANNELS = [x.strip() for x in os.getenv("GMGN_TG_CHANNELS", "").split(",") if x.strip()]
+CHANNELS = [x.strip() for x in os.getenv("GMGN_TG_CHANNELS", "@gmgnsignals").split(",") if x.strip()]
 API_URL = os.getenv(
     "GMGN_TG_API_URL",
     "https://zombcash-bot.fadehost.app/api/sniper/gmgn-event",
