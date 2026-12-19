@@ -7,6 +7,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from urllib.parse import quote
 
 from aiohttp import ClientSession, ClientTimeout
 
