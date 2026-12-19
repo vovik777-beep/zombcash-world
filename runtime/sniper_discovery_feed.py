@@ -375,6 +375,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
                 ranked_rows = sorted(
                     rows,
                     key=lambda item: (
+                        1 if any(str(key).startswith("gmgn_") for key in (item.get("source_keys") or [])) else 0,
                         _num(item.get("liquidity_usd")),
                         _num(item.get("volume_h1_usd")),
                         int(item.get("buys_m5") or 0),
