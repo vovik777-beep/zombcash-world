@@ -3688,7 +3688,7 @@ async def sniper_live_dashboard(request):
 
 
 async def sniper_smart_money_source_setting(request):
-    """Read/update the global Smart Money Discovery source switch (admin only)."""
+    """Read/update independent global Discovery strategy switches (admin only)."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
     telegram_id = _read_survivor_session(request)
@@ -3705,36 +3705,48 @@ async def sniper_smart_money_source_setting(request):
         admin_ids.add(int(primary_admin))
     if int(telegram_id) not in admin_ids:
         return web.json_response({"error": "Administrator access is required."}, status=403)
+    columns = {
+        "smart_money": "enabled",
+        "pump_alert": "pump_alert_enabled",
+        "fdv_surge": "fdv_surge_enabled",
+        "kol_buy": "kol_buy_enabled",
+    }
     try:
         if request.method == "GET":
             rows = await _supabase_request(
                 "GET", "sniper_smart_money_source_settings",
-                params={"select": "enabled,updated_at", "singleton": "eq.true", "limit": "1"},
+                params={"select": "enabled,pump_alert_enabled,fdv_surge_enabled,kol_buy_enabled,updated_at", "singleton": "eq.true", "limit": "1"},
             )
-            row = rows[0] if isinstance(rows, list) and rows else {"enabled": False}
-            return web.json_response(
-                {"ok": True, "enabled": bool(row.get("enabled", False)), "updatedAt": row.get("updated_at")},
-                headers={"Cache-Control": "no-store"},
-            )
+            row = rows[0] if isinstance(rows, list) and rows else {}
+            return web.json_response({
+                "ok": True,
+                "enabled": bool(row.get("enabled", True)),
+                "strategies": {
+                    "smart_money": bool(row.get("enabled", True)),
+                    "pump_alert": bool(row.get("pump_alert_enabled", True)),
+                    "fdv_surge": bool(row.get("fdv_surge_enabled", True)),
+                    "kol_buy": bool(row.get("kol_buy_enabled", True)),
+                },
+                "updatedAt": row.get("updated_at"),
+            }, headers={"Cache-Control": "no-store"})
         payload = await request.json()
+        strategy = str(payload.get("strategy") or "smart_money").strip().lower() if isinstance(payload, dict) else ""
+        column = columns.get(strategy)
         enabled = payload.get("enabled") if isinstance(payload, dict) else None
-        if not isinstance(enabled, bool):
-            return web.json_response({"error": "A boolean enabled value is required."}, status=400)
+        if not column or not isinstance(enabled, bool):
+            return web.json_response({"error": "A valid strategy and boolean enabled value are required."}, status=400)
         rows = await _supabase_request(
             "PATCH", "sniper_smart_money_source_settings",
             params={"singleton": "eq.true"},
-            payload={"enabled": enabled, "updated_by": int(telegram_id),
+            payload={column: enabled, "updated_by": int(telegram_id),
                      "updated_at": datetime.now(timezone.utc).isoformat()},
         )
-        if isinstance(rows, list) and rows:
-            saved = bool(rows[0].get("enabled", enabled))
-        else:
-            saved = enabled
-        return web.json_response({"ok": True, "enabled": saved},
+        saved = bool(rows[0].get(column, enabled)) if isinstance(rows, list) and rows else enabled
+        return web.json_response({"ok": True, "strategy": strategy, "enabled": saved},
                                  headers={"Cache-Control": "no-store"})
     except Exception:
-        log.exception("Smart Money source setting request failed")
-        return web.json_response({"error": "Could not read or save Smart Money source setting."}, status=502)
+        log.exception("Discovery strategy setting request failed")
+        return web.json_response({"error": "Could not read or save Discovery strategy setting."}, status=502)
 
 
 async def sniper_settings_update(request):
