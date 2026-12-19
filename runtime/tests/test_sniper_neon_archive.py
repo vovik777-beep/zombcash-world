@@ -1,0 +1,40 @@
+import unittest
+from unittest.mock import AsyncMock
+
+from sniper_neon_archive import TABLES, _clean_interval, _insert_sql, archive_once
+
+
+class NeonArchiveTests(unittest.IsolatedAsyncioTestCase):
+    def test_interval_is_bounded(self):
+        self.assertEqual(_clean_interval(5), 60)
+        self.assertEqual(_clean_interval(300), 300)
+        self.assertEqual(_clean_interval(9000), 3600)
+
+    def test_trade_observations_use_signature_idempotency(self):
+        sql = _insert_sql(
+            TABLES["sniper_smart_money_trade_observations"]["target"],
+            TABLES["sniper_smart_money_trade_observations"]["columns"],
+            "signature",
+        )
+        self.assertIn("ON CONFLICT (signature) DO UPDATE", sql)
+
+    async def test_source_failure_is_isolated(self):
+        class Acquire:
+            async def __aenter__(self):
+                raise RuntimeError("neon down")
+            async def __aexit__(self, *args):
+                return False
+        class Pool:
+            def acquire(self):
+                return Acquire()
+        async def request(method, path, *, payload=None, params=None):
+            if path == "sniper_discovery_candidates":
+                return [{"mint": "mint", "updated_at": "2026-12-19T00:00:00Z"}]
+            return []
+        result = await archive_once(request, Pool())
+        self.assertEqual(result["sniper_discovery_candidates"], -1)
+        self.assertEqual(result["sniper_smart_money_trade_observations"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
