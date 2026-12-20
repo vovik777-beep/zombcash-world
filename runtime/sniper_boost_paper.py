@@ -97,7 +97,7 @@ async def _rest(supabase_request, method, table, *, params=None, payload=None):
     return await supabase_request(method, table, params=params, payload=payload)
 
 
-async def _process_user(settings, candidates, supabase_request):
+async def _process_user(settings, candidates, supabase_request, active_user_ids=None):
     telegram_id = int(settings["telegram_id"])
     params = {"select": "*", "telegram_id": f"eq.{telegram_id}",
               "status": "eq.open", "order": "opened_at.asc", "limit": "100"}
@@ -110,6 +110,8 @@ async def _process_user(settings, candidates, supabase_request):
     stop_loss = max(0.1, _num(settings.get("stop_loss_pct"), 15))
     # Mark and close every open Boost position using a fresh DexScreener response.
     for position in opened:
+        if active_user_ids is not None and str(telegram_id) not in active_user_ids:
+            return
         item = by_mint.get(str(position.get("mint")))
         if not item:
             continue
@@ -141,6 +143,8 @@ async def _process_user(settings, candidates, supabase_request):
     if not available_slots:
         return
     for item in candidates:
+        if active_user_ids is not None and str(telegram_id) not in active_user_ids:
+            return
         if available_slots <= 0:
             break
         mint = item["mint"]
@@ -205,8 +209,11 @@ async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None 
                                          headers={"User-Agent": "ZombieCash-BoostPaper/1.0"}) as session:
                     candidates = await _load_boost_candidates(session, extra_mints=open_mints)
                 for user_settings in settings:
+                    user_id = str(int(user_settings["telegram_id"]))
+                    if user_id not in active_user_ids:
+                        continue
                     try:
-                        await _process_user(user_settings, candidates, supabase_request)
+                        await _process_user(user_settings, candidates, supabase_request, active_user_ids)
                     except Exception as exc:
                         if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
                             log.debug("Boost Paper user sweep paused by shared Supabase circuit breaker")
