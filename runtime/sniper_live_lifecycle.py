@@ -626,6 +626,7 @@ async def submit_live_order(
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
     entry_reference_price_sol=None,
+    source_attribution: dict | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -780,6 +781,30 @@ async def submit_live_order(
             "signature": prepared.get("signature"),
             "reused": True,
         }
+
+    if side == "buy" and isinstance(source_attribution, dict):
+        attribution = {
+            "source_keys": [str(x)[:96] for x in source_attribution.get("source_keys", [])[:32]
+                            if isinstance(x, str) and x.strip()],
+            "source_details": source_attribution.get("source_details")
+                if isinstance(source_attribution.get("source_details"), dict) else {},
+            "execution_route": str(source_attribution.get("execution_route") or pool)[:32],
+            "source_status": str(source_attribution.get("source_status") or "unattributed")[:48],
+            "candidate_feed": str(source_attribution.get("candidate_feed") or "unknown")[:64],
+        }
+        try:
+            stored_attribution = await supabase_request(
+                "POST", "rpc/sniper_live_order_set_source_attribution",
+                payload={"p_order_id": order_id, "p_source_attribution": attribution},
+            )
+            if stored_attribution is not True:
+                return await _fail_prepared_order_result(
+                    supabase_request, order_id, "live_source_attribution_persist_failed"
+                )
+        except Exception:
+            return await _fail_prepared_order_result(
+                supabase_request, order_id, "live_source_attribution_persist_failed"
+            )
 
     wallet = await supabase_request(
         "POST",
