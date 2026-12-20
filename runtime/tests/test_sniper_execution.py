@@ -1001,7 +1001,7 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
         rpc.assert_awaited_once()
         self.assertEqual(rpc.await_args.args[0], "simulateTransaction")
 
-    async def test_jupiter_guard_rejects_gross_debit_over_cap_even_if_net_is_low(self):
+    async def test_jupiter_guard_allows_verified_rent_on_top_of_trade_cap(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
         token_account = Pubkey.new_unique()
@@ -1013,14 +1013,17 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
         message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
         signed = bytes(VersionedTransaction(message, [wallet]))
         self.assertEqual(str(message.account_keys[1]), str(token_account))
-        # Most of the debit is account rent: net spend alone is below the cap.
+        # Gross debit exceeds the trade cap, but verified new token-account
+        # rent is allowed on top; swap spend remains below the cap.
         simulation = self._simulation(public_key, MINT, debit=3_000_000, rent=2_500_000)
         with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={"value": simulation})):
-            with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_cost_over_cap"):
-                await _guard_jupiter_buy_cost(
-                    signed, public_key=public_key, mint=MINT, amount=0.002,
-                    max_slippage_bps=100,
-                )
+            result = await _guard_jupiter_buy_cost(
+                signed, public_key=public_key, mint=MINT, amount=0.002,
+                max_slippage_bps=100,
+            )
+        self.assertTrue(result["withinCap"])
+        self.assertEqual(result["grossDebitLamports"], 3_000_000)
+        self.assertEqual(result["tokenAccountRentLamports"], 2_500_000)
 
     async def test_jupiter_guard_fails_closed_when_simulation_unavailable(self):
         wallet = Keypair()
@@ -1042,7 +1045,7 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
                 )
 
 
-    async def test_pump_guard_rejects_gross_debit_over_cap_before_relay(self):
+    async def test_pump_guard_allows_verified_rent_on_top_of_trade_cap_before_relay(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
         token_account = Pubkey.new_unique()
@@ -1063,12 +1066,11 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
         context.__aexit__ = AsyncMock(return_value=False)
         session.post.return_value = context
         with patch("sniper_execution._pump_new_program_account_rent", new=AsyncMock(return_value=0)):
-            with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_over_cap"):
-                await _guard_pump_buy_cost(
-                    session, "https://rpc.invalid", signed,
-                    public_key=public_key, mint=MINT, amount=0.002,
-                    max_slippage_bps=100,
-                )
+            await _guard_pump_buy_cost(
+                session, "https://rpc.invalid", signed,
+                public_key=public_key, mint=MINT, amount=0.002,
+                max_slippage_bps=100,
+            )
         session.post.assert_called_once()
 
     async def test_pump_guard_fails_closed_when_simulation_response_is_incomplete(self):
