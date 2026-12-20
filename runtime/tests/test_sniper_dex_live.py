@@ -44,6 +44,10 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("FROM pump p", boost_lane)
         self.assertIn("FROM dex d", boost_lane)
         self.assertIn("AND ll.event_at=m.launch_at", migration)
+        self.assertIn("raw.detail ->> 'source_message_at'", migration)
+        self.assertIn("raw.detail ->> 'observed_at'", migration)
+        self.assertIn("<= m.entry_at", migration)
+        self.assertIn("jsonb_object_agg(k.source_key", migration)
 
 
 class DexQuoteTests(unittest.TestCase):
