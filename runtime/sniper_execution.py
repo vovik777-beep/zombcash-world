@@ -1132,7 +1132,7 @@ async def _validate_dex_buy_quote_with_retry(
 
 async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint: str,
                                   amount: float, max_slippage_bps: int, raise_on_over_cap: bool = True) -> dict:
-    """Measure complete native-SOL debit; execution callers fail closed over cap."""
+    """Measure swap spend excluding verified new-account rent; fail closed over cap."""
     try:
         transaction = VersionedTransaction.from_bytes(signed_bytes)
         message = transaction.message
@@ -1163,7 +1163,9 @@ async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint:
             "gross_debit_lamports=%d cap_lamports=%d",
             mint, cost, rent, gross_debit, cap,
         )
-        within_cap = gross_debit <= cap
+        # Permit verified rent for newly-created wallet-owned token accounts
+        # in addition to the configured trade amount; all other debit remains spend.
+        within_cap = cost <= cap
         if not within_cap and raise_on_over_cap:
             raise LiveExecutionError("jupiter_buy_cost_over_cap")
         return {"netCostLamports": int(cost), "tokenAccountRentLamports": int(rent),
@@ -2156,7 +2158,7 @@ async def _pump_new_program_account_rent(value: dict, account_keys: list[str]) -
 
 def _pump_buy_simulated_cost_components(value: dict, wallet: str, mint: str, *,
                                         verified_program_rent_lamports: int = 0) -> tuple[int, int, int]:
-    """Return (net spend, verified account rent, gross wallet debit).
+    """Return (net spend excluding verified rent, verified rent, gross wallet debit).
 
     PumpPortal transactions can create more than the bought token's ATA. Only
     newly-created, wallet-owned SPL/Token-2022 accounts are treated as
@@ -2304,10 +2306,10 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         "gross_debit_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
         mint, cost, rent, gross_debit, cap, (time.perf_counter() - started) * 1000,
     )
-    # Enforce the user's SOL ceiling against the full native wallet debit.
-    # Rent may be recoverable later, but it is still SOL removed at entry and
-    # must not silently push the actual spend above the configured cap.
-    if gross_debit > cap:
+    # The configured trade cap applies to swap spend plus fees. Verified rent
+    # for newly-created wallet-owned accounts is allowed on top of that cap.
+    # Unverified transfers/deposits remain included in net spend.
+    if cost > cap:
         raise LiveExecutionError("pump_buy_cost_over_cap")
 
 
