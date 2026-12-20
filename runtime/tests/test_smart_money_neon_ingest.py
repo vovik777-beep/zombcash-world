@@ -102,5 +102,18 @@ class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
         self.assertEqual(queued[0]["liquidity_usd"], 0)
 
 
+    def test_ingestion_worker_is_cancelled_during_app_cleanup(self):
+        launch_feed = Path(__file__).resolve().parents[1] / "sniper_launch_feed.py"
+        source = launch_feed.read_text(encoding="utf-8")
+        cleanup = source.split("async def cleanup(application: web.Application)", 1)[1]
+        cleanup = cleanup.split("\n    async def list_launches", 1)[0]
+        self.assertIn(
+            'smart_money_neon_ingestion_task = application.get("sniper_smart_money_neon_ingestion_task")',
+            cleanup,
+        )
+        task_list = cleanup.split("for running_task in", 1)[1]
+        self.assertIn("smart_money_neon_ingestion_task", task_list)
+
+
 if __name__ == "__main__":
     unittest.main()
