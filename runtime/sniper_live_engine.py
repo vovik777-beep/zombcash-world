@@ -1978,3 +1978,9 @@ async def live_exit_worker(supabase_request, state) -> None:
         except Exception as exc:
             state["liveExitStatus"] = "error"
             state["liveExitLastError"] = type(exc).__name__
+            log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
+        try:
+            interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "1.0"))
+        except (TypeError, ValueError):
+            interval = 1.0
+        await asyncio.sleep(min(2.0, max(0.5, interval)))
