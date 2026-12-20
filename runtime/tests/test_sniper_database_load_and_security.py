@@ -31,7 +31,9 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
         self.assertIn("sniper_discovery_ingest_batch(p_rows jsonb)", MIGRATION)
         self.assertIn("sniper_discovery_upsert_batch(p_rows)", MIGRATION)
         self.assertIn("cron.schedule(", MIGRATION)
-        self.assertIn("'*/3 * * * *'", MIGRATION)
+        self.assertIn("'* * * * *'", MIGRATION)
+        self.assertIn("last_metrics_refresh_at=excluded.last_metrics_refresh_at", MIGRATION)
+        self.assertIn("Discovery refresh watermark insertion point changed", MIGRATION)
         self.assertIn("sniper_discovery_refresh_metrics()", MIGRATION)
         ingest = MIGRATION.split("CREATE OR REPLACE FUNCTION public.sniper_discovery_ingest_batch", 1)[1]
         ingest = ingest.split("$function$;", 1)[0]
