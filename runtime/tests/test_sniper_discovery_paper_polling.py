@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from sniper_discovery_feed import (
     _discovery_paper_candidate_is_fresh,
+    _discovery_paper_entry_slots,
     _discovery_paper_exit_reason,
 )
 
@@ -31,3 +32,11 @@ def test_paper_exit_reason_uses_net_pnl_thresholds():
     assert _discovery_paper_exit_reason(-50.0, 10.0, 50.0) == "stop"
     assert _discovery_paper_exit_reason(9.99, 10.0, 50.0) is None
     assert _discovery_paper_exit_reason(-49.99, 10.0, 50.0) is None
+
+
+
+def test_paper_new_entries_require_a_successful_candidate_refresh():
+    assert _discovery_paper_entry_slots(6, 2, False) == 0
+    assert _discovery_paper_entry_slots(6, 2, True) == 4
+    assert _discovery_paper_entry_slots(6, 6, True) == 0
+    assert _discovery_paper_entry_slots(99, 0, True) == 6
