@@ -116,9 +116,14 @@ async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool
     rows = None
     if include_dex:
         try:
-            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux_v2", payload={})
         except Exception:
-            log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
+            log.debug("Source-aware candidate mux unavailable; trying compatible legacy mux")
+        if not isinstance(rows, list):
+            try:
+                rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+            except Exception:
+                log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
     if not isinstance(rows, list):
         rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
     return rows
@@ -210,6 +215,13 @@ async def process_live_entry_candidates(
                 amount=amount,
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
+                source_attribution={
+                    "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
+                    "source_details": row.get("source_details") if isinstance(row.get("source_details"), dict) else {},
+                    "execution_route": str(route),
+                    "source_status": "attributed" if row.get("source_keys") else "candidate_rpc_source_missing",
+                    "candidate_feed": "sniper_live_entry_candidates_mux_v2" if include_dex else "sniper_live_entry_candidates",
+                },
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
