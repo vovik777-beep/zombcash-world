@@ -63,5 +63,44 @@ class SmartMoneyNeonIngestionTests(unittest.TestCase):
         self.assertIsNone(normalize_observation(base))
 
 
+class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
+    def test_gmgn_fallback_is_queued_during_dex_backoff(self):
+        import asyncio
+        from unittest.mock import patch
+        import sniper_discovery_feed as discovery
+
+        mint = "So11111111111111111111111111111111111111112"
+        bucket = {
+            mint: {
+                "sources": {"gmgn_smart_money"},
+                "details": {
+                    "gmgn_smart_money": {
+                        "source_message_at": "2026-12-20T14:00:00+00:00",
+                        "metrics": {"market_cap_usd": 120000},
+                    }
+                },
+            }
+        }
+        queued = []
+
+        class NoRequestSession:
+            async def get(self, *args, **kwargs):
+                raise AssertionError("DexScreener must not be called during backoff")
+
+        previous = discovery.DEX_SOURCE_BACKOFF_UNTIL
+        try:
+            discovery.DEX_SOURCE_BACKOFF_UNTIL = discovery.time.monotonic() + 60
+            with patch.object(discovery, "enqueue_smart_money_candidate", side_effect=queued.append):
+                result = asyncio.run(discovery._enrich_candidates(NoRequestSession(), bucket))
+        finally:
+            discovery.DEX_SOURCE_BACKOFF_UNTIL = previous
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0]["mint"], mint)
+        self.assertIn("gmgn_smart_money", queued[0]["source_keys"])
+        self.assertEqual(queued[0]["liquidity_usd"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
