@@ -707,6 +707,7 @@ async def discovery_paper_worker(supabase_request):
     while True:
         try:
             now_mono = time.monotonic()
+            candidate_snapshot_refreshed = False
             if now_mono >= next_candidate_refresh:
                 try:
                     candidate_snapshots = await supabase_request(
@@ -729,6 +730,7 @@ async def discovery_paper_worker(supabase_request):
                     ) as candidate_session:
                         cached_candidate_prices = await _discovery_pair_prices(candidate_session, candidate_mints)
                     next_candidate_refresh = time.monotonic() + candidate_poll_seconds
+                    candidate_snapshot_refreshed = True
                     log.info("[Discovery Paper] candidate snapshot refreshed users=%s cadence=%ss",
                              len(cached_candidates), candidate_poll_seconds)
                 except asyncio.CancelledError:
@@ -805,7 +807,13 @@ async def discovery_paper_worker(supabase_request):
                             # New entries are considered only on the slower candidate refresh cadence.
                             max_open = max(1, min(6, int(_num(settings.get("max_open_positions"), 6))))
                             amount = max(0.0001, min(0.002, _num(settings.get("buy_amount_sol"), 0.002)))
-                            slots = max(0, max_open - len(open_mints))
+                            # Cached candidates may monitor existing positions, but may only
+                            # create new entries on a successfully refreshed candidate snapshot.
+                            # This prevents a just-closed mint from re-entering on the old cache.
+                            slots = (
+                                max(0, max_open - len(open_mints))
+                                if candidate_snapshot_refreshed else 0
+                            )
                             now = datetime.now(timezone.utc).isoformat()
                             for mint, candidate in by_mint.items():
                                 if slots <= 0:
