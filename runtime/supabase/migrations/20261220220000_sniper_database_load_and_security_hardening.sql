@@ -64,3 +64,106 @@ SELECT cron.schedule(
     '*/3 * * * *',
     'select public.sniper_discovery_refresh_metrics();'
 );
+
+
+-- Improve the two joins used by the dashboard's wallet cash-flow reconciliation.
+CREATE INDEX IF NOT EXISTS wallet_transactions_wallet_signature_confirmed_idx
+    ON sniper.wallet_transactions (wallet_id, telegram_id, signature)
+    INCLUDE (net_lamports, fee_lamports)
+    WHERE accounting_status = 'confirmed' AND signature IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS live_order_fills_position_wallet_cover_idx
+    ON sniper.live_order_fills (position_id, telegram_id, wallet_id)
+    INCLUDE (order_id, side);
+
+-- Patch the deployed dashboard definition without changing its JSON contract.
+-- The old window function sorted and accumulated every transaction since the
+-- reconciliation baseline, only to return the newest 500 rows. Fold the older
+-- deltas into one scalar, then run the window function over at most 500 rows.
+DO $dashboard$
+DECLARE
+    v_definition text;
+    v_old_window text := $old$
+history_balances AS (
+  SELECT point_at, point_type, signature,
+         (SELECT baseline_lamports FROM baseline)
+         + sum(delta_lamports) OVER (
+             ORDER BY point_at,
+                      CASE WHEN point_type = 'baseline' THEN 0 ELSE 1 END,
+                      coalesce(signature, '')
+             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+           ) AS balance_lamports
+  FROM history_rows
+),
+recent_history AS (
+  SELECT *
+  FROM history_balances
+  ORDER BY point_at DESC, point_type DESC, coalesce(signature, '') DESC
+  LIMIT 500
+)
+$old$;
+    v_new_window text := $new$
+recent_history_rows AS (
+  SELECT *
+  FROM history_rows
+  ORDER BY point_at DESC, point_type DESC, coalesce(signature, '') DESC
+  LIMIT 500
+),
+history_prior AS (
+  SELECT coalesce(sum(h.delta_lamports), 0) AS prior_delta
+  FROM history_rows h
+  WHERE (h.point_at,
+         CASE WHEN h.point_type = 'baseline' THEN 0 ELSE 1 END,
+         coalesce(h.signature, '')) < (
+    SELECT r.point_at,
+           CASE WHEN r.point_type = 'baseline' THEN 0 ELSE 1 END,
+           coalesce(r.signature, '')
+    FROM recent_history_rows r
+    ORDER BY r.point_at,
+             CASE WHEN r.point_type = 'baseline' THEN 0 ELSE 1 END,
+             coalesce(r.signature, '')
+    LIMIT 1
+  )
+),
+history_balances AS (
+  SELECT r.point_at, r.point_type, r.signature,
+         (SELECT baseline_lamports FROM baseline)
+         + h.prior_delta
+         + sum(r.delta_lamports) OVER (
+             ORDER BY r.point_at,
+                      CASE WHEN r.point_type = 'baseline' THEN 0 ELSE 1 END,
+                      coalesce(r.signature, '')
+             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+           ) AS balance_lamports
+  FROM recent_history_rows r
+  CROSS JOIN history_prior h
+),
+recent_history AS (
+  SELECT * FROM history_balances
+)
+$new$;
+BEGIN
+    SELECT pg_catalog.pg_get_functiondef(
+        'public.sniper_live_dashboard_snapshot(bigint)'::regprocedure
+    ) INTO v_definition;
+
+    IF pg_catalog.strpos(v_definition, v_old_window) = 0 THEN
+        RAISE EXCEPTION 'Dashboard history window pattern changed; refusing partial optimization';
+    END IF;
+
+    v_definition := pg_catalog.replace(v_definition, v_old_window, v_new_window);
+
+    IF pg_catalog.strpos(v_definition,
+        'pg_catalog.to_timestamp(t.block_time) > b.baseline_at') > 0 THEN
+        v_definition := pg_catalog.replace(
+            v_definition,
+            'pg_catalog.to_timestamp(t.block_time) > b.baseline_at',
+            't.block_time > pg_catalog.extract(epoch FROM b.baseline_at)'
+        );
+    ELSE
+        RAISE EXCEPTION 'Dashboard history timestamp predicate changed; refusing partial optimization';
+    END IF;
+
+    EXECUTE v_definition;
+END;
+$dashboard$;
