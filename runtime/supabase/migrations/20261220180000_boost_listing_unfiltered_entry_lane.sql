@@ -190,7 +190,7 @@ BEGIN
   ) INTO definition;
 
   start_at := pg_catalog.strpos(definition, '    -- No extra RPC or intentional wait: check the same live market gate');
-  end_at := pg_catalog.strpos(definition, E'  ELSE\n    PERFORM 1 FROM sniper.positions', start_at);
+  end_at := start_at + pg_catalog.strpos(pg_catalog.substr(definition, start_at), E'  ELSE\n    PERFORM 1 FROM sniper.positions') - 1;
   IF start_at = 0 OR end_at = 0 THEN
     RAISE EXCEPTION 'unexpected_sniper_live_order_prepare_definition';
   END IF;
