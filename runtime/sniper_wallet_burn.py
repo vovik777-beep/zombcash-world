@@ -200,7 +200,7 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
         payload={"p_telegram_id": int(telegram_id)},
     )
     if not isinstance(rows, list):
-        return []
+        raise BurnError("burn_status_response_invalid")
 
     now_rows: list[dict[str, Any]] = []
     for row in rows:
@@ -251,7 +251,9 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
         "POST", "rpc/sniper_wallet_burn_status",
         payload={"p_telegram_id": int(telegram_id)},
     )
-    return refreshed if isinstance(refreshed, list) else now_rows
+    if not isinstance(refreshed, list):
+        raise BurnError("burn_status_response_invalid")
+    return refreshed
 
 
 async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
