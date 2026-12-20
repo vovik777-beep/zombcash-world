@@ -727,6 +727,10 @@ async def discovery_paper_worker(supabase_request):
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
+                        log.debug("[Discovery Paper] candidate snapshot paused by shared Supabase circuit breaker")
+                        await asyncio.sleep(60.0)
+                        continue
                     # Keep the last snapshot, but every candidate still passes its own 180s freshness check.
                     next_candidate_refresh = time.monotonic() + min(30, candidate_poll_seconds)
                     log.warning("[Discovery Paper] candidate snapshot failed (%s)", type(exc).__name__)
@@ -854,5 +858,9 @@ async def discovery_paper_worker(supabase_request):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
+                log.debug("[Discovery Paper] sweep paused by shared Supabase circuit breaker")
+                await asyncio.sleep(60.0)
+                continue
             log.warning("[Discovery Paper] sweep failed (%s)", type(exc).__name__)
             await asyncio.sleep(min(60, position_poll_seconds))
