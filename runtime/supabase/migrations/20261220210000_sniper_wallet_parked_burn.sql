@@ -80,7 +80,7 @@ begin
         hashtextextended('sniper-wallet-mint:' || p_wallet_id::text || ':' || p_mint, 0)
     );
 
-    if p_amount_raw <> trunc(v_position.quantity * power(10::numeric, p_decimals)) then
+    if p_amount_raw <> v_position.quantity * power(10::numeric, p_decimals) then
         raise exception 'parked_burn_must_equal_tracked_quantity';
     end if;
 
@@ -267,7 +267,7 @@ begin
         raise exception 'parked_position_changed_before_burn_finalize';
     end if;
 
-    v_expected_raw := trunc(v_position.quantity * power(10::numeric, v_row.decimals));
+    v_expected_raw := v_position.quantity * power(10::numeric, v_row.decimals);
     if v_expected_raw <> v_row.amount_raw then
         raise exception 'parked_position_quantity_changed_before_burn_finalize';
     end if;
