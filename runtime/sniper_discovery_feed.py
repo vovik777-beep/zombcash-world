@@ -692,6 +692,15 @@ def _discovery_paper_exit_reason(pnl_pct, take_profit_pct, stop_loss_pct):
     return None
 
 
+def _discovery_paper_entry_slots(max_open_positions, open_positions_count, snapshot_refreshed):
+    """Allow new Paper entries only during a successful candidate snapshot cycle."""
+    if not snapshot_refreshed:
+        return 0
+    maximum = max(1, min(6, int(_num(max_open_positions, 6))))
+    opened = max(0, int(_num(open_positions_count)))
+    return max(0, maximum - opened)
+
+
 async def discovery_paper_worker(supabase_request):
     """Paper-only Discovery engine: monitor positions every 30s, refresh candidates every 120s."""
     timeout = ClientTimeout(total=18, connect=5)
@@ -810,9 +819,8 @@ async def discovery_paper_worker(supabase_request):
                             # Cached candidates may monitor existing positions, but may only
                             # create new entries on a successfully refreshed candidate snapshot.
                             # This prevents a just-closed mint from re-entering on the old cache.
-                            slots = (
-                                max(0, max_open - len(open_mints))
-                                if candidate_snapshot_refreshed else 0
+                            slots = _discovery_paper_entry_slots(
+                                max_open, len(open_mints), candidate_snapshot_refreshed
                             )
                             now = datetime.now(timezone.utc).isoformat()
                             for mint, candidate in by_mint.items():
