@@ -191,7 +191,11 @@ def _sniper_candidate_from_pair(mint, pair, source, extra=None):
 
 
 async def sniper_candidate_sources(request):
-    """Return selectable, labelled candidate sources; this endpoint never opens trades."""
+    """Return selectable candidates only while Auto Sniper monitoring is explicitly active."""
+    launch_enabled = request.app.get("sniper_launch_enabled")
+    if launch_enabled is None or not launch_enabled.is_set():
+        return web.json_response({"candidates": [], "items": [], "paused": True,
+                                  "message": "Auto Sniper is OFF; candidate discovery is paused."})
     source = str(request.query.get("source") or "all").strip().lower()
     allowed = {"all", "pumpportal", "boosts", "community", "discovery"}
     if source not in allowed:
