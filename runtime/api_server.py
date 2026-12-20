@@ -3595,6 +3595,44 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
         raise
 
 
+_SNIPER_DASHBOARD_CACHE = {}
+_SNIPER_DASHBOARD_INFLIGHT = {}
+_SNIPER_DASHBOARD_CACHE_TTL_SECONDS = 5.0
+
+
+async def _sniper_dashboard_snapshot(telegram_id):
+    """Share a short per-user snapshot cache across dashboard and SSE requests."""
+    key = int(telegram_id)
+    now = time.monotonic()
+    cached = _SNIPER_DASHBOARD_CACHE.get(key)
+    if cached is not None and now - cached[0] < _SNIPER_DASHBOARD_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    task = _SNIPER_DASHBOARD_INFLIGHT.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(_supabase_request(
+            "POST", "rpc/sniper_live_dashboard_snapshot",
+            payload={"p_telegram_id": key},
+        ))
+        _SNIPER_DASHBOARD_INFLIGHT[key] = task
+
+    try:
+        snapshot = await asyncio.shield(task)
+    finally:
+        if _SNIPER_DASHBOARD_INFLIGHT.get(key) is task and task.done():
+            _SNIPER_DASHBOARD_INFLIGHT.pop(key, None)
+
+    if not isinstance(snapshot, dict):
+        raise RuntimeError("Live dashboard snapshot is unavailable")
+    _SNIPER_DASHBOARD_CACHE[key] = (time.monotonic(), snapshot)
+    if len(_SNIPER_DASHBOARD_CACHE) > 512:
+        cutoff = time.monotonic() - _SNIPER_DASHBOARD_CACHE_TTL_SECONDS
+        for cached_key, (cached_at, _) in list(_SNIPER_DASHBOARD_CACHE.items()):
+            if cached_at < cutoff:
+                _SNIPER_DASHBOARD_CACHE.pop(cached_key, None)
+    return snapshot
+
+
 async def sniper_live_dashboard_stream(request):
     """Push ledger changes from Supabase Realtime with a 60s snapshot safety net."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -3616,12 +3654,7 @@ async def sniper_live_dashboard_stream(request):
 
     async def send_snapshot():
         nonlocal last_digest, last_snapshot
-        snapshot = await _supabase_request(
-            "POST", "rpc/sniper_live_dashboard_snapshot",
-            payload={"p_telegram_id": int(telegram_id)},
-        )
-        if not isinstance(snapshot, dict):
-            raise RuntimeError("Live dashboard snapshot is unavailable")
+        snapshot = await _sniper_dashboard_snapshot(telegram_id)
         encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         if digest != last_digest:
@@ -3755,12 +3788,7 @@ async def sniper_live_dashboard(request):
     if not telegram_id:
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
     try:
-        snapshot = await _supabase_request(
-            "POST", "rpc/sniper_live_dashboard_snapshot",
-            payload={"p_telegram_id": int(telegram_id)},
-        )
-        if not isinstance(snapshot, dict):
-            raise RuntimeError("Live dashboard snapshot is unavailable")
+        snapshot = await _sniper_dashboard_snapshot(telegram_id)
         return web.json_response({"ok": True, **snapshot}, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         log.warning("Sniper Live dashboard lookup failed (%s)", type(exc).__name__)
