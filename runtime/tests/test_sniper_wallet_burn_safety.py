@@ -70,6 +70,7 @@ def test_database_advisory_locks_serialize_burns_orders_and_withdrawals():
     assert wallet_lock in order_trigger and mint_lock in order_trigger
     assert wallet_lock in withdrawal_trigger
     assert "pg_advisory_xact_lock" in claim
+    assert claim.index("for update") < claim.index("pg_advisory_xact_lock")
     assert "pg_advisory_xact_lock" in order_trigger
     assert "pg_advisory_xact_lock" in withdrawal_trigger
     assert "before insert or update of wallet_id, mint, status on sniper.live_orders" in migration
