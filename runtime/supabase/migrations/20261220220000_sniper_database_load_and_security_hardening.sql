@@ -110,20 +110,31 @@ recent_history_rows AS (
   LIMIT 500
 ),
 history_prior AS (
-  SELECT coalesce(sum(h.delta_lamports), 0) AS prior_delta
-  FROM history_rows h
-  WHERE (h.point_at,
-         CASE WHEN h.point_type = 'baseline' THEN 0 ELSE 1 END,
-         coalesce(h.signature, '')) < (
-    SELECT r.point_at,
-           CASE WHEN r.point_type = 'baseline' THEN 0 ELSE 1 END,
-           coalesce(r.signature, '')
+  SELECT coalesce(sum(t.net_lamports), 0) AS prior_delta
+  FROM sniper.wallet_transactions t
+  JOIN wallet w ON w.id = t.wallet_id
+  CROSS JOIN baseline b
+  CROSS JOIN LATERAL (
+    SELECT r.point_at, r.point_type, r.signature
     FROM recent_history_rows r
     ORDER BY r.point_at,
              CASE WHEN r.point_type = 'baseline' THEN 0 ELSE 1 END,
              coalesce(r.signature, '')
     LIMIT 1
-  )
+  ) oldest
+  WHERE t.telegram_id = p_telegram_id
+    AND t.accounting_status = 'confirmed'
+    AND t.net_lamports IS NOT NULL
+    AND t.block_time IS NOT NULL
+    AND t.block_time > pg_catalog.extract(epoch FROM b.baseline_at)
+    AND oldest.point_type = 'transaction'
+    AND (
+      t.block_time < pg_catalog.extract(epoch FROM oldest.point_at)
+      OR (
+        t.block_time = pg_catalog.extract(epoch FROM oldest.point_at)
+        AND t.signature < oldest.signature
+      )
+    )
 ),
 history_balances AS (
   SELECT r.point_at, r.point_type, r.signature,
