@@ -43,6 +43,7 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("FROM boost_listing b", boost_lane)
         self.assertIn("FROM pump p", boost_lane)
         self.assertIn("FROM dex d", boost_lane)
+        self.assertIn("AND ll.event_at=m.launch_at", migration)
 
 
 class DexQuoteTests(unittest.TestCase):
