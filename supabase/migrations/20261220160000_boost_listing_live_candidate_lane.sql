@@ -29,18 +29,21 @@ WITH source_candidates AS MATERIALIZED (
   JOIN sniper.launches l ON l.mint = c.mint
   WHERE c.last_seen_at BETWEEN pg_catalog.now() - interval '180 seconds'
                            AND pg_catalog.now() + interval '5 seconds'
-    AND (
-      c.source_keys && ARRAY[
-        'dex_latest_boost',
-        'dex_top_boost',
-        'dex_latest_ads',
-        'geckoterminal_new_pools'
-      ]::text[]
-      OR EXISTS (
-        SELECT 1
-        FROM pg_catalog.unnest(c.source_keys) AS sk(source_key)
-        WHERE sk.source_key LIKE 'telegram:%'
+    AND EXISTS (
+      SELECT 1
+      FROM pg_catalog.unnest(c.source_keys) AS sk(source_key)
+      WHERE (
+        sk.source_key = ANY (ARRAY[
+          'dex_latest_boost',
+          'dex_top_boost',
+          'dex_latest_ads',
+          'geckoterminal_new_pools'
+        ]::text[])
+        OR sk.source_key LIKE 'telegram:%'
       )
+      AND NULLIF(c.source_details -> sk.source_key ->> 'observed_at', '')::timestamptz
+          BETWEEN pg_catalog.now() - interval '180 seconds'
+              AND pg_catalog.now() + interval '5 seconds'
     )
 ),
 fresh_buy AS MATERIALIZED (
