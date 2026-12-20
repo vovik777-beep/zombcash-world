@@ -203,7 +203,13 @@ set search_path = ''
 as $$
 declare
     v_row record;
+    v_position record;
+    v_expected_raw numeric;
 begin
+    if p_request_id is null or p_signature is null or p_signature !~ '^[1-9A-HJ-NP-Za-km-z]{80,100}$' then
+        raise exception 'parked_burn_finalize_arguments_invalid';
+    end if;
+
     select * into v_row
       from sniper.wallet_burns
      where request_id = p_request_id
@@ -213,8 +219,43 @@ begin
         raise exception 'parked_burn_not_found';
     end if;
 
+    if v_row.status = 'confirmed' then
+        if v_row.signature <> p_signature then
+            raise exception 'parked_burn_signature_mismatch';
+        end if;
+        return jsonb_build_object(
+            'request_id', v_row.request_id,
+            'position_id', v_row.position_id,
+            'status', v_row.status,
+            'signature', v_row.signature,
+            'amount_raw', v_row.amount_raw,
+            'decimals', v_row.decimals
+        );
+    end if;
+
+    if v_row.status not in ('broadcasting','submitted','unknown') then
+        raise exception 'parked_burn_not_in_finalizable_state';
+    end if;
+
     if v_row.signature is not null and v_row.signature <> p_signature then
         raise exception 'parked_burn_signature_mismatch';
+    end if;
+
+    select * into v_position
+      from sniper.positions p
+     where p.id = v_row.position_id
+       and p.telegram_id = v_row.telegram_id
+       and p.wallet_id = v_row.wallet_id
+       and p.mint = v_row.mint
+     for update;
+
+    if not found or v_position.status <> 'parked' or v_position.quantity <= 0 then
+        raise exception 'parked_position_changed_before_burn_finalize';
+    end if;
+
+    v_expected_raw := trunc(v_position.quantity * power(10::numeric, v_row.decimals));
+    if v_expected_raw <> v_row.amount_raw then
+        raise exception 'parked_position_quantity_changed_before_burn_finalize';
     end if;
 
     update sniper.positions
@@ -224,7 +265,12 @@ begin
        and telegram_id = v_row.telegram_id
        and wallet_id = v_row.wallet_id
        and mint = v_row.mint
-       and status = 'parked';
+       and status = 'parked'
+       and quantity = v_position.quantity;
+
+    if not found then
+        raise exception 'parked_position_finalize_update_failed';
+    end if;
 
     update sniper.wallet_burns
        set status = 'confirmed',
