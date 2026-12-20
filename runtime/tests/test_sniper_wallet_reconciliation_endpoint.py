@@ -53,7 +53,12 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
 
     def test_scan_page_is_bounded(self):
         source = ast.get_source_segment(API, FUNCTIONS["sniper_wallet_reconciliation_scan"])
-        self.assertIn('"limit": 25', source)
+        self.assertIn('"limit": 10', source)
+        self.assertIn("retryable_statuses = {429, 500, 502, 503, 504}", source)
+        self.assertIn("retryable_rpc_codes = {-32004, -32005, -32603}", source)
+        self.assertIn("await asyncio.sleep(delay)", source)
+        self.assertIn("Retry-After", source)
+        self.assertIn("ClientTimeout(total=90, connect=5)", source)
 
 
     def test_wallet_balance_endpoint_includes_both_spl_token_programs(self):
