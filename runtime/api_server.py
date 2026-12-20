@@ -39,6 +39,7 @@ _SURVIVOR_LEADERBOARD_CACHE = {"expires_at": 0.0, "payload": None}
 _SURVIVOR_LEADERBOARD_LOCK = asyncio.Lock()
 
 _PUMPPORTAL_DIAGNOSTIC_LAST = {}
+_JUPITER_COST_DIAGNOSTIC_LAST = {}
 
 
 # In-memory presence and abuse controls. No IP addresses are collected or persisted.
@@ -4011,6 +4012,67 @@ async def sniper_mayhem_setting_update(request):
         return web.json_response({"error": "Could not save Mayhem preference."}, status=502)
 
 
+async def sniper_jupiter_cost_diagnostic(request):
+    """Authenticated, rate-limited signed simulation only; never submits a trade."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    now = time.monotonic()
+    previous = _JUPITER_COST_DIAGNOSTIC_LAST.get(telegram_id, 0.0)
+    if now - previous < 300.0:
+        return web.json_response({"error": "Diagnostic rate limit: wait five minutes."}, status=429)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Expected JSON object"}, status=400)
+    mint = str(body.get("mint") or "").strip()
+    try:
+        amount = Decimal(str(body.get("amountSol")))
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError()
+    except (InvalidOperation, TypeError, ValueError):
+        return web.json_response({"error": "A positive amountSol is required."}, status=400)
+    _JUPITER_COST_DIAGNOSTIC_LAST[telegram_id] = now
+    if len(_JUPITER_COST_DIAGNOSTIC_LAST) > 5000:
+        for key, stamp in list(_JUPITER_COST_DIAGNOSTIC_LAST.items()):
+            if stamp < now - 900.0:
+                _JUPITER_COST_DIAGNOSTIC_LAST.pop(key, None)
+    try:
+        from sniper_execution import diagnose_jupiter_buy_cost
+        wallet = await _supabase_request("POST", "rpc/sniper_wallet_get",
+            payload={"p_telegram_id": int(telegram_id)})
+        if (not isinstance(wallet, dict) or wallet.get("status") != "active"
+                or wallet.get("custodyMode") != "managed" or not wallet.get("publicKey")):
+            return web.json_response({"error": "An active managed wallet is required."}, status=409)
+        settings = await _supabase_request("POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": int(telegram_id)})
+        settings = settings if isinstance(settings, dict) else {}
+        max_trade = Decimal(str(settings.get("max_trade_sol") or "0"))
+        if not max_trade.is_finite() or max_trade <= 0 or amount > max_trade:
+            return web.json_response({"error": "Diagnostic amount exceeds the configured per-trade limit."}, status=400)
+        secret = await _supabase_request("POST", "rpc/sniper_wallet_diagnostic_secret",
+            payload={"p_telegram_id": int(telegram_id), "p_mint": mint, "p_amount": str(amount)})
+        if not isinstance(secret, str) or not secret:
+            return web.json_response({"error": "Wallet diagnostic authorization unavailable for this mint or amount."}, status=409)
+        try:
+            result = await diagnose_jupiter_buy_cost(public_key=str(wallet["publicKey"]),
+                secret_key_base58=secret, mint=mint, amount=float(amount),
+                max_slippage_bps=int(settings.get("max_slippage_bps") or 500))
+        finally:
+            secret = None
+        log.info("Jupiter BUY cost diagnostic user=%s mint=%s outcome=simulated gross_debit_lamports=%s cap_lamports=%s broadcast=false",
+            telegram_id, mint, result["cost"]["grossDebitLamports"], result["cost"]["capLamports"])
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Jupiter BUY cost diagnostic rejected user=%s mint=%s error=%s", telegram_id, mint, str(exc)[:100])
+        return web.json_response({"error": "Diagnostic failed closed.", "errorCode": str(exc)[:100]}, status=409,
+            headers={"Cache-Control": "no-store"})
+
+
 async def sniper_wallet_info(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -6057,6 +6119,7 @@ app.router.add_route("POST", "/api/roulette/demo", roulette_demo)
 app.router.add_get("/api/roulette/stats", roulette_demo_stats)
 app.router.add_get("/api/sniper/candidates", sniper_candidate_sources)
 app.router.add_get("/api/sniper/trades", sniper_trade_latest)
+app.router.add_post("/api/sniper/jupiter-cost-diagnostic", sniper_jupiter_cost_diagnostic)
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
