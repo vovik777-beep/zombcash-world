@@ -72,6 +72,8 @@ def test_database_advisory_locks_serialize_burns_orders_and_withdrawals():
     assert "pg_advisory_xact_lock" in claim
     assert "pg_advisory_xact_lock" in order_trigger
     assert "pg_advisory_xact_lock" in withdrawal_trigger
+    assert "before insert or update of wallet_id, mint, status on sniper.live_orders" in migration
+    assert "before insert or update of wallet_id, status on sniper.wallet_withdrawals" in migration
 
 
 def test_wallet_api_enables_burn_only_after_successful_server_reconciliation():
