@@ -18,6 +18,7 @@ from sniper_live_engine import live_entry_worker, live_exit_worker, parked_posit
 from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
 from sniper_smart_money_neon import smart_money_neon_shadow_worker, smart_money_neon_signal_bridge_worker
+from smart_money_neon_ingest import enqueue_smart_money_trade, smart_money_neon_ingestion_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -893,6 +894,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                              str(event.get("quoteMint") or "")[:48],
                                              str(event.get("quoteContextResolved"))[:8])
                                     continue
+                                enqueue_smart_money_trade(normalized, source="pumpdev")
                                 try:
                                     await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
                                     FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
@@ -1039,6 +1041,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     FEED_STATE["pumpportalTradeEventsSeen"] = int(FEED_STATE.get("pumpportalTradeEventsSeen", 0)) + 1
                                     normalized_trade = _normalize_pumpportal_trade_event(payload)
                                     if normalized_trade:
+                                        enqueue_smart_money_trade(normalized_trade, source="pumpportal")
                                         try:
                                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized_trade})
                                             FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
@@ -1304,6 +1307,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             log.warning("[Sniper] Social discovery disabled by SNIPER_SOURCE_SOCIAL_DISCOVERY")
         application["sniper_discovery_paper_task"] = asyncio.create_task(
             discovery_paper_worker(supabase_request)
+        )
+        application["sniper_smart_money_neon_ingestion_task"] = asyncio.create_task(
+            smart_money_neon_ingestion_worker(FEED_STATE)
         )
         application["sniper_smart_money_neon_bridge_task"] = asyncio.create_task(
             smart_money_neon_signal_bridge_worker(supabase_request, FEED_STATE)
