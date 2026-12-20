@@ -644,6 +644,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         FEED_STATE["pumpdevLastError"] = None
                     if "pumpportal" in sources:
                         FEED_STATE["pumpportalTradeLastError"] = None
+                    if "helius" in sources:
+                        helius_count = sum(1 for item in pending if item[1] == "helius")
+                        FEED_STATE["heliusPendingWrites"] = max(0, int(FEED_STATE.get("heliusPendingWrites", 0)) - helius_count)
+                        FEED_STATE["heliusTradesPersisted"] = int(FEED_STATE.get("heliusTradesPersisted", 0)) + helius_count
+                        FEED_STATE["heliusTradeBatchRequests"] = int(FEED_STATE.get("heliusTradeBatchRequests", 0)) + 1
+                        FEED_STATE["heliusTradeBatchEvents"] = int(FEED_STATE.get("heliusTradeBatchEvents", 0)) + helius_count
+                        FEED_STATE["heliusError"] = None
+                        last_helius = next((item[0] for item in reversed(pending) if item[1] == "helius"), None)
+                        if isinstance(last_helius, dict) and last_helius.get("signature"):
+                            FEED_STATE["heliusLastSignature"] = str(last_helius["signature"])[:128]
                 else:
                     FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + accepted
                     FEED_STATE["lastEventAt"] = now_ms
@@ -661,6 +671,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         FEED_STATE["pumpdevLastError"] = type(exc).__name__
                     if "pumpportal" in sources:
                         FEED_STATE["pumpportalTradeLastError"] = type(exc).__name__
+                    if "helius" in sources:
+                        FEED_STATE["heliusPersistErrors"] = int(FEED_STATE.get("heliusPersistErrors", 0)) + 1
+                        FEED_STATE["heliusError"] = type(exc).__name__
                 else:
                     FEED_STATE["launchBatchPersistErrors"] = int(FEED_STATE.get("launchBatchPersistErrors", 0)) + 1
                     FEED_STATE["lastError"] = type(exc).__name__
@@ -676,6 +689,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["tradeBatchQueueDropped"] = int(FEED_STATE.get("tradeBatchQueueDropped", 0)) + 1
             raise RuntimeError("trade_batch_queue_full") from exc
         FEED_STATE["tradesQueued"] = int(FEED_STATE.get("tradesQueued", 0)) + 1
+        if source == "helius":
+            FEED_STATE["heliusPendingWrites"] = int(FEED_STATE.get("heliusPendingWrites", 0)) + 1
+            FEED_STATE["heliusTradesQueued"] = int(FEED_STATE.get("heliusTradesQueued", 0)) + 1
         FEED_STATE["tradeBatchQueueSize"] = trade_event_queue.qsize()
 
     async def persist_launch(event: dict) -> None:
@@ -1410,7 +1426,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             log.warning("[Sniper] PublicNode Yellowstone disabled by SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE")
         if _source_enabled("SNIPER_SOURCE_HELIUS", True):
             application["helius_trade_feed_task"] = asyncio.create_task(
-                helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, priority_mints=helius_priority_mints)
+                helius_trade_worker(
+                    launch_enabled, helius_active_mints, helius_mints_changed,
+                    supabase_request, FEED_STATE, priority_mints=helius_priority_mints,
+                    persist_trade_event=persist_trade,
+                )
             )
         else:
             FEED_STATE["heliusEnabled"] = False
