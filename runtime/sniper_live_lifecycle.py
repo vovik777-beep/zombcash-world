@@ -912,7 +912,7 @@ async def submit_live_order(
             amount=numeric_amount,
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
-            pool=pool,
+            pool=("jupiter" if boost_listing_buy else pool),
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
         )
     except LiveExecutionDisabled as exc:
