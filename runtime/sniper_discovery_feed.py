@@ -777,6 +777,7 @@ async def discovery_paper_worker(supabase_request):
                             take_profit = max(0.1, _num(settings.get("take_profit_pct"), 10))
                             stop_loss = max(0.1, _num(settings.get("stop_loss_pct"), 50))
 
+                            closed_mints_this_sweep = set()
                             for position in opened:
                                 mint = str(position.get("mint") or "")
                                 mark = prices.get(mint)
@@ -810,6 +811,7 @@ async def discovery_paper_worker(supabase_request):
                                 )
                                 if reason:
                                     open_mints.discard(mint)
+                                    closed_mints_this_sweep.add(mint)
                                     log.info("[Discovery Paper] exit user=%s mint=%s reason=%s pnl_pct=%.2f",
                                              telegram_id, mint, reason, pnl_pct)
 
@@ -826,7 +828,7 @@ async def discovery_paper_worker(supabase_request):
                             for mint, candidate in by_mint.items():
                                 if slots <= 0:
                                     break
-                                if mint in open_mints:
+                                if mint in open_mints or mint in closed_mints_this_sweep:
                                     continue
                                 if not _discovery_paper_candidate_is_fresh(candidate):
                                     continue
