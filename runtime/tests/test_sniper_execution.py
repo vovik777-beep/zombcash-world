@@ -1112,12 +1112,12 @@ class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         }
         cost = {"netCostLamports": 1_900_000, "tokenAccountRentLamports": 0,
                 "grossDebitLamports": 1_900_000, "capLamports": 2_100_000, "withinCap": True}
-        with patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)) as get_order, \\
-             patch("sniper_execution._validate_dex_exact_in_quote", return_value=("95000", "95000")), \\
-             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \\
-             patch("sniper_execution._check_dex_reverse_quote", new=AsyncMock()) as reverse_quote, \\
-             patch("sniper_execution._sign_jupiter_transaction", return_value=b"signed-but-not-broadcast"), \\
-             patch("sniper_execution._guard_jupiter_buy_cost", new=AsyncMock(return_value=cost)) as guard, \\
+        with patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)) as get_order, \
+             patch("sniper_execution._validate_dex_exact_in_quote", return_value=("95000", "95000")), \
+             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \
+             patch("sniper_execution._check_dex_reverse_quote", new=AsyncMock()) as reverse_quote, \
+             patch("sniper_execution._sign_jupiter_transaction", return_value=b"signed-but-not-broadcast"), \
+             patch("sniper_execution._guard_jupiter_buy_cost", new=AsyncMock(return_value=cost)) as guard, \
              patch("sniper_execution.ClientSession") as http_session:
             result = await diagnose_jupiter_buy_cost(
                 public_key=public_key, secret_key_base58=secret, mint=MINT,
