@@ -76,8 +76,12 @@ def _remember(bucket, mint, source, detail=None):
     row["sources"].add(source)
     if detail:
         previous = row["details"].get(source) or {}
+        # Timestamp each provider observation independently. The DB candidate row
+        # is shared with GMGN/Smart Money, so global last_seen_at is not proof that
+        # a Boost / Listing source itself was refreshed recently.
+        observed = {**detail, "observed_at": datetime.now(timezone.utc).isoformat()}
         if not previous.get("source_message_at") or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"]):
-            row["details"][source] = detail
+            row["details"][source] = observed
 
 
 async def _json(session, url, *, headers=None, params=None):
