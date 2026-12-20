@@ -616,9 +616,6 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
             log.warning("[SmartMoney] Source setting unavailable; fail-closed (%s)", type(exc).__name__)
         if not smart_money_enabled:
             feed_state["smartMoneyStatus"] = "disabled"
-            feed_state["smartMoneyShadowOpenPositions"] = 0
-            feed_state["smartMoneyShadowEntriesLastSweep"] = 0
-            feed_state["smartMoneyShadowExitsLastSweep"] = 0
         else:
             try:
                 smart_money = await _refresh_smart_money_phases(supabase_request)
