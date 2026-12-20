@@ -168,18 +168,24 @@ async def _process_user(settings, candidates, supabase_request):
                      telegram_id, mint, type(exc).__name__)
 
 
-async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None = None):
-    """Independent DexScreener momentum Paper engine; never signs or submits transactions."""
+async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None = None, active_user_ids=None):
+    """Independent DexScreener momentum Paper engine; only serves users explicitly launched in the dashboard."""
     stop_event = stop_event or asyncio.Event()
+    active_user_ids = active_user_ids if active_user_ids is not None else set()
     timeout = ClientTimeout(total=18, connect=5)
-    log.info("Boost Paper worker started (poll=%ss)", POLL_SECONDS)
+    log.info("Boost Paper worker started on explicit dashboard request (poll=%ss)", POLL_SECONDS)
     while not stop_event.is_set():
         try:
+            active_ids = sorted({str(int(value)) for value in active_user_ids})
+            if not active_ids:
+                await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
+                continue
             settings = await _rest(
                 supabase_request, "GET", "boost_paper_settings",
                 params={"select": "telegram_id,enabled,mode,take_profit_pct,stop_loss_pct,buy_amount_sol,"
                                  "max_open_positions,min_buy_count,paper_fee_bps,paper_network_fee_sol",
-                        "enabled": "eq.true", "mode": "eq.paper", "limit": "1000"},
+                        "enabled": "eq.true", "mode": "eq.paper",
+                        "telegram_id": "in.(" + ",".join(active_ids) + ")", "limit": "1000"},
             )
             settings = settings if isinstance(settings, list) else []
             if settings:
