@@ -1,5 +1,9 @@
+import sys
 import unittest
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sniper_smart_money_neon import (
     POSITION_INSERT_SQL,
