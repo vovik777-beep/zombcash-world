@@ -1,6 +1,7 @@
--- Native Smart Money observations and wallet scoring in Neon.
--- This does not change Supabase or the existing Sniper trade persistence path.
-CREATE TABLE IF NOT EXISTS analytics.smart_money_trade_observations (
+-- Neon-native Smart Money observations and wallet scoring.
+-- Keep the pre-existing archived smart_money_trade_observations table untouched:
+-- its legacy schema uses trader and is part of the archive pipeline.
+CREATE TABLE IF NOT EXISTS analytics.smart_money_native_observations (
   signature text PRIMARY KEY,
   mint text NOT NULL,
   wallet text NOT NULL,
@@ -11,12 +12,12 @@ CREATE TABLE IF NOT EXISTS analytics.smart_money_trade_observations (
   source text NOT NULL DEFAULT 'unknown',
   received_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS smart_money_observations_wallet_time_idx
-  ON analytics.smart_money_trade_observations(wallet,event_at DESC);
-CREATE INDEX IF NOT EXISTS smart_money_observations_mint_time_idx
-  ON analytics.smart_money_trade_observations(mint,event_at DESC);
-CREATE INDEX IF NOT EXISTS smart_money_observations_recent_idx
-  ON analytics.smart_money_trade_observations(event_at DESC);
+CREATE INDEX IF NOT EXISTS smart_money_native_wallet_time_idx
+  ON analytics.smart_money_native_observations(wallet,event_at DESC);
+CREATE INDEX IF NOT EXISTS smart_money_native_mint_time_idx
+  ON analytics.smart_money_native_observations(mint,event_at DESC);
+CREATE INDEX IF NOT EXISTS smart_money_native_recent_idx
+  ON analytics.smart_money_native_observations(event_at DESC);
 
 CREATE TABLE IF NOT EXISTS analytics.smart_money_wallet_scores (
   wallet text PRIMARY KEY,
@@ -47,8 +48,7 @@ CREATE INDEX IF NOT EXISTS smart_money_discovery_candidates_fresh_idx
 
 CREATE OR REPLACE FUNCTION analytics.refresh_smart_money_scores()
 RETURNS TABLE(source_observations integer, qualified_wallets integer, copy_signals integer)
-LANGUAGE plpgsql
-AS $$
+LANGUAGE plpgsql AS $$
 DECLARE
   v_observations integer := 0;
   v_wallets integer := 0;
@@ -65,7 +65,7 @@ BEGIN
       max(event_at) AS last_trade_at
     FROM (
       SELECT wallet,mint,side,sol_amount,token_amount,event_at
-      FROM analytics.smart_money_trade_observations
+      FROM analytics.smart_money_native_observations
       WHERE event_at >= now()-interval '30 days'
       ORDER BY event_at DESC
       LIMIT 250000
@@ -111,7 +111,7 @@ BEGIN
     SELECT mint,wallet,
       sum(sol_amount) FILTER (WHERE side='buy') AS buy_sol,
       sum(sol_amount) FILTER (WHERE side='sell') AS sell_sol
-    FROM analytics.smart_money_trade_observations
+    FROM analytics.smart_money_native_observations
     WHERE event_at >= now()-interval '5 minutes'
     GROUP BY mint,wallet
   ), mint_flow AS (
@@ -128,7 +128,7 @@ BEGIN
      market_liquidity_usd,market_volume_h1_usd,status,source_created_at)
   SELECT o.signature,o.wallet,o.mint,o.event_at,s.score,s.win_rate,
          dc.liquidity_usd,dc.volume_h1_usd,'shadow_only',now()
-  FROM analytics.smart_money_trade_observations o
+  FROM analytics.smart_money_native_observations o
   JOIN analytics.smart_money_wallet_scores s ON s.wallet=o.wallet AND s.qualified
   JOIN analytics.smart_money_discovery_candidates dc
     ON dc.mint=o.mint AND dc.updated_at >= now()-interval '10 minutes'
@@ -147,15 +147,15 @@ BEGIN
   ON CONFLICT(signature) DO NOTHING;
   GET DIAGNOSTICS v_signals = ROW_COUNT;
 
-  DELETE FROM analytics.smart_money_trade_observations
+  DELETE FROM analytics.smart_money_native_observations
    WHERE event_at < now()-interval '30 days';
   SELECT count(*)::integer INTO v_observations
-    FROM analytics.smart_money_trade_observations
+    FROM analytics.smart_money_native_observations
    WHERE event_at >= now()-interval '30 days';
 
   RETURN QUERY SELECT v_observations,v_wallets,v_signals;
 END;
 $$;
 
-REVOKE ALL ON analytics.smart_money_trade_observations,
+REVOKE ALL ON analytics.smart_money_native_observations,
   analytics.smart_money_wallet_scores FROM PUBLIC;
