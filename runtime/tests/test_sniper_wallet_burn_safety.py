@@ -44,3 +44,10 @@ def test_finalize_requires_same_parked_position_and_exact_quantity():
     assert "parked_position_finalize_update_failed" in finalize
     assert "if not found then" in finalize
     assert "v_expected_raw <> v_row.amount_raw" in finalize
+
+
+def test_sell_preflight_uses_keyword_only_live_engine_contract():
+    module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    assert "telegram_id=int(telegram_id)" in module
+    assert "mint=mint" in module
+    assert "remaining=amount" in module
