@@ -4579,7 +4579,7 @@ async def sniper_wallet_reconciliation_scan(request):
                                 retry_after = None
                             else:
                                 return body.get("result")
-                    except (asyncio.TimeoutError, ClientConnectionError):
+                    except (asyncio.TimeoutError, aiohttp.ClientConnectionError):
                         if attempt == 3:
                             raise RuntimeError("Archival RPC request timed out")
                     delay = min(4.0, 0.75 * (2 ** attempt))
