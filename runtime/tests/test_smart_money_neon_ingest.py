@@ -24,7 +24,7 @@ class SmartMoneyNeonIngestionTests(unittest.TestCase):
         self.assertEqual(row["wallet"], "wallet-1")
         self.assertEqual(row["side"], "buy")
         self.assertEqual(row["sol_amount"], 0.25)
-        self.assertEqual(row["source"], "helius")
+        self.assertEqual(row["source"], "helius_standard_ws")
 
     def test_normalizes_shrine_style_event(self):
         row = normalize_observation({
