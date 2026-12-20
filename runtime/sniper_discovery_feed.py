@@ -701,6 +701,11 @@ def _discovery_paper_entry_slots(max_open_positions, open_positions_count, snaps
     return max(0, maximum - opened)
 
 
+def _discovery_paper_mint_can_enter(mint, open_mints, closed_mints_this_sweep):
+    """Prevent duplicate or immediate same-sweep re-entry after a Paper exit."""
+    return mint not in open_mints and mint not in closed_mints_this_sweep
+
+
 async def discovery_paper_worker(supabase_request):
     """Paper-only Discovery engine: monitor positions every 30s, refresh candidates every 120s."""
     timeout = ClientTimeout(total=18, connect=5)
@@ -828,7 +833,9 @@ async def discovery_paper_worker(supabase_request):
                             for mint, candidate in by_mint.items():
                                 if slots <= 0:
                                     break
-                                if mint in open_mints or mint in closed_mints_this_sweep:
+                                if not _discovery_paper_mint_can_enter(
+                                    mint, open_mints, closed_mints_this_sweep
+                                ):
                                     continue
                                 if not _discovery_paper_candidate_is_fresh(candidate):
                                     continue
