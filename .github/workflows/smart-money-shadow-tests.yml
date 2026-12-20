@@ -19,6 +19,7 @@ on:
       - "runtime/supabase/migrations/**"
       - "runtime/tests/test_sniper_smart_money_shadow*.py"
       - "runtime/tests/test_sniper_smart_money_neon.py"
+      - "runtime/tests/test_smart_money_neon_ingest.py"
       - ".github/workflows/smart-money-shadow-tests.yml"
 
 jobs:
@@ -34,3 +35,4 @@ jobs:
       - name: Run Smart Money shadow tests
         run: |
           python -m unittest discover -s runtime/tests -p "test_sniper_smart_money*.py" -v
+          python -m unittest runtime.tests.test_smart_money_neon_ingest -v
