@@ -4356,9 +4356,11 @@ async def sniper_wallet_balance(request):
             })
         tokens.sort(key=lambda item: (item["mint"]))
         burn_rows = []
+        burn_available = False
         try:
             from sniper_wallet_burn import reconcile_burn_status
             burn_rows = await reconcile_burn_status(int(telegram_id), _supabase_request)
+            burn_available = isinstance(burn_rows, list)
         except Exception as burn_exc:
             log.warning("Parked burn reconciliation unavailable (%s)", type(burn_exc).__name__)
         parked_positions = await _supabase_request(
@@ -4385,6 +4387,7 @@ async def sniper_wallet_balance(request):
             "tokens": tokens, "tokenCount": len(tokens),
             "tokenAccounts": sum(item["accounts"] for item in tokens),
             "parkedPositions": parked_positions,
+            "burnAvailable": burn_available,
             "commitment": "confirmed",
         }, headers={"Cache-Control": "no-store"})
     except Exception as exc:
