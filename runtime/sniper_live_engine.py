@@ -116,9 +116,14 @@ async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool
     rows = None
     if include_dex:
         try:
-            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux_v2", payload={})
         except Exception:
-            log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
+            log.debug("Source-aware candidate mux unavailable; trying compatible legacy mux")
+        if not isinstance(rows, list):
+            try:
+                rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+            except Exception:
+                log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
     if not isinstance(rows, list):
         rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
     return rows

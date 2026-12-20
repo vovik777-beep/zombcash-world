@@ -78,15 +78,6 @@ async def _load_boost_candidates(session, extra_mints=None):
             "priceChange15mPct": _num(changes.get("m15"), -999),
             "boostTotal": _num(boost.get("totalAmount") or boost.get("amount")),
             "observedAt": time.time(),
-            "source_keys": ["dexscreener:token_boosts_latest"] if mint in boost_by_mint
-                           else ["dexscreener:token_pairs_refresh"],
-            "source_details": {
-                "provider": "dexscreener",
-                "endpoint": "/token-boosts/latest/v1" if mint in boost_by_mint
-                            else "/tokens/v1/solana",
-                "boost_total": _num(boost.get("totalAmount") or boost.get("amount"))
-                               if mint in boost_by_mint else None,
-            },
         }
         result.append(item)
     result.sort(key=lambda x: (x["volume5mUsd"], x["volume15mUsd"],
@@ -167,13 +158,6 @@ async def _process_user(settings, candidates, supabase_request, active_user_ids=
             "buy_amount_sol": amount, "entry_price_sol": item["priceSol"],
             "last_price_sol": item["priceSol"], "token_quantity": qty,
             "net_pnl_sol": 0, "net_pnl_pct": 0, "status": "open",
-            "source_keys": item.get("source_keys") or [],
-            "source_attribution": {
-                "source_keys": item.get("source_keys") or [],
-                "source_details": item.get("source_details") or {},
-                "strategy": "boost_paper",
-                "source_status": "attributed",
-            },
             "entry_metrics": item, "last_metrics": item,
         }
         try:
