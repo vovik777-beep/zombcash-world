@@ -276,7 +276,7 @@ async def _consume_helius_frame_budget(supabase_request, frame_bytes: int, looku
     return {"allowed": True, "providerQuotaEnforcedRemotely": True}
 
 
-async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state, *, priority_mints=None):
+async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state, *, priority_mints=None, persist_trade_event=None):
     """Use only Standard logsSubscribe, four mint filters, and persistent hard budgets."""
     backoff = 15
     seen_signatures = set()
@@ -495,55 +495,49 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                     if normalized_events:
                                         for normalized_event in normalized_events:
                                             enqueue_smart_money_trade(normalized_event, source="helius")
-                                        try:
-                                            if len(normalized_events) > 1:
-                                                persisted = await supabase_request(
-                                                    "POST", "rpc/sniper_trade_upsert_batch",
-                                                    payload={"p_events": normalized_events},
-                                                )
-                                                if not isinstance(persisted, dict) or persisted.get("accepted") != len(normalized_events):
-                                                    raise RuntimeError("helius_batch_response_unavailable")
-                                                state["heliusTradeBatchRequests"] = int(state.get("heliusTradeBatchRequests", 0)) + 1
-                                                state["heliusTradeBatchEvents"] = int(state.get("heliusTradeBatchEvents", 0)) + len(normalized_events)
-                                                saved_count = len(normalized_events)
-                                            else:
-                                                persisted = await supabase_request(
-                                                    "POST", "rpc/sniper_trade_upsert",
-                                                    payload={"p_event": normalized_events[0]},
-                                                )
-                                                saved_count = 0 if isinstance(persisted, dict) and persisted.get("duplicate") else 1
-                                            state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + saved_count
-                                            state["tradesReceived"] = int(state.get("tradesReceived", 0)) + saved_count
-                                            if saved_count:
-                                                state["lastTradeAt"] = int(time.time() * 1000)
-                                            state["heliusLastSignature"] = normalized_events[-1]["signature"][:128]
-                                            state["heliusError"] = None
-                                        except asyncio.CancelledError:
-                                            raise
-                                        except Exception as exc:
-                                            # Batch RPC is idempotent by signature; if its response
-                                            # was ambiguous, the existing single-event fallback is safe.
-                                            state["heliusError"] = type(exc).__name__
-                                            log.warning("[Sniper] Helius Pump.fun batch persistence failed (%s); retrying events individually", type(exc).__name__)
-                                            for normalized in normalized_events:
+                                        if persist_trade_event is not None:
+                                            queued_count = 0
+                                            for normalized_event in normalized_events:
                                                 try:
+                                                    await persist_trade_event(normalized_event, "helius")
+                                                    queued_count += 1
+                                                except Exception as exc:
+                                                    state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
+                                                    state["heliusError"] = type(exc).__name__
+                                            state["heliusLastSignature"] = normalized_events[-1]["signature"][:128]
+                                            if queued_count == len(normalized_events):
+                                                state["heliusError"] = None
+                                        else:
+                                            try:
+                                                if len(normalized_events) > 1:
+                                                    persisted = await supabase_request(
+                                                        "POST", "rpc/sniper_trade_upsert_batch",
+                                                        payload={"p_events": normalized_events},
+                                                    )
+                                                    if not isinstance(persisted, dict) or persisted.get("accepted") != len(normalized_events):
+                                                        raise RuntimeError("helius_batch_response_unavailable")
+                                                    state["heliusTradeBatchRequests"] = int(state.get("heliusTradeBatchRequests", 0)) + 1
+                                                    state["heliusTradeBatchEvents"] = int(state.get("heliusTradeBatchEvents", 0)) + len(normalized_events)
+                                                    saved_count = len(normalized_events)
+                                                else:
                                                     persisted = await supabase_request(
                                                         "POST", "rpc/sniper_trade_upsert",
-                                                        payload={"p_event": normalized},
+                                                        payload={"p_event": normalized_events[0]},
                                                     )
-                                                    if isinstance(persisted, dict) and persisted.get("ignored"):
-                                                        state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
-                                                    elif isinstance(persisted, dict) and not persisted.get("duplicate"):
-                                                        state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + 1
-                                                        state["tradesReceived"] = int(state.get("tradesReceived", 0)) + 1
-                                                        state["lastTradeAt"] = int(time.time() * 1000)
-                                                        state["heliusLastSignature"] = normalized["signature"][:128]
-                                                        state["heliusError"] = None
-                                                except asyncio.CancelledError:
-                                                    raise
-                                                except Exception as fallback_exc:
-                                                    state["heliusError"] = type(fallback_exc).__name__
-                                                    log.warning("[Sniper] Helius Pump.fun log trade persistence failed (%s)", type(fallback_exc).__name__)
+                                                    saved_count = 0 if isinstance(persisted, dict) and persisted.get("duplicate") else 1
+                                                state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + saved_count
+                                                state["tradesReceived"] = int(state.get("tradesReceived", 0)) + saved_count
+                                                if saved_count:
+                                                    state["lastTradeAt"] = int(time.time() * 1000)
+                                                state["heliusLastSignature"] = normalized_events[-1]["signature"][:128]
+                                                state["heliusError"] = None
+                                            except asyncio.CancelledError:
+                                                raise
+                                            except Exception as exc:
+                                                state["heliusError"] = type(exc).__name__
+                                                state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + len(normalized_events)
+                                                log.warning("[Sniper] Helius Pump.fun batch persistence failed (%s); events skipped without per-event retry",
+                                                            type(exc).__name__)
                                 if lookup:
                                     seen_signatures.add(signature)
                                     if len(seen_signatures) > 2000:
@@ -595,16 +589,21 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                             state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
                                             continue
                                         enqueue_smart_money_trade(normalized, source="helius")
-                                        persisted = await supabase_request(
-                                            "POST", "rpc/sniper_trade_upsert",
-                                            payload={"p_event": normalized},
-                                        )
-                                        if not isinstance(persisted, dict) or not persisted.get("duplicate"):
-                                            state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + 1
-                                            state["tradesReceived"] = int(state.get("tradesReceived", 0)) + 1
-                                            state["lastTradeAt"] = int(time.time() * 1000)
-                                        state["heliusLastSignature"] = signature[:128]
-                                        state["heliusError"] = None
+                                        if persist_trade_event is not None:
+                                            await persist_trade_event(normalized, "helius")
+                                            state["heliusLastSignature"] = signature[:128]
+                                            state["heliusError"] = None
+                                        else:
+                                            persisted = await supabase_request(
+                                                "POST", "rpc/sniper_trade_upsert",
+                                                payload={"p_event": normalized},
+                                            )
+                                            if not isinstance(persisted, dict) or not persisted.get("duplicate"):
+                                                state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + 1
+                                                state["tradesReceived"] = int(state.get("tradesReceived", 0)) + 1
+                                                state["lastTradeAt"] = int(time.time() * 1000)
+                                            state["heliusLastSignature"] = signature[:128]
+                                            state["heliusError"] = None
                                     except asyncio.CancelledError:
                                         raise
                                     except Exception as exc:
