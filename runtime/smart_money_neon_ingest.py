@@ -1,0 +1,176 @@
+"""Non-blocking Neon ingestion for Smart Money trade observations.
+
+The existing Sniper persistence path remains authoritative for Live and Paper.
+This bounded side-channel feeds only the Neon Smart Money paper copier.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+log = logging.getLogger("zombcash.sniper.smart_money_ingest")
+MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+QUEUE_LIMIT = 5000
+BATCH_SIZE = 250
+FLUSH_SECONDS = 1.0
+_pool = None
+_queue: asyncio.Queue | None = None
+_dropped = 0
+
+
+def _number(value: Any) -> float | None:
+    try:
+        result = float(value)
+        if result != result or abs(result) == float("inf") or result <= 0:
+            return None
+        return result
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def normalize_observation(event: dict, source: str | None = None) -> dict | None:
+    """Map already-normalized feed events to one strict observation shape."""
+    if not isinstance(event, dict):
+        return None
+    mint = str(event.get("mint") or "").strip()
+    wallet = str(event.get("trader") or event.get("wallet") or event.get("user") or "").strip()
+    signature = str(event.get("signature") or "").strip()
+    side = str(event.get("side") or "").strip().lower()
+    sol_amount = _number(event.get("solAmount", event.get("sol_amount")))
+    token_amount = _number(event.get("tokenAmount", event.get("token_amount")))
+    raw_time = event.get("eventAt", event.get("event_at"))
+    try:
+        if isinstance(raw_time, (int, float)):
+            event_at = datetime.fromtimestamp(raw_time / 1000 if raw_time > 10**12 else raw_time, timezone.utc)
+        elif raw_time:
+            event_at = datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
+            if event_at.tzinfo is None:
+                event_at = event_at.replace(tzinfo=timezone.utc)
+        else:
+            event_at = datetime.now(timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    if not MINT_RE.fullmatch(mint) or not wallet or not signature or side not in {"buy", "sell"}:
+        return None
+    if sol_amount is None or token_amount is None:
+        return None
+    observed_source = str(source or event.get("source") or "unknown")[:48]
+    return {
+        "signature": signature[:160],
+        "mint": mint,
+        "wallet": wallet[:64],
+        "side": side,
+        "sol_amount": sol_amount,
+        "token_amount": token_amount,
+        "event_at": event_at,
+        "source": observed_source,
+    }
+
+
+def enqueue_smart_money_trade(event: dict, source: str | None = None) -> bool:
+    """Queue an observation without awaiting network or database work."""
+    global _queue, _dropped
+    normalized = normalize_observation(event, source)
+    if normalized is None:
+        return False
+    if _queue is None:
+        _queue = asyncio.Queue(maxsize=QUEUE_LIMIT)
+    try:
+        _queue.put_nowait(normalized)
+        return True
+    except asyncio.QueueFull:
+        _dropped += 1
+        if _dropped == 1 or _dropped % 100 == 0:
+            log.warning("[SmartMoney Neon] ingestion queue full; dropped=%s", _dropped)
+        return False
+
+
+async def _ensure_pool():
+    global _pool
+    if _pool is not None:
+        return _pool
+    dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
+    if not dsn:
+        return None
+    try:
+        import asyncpg
+        _pool = await asyncpg.create_pool(
+            dsn=dsn, min_size=1, max_size=2, command_timeout=10,
+            statement_cache_size=0,
+            server_settings={"application_name": "zombcash-smart-money-ingestion"},
+        )
+        return _pool
+    except Exception as exc:
+        log.warning("[SmartMoney Neon] ingestion connection unavailable (%s)", type(exc).__name__)
+        return None
+
+
+INSERT_SQL = """
+INSERT INTO analytics.smart_money_trade_observations
+    (signature,mint,wallet,side,sol_amount,token_amount,event_at,source)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+ON CONFLICT (signature) DO NOTHING
+"""
+
+
+async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
+    """Drain bounded observations and refresh wallet scores on a low-frequency cadence."""
+    global _pool
+    if os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
+        feed_state["smartMoneyIngestionStatus"] = "disabled_by_config"
+        return
+    if os.getenv("SMART_MONEY_SHADOW_MODE", "paper").strip().lower() != "paper":
+        feed_state["smartMoneyIngestionStatus"] = "blocked_non_paper_mode"
+        return
+    if _queue is None:
+        globals()["_queue"] = asyncio.Queue(maxsize=QUEUE_LIMIT)
+    queue = _queue
+    last_refresh = 0.0
+    while True:
+        try:
+            pool = await _ensure_pool()
+            if pool is None:
+                feed_state["smartMoneyIngestionStatus"] = "waiting_for_neon"
+                await asyncio.sleep(15)
+                continue
+            batch = []
+            try:
+                first = await asyncio.wait_for(queue.get(), timeout=FLUSH_SECONDS)
+                batch.append(first)
+            except asyncio.TimeoutError:
+                pass
+            while len(batch) < BATCH_SIZE:
+                try:
+                    batch.append(queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            if batch:
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        await conn.executemany(INSERT_SQL, [
+                            (x["signature"], x["mint"], x["wallet"], x["side"],
+                             x["sol_amount"], x["token_amount"], x["event_at"], x["source"])
+                            for x in batch
+                        ])
+                for _ in batch:
+                    queue.task_done()
+                feed_state["smartMoneyIngestionPersisted"] = int(feed_state.get("smartMoneyIngestionPersisted", 0)) + len(batch)
+                feed_state["smartMoneyIngestionLastAt"] = int(time.time() * 1000)
+            if time.monotonic() - last_refresh >= 120:
+                async with pool.acquire() as conn:
+                    result = await conn.fetchrow("SELECT * FROM analytics.refresh_smart_money_scores()")
+                feed_state["smartMoneyIngestionLastRefresh"] = dict(result) if result else {}
+                last_refresh = time.monotonic()
+            feed_state["smartMoneyIngestionQueue"] = queue.qsize()
+            feed_state["smartMoneyIngestionStatus"] = "ok"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            feed_state["smartMoneyIngestionStatus"] = "partial_error"
+            log.warning("[SmartMoney Neon] ingestion batch failed (%s)", type(exc).__name__)
+            await asyncio.sleep(3)
