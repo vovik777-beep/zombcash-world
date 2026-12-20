@@ -4548,12 +4548,12 @@ async def sniper_wallet_reconciliation_scan(request):
 
         # Keep each page bounded: one getTransaction call is made for every
         # signature, and archival providers can rate-limit bursts of sequential calls.
-        timeout = ClientTimeout(total=90, connect=5)
+        timeout = ClientTimeout(total=8, connect=3)
         async with ClientSession(timeout=timeout) as session:
             async def rpc(method, params, request_id):
                 retryable_statuses = {429, 500, 502, 503, 504}
                 retryable_rpc_codes = {-32004, -32005, -32603}
-                for attempt in range(4):
+                for attempt in range(3):
                     retry_after = None
                     try:
                         async with session.post(
@@ -4562,7 +4562,7 @@ async def sniper_wallet_reconciliation_scan(request):
                             headers={"Content-Type": "application/json"},
                         ) as response:
                             if response.status != 200:
-                                if response.status not in retryable_statuses or attempt == 3:
+                                if response.status not in retryable_statuses or attempt == 2:
                                     raise RuntimeError("Archival RPC returned a non-200 response")
                                 retry_after = response.headers.get("Retry-After")
                                 body = None
@@ -4574,13 +4574,13 @@ async def sniper_wallet_reconciliation_scan(request):
                             error = body.get("error")
                             if error:
                                 code = error.get("code") if isinstance(error, dict) else None
-                                if code not in retryable_rpc_codes or attempt == 3:
+                                if code not in retryable_rpc_codes or attempt == 2:
                                     raise RuntimeError("Archival RPC returned an error")
                                 retry_after = None
                             else:
                                 return body.get("result")
                     except (asyncio.TimeoutError, aiohttp.ClientConnectionError):
-                        if attempt == 3:
+                        if attempt == 2:
                             raise RuntimeError("Archival RPC request timed out")
                     delay = min(4.0, 0.75 * (2 ** attempt))
                     try:
@@ -4612,7 +4612,7 @@ async def sniper_wallet_reconciliation_scan(request):
             if not isinstance(target_balance_lamports, int) or isinstance(target_balance_lamports, bool):
                 raise RuntimeError("Persisted reconciliation balance snapshot is unavailable")
 
-            options = {"limit": 10, "commitment": "confirmed"}
+            options = {"limit": 2, "commitment": "confirmed"}
             if cursor:
                 options["before"] = cursor
             page = await rpc("getSignaturesForAddress", [public_key, options], 2)
