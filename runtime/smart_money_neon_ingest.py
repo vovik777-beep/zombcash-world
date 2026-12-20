@@ -20,6 +20,7 @@ BATCH_SIZE = 250
 FLUSH_SECONDS = 1.0
 _pool = None
 _queue: asyncio.Queue | None = None
+_candidate_queue: asyncio.Queue | None = None
 _dropped = 0
 
 
@@ -90,6 +91,39 @@ def enqueue_smart_money_trade(event: dict, source: str | None = None) -> bool:
         return False
 
 
+def _number_or_zero(value: Any) -> float:
+    try:
+        result = float(value)
+        return result if result == result and abs(result) != float("inf") else 0.0
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def enqueue_smart_money_candidate(row: dict) -> bool:
+    """Queue the latest bounded market snapshot used by existing copy eligibility gates."""
+    global _candidate_queue
+    if not isinstance(row, dict):
+        return False
+    mint = str(row.get("mint") or "").strip()
+    if not MINT_RE.fullmatch(mint):
+        return False
+    if _candidate_queue is None:
+        _candidate_queue = asyncio.Queue(maxsize=1000)
+    payload = {
+        "mint": mint,
+        "liquidity_usd": _number_or_zero(row.get("liquidity_usd")),
+        "volume_h1_usd": _number_or_zero(row.get("volume_h1_usd")),
+        "buys_m5": int(_number_or_zero(row.get("buys_m5"))),
+        "sells_m5": int(_number_or_zero(row.get("sells_m5"))),
+        "change_m5_pct": _number_or_zero(row.get("change_m5_pct")),
+    }
+    try:
+        _candidate_queue.put_nowait(payload)
+        return True
+    except asyncio.QueueFull:
+        return False
+
+
 async def _ensure_pool():
     global _pool
     if _pool is not None:
@@ -110,6 +144,16 @@ async def _ensure_pool():
         return None
 
 
+CANDIDATE_UPSERT_SQL = """
+INSERT INTO analytics.smart_money_discovery_candidates
+    (mint,liquidity_usd,volume_h1_usd,buys_m5,sells_m5,change_m5_pct,updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,now())
+ON CONFLICT (mint) DO UPDATE SET
+    liquidity_usd=EXCLUDED.liquidity_usd, volume_h1_usd=EXCLUDED.volume_h1_usd,
+    buys_m5=EXCLUDED.buys_m5, sells_m5=EXCLUDED.sells_m5,
+    change_m5_pct=EXCLUDED.change_m5_pct, updated_at=now()
+"""
+
 INSERT_SQL = """
 INSERT INTO analytics.smart_money_trade_observations
     (signature,mint,wallet,side,sol_amount,token_amount,event_at,source)
@@ -129,7 +173,10 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
         return
     if _queue is None:
         globals()["_queue"] = asyncio.Queue(maxsize=QUEUE_LIMIT)
+    if _candidate_queue is None:
+        globals()["_candidate_queue"] = asyncio.Queue(maxsize=1000)
     queue = _queue
+    candidate_queue = _candidate_queue
     last_refresh = 0.0
     while True:
         try:
@@ -161,12 +208,28 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
                     queue.task_done()
                 feed_state["smartMoneyIngestionPersisted"] = int(feed_state.get("smartMoneyIngestionPersisted", 0)) + len(batch)
                 feed_state["smartMoneyIngestionLastAt"] = int(time.time() * 1000)
+            candidate_batch = []
+            while len(candidate_batch) < 100:
+                try:
+                    candidate_batch.append(candidate_queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            if candidate_batch:
+                async with pool.acquire() as conn:
+                    await conn.executemany(CANDIDATE_UPSERT_SQL, [
+                        (x["mint"], x["liquidity_usd"], x["volume_h1_usd"],
+                         x["buys_m5"], x["sells_m5"], x["change_m5_pct"])
+                        for x in candidate_batch
+                    ])
+                for _ in candidate_batch:
+                    candidate_queue.task_done()
             if time.monotonic() - last_refresh >= 60:
                 async with pool.acquire() as conn:
                     result = await conn.fetchrow("SELECT * FROM analytics.refresh_smart_money_scores()")
                 feed_state["smartMoneyIngestionLastRefresh"] = dict(result) if result else {}
                 last_refresh = time.monotonic()
             feed_state["smartMoneyIngestionQueue"] = queue.qsize()
+            feed_state["smartMoneyIngestionCandidateQueue"] = candidate_queue.qsize()
             feed_state["smartMoneyIngestionStatus"] = "ok"
         except asyncio.CancelledError:
             raise
