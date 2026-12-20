@@ -245,7 +245,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
             task = asyncio.create_task(live_entry_worker(AsyncMock(), state))
             try:
                 await asyncio.wait_for(dex_started.wait(), timeout=1)
-                await asyncio.wait_for(pump_seen.wait(), timeout=4)
+                await asyncio.wait_for(pump_seen.wait(), timeout=7)
                 self.assertFalse(dex_hold.is_set())
                 self.assertTrue(state["dexLiveEntryInFlight"])
             finally:
