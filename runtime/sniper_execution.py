@@ -2172,6 +2172,23 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         if not isinstance(value, dict) or "err" not in value:
             raise LiveExecutionError("pump_buy_cost_check_unavailable")
         if value["err"] is not None:
+            # Preserve the fail-closed behavior, but retain enough sanitized
+            # simulation evidence to identify the actual Pump/Solana failure.
+            sim_logs = value.get("logs") if isinstance(value.get("logs"), list) else []
+            safe_logs = [
+                re.sub(r"\s+", " ", str(line))[:350]
+                for line in sim_logs[:12]
+                if line is not None
+            ]
+            try:
+                sim_error = json.dumps(value["err"], sort_keys=True, separators=(",", ":"))[:500]
+            except Exception:
+                sim_error = type(value["err"]).__name__
+            log.warning(
+                "Live BUY cost simulation rejected mint=%s error=%s logs=%s units_consumed=%s",
+                mint, sim_error, safe_logs,
+                value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
+            )
             raise LiveExecutionError("pump_buy_cost_simulation_rejected")
         value["_pump_simulation_account_keys"] = account_addresses if request_accounts is not None else []
         return value

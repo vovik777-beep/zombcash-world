@@ -235,6 +235,7 @@ async def process_live_entry_candidates(
                 "mayhem_status_unverified", "mayhem_token_excluded",
                 "pump_curve_already_completed", "pump_curve_reserves_unverified",
                 "pump_curve_real_reserves_below_minimum", "pump_curve_non_sol_quote_unsupported",
+                "pump_buy_cost_simulation_rejected", "pump_buy_cost_over_cap",
                 "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
                 "dex_mint_safety_unverified", "dex_mint_authority_active",
                 "dex_mint_layout_unverified", "dex_mint_extension_unsafe",
