@@ -4612,7 +4612,7 @@ async def sniper_wallet_reconciliation_scan(request):
             if not isinstance(target_balance_lamports, int) or isinstance(target_balance_lamports, bool):
                 raise RuntimeError("Persisted reconciliation balance snapshot is unavailable")
 
-            options = {"limit": 25, "commitment": "confirmed"}
+            options = {"limit": 10, "commitment": "confirmed"}
             if cursor:
                 options["before"] = cursor
             page = await rpc("getSignaturesForAddress", [public_key, options], 2)
