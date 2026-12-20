@@ -5416,6 +5416,7 @@ async def survivor_profile_settings(request):
         row = rows[0]
         if not bool(row.get("presence_visible", True)):
             await _supabase_request("DELETE", "survivor_presence", params={"telegram_id": "eq." + telegram_id})
+        _SURVIVOR_LEADERBOARD_CACHE["expires_at"] = 0.0
         return web.json_response({"ok": True, "profile": {
             "publicDisplayName": (row.get("public_display_name") if row.get("display_name_customized") else (("@" + str(row.get("username")).lstrip("@")) if row.get("username") else (row.get("first_name") or row.get("public_display_name")))),
             "displayNameCustomized": bool(row.get("display_name_customized", False)),
