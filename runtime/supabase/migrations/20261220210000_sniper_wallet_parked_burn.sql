@@ -56,6 +56,16 @@ begin
         raise exception 'parked_burn_claim_invalid';
     end if;
 
+    -- Serialize this claim with live-order inserts and wallet withdrawals.
+    -- All three paths acquire wallet first, then wallet+mint, avoiding races
+    -- where both sides pass their existence checks before either commits.
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet:' || p_wallet_id::text, 0)
+    );
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet-mint:' || p_wallet_id::text || ':' || p_mint, 0)
+    );
+
     select p.* into v_position
       from sniper.positions p
      where p.id = p_position_id
@@ -330,6 +340,14 @@ security definer
 set search_path = ''
 as $$
 begin
+    -- Match the lock order used by sniper_wallet_burn_claim.
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet:' || new.wallet_id::text, 0)
+    );
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet-mint:' || new.wallet_id::text || ':' || new.mint, 0)
+    );
+
     if exists (
         select 1 from sniper.wallet_burns b
          where b.wallet_id = new.wallet_id
@@ -354,6 +372,11 @@ security definer
 set search_path = ''
 as $$
 begin
+    -- Wallet-level lock serializes withdrawals against every parked burn.
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet:' || new.wallet_id::text, 0)
+    );
+
     if exists (
         select 1 from sniper.wallet_burns b
          where b.wallet_id = new.wallet_id
