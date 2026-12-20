@@ -1097,8 +1097,6 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
                 max_slippage_bps=100,
             )
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
@@ -1133,3 +1131,6 @@ class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         reverse_quote.assert_awaited_once()
         guard.assert_awaited_once()
         http_session.assert_not_called()
+
+if __name__ == "__main__":
+    unittest.main()
