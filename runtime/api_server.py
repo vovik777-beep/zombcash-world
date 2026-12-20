@@ -4463,7 +4463,7 @@ async def sniper_wallet_activity(request):
             before = str(request.query.get("before", "")).strip()
             if before and (len(before) > 100 or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]+", before)):
                 return web.json_response({"error": "Invalid activity cursor."}, status=400)
-            signature_options = {"limit": 2, "commitment": "confirmed"}
+            signature_options = {"limit": 10, "commitment": "confirmed"}
             if before:
                 signature_options["before"] = before
             items = await solana_rpc(
