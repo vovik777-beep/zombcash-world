@@ -202,9 +202,7 @@ BEGIN
     E'    IF pg_catalog.current_setting(''app.sniper_boost_listing_authorized'', true) IS DISTINCT FROM ''on'' THEN\n'
     || old_block ||
     E'    END IF;\n';
-  definition := pg_catalog.overlay(
-    definition placing new_block from start_at for end_at - start_at
-  );
+  definition := OVERLAY(definition PLACING new_block FROM start_at FOR end_at - start_at);
   EXECUTE definition;
 END;
 $migration$;
