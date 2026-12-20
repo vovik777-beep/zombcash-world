@@ -72,3 +72,13 @@ def test_database_advisory_locks_serialize_burns_orders_and_withdrawals():
     assert "pg_advisory_xact_lock" in claim
     assert "pg_advisory_xact_lock" in order_trigger
     assert "pg_advisory_xact_lock" in withdrawal_trigger
+
+
+def test_wallet_api_enables_burn_only_after_successful_server_reconciliation():
+    api = (ROOT / "api_server.py").read_text(encoding="utf-8")
+    balance = api.split("async def sniper_wallet_balance(request):", 1)[1].split(
+        "async def _sniper_enrich_wallet_activity(", 1
+    )[0]
+    assert "burn_available = False" in balance
+    assert "burn_available = isinstance(burn_rows, list)" in balance
+    assert '"burnAvailable": burn_available' in balance
