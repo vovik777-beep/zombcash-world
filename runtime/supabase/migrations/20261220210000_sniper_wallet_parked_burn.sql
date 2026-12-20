@@ -56,16 +56,6 @@ begin
         raise exception 'parked_burn_claim_invalid';
     end if;
 
-    -- Serialize this claim with live-order inserts and wallet withdrawals.
-    -- All three paths acquire wallet first, then wallet+mint, avoiding races
-    -- where both sides pass their existence checks before either commits.
-    perform pg_advisory_xact_lock(
-        hashtextextended('sniper-wallet:' || p_wallet_id::text, 0)
-    );
-    perform pg_advisory_xact_lock(
-        hashtextextended('sniper-wallet-mint:' || p_wallet_id::text || ':' || p_mint, 0)
-    );
-
     select p.* into v_position
       from sniper.positions p
      where p.id = p_position_id
@@ -79,6 +69,16 @@ begin
     if not found then
         raise exception 'parked_position_not_current';
     end if;
+
+    -- Lock the position before the shared wallet/mint locks. This avoids
+    -- holding the wallet lock while waiting on a position row that a SELL
+    -- transaction may already own before its live-order trigger runs.
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet:' || p_wallet_id::text, 0)
+    );
+    perform pg_advisory_xact_lock(
+        hashtextextended('sniper-wallet-mint:' || p_wallet_id::text || ':' || p_mint, 0)
+    );
 
     if p_amount_raw <> trunc(v_position.quantity * power(10::numeric, p_decimals)) then
         raise exception 'parked_burn_must_equal_tracked_quantity';
