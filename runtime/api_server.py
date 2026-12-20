@@ -3612,7 +3612,7 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
 
 _SNIPER_DASHBOARD_CACHE = {}
 _SNIPER_DASHBOARD_INFLIGHT = {}
-_SNIPER_DASHBOARD_CACHE_TTL_SECONDS = 5.0
+_SNIPER_DASHBOARD_CACHE_TTL_SECONDS = 15.0
 
 
 async def _sniper_dashboard_snapshot(telegram_id):
