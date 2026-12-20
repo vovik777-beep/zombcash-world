@@ -6081,75 +6081,13 @@ async def website_assistant_status(request):
 
 
 
-async def _sniper_live_reconciliation_worker(state):
-    """Continuously reconcile ambiguous orders and confirmed fills without broadcasting."""
-    from sniper_live_lifecycle import (
-        reconcile_confirmed_live_orders,
-        reconcile_unknown_live_orders,
-    )
-    while True:
-        try:
-            unknown = await reconcile_unknown_live_orders(_supabase_request, limit=20)
-            confirmed = await reconcile_confirmed_live_orders(_supabase_request, limit=20)
-            signed_candidates = unknown.get("unknown_sell_orders")
-            unsigned_candidates = []
-            try:
-                result = await _supabase_request(
-                    "POST", "rpc/sniper_live_unsigned_unknown_sell_candidates", payload={}
-                )
-                unsigned_candidates = result if isinstance(result, list) else []
-            except Exception as exc:
-                # The RPC is deployed by a separate Supabase migration. Keep
-                # signed-order reconciliation and confirmed-fill accounting
-                # alive if that migration has not yet been applied.
-                log.warning(
-                    "[Sniper] Unsigned unknown SELL recovery RPC unavailable (%s); signed reconciliation continues",
-                    type(exc).__name__,
-                )
-            combined_candidates = [
-                item for item in (
-                    (signed_candidates if isinstance(signed_candidates, list) else [])
-                    + unsigned_candidates
-                )
-                if isinstance(item, dict)
-                and str(item.get("side") or "").lower() == "sell"
-            ]
-            state["liveUnknownSellOrders"] = combined_candidates
-            state["liveUnknownSellOrdersAt"] = time.monotonic()
-            if combined_candidates:
-                log.info(
-                    "[Sniper] Live unknown SELL recovery candidates signed=%s unsigned=%s",
-                    len(signed_candidates or []) if isinstance(signed_candidates, list) else 0,
-                    len(unsigned_candidates or []) if isinstance(unsigned_candidates, list) else 0,
-                )
-            if any((unknown.get("checked"), confirmed.get("checked"), unknown.get("errors"), confirmed.get("errors"))):
-                log.info(
-                    "Sniper Live reconciliation unknown=%s confirmed=%s fills_applied=%s pending=%s errors=%s",
-                    unknown.get("checked", 0), unknown.get("confirmed", 0),
-                    confirmed.get("applied", 0),
-                    unknown.get("pending", 0) + confirmed.get("pending", 0),
-                    unknown.get("errors", 0) + confirmed.get("errors", 0),
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
-                log.debug("Sniper Live reconciliation paused by shared Supabase circuit breaker")
-            else:
-                log.warning("Sniper Live reconciliation worker failed (%s)", type(exc).__name__)
-        await asyncio.sleep(10)
-
-
 async def _start_sniper_live_workers(application):
-    """Start API-owned reconciliation only; launch-feed owns the Live entry/exit workers."""
-    state = {}
-    application["sniper_live_state"] = state
+    """Launch-feed owns Live fill reconciliation; API owns only approved rent reclaim."""
     from sniper_rent_reclaim import run_approved_reclaim
     application["sniper_live_tasks"] = [
-        asyncio.create_task(_sniper_live_reconciliation_worker(state), name="sniper-live-reconciliation-worker"),
         asyncio.create_task(run_approved_reclaim(_supabase_request), name="sniper-approved-rent-reclaim"),
     ]
-    log.info("Sniper Live reconciliation worker scheduled; entry and exit workers are owned by the launch feed")
+    log.info("Sniper Live reconciliation is owned by the launch feed; API scheduled approved rent reclaim only")
 
 async def _stop_sniper_live_workers(application):
     tasks = application.get("sniper_live_tasks") or []
