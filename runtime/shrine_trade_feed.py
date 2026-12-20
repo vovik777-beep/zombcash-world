@@ -9,6 +9,7 @@ import time
 import zlib
 
 from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, WSMsgType
+from smart_money_neon_ingest import enqueue_smart_money_trade
 
 log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -835,6 +836,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         )
                         if not normalized:
                             return None
+                        enqueue_smart_money_trade(normalized, source="shrine")
                         try:
                             persist_started = time.monotonic()
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
