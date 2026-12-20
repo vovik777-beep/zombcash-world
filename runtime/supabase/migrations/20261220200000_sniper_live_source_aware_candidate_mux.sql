@@ -97,10 +97,8 @@ LEFT JOIN LATERAL (
       ) raw ON true
       WHERE jsonb_typeof(raw.detail) = 'object'
         AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at') IS NOT NULL
-        AND pg_catalog.pg_input_is_valid(
-          COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'),
-          'timestamptz'
-        )
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at')
+          ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
         AND (COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'))::timestamptz
             <= m.entry_at
       ORDER BY k.source_key
@@ -113,10 +111,8 @@ LEFT JOIN LATERAL (
       ) raw ON true
       WHERE jsonb_typeof(raw.detail) = 'object'
         AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at') IS NOT NULL
-        AND pg_catalog.pg_input_is_valid(
-          COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'),
-          'timestamptz'
-        )
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at')
+          ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
         AND (COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'))::timestamptz
             <= m.entry_at
     ), '{}'::jsonb) AS source_details
