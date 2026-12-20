@@ -7,6 +7,10 @@ CREATE TABLE IF NOT EXISTS sniper.boost_listing_live_settings (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Keep the per-user switch private like the other sniper control tables.
+ALTER TABLE sniper.boost_listing_live_settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE sniper.boost_listing_live_settings FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION public.sniper_live_boost_listing_entry_candidates()
 RETURNS TABLE(
   telegram_id bigint,
