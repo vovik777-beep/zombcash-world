@@ -657,7 +657,15 @@ async def submit_live_order(
     # all fail-closed checks still run before order preparation.
     dex_buy = side == "buy" and pool in {"jupiter", "boost_listing"}
     boost_listing_buy = side == "buy" and pool == "boost_listing"
-    if dex_buy:
+    if boost_listing_buy:
+        # The dedicated order-prepare RPC performs the authoritative, fresh
+        # Boost/Listing membership check. Do not apply the DEX strategy gate.
+        settings = await supabase_request(
+            "POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": telegram_id},
+        )
+        curve_state = None
+    elif dex_buy:
         settings, authorized = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
             supabase_request("POST", "rpc/sniper_live_dex_entry_allowed_v2", payload={
