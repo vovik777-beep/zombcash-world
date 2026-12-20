@@ -78,9 +78,13 @@ async def _build_signed_burn(
     ledger_raw = int(
         (position_quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN)
     )
-    amount_raw = min(chain_raw, ledger_raw)
-    if amount_raw <= 0:
+    if ledger_raw <= 0:
         raise BurnError("parked_position_has_no_confirmed_burnable_balance")
+    if chain_raw < ledger_raw:
+        raise BurnError("confirmed_balance_below_tracked_parked_quantity")
+    # Burn exactly the tracked parked quantity, never a partial amount and
+    # never any untracked surplus in the wallet.
+    amount_raw = ledger_raw
 
     # Reject frozen accounts before constructing a transaction. The on-chain
     # simulation below remains the final authority for Token-2022 extensions.
@@ -309,9 +313,11 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     if chain_raw <= 0 or not accounts:
         raise BurnError("confirmed_token_balance_empty")
     ledger_raw = int((quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN))
-    preflight_raw = min(chain_raw, ledger_raw)
-    if preflight_raw <= 0:
+    if ledger_raw <= 0:
         raise BurnError("parked_position_has_no_confirmed_burnable_balance")
+    if chain_raw < ledger_raw:
+        raise BurnError("confirmed_balance_below_tracked_parked_quantity")
+    preflight_raw = ledger_raw
     await _preflight_no_safe_sell(
         int(telegram_id), mint,
         Decimal(preflight_raw) / (Decimal(10) ** decimals),
