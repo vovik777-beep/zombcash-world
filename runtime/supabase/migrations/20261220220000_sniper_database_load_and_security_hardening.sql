@@ -178,3 +178,71 @@ BEGIN
     EXECUTE v_definition;
 END;
 $dashboard$;
+
+
+-- Reuse one 15-minute candidate-trade scan for both trade metrics and buyer
+-- concentration. Previously token_trades was scanned once for trade_metrics
+-- and again for wallet_buys, on every scheduled refresh.
+DO $discovery$
+DECLARE
+    v_definition text;
+    v_old text := $old$
+  trade_metrics as (
+    select
+      t.mint,
+      count(distinct t.trader) filter (where lower(t.side) in ('buy','b') and t.event_at >= now() - interval '5 minutes')::integer as buyers_5m,
+      count(distinct t.trader) filter (where lower(t.side) in ('buy','b') and t.event_at >= now() - interval '15 minutes')::integer as buyers_15m,
+      coalesce(sum(t.sol_amount) filter (where lower(t.side) in ('buy','b') and t.event_at >= now() - interval '5 minutes'),0) as buy_sol_5m,
+      coalesce(sum(t.sol_amount) filter (where lower(t.side) in ('sell','s') and t.event_at >= now() - interval '5 minutes'),0) as sell_sol_5m,
+      max(t.event_at) as last_trade_at
+    from sniper.token_trades t join candidate_set c on c.mint=t.mint
+    where t.event_at >= now() - interval '15 minutes' and nullif(t.trader,'') is not null
+    group by t.mint
+  ),
+  wallet_buys as (
+    select t.mint, t.trader, sum(t.sol_amount) as wallet_buy_sol
+    from sniper.token_trades t join candidate_set c on c.mint=t.mint
+    where lower(t.side) in ('buy','b') and t.event_at >= now() - interval '5 minutes'
+      and nullif(t.trader,'') is not null
+    group by t.mint, t.trader
+  ),
+$old$;
+    v_new text := $new$
+  candidate_trades as materialized (
+    select t.mint, t.trader, lower(t.side) as side, t.sol_amount, t.event_at
+    from sniper.token_trades t
+    join candidate_set c on c.mint=t.mint
+    where t.event_at >= now() - interval '15 minutes'
+      and nullif(t.trader,'') is not null
+  ),
+  trade_metrics as (
+    select
+      t.mint,
+      count(distinct t.trader) filter (where t.side in ('buy','b') and t.event_at >= now() - interval '5 minutes')::integer as buyers_5m,
+      count(distinct t.trader) filter (where t.side in ('buy','b'))::integer as buyers_15m,
+      coalesce(sum(t.sol_amount) filter (where t.side in ('buy','b') and t.event_at >= now() - interval '5 minutes'),0) as buy_sol_5m,
+      coalesce(sum(t.sol_amount) filter (where t.side in ('sell','s') and t.event_at >= now() - interval '5 minutes'),0) as sell_sol_5m,
+      max(t.event_at) as last_trade_at
+    from candidate_trades t
+    group by t.mint
+  ),
+  wallet_buys as (
+    select t.mint, t.trader, sum(t.sol_amount) as wallet_buy_sol
+    from candidate_trades t
+    where t.side in ('buy','b') and t.event_at >= now() - interval '5 minutes'
+    group by t.mint, t.trader
+  ),
+$old$;
+BEGIN
+    SELECT pg_catalog.pg_get_functiondef(
+        'public.sniper_discovery_refresh_metrics()'::regprocedure
+    ) INTO v_definition;
+
+    IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+        RAISE EXCEPTION 'Discovery trade aggregation pattern changed; refusing partial optimization';
+    END IF;
+
+    v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+    EXECUTE v_definition;
+END;
+$discovery$;
