@@ -124,64 +124,37 @@ async def _fetch_sol_prices(session: Any, mints: list[str]) -> dict[str, float]:
     return prices
 
 
-async def _read_source_enabled(supabase_request) -> bool:
-    """Read the existing admin-only switch; failures fail closed for new entries."""
-    rows = await supabase_request(
-        "GET",
-        "sniper_smart_money_source_settings",
-        params={"select": "enabled", "singleton": "eq.true", "limit": "1"},
-    )
-    return bool(isinstance(rows, list) and rows and rows[0].get("enabled") is True)
-
-
-async def _copy_recent_signals(supabase_request, pool, now: datetime) -> list[dict]:
-    """Copy only fresh source signals into Neon; never read/write Supabase positions."""
-    cutoff = (now - timedelta(seconds=SIGNAL_MAX_AGE_SECONDS)).isoformat()
-    rows = await supabase_request(
-        "GET",
-        "sniper_smart_money_copy_signals",
-        params={
-            "select": "signature,wallet,mint,event_at,wallet_score,wallet_win_rate,"
-                      "market_liquidity_usd,market_volume_h1_usd,status,created_at",
-            "status": "eq.shadow_only",
-            "event_at": f"gte.{cutoff}",
-            "order": "event_at.asc",
-            "limit": "200",
-        },
-    )
-    if not isinstance(rows, list):
-        return []
-    fresh = [row for row in rows if isinstance(row, dict) and _fresh_signal(row, now)]
-    if not fresh:
-        return []
+async def _read_source_enabled(pool) -> bool:
     async with pool.acquire() as conn:
-        async with conn.transaction():
-            for row in fresh:
-                event_at = _timestamp(row.get("event_at"))
-                if event_at is None:
-                    continue
-                await conn.execute(
-                    SIGNAL_INSERT_SQL,
-                    str(row["signature"]),
-                    str(row.get("wallet") or ""),
-                    str(row["mint"]),
-                    event_at,
-                    _number(row.get("wallet_score")),
-                    _number(row.get("wallet_win_rate")),
-                    _number(row.get("market_liquidity_usd")),
-                    _number(row.get("market_volume_h1_usd")),
-                    _timestamp(row.get("created_at")),
-                )
-    return fresh
+        return bool(await conn.fetchval(
+            "SELECT enabled FROM analytics.smart_money_shadow_settings WHERE singleton=TRUE"
+        ))
 
 
-async def _run_paper_sweep(supabase_request, pool, feed_state: dict) -> dict[str, int]:
+async def _copy_recent_signals(pool, now: datetime) -> list[dict]:
+    cutoff = now - timedelta(seconds=SIGNAL_MAX_AGE_SECONDS)
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT signature, wallet, mint, event_at, wallet_score, wallet_win_rate,
+                   market_liquidity_usd, market_volume_h1_usd, status, source_created_at
+            FROM analytics.smart_money_copy_signals
+            WHERE status='shadow_only' AND event_at >= $1
+            ORDER BY event_at ASC
+            LIMIT 200
+            """,
+            cutoff,
+        )
+    return [dict(row) for row in rows if _fresh_signal(dict(row), now)]
+
+
+async def _run_paper_sweep(pool, feed_state: dict) -> dict[str, int]:
     from aiohttp import ClientSession, ClientTimeout
 
     now = datetime.now(timezone.utc)
     source_enabled = False
     try:
-        source_enabled = await _read_source_enabled(supabase_request)
+        source_enabled = await _read_source_enabled(pool)
         feed_state["smartMoneyStatus"] = "shadow_collecting" if source_enabled else "disabled"
     except asyncio.CancelledError:
         raise
@@ -193,11 +166,11 @@ async def _run_paper_sweep(supabase_request, pool, feed_state: dict) -> dict[str
     signals = []
     if source_enabled:
         try:
-            signals = await _copy_recent_signals(supabase_request, pool, now)
+            signals = await _copy_recent_signals(pool, now)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("[SmartMoney Neon] read-only signal bridge failed (%s)", type(exc).__name__)
+            log.warning("[SmartMoney Neon] Neon signal read failed (%s)", type(exc).__name__)
 
     async with pool.acquire() as conn:
         opened = await conn.fetch(
@@ -320,8 +293,8 @@ async def _run_paper_sweep(supabase_request, pool, feed_state: dict) -> dict[str
     return {"signals": len(signals), "entries": entries, "exits": exits, "open": int(open_count)}
 
 
-async def smart_money_neon_shadow_worker(supabase_request, feed_state: dict) -> None:
-    """Neon-only virtual position ledger. No live order path exists in this module."""
+async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
+    """Fully Neon-backed virtual position ledger. No Supabase or live order path."""
     dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
     if not dsn:
         feed_state["smartMoneyShadowStatus"] = "disabled_no_neon_database_url"
@@ -357,7 +330,7 @@ async def smart_money_neon_shadow_worker(supabase_request, feed_state: dict) -> 
             while True:
                 started = time.monotonic()
                 try:
-                    result = await _run_paper_sweep(supabase_request, pool, feed_state)
+                    result = await _run_paper_sweep(pool, feed_state)
                     feed_state["smartMoneyShadowStatus"] = "ok"
                     feed_state["smartMoneyShadowLastResult"] = result
                 except asyncio.CancelledError:
@@ -372,6 +345,83 @@ async def smart_money_neon_shadow_worker(supabase_request, feed_state: dict) -> 
         except Exception as exc:
             feed_state["smartMoneyShadowStatus"] = "reconnecting"
             log.warning("[SmartMoney Neon] connection unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(60)
+        finally:
+            if pool is not None:
+                await pool.close()
+
+
+async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: dict) -> None:
+    """Low-frequency one-way signal sync; Copier itself never calls Supabase."""
+    dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
+    if not dsn or os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
+        return
+    try:
+        import asyncpg
+    except Exception as exc:
+        log.error("[SmartMoney Bridge] asyncpg unavailable (%s)", type(exc).__name__)
+        return
+    while True:
+        pool = None
+        try:
+            pool = await asyncpg.create_pool(
+                dsn=dsn, min_size=1, max_size=1, command_timeout=12,
+                statement_cache_size=0,
+                server_settings={"application_name": "zombcash-smart-money-signal-bridge"},
+            )
+            while True:
+                try:
+                    enabled = os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() not in {"0", "false", "off", "no"}
+                    async with pool.acquire() as conn:
+                        await conn.execute(
+                            """INSERT INTO analytics.smart_money_shadow_settings(singleton,enabled,updated_at)
+                               VALUES(TRUE,$1,now())
+                               ON CONFLICT(singleton) DO UPDATE SET enabled=EXCLUDED.enabled,updated_at=now()""",
+                            enabled,
+                        )
+                    if enabled:
+                        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=SIGNAL_MAX_AGE_SECONDS)).isoformat()
+                        rows = await supabase_request(
+                            "GET", "sniper_smart_money_copy_signals",
+                            params={
+                                "select": "signature,wallet,mint,event_at,wallet_score,wallet_win_rate,market_liquidity_usd,market_volume_h1_usd,status,created_at",
+                                "status": "eq.shadow_only", "event_at": f"gte.{cutoff}",
+                                "order": "event_at.asc", "limit": "200",
+                            },
+                        )
+                        if isinstance(rows, list) and rows:
+                            async with pool.acquire() as conn:
+                                async with conn.transaction():
+                                    for row in rows:
+                                        event_at = _timestamp(row.get("event_at"))
+                                        if event_at is None or not _fresh_signal(row, datetime.now(timezone.utc)):
+                                            continue
+                                        await conn.execute(
+                                            """INSERT INTO analytics.smart_money_copy_signals
+                                               (signature,wallet,mint,event_at,wallet_score,wallet_win_rate,
+                                                market_liquidity_usd,market_volume_h1_usd,status,source_created_at)
+                                               VALUES($1,$2,$3,$4,$5,$6,$7,$8,'shadow_only',$9)
+                                               ON CONFLICT(signature) DO NOTHING""",
+                                            str(row["signature"]), str(row.get("wallet") or ""),
+                                            str(row["mint"]), event_at, _number(row.get("wallet_score")),
+                                            _number(row.get("wallet_win_rate")),
+                                            _number(row.get("market_liquidity_usd")),
+                                            _number(row.get("market_volume_h1_usd")),
+                                            _timestamp(row.get("created_at")),
+                                        )
+                    feed_state["smartMoneyNeonBridgeStatus"] = "ok"
+                    feed_state["smartMoneyNeonBridgeLastAt"] = int(time.time() * 1000)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    feed_state["smartMoneyNeonBridgeStatus"] = "error"
+                    log.warning("[SmartMoney Bridge] sync failed (%s)", type(exc).__name__)
+                await asyncio.sleep(120)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            feed_state["smartMoneyNeonBridgeStatus"] = "reconnecting"
+            log.warning("[SmartMoney Bridge] Neon unavailable (%s)", type(exc).__name__)
             await asyncio.sleep(60)
         finally:
             if pool is not None:
