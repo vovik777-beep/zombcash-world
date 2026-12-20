@@ -46,9 +46,16 @@ WITH source_candidates AS MATERIALIZED (
         ]::text[])
         OR sk.source_key LIKE 'telegram:%'
       )
-      AND NULLIF(c.source_details -> sk.source_key ->> 'observed_at', '')::timestamptz
-          BETWEEN pg_catalog.now() - interval '180 seconds'
-              AND pg_catalog.now() + interval '5 seconds'
+      AND CASE
+        WHEN pg_catalog.pg_input_is_valid(
+          NULLIF(c.source_details -> sk.source_key ->> 'observed_at', ''),
+          'timestamptz'
+        )
+        THEN (c.source_details -> sk.source_key ->> 'observed_at')::timestamptz
+             BETWEEN pg_catalog.now() - interval '180 seconds'
+                 AND pg_catalog.now() + interval '5 seconds'
+        ELSE false
+      END
     )
 ),
 fresh_buy AS MATERIALIZED (
