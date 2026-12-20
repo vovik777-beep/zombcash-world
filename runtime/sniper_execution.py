@@ -1131,8 +1131,8 @@ async def _validate_dex_buy_quote_with_retry(
 
 
 async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint: str,
-                                  amount: float, max_slippage_bps: int) -> dict:
-    """Fail-closed cap on the complete native-SOL debit of a signed Jupiter BUY."""
+                                  amount: float, max_slippage_bps: int, raise_on_over_cap: bool = True) -> dict:
+    """Measure complete native-SOL debit; execution callers fail closed over cap."""
     try:
         transaction = VersionedTransaction.from_bytes(signed_bytes)
         message = transaction.message
@@ -1163,10 +1163,11 @@ async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint:
             "gross_debit_lamports=%d cap_lamports=%d",
             mint, cost, rent, gross_debit, cap,
         )
-        if gross_debit > cap:
+        within_cap = gross_debit <= cap
+        if not within_cap and raise_on_over_cap:
             raise LiveExecutionError("jupiter_buy_cost_over_cap")
         return {"netCostLamports": int(cost), "tokenAccountRentLamports": int(rent),
-                "grossDebitLamports": int(gross_debit), "capLamports": int(cap), "withinCap": True}
+                "grossDebitLamports": int(gross_debit), "capLamports": int(cap), "withinCap": within_cap}
     except LiveExecutionError:
         raise
     except Exception as exc:
@@ -1202,7 +1203,7 @@ async def diagnose_jupiter_buy_cost(*, public_key: str, secret_key_base58: str, 
         max_slippage_bps=max_slippage_bps)
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
     cost = await _guard_jupiter_buy_cost(signed_bytes, public_key=public_key, mint=mint,
-        amount=amount, max_slippage_bps=max_slippage_bps)
+        amount=amount, max_slippage_bps=max_slippage_bps, raise_on_over_cap=False)
     return {"ok": True, "provider": "jupiter_v2", "mint": mint, "amountSol": str(amount),
         "quotedOutAmountRaw": str(order.get("outAmount") or ""),
         "minimumOutAmountRaw": str(order.get("otherAmountThreshold") or ""),
