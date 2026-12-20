@@ -665,6 +665,33 @@ async def _discovery_pair_prices(session, mints):
     return prices
 
 
+def _discovery_paper_candidate_is_fresh(candidate, *, now=None, max_age_seconds=180):
+    """Reject missing, malformed, future-dated, and stale candidate snapshots."""
+    last_seen = str((candidate or {}).get("last_seen_at") or "")
+    if not last_seen:
+        return False
+    try:
+        observed_at = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+        if observed_at.tzinfo is None:
+            observed_at = observed_at.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        age = (current.astimezone(timezone.utc) - observed_at.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return -10 <= age <= max_age_seconds
+
+
+def _discovery_paper_exit_reason(pnl_pct, take_profit_pct, stop_loss_pct):
+    """Return a paper-only exit label using net PnL after simulated fees."""
+    if pnl_pct >= take_profit_pct:
+        return "target"
+    if pnl_pct <= -stop_loss_pct:
+        return "stop"
+    return None
+
+
 async def discovery_paper_worker(supabase_request):
     """Paper-only Discovery engine: monitor positions every 30s, refresh candidates every 120s."""
     timeout = ClientTimeout(total=18, connect=5)
@@ -753,7 +780,7 @@ async def discovery_paper_worker(supabase_request):
                                 net_sale = quantity * price * (1.0 - fee_rate) - network_fee
                                 pnl = net_sale - invested
                                 pnl_pct = pnl / invested * 100.0
-                                reason = "target" if pnl_pct >= take_profit else ("stop" if pnl_pct <= -stop_loss else None)
+                                reason = _discovery_paper_exit_reason(pnl_pct, take_profit, stop_loss)
                                 updated_at = datetime.now(timezone.utc).isoformat()
                                 patch = {
                                     "last_price_sol": price, "net_pnl_sol": pnl,
@@ -785,15 +812,7 @@ async def discovery_paper_worker(supabase_request):
                                     break
                                 if mint in open_mints:
                                     continue
-                                last_seen = str(candidate.get("last_seen_at") or "")
-                                if not last_seen:
-                                    continue
-                                try:
-                                    age = (datetime.now(timezone.utc)
-                                           - datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
-                                except Exception:
-                                    continue
-                                if age < -10 or age > 180:
+                                if not _discovery_paper_candidate_is_fresh(candidate):
                                     continue
                                 mark = cached_candidate_prices.get(mint)
                                 if not mark:
