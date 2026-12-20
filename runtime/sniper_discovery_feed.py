@@ -13,6 +13,7 @@ from urllib.parse import quote
 from aiohttp import ClientSession, ClientTimeout
 
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
+from smart_money_neon_ingest import enqueue_smart_money_candidate
 from smart_money_shadow_policy import evaluate_shadow_exit
 
 log = logging.getLogger("zombcash.sniper.discovery")
@@ -331,7 +332,10 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
     mints = (gmgn_mints + other_mints)[:max_mints]
     enriched = []
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
-        return [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
+        enriched = [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
+        for candidate in enriched:
+            enqueue_smart_money_candidate(candidate)
+        return enriched
     for offset in range(0, len(mints), 25):
         batch = mints[offset:offset + 25]
         try:
@@ -389,30 +393,9 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
         if mint not in existing_mints and any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
             enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
             existing_mints.add(mint)
+    for candidate in enriched:
+        enqueue_smart_money_candidate(candidate)
     return enriched
-
-
-async def _refresh_smart_money_phases(supabase_request):
-    """Keep scoring and ingestion in separate, bounded, sequential RPCs."""
-    result = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
-    if not isinstance(result, dict) or result.get("phase") not in {"score", "ingest"}:
-        return result  # Compatible with old RPCs and advisory-lock busy responses.
-    totals = dict(result)
-    counters = ("ingested", "wallets_updated", "signals_created", "pruned_observations")
-    last = result
-    for _ in range(2):
-        if last.get("busy") or totals.get("ingested", 0) >= 3000:
-            break
-        if last.get("phase") == "ingest" and int(last.get("ingested") or 0) < int(last.get("batch_size") or 1500):
-            break
-        await asyncio.sleep(0.25)
-        last = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
-        if not isinstance(last, dict) or last.get("phase") not in {"score", "ingest"}:
-            break
-        for key in counters:
-            totals[key] = int(totals.get(key) or 0) + int(last.get(key) or 0)
-        totals["phase"] = last["phase"]
-    return totals
 
 
 def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False):
@@ -601,32 +584,13 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
             feed_state["discoveryStatus"] = "error"
             feed_state["discoveryLastError"] = type(exc).__name__
             log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
-        # Smart Money is a separately switchable, shadow-only source.
-        try:
-            source_settings = await supabase_request(
-                "GET", "sniper_smart_money_source_settings",
-                params={"select": "enabled", "singleton": "eq.true", "limit": "1"},
-            )
-            smart_money_enabled = bool(isinstance(source_settings, list) and source_settings and source_settings[0].get("enabled") is True)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            smart_money_enabled = False
-            feed_state["smartMoneyStatus"] = "settings_unavailable"
-            log.warning("[SmartMoney] Source setting unavailable; fail-closed (%s)", type(exc).__name__)
-        if not smart_money_enabled:
-            feed_state["smartMoneyStatus"] = "disabled"
-        else:
-            try:
-                smart_money = await _refresh_smart_money_phases(supabase_request)
-                feed_state["smartMoneyStatus"] = "shadow_collecting"
-                feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
-                feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                feed_state["smartMoneyStatus"] = "unavailable"
-                log.info("[SmartMoney] Shadow refresh unavailable (%s)", type(exc).__name__)
+        # Smart Money collection, scoring and paper positions are owned by the Neon workers.
+        # Do not call the legacy Supabase refresh RPC from the shared Discovery worker.
+        feed_state["smartMoneyStatus"] = (
+            feed_state.get("smartMoneyShadowStatus")
+            or feed_state.get("smartMoneyIngestionStatus")
+            or "neon_worker_managed"
+        )
         await asyncio.sleep(POLL_SECONDS)
 
 

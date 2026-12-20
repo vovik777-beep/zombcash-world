@@ -10,6 +10,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType
 from soi.sources.pumpfun import extract_trade_events
+from smart_money_neon_ingest import enqueue_smart_money_trade
 
 
 log = logging.getLogger("zombcash.sniper.helius")
@@ -492,6 +493,8 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                         else:
                                             state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
                                     if normalized_events:
+                                        for normalized_event in normalized_events:
+                                            enqueue_smart_money_trade(normalized_event, source="helius")
                                         try:
                                             if len(normalized_events) > 1:
                                                 persisted = await supabase_request(
@@ -591,6 +594,7 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                         if not normalized:
                                             state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
                                             continue
+                                        enqueue_smart_money_trade(normalized, source="helius")
                                         persisted = await supabase_request(
                                             "POST", "rpc/sniper_trade_upsert",
                                             payload={"p_event": normalized},
