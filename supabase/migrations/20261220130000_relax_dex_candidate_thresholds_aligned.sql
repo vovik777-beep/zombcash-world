@@ -11,15 +11,13 @@ BEGIN
     'public.sniper_live_dex_entry_candidates()'::pg_catalog.regprocedure
   ) INTO v_def;
 
-  IF pg_catalog.position('d.liquidity_usd >= 3000' IN v_def)=0
-     OR pg_catalog.position('d.volume_h1_usd >= 2500' IN v_def)=0
-     OR pg_catalog.position('d.change_m5_pct BETWEEN 0.5 AND 12' IN v_def)=0
-     OR pg_catalog.position('f.buy_sol>=greatest(0.03::numeric,f.sell_sol)' IN v_def)=0
-     OR pg_catalog.position('f.last_price BETWEEN f.initial_buy_price*1.015 AND f.initial_buy_price*1.12' IN v_def)=0
-     OR pg_catalog.position('public.sniper_live_dex_entry_candidates()' IN
-          pg_catalog.pg_get_functiondef('public.sniper_live_dex_entry_allowed_v2(bigint,text,numeric)'::pg_catalog.regprocedure))=0
-     OR pg_catalog.position('public.sniper_live_dex_entry_allowed_v2' IN
-          pg_catalog.pg_get_functiondef('public.sniper_live_dex_order_prepare(bigint,uuid,text,text,numeric,text)'::pg_catalog.regprocedure))=0 THEN
+  IF pg_catalog.strpos(v_def, 'd.liquidity_usd >= 3000')=0
+     OR pg_catalog.strpos(v_def, 'd.volume_h1_usd >= 2500')=0
+     OR pg_catalog.strpos(v_def, 'd.change_m5_pct BETWEEN 0.5 AND 12')=0
+     OR pg_catalog.strpos(v_def, 'f.buy_sol>=greatest(0.03::numeric,f.sell_sol)')=0
+     OR pg_catalog.strpos(v_def, 'f.last_price BETWEEN f.initial_buy_price*1.015 AND f.initial_buy_price*1.12')=0
+     OR pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_dex_entry_allowed_v2(bigint,text,numeric)'::pg_catalog.regprocedure), 'public.sniper_live_dex_entry_candidates()')=0
+     OR pg_catalog.strpos(pg_catalog.pg_get_functiondef('public.sniper_live_dex_order_prepare(bigint,uuid,text,text,numeric,text)'::pg_catalog.regprocedure), 'public.sniper_live_dex_entry_allowed_v2')=0 THEN
     RAISE EXCEPTION 'Unexpected DEX entry function definitions; refusing threshold rewrite';
   END IF;
 
@@ -42,11 +40,11 @@ BEGIN
     'f.last_price BETWEEN f.initial_buy_price*1.008 AND f.initial_buy_price*1.12');
 
   IF v_new=v_def
-     OR pg_catalog.position('d.liquidity_usd >= 2000' IN v_new)=0
-     OR pg_catalog.position('d.volume_h1_usd >= 1500' IN v_new)=0
-     OR pg_catalog.position('d.change_m5_pct BETWEEN 0.3 AND 12' IN v_new)=0
-     OR pg_catalog.position('f.buy_sol>=greatest(0.02::numeric,1.5*f.sell_sol)' IN v_new)=0
-     OR pg_catalog.position('f.initial_buy_price*1.008' IN v_new)=0 THEN
+     OR pg_catalog.strpos(v_new, 'd.liquidity_usd >= 2000')=0
+     OR pg_catalog.strpos(v_new, 'd.volume_h1_usd >= 1500')=0
+     OR pg_catalog.strpos(v_new, 'd.change_m5_pct BETWEEN 0.3 AND 12')=0
+     OR pg_catalog.strpos(v_new, 'f.buy_sol>=greatest(0.02::numeric,1.5*f.sell_sol)')=0
+     OR pg_catalog.strpos(v_new, 'f.initial_buy_price*1.008')=0 THEN
     RAISE EXCEPTION 'DEX threshold rewrite did not produce the expected definition';
   END IF;
 
