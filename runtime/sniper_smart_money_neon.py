@@ -15,8 +15,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from aiohttp import ClientSession, ClientTimeout
-
 from smart_money_shadow_policy import evaluate_shadow_exit
 
 log = logging.getLogger("zombcash.sniper.smart_money_neon")
@@ -87,13 +85,13 @@ def _fresh_signal(signal: dict, now: datetime) -> bool:
     return -30 <= age <= SIGNAL_MAX_AGE_SECONDS
 
 
-async def _fetch_json(session: ClientSession, url: str) -> Any:
+async def _fetch_json(session: Any, url: str) -> Any:
     async with session.get(url) as response:
         response.raise_for_status()
         return await response.json()
 
 
-async def _fetch_sol_prices(session: ClientSession, mints: list[str]) -> dict[str, float]:
+async def _fetch_sol_prices(session: Any, mints: list[str]) -> dict[str, float]:
     prices: dict[str, float] = {}
     unique = list(dict.fromkeys(m for m in mints if MINT_RE.fullmatch(m)))
     for offset in range(0, len(unique), BATCH_MINTS):
@@ -178,6 +176,8 @@ async def _copy_recent_signals(supabase_request, pool, now: datetime) -> list[di
 
 
 async def _run_paper_sweep(supabase_request, pool, feed_state: dict) -> dict[str, int]:
+    from aiohttp import ClientSession, ClientTimeout
+
     now = datetime.now(timezone.utc)
     source_enabled = False
     try:
