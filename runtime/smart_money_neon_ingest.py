@@ -22,6 +22,7 @@ _pool = None
 _queue: asyncio.Queue | None = None
 _candidate_queue: asyncio.Queue | None = None
 _dropped = 0
+_candidate_dropped = 0
 
 
 def _number(value: Any) -> float | None:
@@ -101,7 +102,7 @@ def _number_or_zero(value: Any) -> float:
 
 def enqueue_smart_money_candidate(row: dict) -> bool:
     """Queue the latest bounded market snapshot used by existing copy eligibility gates."""
-    global _candidate_queue
+    global _candidate_queue, _candidate_dropped
     if not isinstance(row, dict):
         return False
     mint = str(row.get("mint") or "").strip()
@@ -121,6 +122,9 @@ def enqueue_smart_money_candidate(row: dict) -> bool:
         _candidate_queue.put_nowait(payload)
         return True
     except asyncio.QueueFull:
+        _candidate_dropped += 1
+        if _candidate_dropped == 1 or _candidate_dropped % 100 == 0:
+            log.warning("[SmartMoney Neon] candidate queue full; dropped=%s", _candidate_dropped)
         return False
 
 
@@ -239,6 +243,8 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
             feed_state["smartMoneyIngestionQueue"] = queue.qsize() + len(pending_batch)
             feed_state["smartMoneyIngestionCandidateQueue"] = candidate_queue.qsize() + len(pending_candidate_batch)
             feed_state["smartMoneyIngestionPendingRetry"] = len(pending_batch) + len(pending_candidate_batch)
+            feed_state["smartMoneyIngestionTradeDrops"] = _dropped
+            feed_state["smartMoneyIngestionCandidateDrops"] = _candidate_dropped
             feed_state["smartMoneyIngestionStatus"] = "ok"
         except asyncio.CancelledError:
             raise
@@ -246,6 +252,8 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
             # Keep dequeued rows in pending_* and retry them before taking newer work.
             feed_state["smartMoneyIngestionStatus"] = "partial_error_retrying"
             feed_state["smartMoneyIngestionPendingRetry"] = len(pending_batch) + len(pending_candidate_batch)
+            feed_state["smartMoneyIngestionTradeDrops"] = _dropped
+            feed_state["smartMoneyIngestionCandidateDrops"] = _candidate_dropped
             log.warning(
                 "[SmartMoney Neon] ingestion batch failed; retaining trades=%s candidates=%s (%s)",
                 len(pending_batch), len(pending_candidate_batch), type(exc).__name__,
