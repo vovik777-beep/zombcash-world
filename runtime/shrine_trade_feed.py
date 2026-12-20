@@ -1223,7 +1223,12 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                     lane_tasks.add(asyncio.create_task(stale_market_watchdog()))
                     while launch_enabled.is_set() and not ws.closed:
-                        message = await ws.receive(timeout=90)
+                        try:
+                            message = await ws.receive(timeout=1)
+                        except asyncio.TimeoutError:
+                            continue
+                        if not launch_enabled.is_set():
+                            break
                         if message.type == WSMsgType.TEXT:
                             raw = message.data
                             if raw == "2":

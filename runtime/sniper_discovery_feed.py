@@ -659,11 +659,16 @@ async def _discovery_pair_prices(session, mints):
     return prices
 
 
-async def discovery_paper_worker(supabase_request):
-    """Independent paper execution for C; reads live DEX risk settings but never submits orders."""
+async def discovery_paper_worker(supabase_request, launch_enabled):
+    """Independent paper execution for C; fully idle while Auto Sniper monitoring is off."""
     timeout = ClientTimeout(total=18, connect=5)
-    log.info("[Discovery Paper] worker started (poll=120s, source=Shadow C)")
+    log.info("[Discovery Paper] worker scheduled; waits for Auto Sniper opt-in")
     while True:
+        if not launch_enabled.is_set():
+            try:
+                await asyncio.wait_for(launch_enabled.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                continue
         try:
             snapshots = await supabase_request(
                 "POST", "rpc/sniper_discovery_paper_snapshot", payload={}
