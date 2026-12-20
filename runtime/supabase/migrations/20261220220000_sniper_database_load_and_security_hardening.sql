@@ -8,8 +8,8 @@ SET LOCAL statement_timeout = '30s';
 -- This partial covering index narrows by wallet and time and keeps the history
 -- projection available from the index.
 CREATE INDEX IF NOT EXISTS wallet_transactions_dashboard_history_cover_idx
-    ON sniper.wallet_transactions (wallet_id, telegram_id, block_time DESC)
-    INCLUDE (net_lamports, signature)
+    ON sniper.wallet_transactions (wallet_id, telegram_id, block_time DESC, signature DESC)
+    INCLUDE (net_lamports)
     WHERE accounting_status = 'confirmed'
       AND net_lamports IS NOT NULL
       AND block_time IS NOT NULL;
@@ -275,3 +275,65 @@ BEGIN
     EXECUTE v_definition;
 END;
 $watermark$;
+
+
+-- Push the dashboard's LIMIT into the wallet transaction scan so the history
+-- index can fetch only the newest 500 rows rather than sorting all rows since
+-- the reconciliation baseline.
+DO $dashboard_limit$
+DECLARE
+    v_definition text;
+    v_old text := $old$
+history_rows AS (
+  SELECT b.baseline_at AS point_at, 0::bigint AS delta_lamports,
+         'baseline'::text AS point_type, NULL::text AS signature
+  FROM baseline b
+  UNION ALL
+  SELECT pg_catalog.to_timestamp(t.block_time), t.net_lamports,
+         'transaction'::text, t.signature
+  FROM sniper.wallet_transactions t
+  JOIN wallet w ON w.id = t.wallet_id
+  CROSS JOIN baseline b
+  WHERE t.telegram_id = p_telegram_id
+    AND t.accounting_status = 'confirmed'
+    AND t.net_lamports IS NOT NULL
+    AND t.block_time IS NOT NULL
+    AND t.block_time > extract(epoch FROM b.baseline_at)
+),
+$old$;
+    v_new text := $new$
+history_rows AS (
+  SELECT b.baseline_at AS point_at, 0::bigint AS delta_lamports,
+         'baseline'::text AS point_type, NULL::text AS signature
+  FROM baseline b
+  UNION ALL
+  SELECT pg_catalog.to_timestamp(recent_t.block_time), recent_t.net_lamports,
+         'transaction'::text, recent_t.signature
+  FROM (
+    SELECT t.block_time, t.net_lamports, t.signature
+    FROM sniper.wallet_transactions t
+    JOIN wallet w ON w.id = t.wallet_id
+    CROSS JOIN baseline b
+    WHERE t.telegram_id = p_telegram_id
+      AND t.accounting_status = 'confirmed'
+      AND t.net_lamports IS NOT NULL
+      AND t.block_time IS NOT NULL
+      AND t.block_time > extract(epoch FROM b.baseline_at)
+    ORDER BY t.block_time DESC, t.signature DESC
+    LIMIT 500
+  ) recent_t
+),
+$new$;
+BEGIN
+    SELECT pg_catalog.pg_get_functiondef(
+        'public.sniper_live_dashboard_snapshot(bigint)'::regprocedure
+    ) INTO v_definition;
+
+    IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+        RAISE EXCEPTION 'Dashboard history source pattern changed; refusing partial optimization';
+    END IF;
+
+    v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+    EXECUTE v_definition;
+END;
+$dashboard_limit$;
