@@ -982,8 +982,15 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
     async def test_jupiter_guard_accepts_complete_simulation_under_gross_cap(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
-        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
         signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
         simulation = self._simulation(public_key, MINT, debit=1_900_000)
         with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={"value": simulation})) as rpc:
             await _guard_jupiter_buy_cost(
@@ -996,8 +1003,15 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
     async def test_jupiter_guard_rejects_gross_debit_over_cap_even_if_net_is_low(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
-        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
         signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
         # Most of the debit is account rent: net spend alone is below the cap.
         simulation = self._simulation(public_key, MINT, debit=3_000_000, rent=2_500_000)
         with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={"value": simulation})):
@@ -1010,8 +1024,15 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
     async def test_jupiter_guard_fails_closed_when_simulation_unavailable(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
-        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
         signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
         with patch("sniper_execution._solana_rpc_call", new=AsyncMock(side_effect=TimeoutError())):
             with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_cost_check_unavailable"):
                 await _guard_jupiter_buy_cost(
@@ -1023,8 +1044,15 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
     async def test_pump_guard_rejects_gross_debit_over_cap_before_relay(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
-        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
         signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
         value = self._simulation(public_key, MINT, debit=3_000_000, rent=2_500_000)
         session = MagicMock()
         response = MagicMock(status=200)
@@ -1045,8 +1073,15 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
     async def test_pump_guard_fails_closed_when_simulation_response_is_incomplete(self):
         wallet = Keypair()
         public_key = str(wallet.pubkey())
-        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
         signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
         session = MagicMock()
         response = MagicMock(status=200)
         response.json = AsyncMock(return_value={"result": {"value": {"err": None}}})
