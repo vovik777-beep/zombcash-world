@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS sniper.boost_listing_live_settings (
 -- Keep the per-user switch private like the other sniper control tables.
 ALTER TABLE sniper.boost_listing_live_settings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE sniper.boost_listing_live_settings FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE sniper.boost_listing_live_settings TO service_role;
 
 CREATE OR REPLACE FUNCTION public.sniper_live_boost_listing_entry_candidates()
 RETURNS TABLE(
