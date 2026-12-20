@@ -13,7 +13,7 @@ MIGRATION = (
 class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
     def test_dashboard_and_discovery_covering_indexes_are_present(self):
         self.assertIn("wallet_transactions_dashboard_history_cover_idx", MIGRATION)
-        self.assertIn("(wallet_id, telegram_id, block_time DESC)", MIGRATION)
+        self.assertIn("(wallet_id, telegram_id, block_time DESC, (coalesce(signature, '')) DESC)", MIGRATION)
         self.assertIn("token_trades_mint_event_trader_cover_idx", MIGRATION)
         self.assertIn("(mint, event_at DESC, trader)", MIGRATION)
         self.assertIn("INCLUDE (side, sol_amount)", MIGRATION)
