@@ -265,15 +265,30 @@ async def _run_paper_sweep(pool, feed_state: dict) -> dict[str, int]:
         open_count = await conn.fetchval(
             "SELECT count(*) FROM analytics.smart_money_shadow_positions WHERE status='open'"
         )
+        source_observations = await conn.fetchval(
+            """
+            SELECT count(*) FROM analytics.smart_money_native_observations
+            WHERE event_at >= now() - interval '30 days'
+            """
+        )
+        qualified_wallets = await conn.fetchval(
+            "SELECT count(*) FROM analytics.smart_money_native_wallet_scores WHERE qualified=TRUE"
+        )
         await conn.execute(
             """
             INSERT INTO analytics.smart_money_shadow_test_runs
                 (source_observations, qualified_wallets, copy_signals,
                  positions_opened, positions_closed, errors, mode, details)
-            VALUES (0,0,$1,$2,$3,0,'paper',$4::jsonb)
+            VALUES ($1,$2,$3,$4,$5,0,'paper',$6::jsonb)
             """,
+            int(source_observations or 0), int(qualified_wallets or 0),
             len(signals), entries, exits,
-            json.dumps({"source_enabled": source_enabled, "open_positions": int(open_count)}),
+            json.dumps({
+                "source_enabled": source_enabled,
+                "open_positions": int(open_count),
+                "observation_window_days": 30,
+                "metrics_source": "neon_native_tables",
+            }),
         )
 
     feed_state["smartMoneyShadowOpenPositions"] = int(open_count)
