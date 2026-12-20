@@ -61,7 +61,7 @@ SELECT cron.unschedule(jobid)
  WHERE jobname = 'sniper-discovery-refresh-metrics';
 SELECT cron.schedule(
     'sniper-discovery-refresh-metrics',
-    '*/3 * * * *',
+    '* * * * *',
     'select public.sniper_discovery_refresh_metrics();'
 );
 
@@ -246,3 +246,32 @@ BEGIN
     EXECUTE v_definition;
 END;
 $discovery$;
+
+
+-- Keep the existing discovery refresh watermark meaningful now that the
+-- refresh is scheduled independently of ingestion.
+DO $watermark$
+DECLARE
+    v_definition text;
+    v_old text := $old$return v_count;$old$;
+    v_new text := $new$
+  insert into public.sniper_discovery_state(state_key,last_metrics_refresh_at)
+  values ('metrics', now())
+  on conflict (state_key) do update
+    set last_metrics_refresh_at=excluded.last_metrics_refresh_at,
+        updated_at=now();
+  return v_count;
+$new$;
+BEGIN
+    SELECT pg_catalog.pg_get_functiondef(
+        'public.sniper_discovery_refresh_metrics()'::regprocedure
+    ) INTO v_definition;
+
+    IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+        RAISE EXCEPTION 'Discovery refresh watermark insertion point changed';
+    END IF;
+
+    v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+    EXECUTE v_definition;
+END;
+$watermark$;
