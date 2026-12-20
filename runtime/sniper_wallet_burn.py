@@ -176,12 +176,12 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
             amount,
             simulator=simulate_pumpportal_sell,
         )
+    except BurnError:
+        raise
     except RuntimeError as exc:
         if str(exc) == "live_sell_no_safe_chunk":
             return
         raise BurnError("sell_route_check_inconclusive") from exc
-    except BurnError:
-        raise
     except Exception as exc:
         raise BurnError("sell_route_check_inconclusive") from exc
 
