@@ -1122,12 +1122,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 async with ClientSession(timeout=ClientTimeout(total=20)) as session:
                     discovered = []
                     for endpoint in endpoints:
+                        if not launch_enabled.is_set():
+                            break
                         async with session.get(endpoint, headers={"Accept": "application/json"}) as response:
                             if response.status == 429:
                                 raise RuntimeError("DexScreener rate limit")
                             if response.status >= 400:
                                 raise RuntimeError(f"DexScreener HTTP {response.status}")
                             payload = await response.json(content_type=None)
+                        if not launch_enabled.is_set():
+                            break
                         for mint in _dexscreener_discovery_mints(payload):
                             if mint not in discovered:
                                 discovered.append(mint)
@@ -1135,6 +1139,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     rejected = {}
                     best_by_mint = {}
                     for offset in range(0, min(len(discovered), 90), 30):
+                        if not launch_enabled.is_set():
+                            break
                         batch = discovered[offset:offset + 30]
                         if not batch:
                             continue
@@ -1145,6 +1151,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             if response.status >= 400:
                                 raise RuntimeError(f"DexScreener pair HTTP {response.status}")
                             pairs = await response.json(content_type=None)
+                        if not launch_enabled.is_set():
+                            break
                         pairs_seen += len(pairs) if isinstance(pairs, list) else 0
                         for pair in pairs if isinstance(pairs, list) else []:
                             item = _dexscreener_pair_activity(pair, rejected, max_move_pct=40.0)
@@ -1165,6 +1173,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
                     dex_helius_queued = 0
                     for dex_item in ranked[:4]:
+                        if not launch_enabled.is_set():
+                            break
                         dex_mint = dex_item["mint"]
                         if MINT_RE.fullmatch(dex_mint):
                             helius_active_mints[dex_mint] = now_ms
@@ -1175,6 +1185,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     queued = 0
                     observations = []
                     for item in ranked:
+                        if not launch_enabled.is_set():
+                            break
                         event = {
                             "mint": item["mint"], "source": "dexscreener",
                             "signature": None, "name": item["name"], "symbol": item["symbol"],
@@ -1182,7 +1194,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             "eventType": "new_token", "txType": "new_token", "eventAt": now_ms,
                         }
                         try:
+                            if not launch_enabled.is_set():
+                                break
                             await persist_launch(event)
+                            if not launch_enabled.is_set():
+                                break
                             if (item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}
                                     and MINT_RE.fullmatch(item["pair"])
                                     and item["quoteMint"] in {
@@ -1210,10 +1226,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     pass
                         except Exception as exc:
                             log.warning("[Sniper] DexScreener candidate persist failed (%s)", type(exc).__name__)
-                    if observations:
+                    if observations and launch_enabled.is_set():
                         # The database RPC deliberately caps each payload at 25 rows.
                         # Split the expanded scanner result into valid bounded batches.
                         for batch_start in range(0, len(observations), 25):
+                            if not launch_enabled.is_set():
+                                break
                             try:
                                 await supabase_request(
                                     "POST", "rpc/sniper_dex_signal_upsert_batch",
