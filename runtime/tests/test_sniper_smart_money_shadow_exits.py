@@ -5,6 +5,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 EXIT_MIGRATION = ROOT / "supabase" / "migrations" / "20261219200000_sniper_smart_money_shadow_exits.sql"
 WORKER = ROOT / "sniper_discovery_feed.py"
+NEON_WORKER = ROOT / "sniper_smart_money_neon.py"
 SCORING_MIGRATION = ROOT / "supabase" / "migrations" / "20261219180100_sniper_smart_money_copy_shadow.sql"
 
 
@@ -19,24 +20,25 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertNotIn("sniper.live_orders", sql)
         self.assertNotIn("sniper.positions", sql)
 
-    def test_worker_uses_smart_money_signals_and_autonomous_exits(self):
-        source = WORKER.read_text(encoding="utf-8")
-        self.assertIn('sniper_smart_money_copy_signals', source)
-        self.assertIn('sniper_smart_money_shadow_positions', source)
-        self.assertIn('"stop_loss_pct": 30', source)
-        self.assertIn('"take_profit_pct": 30', source)
-        self.assertIn('"trailing_distance_pct": 15', source)
+    def test_worker_uses_neon_signals_and_paper_only_autonomous_exits(self):
+        source = NEON_WORKER.read_text(encoding="utf-8")
+        self.assertIn("analytics.smart_money_copy_signals", source)
+        self.assertIn("analytics.smart_money_shadow_positions", source)
+        self.assertNotIn("sniper_smart_money_shadow_positions", source)
+        self.assertIn("STOP_LOSS_PCT = 30.0", source)
+        self.assertIn("TRAILING_TRIGGER_PCT = 30.0", source)
+        self.assertIn("TRAILING_DISTANCE_PCT = 15.0", source)
         self.assertIn("evaluate_shadow_exit(", source)
-        self.assertIn('"exit_reason"', source)
-        self.assertIn('reason = decision["exit_reason"]', source)
+        self.assertIn('decision.get("exit_reason")', source)
         self.assertIn('"live_execution": False', source)
+        self.assertIn('execution_mode', source)
 
     def test_shadow_prices_require_a_sol_quoted_pair(self):
-        source = WORKER.read_text(encoding="utf-8")
-        helper = source.split("def _best_sol_pair", 1)[1].split("async def _enrich_candidates", 1)[0]
-        self.assertIn("WRAPPED_SOL", helper)
-        self.assertIn('upper() == "SOL"', helper)
-        self.assertIn("_best_sol_pair(rows, mint)", source)
+        source = NEON_WORKER.read_text(encoding="utf-8")
+        self.assertIn("WRAPPED_SOL", source)
+        self.assertIn('quote.get("address")', source)
+        self.assertIn('quote.get("symbol") or "").upper() != "SOL"', source)
+        self.assertIn("_fetch_sol_prices(session, mints)", source)
 
     def test_wallet_qualification_is_recomputed_as_a_snapshot(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
@@ -59,9 +61,10 @@ class SmartMoneyShadowExitTests(unittest.TestCase):
         self.assertIn("interval '180 seconds'", sql)
         self.assertNotIn("interval '60 seconds'", sql)
         self.assertNotIn("interval '90 seconds'", sql)
-        source = WORKER.read_text(encoding="utf-8")
-        self.assertIn("timedelta(seconds=180)", source)
-        self.assertRegex(source, r"total_seconds\(\)\s*>\s*180")
+        source = NEON_WORKER.read_text(encoding="utf-8")
+        self.assertIn("timedelta(seconds=SIGNAL_MAX_AGE_SECONDS)", source)
+        self.assertIn("SIGNAL_MAX_AGE_SECONDS = 180", source)
+        self.assertIn("age <= SIGNAL_MAX_AGE_SECONDS", source)
 
     def test_wallet_observation_is_not_limited_to_active_discovery_candidates(self):
         sql = SCORING_MIGRATION.read_text(encoding="utf-8").lower()
