@@ -398,29 +398,6 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
     return enriched
 
 
-async def _refresh_smart_money_phases(supabase_request):
-    """Keep scoring and ingestion in separate, bounded, sequential RPCs."""
-    result = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
-    if not isinstance(result, dict) or result.get("phase") not in {"score", "ingest"}:
-        return result  # Compatible with old RPCs and advisory-lock busy responses.
-    totals = dict(result)
-    counters = ("ingested", "wallets_updated", "signals_created", "pruned_observations")
-    last = result
-    for _ in range(2):
-        if last.get("busy") or totals.get("ingested", 0) >= 3000:
-            break
-        if last.get("phase") == "ingest" and int(last.get("ingested") or 0) < int(last.get("batch_size") or 1500):
-            break
-        await asyncio.sleep(0.25)
-        last = await supabase_request("POST", "rpc/sniper_smart_money_refresh", payload={})
-        if not isinstance(last, dict) or last.get("phase") not in {"score", "ingest"}:
-            break
-        for key in counters:
-            totals[key] = int(totals.get(key) or 0) + int(last.get(key) or 0)
-        totals["phase"] = last["phase"]
-    return totals
-
-
 def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False):
     """Preserve the old aggregate subscription budget; reserve capacity for each feed."""
     now_mono = time.monotonic()
@@ -607,32 +584,13 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
             feed_state["discoveryStatus"] = "error"
             feed_state["discoveryLastError"] = type(exc).__name__
             log.warning("[Discovery] Shadow sweep failed (%s)", type(exc).__name__)
-        # Smart Money is a separately switchable, shadow-only source.
-        try:
-            source_settings = await supabase_request(
-                "GET", "sniper_smart_money_source_settings",
-                params={"select": "enabled", "singleton": "eq.true", "limit": "1"},
-            )
-            smart_money_enabled = bool(isinstance(source_settings, list) and source_settings and source_settings[0].get("enabled") is True)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            smart_money_enabled = False
-            feed_state["smartMoneyStatus"] = "settings_unavailable"
-            log.warning("[SmartMoney] Source setting unavailable; fail-closed (%s)", type(exc).__name__)
-        if not smart_money_enabled:
-            feed_state["smartMoneyStatus"] = "disabled"
-        else:
-            try:
-                smart_money = await _refresh_smart_money_phases(supabase_request)
-                feed_state["smartMoneyStatus"] = "shadow_collecting"
-                feed_state["smartMoneyLastAt"] = int(time.time() * 1000)
-                feed_state["smartMoneyMetrics"] = smart_money if isinstance(smart_money, dict) else {}
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                feed_state["smartMoneyStatus"] = "unavailable"
-                log.info("[SmartMoney] Shadow refresh unavailable (%s)", type(exc).__name__)
+        # Smart Money collection, scoring and paper positions are owned by the Neon workers.
+        # Do not call the legacy Supabase refresh RPC from the shared Discovery worker.
+        feed_state["smartMoneyStatus"] = (
+            feed_state.get("smartMoneyShadowStatus")
+            or feed_state.get("smartMoneyIngestionStatus")
+            or "neon_worker_managed"
+        )
         await asyncio.sleep(POLL_SECONDS)
 
 
