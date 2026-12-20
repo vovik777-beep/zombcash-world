@@ -225,7 +225,7 @@ async def _load_telegram_rss(session, bucket, stats):
 
 
 async def _load_gmgn_events(supabase_request, bucket, stats):
-    """Merge fresh GMGN Telegram event alerts into the shared discovery candidate bucket."""
+    """Route every fresh GMGN Telegram signal into the unfiltered Telegram/Social source lane."""
     # The hot worker only revisits the recent recovery window; old messages
     # must not repeatedly refresh a candidate's last_seen_at.
     lookback_minutes = max(2, min(5, int(_num(os.getenv("SNIPER_GMGN_LOOKBACK_MINUTES"), 5))))
@@ -233,35 +233,11 @@ async def _load_gmgn_events(supabase_request, bucket, stats):
     try:
         count = 0
         unique_mints = set()
-        setting_rows = await supabase_request(
-            "GET", "sniper_smart_money_source_settings",
-            params={"select": "enabled,pump_alert_enabled,fdv_surge_enabled,kol_buy_enabled", "singleton": "eq.true", "limit": "1"},
-        )
-        settings = setting_rows[0] if isinstance(setting_rows, list) and setting_rows else {}
-        strategy_events = {
-            "pump_alert": {"pump_alert", "pump_completed"},
-            "fdv_surge": {"fdv_surge"},
-            "smart_money": {"smart_money_fomo", "heavy_bought"},
-            "kol_buy": {"kol_buy", "kol_fomo"},
-        }
-        enabled_strategies = {
-            "pump_alert": settings.get("pump_alert_enabled", False) is True,
-            "fdv_surge": settings.get("fdv_surge_enabled", False) is True,
-            "smart_money": settings.get("enabled", False) is True,
-            "kol_buy": settings.get("kol_buy_enabled", False) is True,
-        }
-        wanted = sorted({kind for name, kinds in strategy_events.items()
-                         if enabled_strategies[name] for kind in kinds})
-        if not wanted:
-            stats["gmgn_telegram"] = 0
-            stats["gmgn_unique_mints"] = 0
-            return
         rows = await supabase_request(
             "GET", "sniper_gmgn_signal_events",
             params={
                 "select": "id,event_source,event_types,mint,source_name,source_message_at,received_at,metrics,telegram_message_id",
                 "mint": "not.is.null",
-                "event_types": "ov.{" + ",".join(wanted) + "}",
                 "received_at": "gte." + datetime.fromtimestamp(cutoff, timezone.utc).isoformat(),
                 "order": "received_at.desc",
                 "limit": "250",
@@ -282,10 +258,6 @@ async def _load_gmgn_events(supabase_request, bucket, stats):
                 continue
             event_types = [str(x).lower() for x in (event.get("event_types") or []) if str(x).strip()]
             metrics = event.get("metrics") if isinstance(event.get("metrics"), dict) else {}
-            matched = [name for name, kinds in strategy_events.items()
-                       if enabled_strategies[name] and any(kind in event_types for kind in kinds)]
-            if not matched:
-                continue
             detail = {
                 "event_id": event.get("id"),
                 "event_types": event_types[:12],
@@ -294,10 +266,15 @@ async def _load_gmgn_events(supabase_request, bucket, stats):
                 "telegram_message_id": event.get("telegram_message_id"),
                 "metrics": metrics,
             }
-            source_keys = {"gmgn_" + name for name in matched}
-            source_keys.update("gmgn_" + re.sub(r"[^a-z0-9]+", "_", kind).strip("_")
-                               for kind in event_types
-                               if any(kind in strategy_events[name] for name in matched))
+            # This alias is the routing contract consumed by the TELEGRAM / SOCIAL
+            # Boost/Listing live lane. Do not gate it on Smart Money strategy toggles
+            # or GMGN event categories: every fresh GMGN event with a valid mint
+            # enters the same source lane. Keep gmgn_* tags for attribution/analytics.
+            source_keys = {"telegram:gmgn", "gmgn_signal"}
+            source_keys.update(
+                "gmgn_" + re.sub(r"[^a-z0-9]+", "_", kind).strip("_")
+                for kind in event_types
+            )
             for source in source_keys:
                 _remember(bucket, mint, source, detail)
             count += 1
