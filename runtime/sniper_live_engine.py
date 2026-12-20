@@ -113,15 +113,68 @@ LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is c
 
 
 async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool = False):
-    rows = None
-    if include_dex:
-        try:
-            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
-        except Exception:
-            log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
-    if not isinstance(rows, list):
+    if not include_dex:
         rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
-    return rows
+        return rows if isinstance(rows, list) else []
+
+    try:
+        rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+        if isinstance(rows, list):
+            return rows
+        raise RuntimeError("live_entry_candidate_mux_invalid_response")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # Keep the independent Pump and DEX lanes available when the combined
+        # SQL mux times out. The fallback intentionally does not call or alter
+        # Smart Money; that lane remains part of the mux when it is healthy.
+        log.warning(
+            "[Sniper] Live candidate MUX unavailable (%s); falling back to independent Pump/DEX lanes",
+            type(exc).__name__,
+        )
+
+    pump_result, dex_result = await asyncio.gather(
+        supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={}),
+        supabase_request("POST", "rpc/sniper_live_dex_entry_candidates", payload={}),
+        return_exceptions=True,
+    )
+    rows = []
+    failures = []
+    if isinstance(pump_result, BaseException):
+        failures.append(pump_result)
+        log.warning("[Sniper] Pump candidate fallback unavailable (%s)", type(pump_result).__name__)
+    elif isinstance(pump_result, list):
+        rows.extend({**row, "execution_route": "pump"} for row in pump_result if isinstance(row, dict))
+    else:
+        log.warning("[Sniper] Pump candidate fallback returned an invalid response")
+
+    if isinstance(dex_result, BaseException):
+        failures.append(dex_result)
+        log.warning("[Sniper] DEX candidate fallback unavailable (%s)", type(dex_result).__name__)
+    elif isinstance(dex_result, list):
+        rows.extend({**row, "execution_route": "jupiter"} for row in dex_result if isinstance(row, dict))
+    else:
+        log.warning("[Sniper] DEX candidate fallback returned an invalid response")
+
+    # Match the mux's route precedence: Pump wins when the same wallet/mint
+    # appears in both independent lanes. Keep SQL ordering within each lane.
+    merged = []
+    seen = set()
+    for row in rows:
+        key = (row.get("telegram_id"), row.get("mint"))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    if failures and not merged:
+        raise failures[0]
+    log.warning(
+        "[Sniper] Independent candidate fallback completed pump=%s dex=%s total=%s",
+        len(pump_result) if isinstance(pump_result, list) else 0,
+        len(dex_result) if isinstance(dex_result, list) else 0,
+        len(merged),
+    )
+    return merged
 
 
 async def process_live_entry_candidates(
