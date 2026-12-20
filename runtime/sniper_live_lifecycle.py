@@ -32,6 +32,7 @@ from sniper_execution import (
     classify_signature_status,
     live_execution_enabled,
     _get_pump_curve_state,
+    _get_pump_curve_mayhem_status,
 )
 from sniper_live_transaction import extract_live_fill
 
@@ -655,22 +656,29 @@ async def submit_live_order(
     # Settings and the authoritative Pump curve read are independent. Fetch
     # them concurrently to remove one full network round-trip from the BUY path;
     # all fail-closed checks still run before order preparation.
-    dex_buy = side == "buy" and pool in {"jupiter", "boost_listing"}
+    dex_buy = side == "buy" and pool == "jupiter"
     boost_listing_buy = side == "buy" and pool == "boost_listing"
+    alternate_route_mayhem_status = None
     if boost_listing_buy:
-        # The dedicated order-prepare RPC performs the authoritative, fresh
-        # Boost/Listing membership check. Do not apply the DEX strategy gate.
-        settings = await supabase_request(
-            "POST", "rpc/sniper_user_settings_get",
-            payload={"p_telegram_id": telegram_id},
+        # Preserve the dedicated Boost/Listing membership authorization, while
+        # independently verifying the Pump Mayhem flag on-chain.
+        settings, alternate_route_mayhem_status = await asyncio.gather(
+            supabase_request(
+                "POST", "rpc/sniper_user_settings_get",
+                payload={"p_telegram_id": telegram_id},
+            ),
+            _get_pump_curve_mayhem_status(mint),
         )
         curve_state = None
     elif dex_buy:
-        settings, authorized = await asyncio.gather(
+        # DEX/Jupiter execution must not bypass the account-level Mayhem
+        # exclusion either; keep its existing source authorization unchanged.
+        settings, authorized, alternate_route_mayhem_status = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
             supabase_request("POST", "rpc/sniper_live_dex_entry_allowed_v2", payload={
                 "p_telegram_id": telegram_id, "p_mint": mint, "p_amount": numeric_amount,
             }),
+            _get_pump_curve_mayhem_status(mint),
         )
         if authorized is not True:
             raise LiveExecutionDisabled("dex_entry_not_authorized")
@@ -696,10 +704,16 @@ async def submit_live_order(
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
         raise LiveExecutionDisabled("live_trading_not_armed")
 
+    if side == "buy" and (boost_listing_buy or dex_buy) and settings.get("exclude_mayhem", True):
+        if alternate_route_mayhem_status is None:
+            raise LiveExecutionDisabled("mayhem_status_unverified")
+        if alternate_route_mayhem_status:
+            raise LiveExecutionDisabled("mayhem_token_excluded")
+
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
     # before order preparation. Unknown state fails closed; sells are untouched.
-    if side == "buy" and not dex_buy:
+    if side == "buy" and not dex_buy and not boost_listing_buy:
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)

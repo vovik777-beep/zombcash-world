@@ -1752,6 +1752,39 @@ async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> di
         return None
 
 
+
+async def _get_pump_curve_mayhem_status(mint: str) -> bool | None:
+    """Return False for a definitively absent Pump curve, its on-chain Mayhem flag,
+    or None when the RPC/account layout cannot be verified.
+    """
+    try:
+        curve, _ = Pubkey.find_program_address(
+            [b"bonding-curve", bytes(Pubkey.from_string(mint))], PUMP_PROGRAM_ID
+        )
+        response = await _solana_rpc_call(
+            "getAccountInfo",
+            [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
+        )
+        if not isinstance(response, dict) or "value" not in response:
+            return None
+        value = response.get("value")
+        if value is None:
+            # No Pump bonding-curve PDA: this is not a Pump curve launch.
+            return False
+        if not isinstance(value, dict) or value.get("owner") != str(PUMP_PROGRAM_ID):
+            return None
+        account_data = value.get("data")
+        if not isinstance(account_data, list) or not account_data or not isinstance(account_data[0], str):
+            return None
+        raw = base64.b64decode(account_data[0], validate=True)
+        if len(raw) < 82 or raw[:8] != PUMP_BONDING_CURVE_DISCRIMINATOR:
+            return None
+        return bool(raw[81])
+    except Exception as exc:
+        log.warning("Pump Mayhem status lookup inconclusive mint=%s error=%s", mint, type(exc).__name__)
+        return None
+
+
 def _pump_sell_v3_min_output_lamports(order: dict) -> Decimal:
     """Read the exact minSolOutput u64 from a Pump SellV3 transaction."""
     try:
