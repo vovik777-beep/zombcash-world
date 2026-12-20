@@ -208,3 +208,8 @@ SELECT
       AND b.max_trade_sol = p_amount
   );
 $function$;
+
+
+-- Match the existing Live RPC permission model: service_role only.
+REVOKE ALL ON FUNCTION public.sniper_live_boost_listing_entry_candidates() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.sniper_live_boost_listing_entry_candidates() TO service_role;
