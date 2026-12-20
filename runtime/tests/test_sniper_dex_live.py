@@ -208,11 +208,22 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"],1)
         self.assertEqual(submit.call_args.kwargs["pool"],"jupiter")
 
-    async def test_mux_failure_preserves_legacy_pump(self):
-        req=AsyncMock(side_effect=[RuntimeError("not deployed"),[]])
+    async def test_source_aware_and_legacy_mux_failure_preserves_legacy_pump(self):
+        req=AsyncMock(side_effect=[
+            RuntimeError("source-aware mux not deployed"),
+            RuntimeError("legacy mux unavailable"),
+            [],
+        ])
         result=await process_live_entry_candidates(req,include_dex=True)
         self.assertEqual(result["checked"],0)
-        self.assertEqual(req.call_args_list[-1].args[1],"rpc/sniper_live_entry_candidates")
+        self.assertEqual(
+            [call.args[1] for call in req.call_args_list],
+            [
+                "rpc/sniper_live_entry_candidates_mux_v2",
+                "rpc/sniper_live_entry_candidates_mux",
+                "rpc/sniper_live_entry_candidates",
+            ],
+        )
 
     async def test_slow_dex_lane_does_not_block_next_pump_sweep(self):
         import asyncio
