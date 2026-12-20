@@ -1074,3 +1074,6 @@ async def submit_live_order(
         "chainSlot": saved.get("chainSlot") or slot,
         "errorCode": saved.get("errorCode") or error_code,
         "fillApplied": fill_applied,
+        "fillPending": final_status == "confirmed" and not fill_applied,
+        "reused": False,
+    }
