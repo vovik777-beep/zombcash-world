@@ -3,7 +3,7 @@ import unittest
 
 
 MIGRATION = (
-    Path(__file__).resolve().parents[1]
+    Path(__file__).resolve().parents[2]
     / "supabase"
     / "migrations"
     / "20261220202000_sniper_independent_retention_jobs.sql"
