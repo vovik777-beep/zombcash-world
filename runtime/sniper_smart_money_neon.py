@@ -293,7 +293,7 @@ async def _run_paper_sweep(pool, feed_state: dict) -> dict[str, int]:
     return {"signals": len(signals), "entries": entries, "exits": exits, "open": int(open_count)}
 
 
-async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
+async def smart_money_neon_shadow_worker(feed_state: dict, launch_enabled) -> None:
     """Fully Neon-backed virtual position ledger. No Supabase or live order path."""
     dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
     if not dsn:
@@ -316,6 +316,9 @@ async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
         return
 
     while True:
+        if not launch_enabled.is_set():
+            feed_state["smartMoneyShadowStatus"] = "waiting_for_sniper_opt_in"
+            await launch_enabled.wait()
         pool = None
         try:
             pool = await asyncpg.create_pool(
@@ -327,7 +330,7 @@ async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
                 server_settings={"application_name": "zombcash-smart-money-shadow-paper"},
             )
             feed_state["smartMoneyShadowStatus"] = "connected"
-            while True:
+            while launch_enabled.is_set():
                 started = time.monotonic()
                 try:
                     result = await _run_paper_sweep(pool, feed_state)
@@ -351,7 +354,7 @@ async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
                 await pool.close()
 
 
-async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: dict) -> None:
+async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: dict, launch_enabled) -> None:
     """Low-frequency one-way signal sync; Copier itself never calls Supabase."""
     dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
     if not dsn or os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
@@ -362,6 +365,9 @@ async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: di
         log.error("[SmartMoney Bridge] asyncpg unavailable (%s)", type(exc).__name__)
         return
     while True:
+        if not launch_enabled.is_set():
+            feed_state["smartMoneyNeonBridgeStatus"] = "waiting_for_sniper_opt_in"
+            await launch_enabled.wait()
         pool = None
         try:
             pool = await asyncpg.create_pool(
@@ -369,7 +375,7 @@ async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: di
                 statement_cache_size=0,
                 server_settings={"application_name": "zombcash-smart-money-signal-bridge"},
             )
-            while True:
+            while launch_enabled.is_set():
                 try:
                     enabled = os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() not in {"0", "false", "off", "no"}
                     async with pool.acquire() as conn:
