@@ -350,6 +350,7 @@ async def smart_money_neon_shadow_worker(supabase_request, feed_state: dict) -> 
                 min_size=1,
                 max_size=2,
                 command_timeout=12,
+                statement_cache_size=0,
                 server_settings={"application_name": "zombcash-smart-money-shadow-paper"},
             )
             feed_state["smartMoneyShadowStatus"] = "connected"
