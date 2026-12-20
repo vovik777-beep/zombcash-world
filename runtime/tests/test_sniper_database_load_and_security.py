@@ -1,0 +1,42 @@
+from pathlib import Path
+import unittest
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "supabase"
+    / "migrations"
+    / "20261220220000_sniper_database_load_and_security_hardening.sql"
+).read_text(encoding="utf-8")
+
+
+class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
+    def test_dashboard_and_discovery_covering_indexes_are_present(self):
+        self.assertIn("wallet_transactions_dashboard_history_cover_idx", MIGRATION)
+        self.assertIn("(wallet_id, telegram_id, block_time DESC)", MIGRATION)
+        self.assertIn("token_trades_mint_event_trader_cover_idx", MIGRATION)
+        self.assertIn("(mint, event_at DESC, trader)", MIGRATION)
+        self.assertIn("INCLUDE (side, sol_amount)", MIGRATION)
+
+    def test_burn_trigger_functions_are_not_security_definer_public_rpcs(self):
+        for name in (
+            "sniper_block_orders_during_parked_burn",
+            "sniper_block_withdrawals_during_parked_burn",
+        ):
+            self.assertIn(f"ALTER FUNCTION public.{name}() SECURITY INVOKER", MIGRATION)
+            self.assertIn(f"REVOKE ALL ON FUNCTION public.{name}() FROM PUBLIC, anon, authenticated", MIGRATION)
+            self.assertIn(f"GRANT EXECUTE ON FUNCTION public.{name}() TO service_role", MIGRATION)
+
+    def test_launch_prune_remains_available_to_service_role_only(self):
+        self.assertIn(
+            "REVOKE ALL ON FUNCTION public.sniper_launch_prune(integer) FROM PUBLIC, anon, authenticated",
+            MIGRATION,
+        )
+        self.assertIn(
+            "GRANT EXECUTE ON FUNCTION public.sniper_launch_prune(integer) TO service_role",
+            MIGRATION,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
