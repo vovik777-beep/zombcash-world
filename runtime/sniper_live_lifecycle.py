@@ -712,7 +712,7 @@ async def submit_live_order(
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
     # before order preparation. Unknown state fails closed; sells are untouched.
-    if side == "buy" and not dex_buy:
+    if side == "buy" and not dex_buy and not boost_listing_buy:
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)
