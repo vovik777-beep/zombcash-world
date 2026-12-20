@@ -36,6 +36,7 @@ from sniper_execution import (
     _guard_jupiter_buy_cost,
     diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
+    _validate_dex_buy_economics,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -50,6 +51,53 @@ from solders.pubkey import Pubkey
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 WALLET = "11111111111111111111111111111111"
 
+
+
+class DexBuyEconomicsTests(unittest.TestCase):
+    def _quote(self):
+        return {
+            "inputMint": "So11111111111111111111111111111111111111112",
+            "outputMint": MINT,
+            "inAmount": "2000000",
+            "outAmount": "1000000",
+            "otherAmountThreshold": "970000",
+            "swapMode": "ExactIn",
+            "routePlan": [{"swapInfo": {"label": "fixture"}}],
+            "slippageBps": "300",
+            "priceImpact": "0.01",
+            "signatureFeeLamports": "5000",
+            "signatureFeePayer": WALLET,
+            "prioritizationFeeLamports": "0",
+            "prioritizationFeePayer": WALLET,
+            "rentFeeLamports": "0",
+            "rentFeePayer": WALLET,
+        }
+
+    def test_boost_listing_quote_does_not_require_strategy_reference_price(self):
+        minimum = _validate_dex_buy_economics(
+            self._quote(), mint=MINT, amount=0.002, decimals=6,
+            max_slippage_bps=300, entry_reference_price_sol=None,
+            public_key=WALLET, require_reference_price=False,
+        )
+        self.assertEqual(minimum, 970000)
+
+    def test_regular_dex_quote_still_requires_reference_price(self):
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_dex_buy_price_or_fee_rejected"):
+            _validate_dex_buy_economics(
+                self._quote(), mint=MINT, amount=0.002, decimals=6,
+                max_slippage_bps=300, entry_reference_price_sol=None,
+                public_key=WALLET,
+            )
+
+    def test_boost_listing_still_enforces_fee_ceiling(self):
+        quote = self._quote()
+        quote["signatureFeeLamports"] = "50001"
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_dex_buy_price_or_fee_rejected"):
+            _validate_dex_buy_economics(
+                quote, mint=MINT, amount=0.002, decimals=6,
+                max_slippage_bps=300, entry_reference_price_sol=None,
+                public_key=WALLET, require_reference_price=False,
+            )
 
 
 class IdenticalRelayTests(unittest.IsolatedAsyncioTestCase):
