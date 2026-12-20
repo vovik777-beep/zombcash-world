@@ -1438,7 +1438,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["heliusError"] = "disabled_by_config"
             log.warning("[Sniper] Helius trade source disabled by SNIPER_SOURCE_HELIUS")
         application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
-        application["sniper_trade_pruner_task"] = asyncio.create_task(trade_history_pruner())
         application["sniper_paper_price_feed_task"] = asyncio.create_task(
             paper_price_mark_worker(supabase_request, FEED_STATE)
         )
@@ -1475,7 +1474,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         shrine_aggregate_task = application.get("shrine_trade_aggregate_task")
         shrine_paper_task = application.get("shrine_paper_subscription_task")
         watchdog_task = application.get("sniper_paper_watchdog_task")
-        trade_pruner_task = application.get("sniper_trade_pruner_task")
         smart_money_neon_task = application.get("sniper_smart_money_neon_task")
         smart_money_neon_ingestion_task = application.get("sniper_smart_money_neon_ingestion_task")
         helius_task = application.get("helius_trade_feed_task")
@@ -1486,7 +1484,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
