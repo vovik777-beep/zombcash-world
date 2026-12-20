@@ -1023,7 +1023,11 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_pump_guard_rejects_gross_debit_over_cap_before_relay(self):
-        value = self._simulation(WALLET, MINT, debit=3_000_000, rent=2_500_000)
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        value = self._simulation(public_key, MINT, debit=3_000_000, rent=2_500_000)
         session = MagicMock()
         response = MagicMock(status=200)
         response.json = AsyncMock(return_value={"result": {"value": value}})
@@ -1034,13 +1038,17 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
         with patch("sniper_execution._pump_new_program_account_rent", new=AsyncMock(return_value=0)):
             with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_over_cap"):
                 await _guard_pump_buy_cost(
-                    session, "https://rpc.invalid", b"not-used",
-                    public_key=WALLET, mint=MINT, amount=0.002,
+                    session, "https://rpc.invalid", signed,
+                    public_key=public_key, mint=MINT, amount=0.002,
                     max_slippage_bps=100,
                 )
         session.post.assert_called_once()
 
     async def test_pump_guard_fails_closed_when_simulation_response_is_incomplete(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
         session = MagicMock()
         response = MagicMock(status=200)
         response.json = AsyncMock(return_value={"result": {"value": {"err": None}}})
@@ -1050,7 +1058,7 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
         session.post.return_value = context
         with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_check_unavailable"):
             await _guard_pump_buy_cost(
-                session, "https://rpc.invalid", b"not-used",
-                public_key=WALLET, mint=MINT, amount=0.002,
+                session, "https://rpc.invalid", signed,
+                public_key=public_key, mint=MINT, amount=0.002,
                 max_slippage_bps=100,
             )
