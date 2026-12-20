@@ -35,6 +35,8 @@ COMMUNITY_FILE = os.path.join(DATA_DIR, "community_features.json")
 SOI_DATA_DIR = os.getenv("SOI_DATA_DIR", os.path.join(DATA_DIR, "soi"))
 SOI_PUBLIC_REPORT_FILE = os.getenv("SOI_PUBLIC_REPORT_PATH", os.path.join(SOI_DATA_DIR, "daily-report.json"))
 COMMUNITY_LOCK = asyncio.Lock()
+_SURVIVOR_LEADERBOARD_CACHE = {"expires_at": 0.0, "payload": None}
+_SURVIVOR_LEADERBOARD_LOCK = asyncio.Lock()
 
 _PUMPPORTAL_DIAGNOSTIC_LAST = {}
 
@@ -2774,6 +2776,33 @@ def _sniper_parse_paper_position(payload):
     }
 
 
+async def _set_boost_paper_user_active(application, user_id, enabled):
+    active_users = application.setdefault("boost_paper_active_users", set())
+    lock = application.setdefault("boost_paper_control_lock", asyncio.Lock())
+    async with lock:
+        if enabled:
+            active_users.add(str(int(user_id)))
+            task = application.get("boost_paper_task")
+            stop_event = application.get("boost_paper_stop_event")
+            if task is None or task.done():
+                stop_event = asyncio.Event()
+                application["boost_paper_stop_event"] = stop_event
+                application["boost_paper_task"] = asyncio.create_task(
+                    boost_paper_worker(_supabase_request, stop_event, active_users),
+                    name="sniper-boost-paper-worker",
+                )
+                log.info("Boost Paper explicitly launched from dashboard for user=%s", user_id)
+            elif stop_event is not None:
+                stop_event.clear()
+        else:
+            active_users.discard(str(int(user_id)))
+            if not active_users:
+                stop_event = application.get("boost_paper_stop_event")
+                if stop_event is not None:
+                    stop_event.set()
+                log.info("Boost Paper stopped: no dashboard-enabled users remain")
+
+
 async def sniper_boost_paper_settings(request):
     """Read/update a dedicated Boost-only Paper strategy; Live mode is not supported."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -2788,8 +2817,10 @@ async def sniper_boost_paper_settings(request):
             params={"select": "*", "telegram_id": "eq." + str(user_id), "limit": "1"},
         )
         if isinstance(rows, list) and rows:
-            return web.json_response({"ok": True, "settings": rows[0]})
-        return web.json_response({"ok": True, "settings": {
+            active_users = request.app.get("boost_paper_active_users", set())
+            return web.json_response({"ok": True, "settings": rows[0], "running": str(user_id) in active_users})
+        active_users = request.app.get("boost_paper_active_users", set())
+        return web.json_response({"ok": True, "running": str(user_id) in active_users, "settings": {
             "telegram_id": user_id, "enabled": False, "mode": "paper",
             "buy_amount_sol": 0.02, "max_open_positions": 2,
             "take_profit_pct": 12, "stop_loss_pct": 15, "min_buy_count": 4,
@@ -2822,7 +2853,10 @@ async def sniper_boost_paper_settings(request):
             "POST", "rpc/sniper_boost_paper_settings_upsert",
             payload={"p_row": row},
         )
-        return web.json_response({"ok": True, "settings": saved if isinstance(saved, dict) else row})
+        await _set_boost_paper_user_active(request.app, user_id, payload["enabled"])
+        active_users = request.app.get("boost_paper_active_users", set())
+        return web.json_response({"ok": True, "settings": saved if isinstance(saved, dict) else row,
+                                  "running": str(user_id) in active_users})
     except Exception:
         log.exception("Boost Paper settings save failed")
         return web.json_response({"error": "Could not save Boost Paper settings."}, status=502)
@@ -5382,6 +5416,7 @@ async def survivor_profile_settings(request):
         row = rows[0]
         if not bool(row.get("presence_visible", True)):
             await _supabase_request("DELETE", "survivor_presence", params={"telegram_id": "eq." + telegram_id})
+        _SURVIVOR_LEADERBOARD_CACHE["expires_at"] = 0.0
         return web.json_response({"ok": True, "profile": {
             "publicDisplayName": (row.get("public_display_name") if row.get("display_name_customized") else (("@" + str(row.get("username")).lstrip("@")) if row.get("username") else (row.get("first_name") or row.get("public_display_name")))),
             "displayNameCustomized": bool(row.get("display_name_customized", False)),
@@ -5402,13 +5437,9 @@ async def survivor_presence_heartbeat(request):
     if not telegram_id:
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
     try:
-        rows = await _supabase_request(
-            "GET", "survivor_profiles",
-            params={"telegram_id": "eq." + telegram_id, "select": "presence_visible", "limit": "1"},
-        )
-        if not rows or not bool(rows[0].get("presence_visible", True)):
-            await _supabase_request("DELETE", "survivor_presence", params={"telegram_id": "eq." + telegram_id})
-            return web.json_response({"ok": True, "online": False})
+        # Presence visibility is enforced by survivor_profiles in the public leaderboard.
+        # Profile settings also delete the presence row when a user opts out, so a
+        # per-heartbeat profile GET is redundant and doubles the normal DB traffic.
         page = str(request.query.get("page", "site")).lower()
         if not re.fullmatch(r"[a-z0-9_-]{1,32}", page):
             page = "site"
@@ -5564,41 +5595,53 @@ async def survivor_daily_visit(request):
 
 
 async def survivor_leaderboard(request):
-    # Public response deliberately excludes Telegram IDs, usernames, photos and referral relationships.
+    # Cache the public aggregate briefly: the page refreshes every 60s and all
+    # visitors otherwise trigger two full-table reads for identical data.
+    now = time.monotonic()
+    cached = _SURVIVOR_LEADERBOARD_CACHE
+    if cached["payload"] is not None and cached["expires_at"] > now:
+        return web.json_response(cached["payload"])
     try:
-        rows = await _supabase_request(
-            "GET", "survivor_profiles",
-            params={
-                "select": "telegram_id,username,first_name,public_display_name,display_name_customized,points,created_at,presence_visible",
-                "leaderboard_visible": "eq.true",
-                "order": "points.desc,created_at.asc",
-                "limit": "10000",
-            },
-        )
-        presence_rows = await _supabase_request(
-            "GET", "survivor_presence",
-            params={"select": "telegram_id,last_seen_at", "last_seen_at": "gte." + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 90)), "limit": "10000"},
-        )
-        online_ids = {str(item.get("telegram_id")) for item in (presence_rows if isinstance(presence_rows, list) else [])}
-        entries = []
-        for row in rows if isinstance(rows, list) else []:
-            entries.append({
-                "displayName": str(
-                    row.get("public_display_name") if row.get("display_name_customized")
-                    else (("@" + str(row.get("username")).lstrip("@")) if row.get("username") else (row.get("first_name") or row.get("public_display_name") or "Survivor"))
-                )[:40],
-                "points": int(row.get("points", 0) or 0),
-                "joinedAt": row.get("created_at"),
-                "online": bool(row.get("presence_visible", True)) and str(row.get("telegram_id")) in online_ids,
-            })
-        total_points = sum(item["points"] for item in entries)
-        return web.json_response({
-            "leaderboard": entries[:100],
-            "totalSurvivors": len(entries),
-            "totalPoints": total_points,
-            "updatedAt": int(time.time()),
-            "pointsEnabled": SURVIVAL_POINTS_ENABLED,
-        })
+        async with _SURVIVOR_LEADERBOARD_LOCK:
+            now = time.monotonic()
+            cached = _SURVIVOR_LEADERBOARD_CACHE
+            if cached["payload"] is not None and cached["expires_at"] > now:
+                return web.json_response(cached["payload"])
+            rows = await _supabase_request(
+                "GET", "survivor_profiles",
+                params={
+                    "select": "telegram_id,username,first_name,public_display_name,display_name_customized,points,created_at,presence_visible",
+                    "leaderboard_visible": "eq.true",
+                    "order": "points.desc,created_at.asc",
+                    "limit": "10000",
+                },
+            )
+            presence_rows = await _supabase_request(
+                "GET", "survivor_presence",
+                params={"select": "telegram_id,last_seen_at", "last_seen_at": "gte." + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 90)), "limit": "10000"},
+            )
+            online_ids = {str(item.get("telegram_id")) for item in (presence_rows if isinstance(presence_rows, list) else [])}
+            entries = []
+            for row in rows if isinstance(rows, list) else []:
+                entries.append({
+                    "displayName": str(
+                        row.get("public_display_name") if row.get("display_name_customized")
+                        else (("@" + str(row.get("username")).lstrip("@")) if row.get("username") else (row.get("first_name") or row.get("public_display_name") or "Survivor"))
+                    )[:40],
+                    "points": int(row.get("points", 0) or 0),
+                    "joinedAt": row.get("created_at"),
+                    "online": bool(row.get("presence_visible", True)) and str(row.get("telegram_id")) in online_ids,
+                })
+            payload = {
+                "leaderboard": entries[:100],
+                "totalSurvivors": len(entries),
+                "totalPoints": sum(item["points"] for item in entries),
+                "updatedAt": int(time.time()),
+                "pointsEnabled": SURVIVAL_POINTS_ENABLED,
+            }
+            _SURVIVOR_LEADERBOARD_CACHE["payload"] = payload
+            _SURVIVOR_LEADERBOARD_CACHE["expires_at"] = time.monotonic() + 30.0
+            return web.json_response(payload)
     except Exception:
         log.exception("Survivor leaderboard lookup failed")
         return web.json_response({"error": "Could not load survivor leaderboard"}, status=502)
@@ -5932,13 +5975,13 @@ async def _bootstrap_registered_sniper_wallets(application):
 
 
 async def _start_boost_paper_worker(application):
-    stop_event = asyncio.Event()
-    application["boost_paper_stop_event"] = stop_event
-    application["boost_paper_task"] = asyncio.create_task(
-        boost_paper_worker(_supabase_request, stop_event),
-        name="sniper-boost-paper-worker",
-    )
-    log.info("Sniper Boost Paper worker scheduled")
+    # Deliberately do not resume trade-related Boost Paper processes on server startup.
+    # An authenticated user must explicitly enable the strategy from the dashboard.
+    application["boost_paper_active_users"] = set()
+    application["boost_paper_control_lock"] = asyncio.Lock()
+    application["boost_paper_stop_event"] = None
+    application["boost_paper_task"] = None
+    log.info("Sniper Boost Paper idle; awaiting explicit dashboard launch")
 
 
 async def _stop_boost_paper_worker(application):
