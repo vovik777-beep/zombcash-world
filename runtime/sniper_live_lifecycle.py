@@ -655,7 +655,8 @@ async def submit_live_order(
     # Settings and the authoritative Pump curve read are independent. Fetch
     # them concurrently to remove one full network round-trip from the BUY path;
     # all fail-closed checks still run before order preparation.
-    dex_buy = side == "buy" and pool == "jupiter"
+    dex_buy = side == "buy" and pool in {"jupiter", "boost_listing"}
+    boost_listing_buy = side == "buy" and pool == "boost_listing"
     if dex_buy:
         settings, authorized = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
@@ -734,7 +735,7 @@ async def submit_live_order(
     amount_unit = "sol" if side == "buy" else "token"
     prepared = await supabase_request(
         "POST",
-        "rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare",
+        "rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare"),
         payload={
             "p_telegram_id": telegram_id,
             "p_client_order_id": normalized_order_id,
