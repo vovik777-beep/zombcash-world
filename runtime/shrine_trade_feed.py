@@ -102,10 +102,10 @@ async def shrine_trade_lane(queue, handler, feed_state, all_queues=None, *, batc
     while True:
         entries = [await queue.get()]
         if batch_handler is not None:
-            # Give concurrent ticks a tiny coalescing window. Without this,
-            # a fast feed often reaches the consumer one event at a time and
-            # defeats the batch RPC even while the database is under pressure.
-            deadline = time.monotonic() + 0.015
+            # Coalesce a short burst across concurrent mint subscriptions.
+            # 50 ms is negligible against the entry freshness window and
+            # materially improves batch size under sustained feed traffic.
+            deadline = time.monotonic() + 0.050
             while len(entries) < SHRINE_TRADE_BATCH_SIZE:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
