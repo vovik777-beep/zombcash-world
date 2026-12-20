@@ -163,7 +163,7 @@ ON CONFLICT (signature) DO NOTHING
 
 
 async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
-    """Drain bounded observations and refresh wallet scores on a low-frequency cadence."""
+    """Drain bounded observations; retain failed batches in memory for retry."""
     global _pool
     if os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
         feed_state["smartMoneyIngestionStatus"] = "disabled_by_config"
@@ -178,6 +178,8 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
     queue = _queue
     candidate_queue = _candidate_queue
     last_refresh = 0.0
+    pending_batch: list[dict] = []
+    pending_candidate_batch: list[dict] = []
     while True:
         try:
             pool = await _ensure_pool()
@@ -185,55 +187,67 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
                 feed_state["smartMoneyIngestionStatus"] = "waiting_for_neon"
                 await asyncio.sleep(15)
                 continue
-            batch = []
-            try:
-                first = await asyncio.wait_for(queue.get(), timeout=FLUSH_SECONDS)
-                batch.append(first)
-            except asyncio.TimeoutError:
-                pass
-            while len(batch) < BATCH_SIZE:
+
+            # Do not dequeue a newer batch until the previous one is committed.
+            if not pending_batch:
                 try:
-                    batch.append(queue.get_nowait())
-                except asyncio.QueueEmpty:
-                    break
-            if batch:
+                    pending_batch.append(await asyncio.wait_for(queue.get(), timeout=FLUSH_SECONDS))
+                except asyncio.TimeoutError:
+                    pass
+                while len(pending_batch) < BATCH_SIZE:
+                    try:
+                        pending_batch.append(queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+            if pending_batch:
                 async with pool.acquire() as conn:
                     async with conn.transaction():
                         await conn.executemany(INSERT_SQL, [
                             (x["signature"], x["mint"], x["wallet"], x["side"],
                              x["sol_amount"], x["token_amount"], x["event_at"], x["source"])
-                            for x in batch
+                            for x in pending_batch
                         ])
-                for _ in batch:
+                committed = len(pending_batch)
+                for _ in pending_batch:
                     queue.task_done()
-                feed_state["smartMoneyIngestionPersisted"] = int(feed_state.get("smartMoneyIngestionPersisted", 0)) + len(batch)
+                feed_state["smartMoneyIngestionPersisted"] = int(feed_state.get("smartMoneyIngestionPersisted", 0)) + committed
                 feed_state["smartMoneyIngestionLastAt"] = int(time.time() * 1000)
-            candidate_batch = []
-            while len(candidate_batch) < 100:
-                try:
-                    candidate_batch.append(candidate_queue.get_nowait())
-                except asyncio.QueueEmpty:
-                    break
-            if candidate_batch:
+                pending_batch.clear()
+
+            if not pending_candidate_batch:
+                while len(pending_candidate_batch) < 100:
+                    try:
+                        pending_candidate_batch.append(candidate_queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+            if pending_candidate_batch:
                 async with pool.acquire() as conn:
                     await conn.executemany(CANDIDATE_UPSERT_SQL, [
                         (x["mint"], x["liquidity_usd"], x["volume_h1_usd"],
                          x["buys_m5"], x["sells_m5"], x["change_m5_pct"])
-                        for x in candidate_batch
+                        for x in pending_candidate_batch
                     ])
-                for _ in candidate_batch:
+                for _ in pending_candidate_batch:
                     candidate_queue.task_done()
+                pending_candidate_batch.clear()
+
             if time.monotonic() - last_refresh >= 60:
                 async with pool.acquire() as conn:
                     result = await conn.fetchrow("SELECT * FROM analytics.refresh_smart_money_scores()")
                 feed_state["smartMoneyIngestionLastRefresh"] = dict(result) if result else {}
                 last_refresh = time.monotonic()
-            feed_state["smartMoneyIngestionQueue"] = queue.qsize()
-            feed_state["smartMoneyIngestionCandidateQueue"] = candidate_queue.qsize()
+            feed_state["smartMoneyIngestionQueue"] = queue.qsize() + len(pending_batch)
+            feed_state["smartMoneyIngestionCandidateQueue"] = candidate_queue.qsize() + len(pending_candidate_batch)
+            feed_state["smartMoneyIngestionPendingRetry"] = len(pending_batch) + len(pending_candidate_batch)
             feed_state["smartMoneyIngestionStatus"] = "ok"
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            feed_state["smartMoneyIngestionStatus"] = "partial_error"
-            log.warning("[SmartMoney Neon] ingestion batch failed (%s)", type(exc).__name__)
+            # Keep dequeued rows in pending_* and retry them before taking newer work.
+            feed_state["smartMoneyIngestionStatus"] = "partial_error_retrying"
+            feed_state["smartMoneyIngestionPendingRetry"] = len(pending_batch) + len(pending_candidate_batch)
+            log.warning(
+                "[SmartMoney Neon] ingestion batch failed; retaining trades=%s candidates=%s (%s)",
+                len(pending_batch), len(pending_candidate_batch), type(exc).__name__,
+            )
             await asyncio.sleep(3)
