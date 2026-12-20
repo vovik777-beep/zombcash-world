@@ -36,17 +36,11 @@ GRANT EXECUTE ON FUNCTION public.sniper_discovery_candidates_prune(integer) TO s
 
 DO $schedule$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'sniper-token-trades-retention') THEN
-    PERFORM cron.schedule('sniper-token-trades-retention', '1-59/5 * * * *',
-      'select public.sniper_trade_prune(2000);');
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'sniper-launches-retention') THEN
-    PERFORM cron.schedule('sniper-launches-retention', '1-59/5 * * * *',
-      'select public.sniper_launch_prune(500);');
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'sniper-discovery-retention') THEN
-    PERFORM cron.schedule('sniper-discovery-retention', '5,20,35,50 * * * *',
-      'select public.sniper_discovery_candidates_prune(500);');
-  END IF;
+  PERFORM cron.schedule('sniper-token-trades-retention', '1-59/5 * * * *',
+    'select public.sniper_trade_prune(2000);');
+  PERFORM cron.schedule('sniper-launches-retention', '4-59/5 * * * *',
+    'select public.sniper_launch_prune(500);');
+  PERFORM cron.schedule('sniper-discovery-retention', '5,20,35,50 * * * *',
+    'select public.sniper_discovery_candidates_prune(500);');
 END;
 $schedule$;
