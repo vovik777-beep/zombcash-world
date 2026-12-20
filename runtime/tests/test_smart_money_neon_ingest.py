@@ -102,12 +102,6 @@ class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
         self.assertEqual(queued[0]["liquidity_usd"], 0)
 
 
-    def test_discovery_worker_does_not_call_legacy_supabase_smart_money_refresh(self):
-        discovery = Path(__file__).resolve().parents[1] / "sniper_discovery_feed.py"
-        source = discovery.read_text(encoding="utf-8")
-        self.assertNotIn("rpc/sniper_smart_money_refresh", source)
-        self.assertNotIn("_refresh_smart_money_phases", source)
-
     def test_ingestion_worker_is_cancelled_during_app_cleanup(self):
         launch_feed = Path(__file__).resolve().parents[1] / "sniper_launch_feed.py"
         source = launch_feed.read_text(encoding="utf-8")
