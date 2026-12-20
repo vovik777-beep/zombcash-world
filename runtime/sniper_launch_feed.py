@@ -1346,12 +1346,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+                paused = any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable"))
                 FEED_STATE["paperEngineStatus"] = "paused" if paused else "watchdog_error"
                 if paused:
                     log.debug("[Sniper] Paper position watchdog paused by shared Supabase circuit breaker")
                 else:
                     log.warning("[Sniper] Paper position watchdog failed (%s)", type(exc).__name__)
+            if FEED_STATE.get("paperEngineStatus") == "paused":
+                await asyncio.sleep(60.0)
+                continue
             try:
                 watchdog_interval = float(os.getenv("SNIPER_PAPER_WATCHDOG_INTERVAL_SECONDS", "45.0"))
             except (TypeError, ValueError):
