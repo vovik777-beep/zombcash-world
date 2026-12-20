@@ -352,7 +352,7 @@ async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
 
 
 async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: dict) -> None:
-    """One-way producer bridge: Supabase source -> Neon queue. Copier never calls Supabase."""
+    """Low-frequency one-way signal sync; Copier itself never calls Supabase."""
     dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
     if not dsn or os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
         return
@@ -371,11 +371,7 @@ async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: di
             )
             while True:
                 try:
-                    settings = await supabase_request(
-                        "GET", "sniper_smart_money_source_settings",
-                        params={"select": "enabled", "singleton": "eq.true", "limit": "1"},
-                    )
-                    enabled = bool(isinstance(settings, list) and settings and settings[0].get("enabled") is True)
+                    enabled = os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() not in {"0", "false", "off", "no"}
                     async with pool.acquire() as conn:
                         await conn.execute(
                             """INSERT INTO analytics.smart_money_shadow_settings(singleton,enabled,updated_at)
@@ -420,7 +416,7 @@ async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: di
                 except Exception as exc:
                     feed_state["smartMoneyNeonBridgeStatus"] = "error"
                     log.warning("[SmartMoney Bridge] sync failed (%s)", type(exc).__name__)
-                await asyncio.sleep(60)
+                await asyncio.sleep(120)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
