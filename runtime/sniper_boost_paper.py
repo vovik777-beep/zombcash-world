@@ -215,12 +215,12 @@ async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None 
                     try:
                         await _process_user(user_settings, candidates, supabase_request, active_user_ids)
                     except Exception as exc:
-                        if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+                        if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
                             log.debug("Boost Paper user sweep paused by shared Supabase circuit breaker")
                         else:
                             log.warning("Boost Paper user sweep failed (%s)", type(exc).__name__)
         except Exception as exc:
-            if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+            if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
                 log.debug("Boost Paper sweep paused by shared Supabase circuit breaker")
             else:
                 log.warning("Boost Paper sweep unavailable (%s)", type(exc).__name__)
