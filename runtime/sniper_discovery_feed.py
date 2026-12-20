@@ -332,7 +332,10 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
     mints = (gmgn_mints + other_mints)[:max_mints]
     enriched = []
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
-        return [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
+        enriched = [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
+        for candidate in enriched:
+            enqueue_smart_money_candidate(candidate)
+        return enriched
     for offset in range(0, len(mints), 25):
         batch = mints[offset:offset + 25]
         try:
