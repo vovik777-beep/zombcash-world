@@ -1229,6 +1229,7 @@ async def execute_jupiter_local_trade(
     priority_fee_sol: float | None = None,
     pool: str = "jupiter",
     entry_reference_price_sol=None,
+    require_reference_price: bool = True,
 ) -> dict:
     """Freshly quote, simulate, locally sign and execute one Jupiter v2 swap."""
     if not live_execution_enabled():
@@ -1255,7 +1256,7 @@ async def execute_jupiter_local_trade(
             order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
             entry_reference_price_sol=entry_reference_price_sol,
-            require_reference_price=(pool != "boost_listing"),
+            require_reference_price=require_reference_price,
         )
         # Retain reverse-route sellability preflight and unsigned simulation.
         simulation, _ = await asyncio.gather(
@@ -2330,6 +2331,7 @@ async def execute_pumpportal_local_trade(
     priority_fee_sol: float | None = None,
     pool: str = "auto",
     entry_reference_price_sol=None,
+    require_reference_price: bool = True,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
     if side == "buy" and pool == "jupiter":
@@ -2337,6 +2339,7 @@ async def execute_pumpportal_local_trade(
             public_key=public_key, secret_key_base58=secret_key_base58, mint=mint, side=side,
             amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
             pool=pool, entry_reference_price_sol=entry_reference_price_sol,
+            require_reference_price=require_reference_price,
         )
     if side == "sell" and pool == "shrine":
         shrine_result = await execute_shrine_local_trade(
