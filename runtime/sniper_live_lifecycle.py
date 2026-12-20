@@ -584,7 +584,7 @@ async def live_fill_reconciliation_worker(supabase_request, state):
         except Exception as exc:
             state['liveFillReconcilerStatus'] = 'error'
             state['liveFillReconcilerLastError'] = type(exc).__name__
-            paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+            paused = any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable"))
             if paused:
                 log.debug('[Sniper] Live fill reconciliation paused by shared Supabase circuit breaker')
             else:

@@ -10,6 +10,7 @@ from sniper_live_engine import (
     LIVE_ENTRY_DATABASE_CHECKS,
     LIVE_EXIT_DATABASE_CHECKS,
     LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
+    _LIVE_DB_HEALTH_FAILURE_TTL_SECONDS,
     _EXPIRED_UNKNOWN_SELL_MINT_CHECKS,
     _LIVE_SELL_PREFLIGHT_COOLDOWNS,
     _LIVE_SELL_PROVIDER_COOLDOWNS,
@@ -39,6 +40,14 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
         self.assertIn("last_sweep_log_at = 0.0", source)
         self.assertIn("submitted=%s confirmed=%s", source)
+
+    def test_supabase_failure_circuit_uses_long_cache_and_live_workers_back_off(self):
+        source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
+        self.assertEqual(_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS, 300.0)
+        self.assertIn('await asyncio.sleep(30.0)', source)
+        self.assertIn('SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "5.0"', source)
+        self.assertIn('SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"', source)
+        self.assertIn("supabase timeout backoff active", source)
 
     def test_stop_loss_trigger_reserves_execution_drift(self):
         self.assertAlmostEqual(_effective_stop_loss_trigger_pct(15.0, 300), 12.5)

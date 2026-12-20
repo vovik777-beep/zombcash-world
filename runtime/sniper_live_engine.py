@@ -42,7 +42,7 @@ LIVE_EXIT_DATABASE_CHECKS = (
 _LIVE_DB_HEALTH_CACHE: dict[Callable[..., Awaitable[Any]], tuple[float, dict[str, Any] | None]] = {}
 _LIVE_DB_HEALTH_INFLIGHT: dict[Callable[..., Awaitable[Any]], asyncio.Task] = {}
 _LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS = 60.0
-_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 20.0
+_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 300.0
 
 
 async def get_live_database_health(supabase_request):
@@ -71,7 +71,7 @@ async def get_live_database_health(supabase_request):
         raise
     except Exception as exc:
         if _LIVE_DB_HEALTH_INFLIGHT.get(supabase_request) is task:
-            if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+            if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
                 log.debug("[Sniper] Shared Live database health probe paused by Supabase backoff")
             else:
                 log.warning("[Sniper] Shared Live database health probe failed (%s)", type(exc).__name__)
@@ -1815,6 +1815,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
         while True:
             cycle_started = time.monotonic()
             active_cycle = False
+            database_blocked = False
             try:
                 if launch_enabled is not None and not launch_enabled.is_set():
                     state["liveEntryStatus"] = "paused_auto_sniper"
@@ -1826,6 +1827,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                     missing = await _live_database_missing_checks(supabase_request, LIVE_ENTRY_DATABASE_CHECKS)
                     state["liveEntryMissingDatabaseChecks"] = missing
                     if missing:
+                        database_blocked = True
                         state["liveEntryStatus"] = "locked_database_migrations"
                     elif not live_buy_enabled():
                         state["liveEntryStatus"] = "paused_buys_disabled"
@@ -1885,11 +1887,14 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                 state["liveEntryStatus"] = "error"
                 state["liveEntryLastError"] = type(exc).__name__
                 log.warning("[Sniper] Live entry worker failed (%s)", type(exc).__name__)
+            if database_blocked or state.get("liveEntryStatus") == "error":
+                await asyncio.sleep(30.0)
+                continue
             try:
-                interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "2.0"))
+                interval = float(os.getenv("SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "5.0"))
             except (TypeError, ValueError):
                 interval = 5.0
-            cadence = min(15.0, max(2.0, interval))
+            cadence = min(15.0, max(5.0, interval))
             # No extra post-order pause: the normal idle cadence is unchanged, and
             # a sweep that spent it confirming a trade can immediately check again.
             elapsed = time.monotonic() - cycle_started if active_cycle else 0.0
@@ -1914,6 +1919,7 @@ async def live_exit_worker(supabase_request, state) -> None:
     last_log_at = 0.0
     last_gate = None
     while True:
+        database_blocked = False
         try:
             if not live_execution_ready():
                 gate = "locked_execution_config"
@@ -1925,6 +1931,7 @@ async def live_exit_worker(supabase_request, state) -> None:
                 missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
                 state["liveExitMissingDatabaseChecks"] = missing
                 if missing:
+                    database_blocked = True
                     gate = "locked_database_migrations"
                     state["liveExitStatus"] = gate
                 else:
@@ -1956,11 +1963,15 @@ async def live_exit_worker(supabase_request, state) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            database_blocked = True
             state["liveExitStatus"] = "error"
             state["liveExitLastError"] = type(exc).__name__
             log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
+        if database_blocked:
+            await asyncio.sleep(30.0)
+            continue
         try:
-            interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "1.0"))
+            interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
         except (TypeError, ValueError):
-            interval = 1.0
-        await asyncio.sleep(min(2.0, max(0.5, interval)))
+            interval = 5.0
+        await asyncio.sleep(min(10.0, max(5.0, interval)))

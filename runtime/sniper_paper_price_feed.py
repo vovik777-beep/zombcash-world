@@ -607,13 +607,14 @@ async def live_price_mark_worker(supabase_request, state):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            paused = "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower()
+            paused = any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable"))
             state["livePriceFeedStatus"] = "paused" if paused else "error"
             state["livePriceFeedError"] = "SupabaseCircuitBreaker" if paused else type(exc).__name__
             if paused:
                 log.debug("[Sniper] Live price feed paused by shared Supabase circuit breaker")
-            else:
-                log.warning("[Sniper] Live price feed cycle failed (%s)", type(exc).__name__)
+                await asyncio.sleep(60.0)
+                continue
+            log.warning("[Sniper] Live price feed cycle failed (%s)", type(exc).__name__)
         await asyncio.sleep(LIVE_POLL_INTERVAL_SECONDS)
 
 
