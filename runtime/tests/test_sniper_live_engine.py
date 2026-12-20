@@ -560,6 +560,27 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["submitted"], 0)
         self.assertEqual(calls, [])
 
+    async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
+        calls = []
+        async def request(method, path, payload=None):
+            return [{
+                "telegram_id": 7, "mint": MINT,
+                "launch_at": datetime.now(timezone.utc).isoformat(),
+                "entry_at": (datetime.now(timezone.utc) - timedelta(seconds=90)).isoformat(),
+                "max_trade_sol": 0.002, "max_slippage_bps": 300,
+                "execution_route": "boost_listing",
+                "entry_price_sol": None,
+            }]
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        result = await process_live_entry_candidates(
+            request, submit_order=submit_order, include_dex=True,
+        )
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(calls[0]["pool"], "boost_listing")
+        self.assertIsNone(calls[0]["entry_reference_price_sol"])
+
     async def test_entry_candidates_use_deterministic_order_id(self):
         calls = []
         async def request(method, path, payload=None):
