@@ -672,6 +672,7 @@ async def discovery_paper_worker(supabase_request):
     candidate_poll_seconds = max(60, min(300, int(_num(os.getenv("SNIPER_DISCOVERY_PAPER_CANDIDATE_POLL_SECONDS"), 120))))
     next_candidate_refresh = 0.0
     cached_candidates = {}
+    cached_candidate_prices = {}
     log.info(
         "[Discovery Paper] worker started (positions_poll=%ss candidates_poll=%ss source=Shadow C)",
         position_poll_seconds, candidate_poll_seconds,
@@ -690,6 +691,16 @@ async def discovery_paper_worker(supabase_request):
                         for row in candidate_snapshots
                         if row.get("enabled") is True and row.get("telegram_id") is not None
                     }
+                    candidate_mints = list(dict.fromkeys(
+                        str(candidate.get("mint"))
+                        for rows in cached_candidates.values()
+                        for candidate in rows if candidate.get("mint")
+                    ))
+                    async with ClientSession(
+                        timeout=timeout,
+                        headers={"User-Agent": "ZombieCash-DiscoveryPaper/1.0", "accept": "application/json"},
+                    ) as candidate_session:
+                        cached_candidate_prices = await _discovery_pair_prices(candidate_session, candidate_mints)
                     next_candidate_refresh = time.monotonic() + candidate_poll_seconds
                     log.info("[Discovery Paper] candidate snapshot refreshed users=%s cadence=%ss",
                              len(cached_candidates), candidate_poll_seconds)
@@ -784,8 +795,7 @@ async def discovery_paper_worker(supabase_request):
                                     continue
                                 if age < -10 or age > 180:
                                     continue
-                                mark = await _discovery_pair_prices(session, [mint])
-                                mark = mark.get(mint)
+                                mark = cached_candidate_prices.get(mint)
                                 if not mark:
                                     continue
                                 entry = mark["price_sol"]
