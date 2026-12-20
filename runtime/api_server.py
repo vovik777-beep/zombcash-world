@@ -4463,7 +4463,7 @@ async def sniper_wallet_activity(request):
             before = str(request.query.get("before", "")).strip()
             if before and (len(before) > 100 or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]+", before)):
                 return web.json_response({"error": "Invalid activity cursor."}, status=400)
-            signature_options = {"limit": 25, "commitment": "confirmed"}
+            signature_options = {"limit": 10, "commitment": "confirmed"}
             if before:
                 signature_options["before"] = before
             items = await solana_rpc(
@@ -4546,20 +4546,53 @@ async def sniper_wallet_reconciliation_scan(request):
         target_slot = state.get("scanTargetSlot")
         target_balance_lamports = state.get("scanTargetBalanceLamports")
 
-        timeout = ClientTimeout(total=55, connect=5)
+        # Keep each page bounded: one getTransaction call is made for every
+        # signature, and archival providers can rate-limit bursts of sequential calls.
+        timeout = ClientTimeout(total=90, connect=5)
         async with ClientSession(timeout=timeout) as session:
             async def rpc(method, params, request_id):
-                async with session.post(
-                    rpc_url,
-                    json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
-                    headers={"Content-Type": "application/json"},
-                ) as response:
-                    if response.status != 200:
-                        raise RuntimeError("Archival RPC returned a non-200 response")
-                    body = await response.json(content_type=None)
-                if not isinstance(body, dict) or body.get("error"):
-                    raise RuntimeError("Archival RPC returned an error")
-                return body.get("result")
+                retryable_statuses = {429, 500, 502, 503, 504}
+                retryable_rpc_codes = {-32004, -32005, -32603}
+                for attempt in range(4):
+                    retry_after = None
+                    try:
+                        async with session.post(
+                            rpc_url,
+                            json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                            headers={"Content-Type": "application/json"},
+                        ) as response:
+                            if response.status != 200:
+                                if response.status not in retryable_statuses or attempt == 3:
+                                    raise RuntimeError("Archival RPC returned a non-200 response")
+                                retry_after = response.headers.get("Retry-After")
+                                body = None
+                            else:
+                                body = await response.json(content_type=None)
+                        if body is not None:
+                            if not isinstance(body, dict):
+                                raise RuntimeError("Archival RPC returned an invalid response")
+                            error = body.get("error")
+                            if error:
+                                code = error.get("code") if isinstance(error, dict) else None
+                                if code not in retryable_rpc_codes or attempt == 3:
+                                    raise RuntimeError("Archival RPC returned an error")
+                                retry_after = None
+                            else:
+                                return body.get("result")
+                    except (asyncio.TimeoutError, ClientConnectionError):
+                        if attempt == 3:
+                            raise RuntimeError("Archival RPC request timed out")
+                    delay = min(4.0, 0.75 * (2 ** attempt))
+                    try:
+                        delay = min(8.0, max(delay, float(retry_after))) if retry_after else delay
+                    except (TypeError, ValueError):
+                        pass
+                    log.warning(
+                        "[Sniper] Wallet reconciliation RPC retry method=%s attempt=%s delay=%.2fs",
+                        method, attempt + 1, delay,
+                    )
+                    await asyncio.sleep(delay)
+                raise RuntimeError("Archival RPC retry budget exhausted")
 
             if not isinstance(target_slot, int) or isinstance(target_slot, bool):
                 snapshot = await rpc(
