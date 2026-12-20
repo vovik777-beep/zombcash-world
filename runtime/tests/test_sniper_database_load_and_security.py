@@ -18,6 +18,15 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
         self.assertIn("(mint, event_at DESC, trader)", MIGRATION)
         self.assertIn("INCLUDE (side, sol_amount)", MIGRATION)
 
+    def test_dashboard_history_window_is_bounded_and_timestamp_predicate_is_indexable(self):
+        self.assertIn("recent_history_rows AS", MIGRATION)
+        self.assertIn("history_prior AS", MIGRATION)
+        self.assertIn("FROM recent_history_rows r", MIGRATION)
+        self.assertIn("t.block_time > pg_catalog.extract(epoch FROM b.baseline_at)", MIGRATION)
+        self.assertIn("wallet_transactions_wallet_signature_confirmed_idx", MIGRATION)
+        self.assertIn("live_order_fills_position_wallet_cover_idx", MIGRATION)
+        self.assertIn("refusing partial optimization", MIGRATION)
+
     def test_discovery_aggregate_is_removed_from_ingest_hot_path(self):
         self.assertIn("sniper_discovery_ingest_batch(p_rows jsonb)", MIGRATION)
         self.assertIn("sniper_discovery_upsert_batch(p_rows)", MIGRATION)
