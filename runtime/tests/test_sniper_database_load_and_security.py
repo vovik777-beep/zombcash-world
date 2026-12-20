@@ -18,6 +18,16 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
         self.assertIn("(mint, event_at DESC, trader)", MIGRATION)
         self.assertIn("INCLUDE (side, sol_amount)", MIGRATION)
 
+    def test_discovery_aggregate_is_removed_from_ingest_hot_path(self):
+        self.assertIn("sniper_discovery_ingest_batch(p_rows jsonb)", MIGRATION)
+        self.assertIn("sniper_discovery_upsert_batch(p_rows)", MIGRATION)
+        self.assertIn("cron.schedule(", MIGRATION)
+        self.assertIn("'*/3 * * * *'", MIGRATION)
+        self.assertIn("sniper_discovery_refresh_metrics()", MIGRATION)
+        ingest = MIGRATION.split("CREATE OR REPLACE FUNCTION public.sniper_discovery_ingest_batch", 1)[1]
+        ingest = ingest.split("$function$;", 1)[0]
+        self.assertNotIn("sniper_discovery_refresh_metrics()", ingest)
+
     def test_burn_trigger_functions_are_not_security_definer_public_rpcs(self):
         for name in (
             "sniper_block_orders_during_parked_burn",
