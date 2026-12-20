@@ -196,7 +196,7 @@ async def _load_telegram_rss(session, bucket, stats):
                     continue
                 message_key = marker.group(1)
                 excerpt = re.sub(r"<[^>]+>", " ", chunk)
-                excerpt = re.sub(r"\\s+", " ", excerpt)[:400]
+                excerpt = re.sub(r"\s+", " ", excerpt)[:400]
                 for mint in set(MINT_RE.findall(chunk)):
                     _remember(bucket, mint, source, {
                         "link": f"https://t.me/{message_key}",
