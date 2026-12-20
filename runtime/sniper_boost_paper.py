@@ -178,7 +178,10 @@ async def boost_paper_worker(supabase_request, stop_event: asyncio.Event | None 
         try:
             active_ids = sorted({str(int(value)) for value in active_user_ids})
             if not active_ids:
-                await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
                 continue
             settings = await _rest(
                 supabase_request, "GET", "boost_paper_settings",
