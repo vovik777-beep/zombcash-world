@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import unittest
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,6 +26,24 @@ def buy_quote():
             "otherAmountThreshold":"1940000000","swapMode":"ExactIn","slippageBps":300,
             "priceImpact":-0.4,"routePlan":[{"swapInfo":{"label":"Raydium"}}],
             "signatureFeeLamports":5000,"prioritizationFeeLamports":1000,"rentFeeLamports":2039280}
+
+class SourceAwareMuxSqlTests(unittest.TestCase):
+    def test_dex_wins_overlap_and_boost_listing_only_adds_new_candidates(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase/migrations/20261220200000_sniper_live_source_aware_candidate_mux.sql"
+        ).read_text(encoding="utf-8")
+        pump_lane, dex_lane, boost_lane = migration.split("  UNION ALL")
+        self.assertIn(
+            "WHERE NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint)",
+            pump_lane,
+        )
+        self.assertIn("FROM dex d", dex_lane)
+        self.assertNotIn("NOT EXISTS", dex_lane)
+        self.assertIn("FROM boost_listing b", boost_lane)
+        self.assertIn("FROM pump p", boost_lane)
+        self.assertIn("FROM dex d", boost_lane)
+
 
 class DexQuoteTests(unittest.TestCase):
     def test_exact_lot(self):
