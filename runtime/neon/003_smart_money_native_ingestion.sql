@@ -101,7 +101,7 @@ BEGIN
   SELECT o.signature,o.wallet,o.mint,o.event_at,s.score,s.win_rate,0,0,'shadow_only',now()
   FROM analytics.smart_money_trade_observations o
   JOIN analytics.smart_money_wallet_scores s ON s.wallet=o.wallet AND s.qualified
-  WHERE o.side='buy' AND o.event_at>=now()-interval '90 seconds'
+  WHERE o.side='buy' AND o.event_at>=now()-interval '180 seconds'
   ON CONFLICT(signature) DO NOTHING;
   GET DIAGNOSTICS v_signals = ROW_COUNT;
 
