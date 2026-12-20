@@ -42,6 +42,7 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
     def test_discovery_metrics_reuse_a_single_materialized_trade_scan(self):
         self.assertIn("candidate_trades as materialized", MIGRATION)
         self.assertIn("from candidate_trades t", MIGRATION)
+        self.assertIn("t.trader IS NOT NULL AND t.trader <> ''", MIGRATION)
         self.assertIn("Discovery trade aggregation pattern changed", MIGRATION)
         self.assertIn("sniper_discovery_refresh_metrics()", MIGRATION)
 
