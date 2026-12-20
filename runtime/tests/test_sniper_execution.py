@@ -950,8 +950,8 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
     def _simulation(self, wallet, mint, *, debit, rent=0):
         return {
             "err": None,
-            "preBalances": [1_000_000_000, 0],
-            "postBalances": [1_000_000_000 - debit, rent],
+            "preBalances": [1_000_000_000, 0, 0],
+            "postBalances": [1_000_000_000 - debit, rent, 0],
             "preTokenBalances": [],
             "postTokenBalances": [{
                 "accountIndex": 1,
