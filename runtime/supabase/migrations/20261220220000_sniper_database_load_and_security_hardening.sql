@@ -8,7 +8,7 @@ SET LOCAL statement_timeout = '30s';
 -- This partial covering index narrows by wallet and time and keeps the history
 -- projection available from the index.
 CREATE INDEX IF NOT EXISTS wallet_transactions_dashboard_history_cover_idx
-    ON sniper.wallet_transactions (wallet_id, telegram_id, block_time DESC, signature DESC)
+    ON sniper.wallet_transactions (wallet_id, telegram_id, block_time DESC, (coalesce(signature, '')) DESC)
     INCLUDE (net_lamports)
     WHERE accounting_status = 'confirmed'
       AND net_lamports IS NOT NULL
@@ -319,7 +319,7 @@ history_rows AS (
       AND t.net_lamports IS NOT NULL
       AND t.block_time IS NOT NULL
       AND t.block_time > extract(epoch FROM b.baseline_at)
-    ORDER BY t.block_time DESC, t.signature DESC
+    ORDER BY t.block_time DESC, coalesce(t.signature, '') DESC
     LIMIT 500
   ) recent_t
 ),
