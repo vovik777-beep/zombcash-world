@@ -62,7 +62,8 @@ class SmartMoneyShadowTests(unittest.TestCase):
         self.assertIn('"select": "enabled"', source)
         self.assertIn('if not smart_money_enabled:', source)
         self.assertIn('feed_state["smartMoneyStatus"] = "disabled"', source)
-        self.assertIn('await _run_smart_money_shadow_positions(supabase_request, feed_state)', source)
+        self.assertNotIn('await _run_smart_money_shadow_positions(supabase_request, feed_state)', source)
+        self.assertNotIn('sniper_smart_money_shadow_positions', source)
 
     def test_smart_money_source_setting_is_fail_closed(self):
         source = WORKER.read_text(encoding="utf-8")
@@ -78,7 +79,8 @@ class SmartMoneyShadowTests(unittest.TestCase):
         refresh = worker.index('await _refresh_smart_money_phases(supabase_request)')
         self.assertGreater(refresh, ingest)
         self.assertEqual(worker.count('await _refresh_smart_money_phases(supabase_request)'), 1)
-        self.assertEqual(worker.count('_run_smart_money_shadow_positions('), 1)
+        self.assertEqual(worker.count('_run_smart_money_shadow_positions('), 0)
+        self.assertNotIn('sniper_smart_money_shadow_positions', worker)
         self.assertIn('feed_state["smartMoneyStatus"] = "shadow_collecting"', worker)
         self.assertIn('feed_state["smartMoneyStatus"] = "unavailable"', worker)
         self.assertIn('SmartMoney] Shadow refresh unavailable', worker)

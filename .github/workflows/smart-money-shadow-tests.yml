@@ -11,9 +11,14 @@ on:
       - main
     paths:
       - "runtime/sniper_discovery_feed.py"
+      - "runtime/sniper_launch_feed.py"
+      - "runtime/sniper_smart_money_neon.py"
+      - "runtime/neon/**"
+      - "runtime/requirements.txt"
       - "runtime/smart_money_shadow_policy.py"
       - "runtime/supabase/migrations/**"
       - "runtime/tests/test_sniper_smart_money_shadow*.py"
+      - "runtime/tests/test_sniper_smart_money_neon.py"
       - ".github/workflows/smart-money-shadow-tests.yml"
 
 jobs:
@@ -28,4 +33,4 @@ jobs:
           python-version: "3.12"
       - name: Run Smart Money shadow tests
         run: |
-          python -m unittest discover -s runtime/tests -p "test_sniper_smart_money_shadow*.py" -v
+          python -m unittest discover -s runtime/tests -p "test_sniper_smart_money*.py" -v

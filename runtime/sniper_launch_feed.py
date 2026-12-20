@@ -17,6 +17,7 @@ from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
 from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
+from sniper_smart_money_neon import smart_money_neon_shadow_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -1304,6 +1305,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_discovery_paper_task"] = asyncio.create_task(
             discovery_paper_worker(supabase_request)
         )
+        application["sniper_smart_money_neon_task"] = asyncio.create_task(
+            smart_money_neon_shadow_worker(supabase_request, FEED_STATE)
+        )
         application["shrine_paper_subscription_task"] = asyncio.create_task(
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
         )
@@ -1368,6 +1372,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         shrine_paper_task = application.get("shrine_paper_subscription_task")
         watchdog_task = application.get("sniper_paper_watchdog_task")
         trade_pruner_task = application.get("sniper_trade_pruner_task")
+        smart_money_neon_task = application.get("sniper_smart_money_neon_task")
         helius_task = application.get("helius_trade_feed_task")
         corto_task = application.get("corto_shadow_trade_feed_task")
         publicnode_task = application.get("publicnode_yellowstone_shadow_task")
@@ -1376,7 +1381,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (monitoring_sync_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (monitoring_sync_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, smart_money_neon_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:

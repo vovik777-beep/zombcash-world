@@ -1,0 +1,60 @@
+import sys
+import unittest
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sniper_smart_money_neon import (
+    POSITION_INSERT_SQL,
+    SIGNAL_INSERT_SQL,
+    _fresh_signal,
+    _paper_mode_enabled,
+)
+
+
+class SmartMoneyNeonShadowTests(unittest.TestCase):
+    def test_only_paper_mode_is_accepted(self):
+        import os
+        previous = os.environ.get("SMART_MONEY_SHADOW_MODE")
+        try:
+            os.environ["SMART_MONEY_SHADOW_MODE"] = "paper"
+            self.assertTrue(_paper_mode_enabled())
+            os.environ["SMART_MONEY_SHADOW_MODE"] = "live"
+            self.assertFalse(_paper_mode_enabled())
+        finally:
+            if previous is None:
+                os.environ.pop("SMART_MONEY_SHADOW_MODE", None)
+            else:
+                os.environ["SMART_MONEY_SHADOW_MODE"] = previous
+
+    def test_signal_freshness_is_bounded(self):
+        now = datetime.now(timezone.utc)
+        self.assertTrue(_fresh_signal({
+            "signature": "sig-1",
+            "mint": "So11111111111111111111111111111111111111112",
+            "event_at": now.isoformat(),
+        }, now))
+        self.assertFalse(_fresh_signal({
+            "signature": "sig-old",
+            "mint": "So11111111111111111111111111111111111111112",
+            "event_at": (now - timedelta(seconds=181)).isoformat(),
+        }, now))
+        self.assertFalse(_fresh_signal({
+            "signature": "sig-bad",
+            "mint": "not-a-mint",
+            "event_at": now.isoformat(),
+        }, now))
+
+    def test_shadow_positions_are_idempotent_and_paper_only(self):
+        self.assertIn("ON CONFLICT (signal_signature) DO NOTHING", POSITION_INSERT_SQL)
+        self.assertIn("'open','paper'", POSITION_INSERT_SQL)
+        self.assertIn("execution_mode", POSITION_INSERT_SQL)
+
+    def test_source_signal_copy_is_idempotent(self):
+        self.assertIn("ON CONFLICT (signature) DO NOTHING", SIGNAL_INSERT_SQL)
+        self.assertIn("analytics.smart_money_copy_signals", SIGNAL_INSERT_SQL)
+
+
+if __name__ == "__main__":
+    unittest.main()
