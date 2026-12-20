@@ -126,13 +126,13 @@ history_prior AS (
     AND t.accounting_status = 'confirmed'
     AND t.net_lamports IS NOT NULL
     AND t.block_time IS NOT NULL
-    AND t.block_time > pg_catalog.extract(epoch FROM b.baseline_at)
+    AND t.block_time > extract(epoch FROM b.baseline_at)
     AND oldest.point_type = 'transaction'
     AND (
-      t.block_time < pg_catalog.extract(epoch FROM oldest.point_at)
+      t.block_time < extract(epoch FROM oldest.point_at)
       OR (
-        t.block_time = pg_catalog.extract(epoch FROM oldest.point_at)
-        AND t.signature < oldest.signature
+        t.block_time = extract(epoch FROM oldest.point_at)
+        AND coalesce(t.signature, '') < coalesce(oldest.signature, '')
       )
     )
 ),
@@ -169,7 +169,7 @@ BEGIN
         v_definition := pg_catalog.replace(
             v_definition,
             'pg_catalog.to_timestamp(t.block_time) > b.baseline_at',
-            't.block_time > pg_catalog.extract(epoch FROM b.baseline_at)'
+            't.block_time > extract(epoch FROM b.baseline_at)'
         );
     ELSE
         RAISE EXCEPTION 'Dashboard history timestamp predicate changed; refusing partial optimization';
