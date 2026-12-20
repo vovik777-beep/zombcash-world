@@ -159,7 +159,7 @@ ON CONFLICT (mint) DO UPDATE SET
 """
 
 INSERT_SQL = """
-INSERT INTO analytics.smart_money_trade_observations
+INSERT INTO analytics.smart_money_native_observations
     (signature,mint,wallet,side,sol_amount,token_amount,event_at,source)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 ON CONFLICT (signature) DO NOTHING
