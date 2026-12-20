@@ -17,7 +17,7 @@ def test_burn_amount_must_equal_tracked_parked_quantity():
     migration = (ROOT / "supabase" / "migrations" / "20261220210000_sniper_wallet_parked_burn.sql").read_text(encoding="utf-8")
     assert "amount_raw = ledger_raw" in module
     assert "chain_raw < ledger_raw" in module
-    assert "p_amount_raw <> trunc(v_position.quantity * power(10::numeric, p_decimals))" in migration
+    assert "p_amount_raw <> v_position.quantity * power(10::numeric, p_decimals)" in migration
     assert "parked_burn_must_equal_tracked_quantity" in migration
 
 
@@ -93,3 +93,12 @@ def test_burn_capability_fails_closed_on_malformed_status_rpc_response():
         "async def handle_parked_burn(", 1
     )[0]
     assert reconcile.count('raise BurnError("burn_status_response_invalid")') == 2
+
+
+def test_burn_rejects_tracked_quantity_beyond_mint_precision():
+    module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    migration = (ROOT / "supabase" / "migrations" / "20261220210000_sniper_wallet_parked_burn.sql").read_text(encoding="utf-8")
+    assert module.count('raise BurnError("parked_position_quantity_exceeds_token_precision")') == 2
+    assert "scaled_quantity != scaled_quantity.to_integral_value()" in module
+    assert "p_amount_raw <> v_position.quantity * power(10::numeric, p_decimals)" in migration
+    assert "v_expected_raw := v_position.quantity * power(10::numeric, v_row.decimals);" in migration
