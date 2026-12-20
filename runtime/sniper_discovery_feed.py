@@ -666,13 +666,42 @@ async def _discovery_pair_prices(session, mints):
 
 
 async def discovery_paper_worker(supabase_request):
-    """Independent paper execution for C; reads live DEX risk settings but never submits orders."""
+    """Paper-only Discovery engine: monitor positions every 30s, refresh candidates every 120s."""
     timeout = ClientTimeout(total=18, connect=5)
-    log.info("[Discovery Paper] worker started (poll=120s, source=Shadow C)")
+    position_poll_seconds = max(15, min(60, int(_num(os.getenv("SNIPER_DISCOVERY_PAPER_POSITION_POLL_SECONDS"), 30))))
+    candidate_poll_seconds = max(60, min(300, int(_num(os.getenv("SNIPER_DISCOVERY_PAPER_CANDIDATE_POLL_SECONDS"), 120))))
+    next_candidate_refresh = 0.0
+    cached_candidates = {}
+    log.info(
+        "[Discovery Paper] worker started (positions_poll=%ss candidates_poll=%ss source=Shadow C)",
+        position_poll_seconds, candidate_poll_seconds,
+    )
     while True:
         try:
+            now_mono = time.monotonic()
+            if now_mono >= next_candidate_refresh:
+                try:
+                    candidate_snapshots = await supabase_request(
+                        "POST", "rpc/sniper_discovery_paper_snapshot", payload={}
+                    )
+                    candidate_snapshots = candidate_snapshots if isinstance(candidate_snapshots, list) else []
+                    cached_candidates = {
+                        int(row["telegram_id"]): (row.get("eligible_candidates") or [])
+                        for row in candidate_snapshots
+                        if row.get("enabled") is True and row.get("telegram_id") is not None
+                    }
+                    next_candidate_refresh = time.monotonic() + candidate_poll_seconds
+                    log.info("[Discovery Paper] candidate snapshot refreshed users=%s cadence=%ss",
+                             len(cached_candidates), candidate_poll_seconds)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    # Keep the last snapshot, but every candidate still passes its own 180s freshness check.
+                    next_candidate_refresh = time.monotonic() + min(30, candidate_poll_seconds)
+                    log.warning("[Discovery Paper] candidate snapshot failed (%s)", type(exc).__name__)
+
             snapshots = await supabase_request(
-                "POST", "rpc/sniper_discovery_paper_snapshot", payload={}
+                "POST", "rpc/sniper_discovery_paper_positions_snapshot", payload={}
             )
             snapshots = snapshots if isinstance(snapshots, list) else []
             active = [x for x in snapshots if x.get("enabled") is True]
@@ -685,17 +714,15 @@ async def discovery_paper_worker(supabase_request):
                         try:
                             telegram_id = int(settings["telegram_id"])
                             opened = settings.get("open_positions") or []
-                            candidates = settings.get("eligible_candidates") or []
+                            candidates = cached_candidates.get(telegram_id, [])
                             if not isinstance(opened, list):
                                 opened = []
                             if not isinstance(candidates, list):
                                 candidates = []
                             by_mint = {str(x.get("mint")): x for x in candidates if x.get("mint")}
                             open_mints = {str(x.get("mint")) for x in opened if x.get("mint")}
-                            all_mints = list(dict.fromkeys(
-                                list(open_mints) + list(by_mint.keys())
-                            ))
-                            prices = await _discovery_pair_prices(session, all_mints)
+                            # Only open positions are price-checked on the fast path.
+                            prices = await _discovery_pair_prices(session, list(open_mints))
                             fee_rate = min(0.05, max(0.0, _num(settings.get("paper_fee_bps"), 100) / 10000))
                             network_fee = max(0.0, _num(settings.get("paper_network_fee_sol"), 0.00005))
                             take_profit = max(0.1, _num(settings.get("take_profit_pct"), 10))
@@ -705,6 +732,7 @@ async def discovery_paper_worker(supabase_request):
                                 mint = str(position.get("mint") or "")
                                 mark = prices.get(mint)
                                 if not mark:
+                                    # Never close or overwrite PnL using a missing/stale quote.
                                     continue
                                 price = mark["price_sol"]
                                 quantity = _num(position.get("token_quantity"))
@@ -715,15 +743,16 @@ async def discovery_paper_worker(supabase_request):
                                 pnl = net_sale - invested
                                 pnl_pct = pnl / invested * 100.0
                                 reason = "target" if pnl_pct >= take_profit else ("stop" if pnl_pct <= -stop_loss else None)
+                                updated_at = datetime.now(timezone.utc).isoformat()
                                 patch = {
                                     "last_price_sol": price, "net_pnl_sol": pnl,
                                     "net_pnl_pct": pnl_pct, "last_metrics": mark,
-                                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                                    "updated_at": updated_at,
                                 }
                                 if reason:
                                     patch.update({
                                         "status": "closed", "exit_reason": reason,
-                                        "closed_at": datetime.now(timezone.utc).isoformat(),
+                                        "closed_at": updated_at,
                                     })
                                 await supabase_request(
                                     "PATCH", "sniper_discovery_paper_positions",
@@ -735,6 +764,7 @@ async def discovery_paper_worker(supabase_request):
                                     log.info("[Discovery Paper] exit user=%s mint=%s reason=%s pnl_pct=%.2f",
                                              telegram_id, mint, reason, pnl_pct)
 
+                            # New entries are considered only on the slower candidate refresh cadence.
                             max_open = max(1, min(6, int(_num(settings.get("max_open_positions"), 6))))
                             amount = max(0.0001, min(0.002, _num(settings.get("buy_amount_sol"), 0.002)))
                             slots = max(0, max_open - len(open_mints))
@@ -742,8 +772,7 @@ async def discovery_paper_worker(supabase_request):
                             for mint, candidate in by_mint.items():
                                 if slots <= 0:
                                     break
-                                mark = prices.get(mint)
-                                if mint in open_mints or not mark:
+                                if mint in open_mints:
                                     continue
                                 last_seen = str(candidate.get("last_seen_at") or "")
                                 if not last_seen:
@@ -753,7 +782,11 @@ async def discovery_paper_worker(supabase_request):
                                            - datetime.fromisoformat(last_seen.replace("Z", "+00:00"))).total_seconds()
                                 except Exception:
                                     continue
-                                if age > 180:
+                                if age < -10 or age > 180:
+                                    continue
+                                mark = await _discovery_pair_prices(session, [mint])
+                                mark = mark.get(mint)
+                                if not mark:
                                     continue
                                 entry = mark["price_sol"]
                                 if entry <= 0:
@@ -779,14 +812,16 @@ async def discovery_paper_worker(supabase_request):
                                     log.info("[Discovery Paper] entry user=%s mint=%s symbol=%s amount=%.4f SOL",
                                              telegram_id, mint, candidate.get("token_symbol"), amount)
                                 except Exception as exc:
+                                    # The partial unique index remains the final duplicate-entry guard.
                                     log.info("[Discovery Paper] entry skipped mint=%s (%s)",
                                              mint, type(exc).__name__)
+                        except asyncio.CancelledError:
+                            raise
                         except Exception as exc:
                             log.warning("[Discovery Paper] user sweep failed (%s)", type(exc).__name__)
-            await asyncio.sleep(120)
+            await asyncio.sleep(position_poll_seconds)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("[Discovery Paper] sweep failed (%s)", type(exc).__name__)
-            await asyncio.sleep(60)
-
+            await asyncio.sleep(min(60, position_poll_seconds))
