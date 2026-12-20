@@ -102,3 +102,19 @@ def test_burn_rejects_tracked_quantity_beyond_mint_precision():
     assert "scaled_quantity != scaled_quantity.to_integral_value()" in module
     assert "p_amount_raw <> v_position.quantity * power(10::numeric, p_decimals)" in migration
     assert "v_expected_raw := v_position.quantity * power(10::numeric, v_row.decimals);" in migration
+
+
+def test_parked_burn_precondition_conflicts_return_http_409():
+    api = (ROOT / "api_server.py").read_text(encoding="utf-8")
+    route = api.split("async def sniper_wallet_parked_burn(request):", 1)[1].split(
+        "async def ", 1
+    )[0]
+    for code in (
+        "confirmed_balance_below_tracked_parked_quantity",
+        "confirmed_balance_changed_repeat_preflight",
+        "parked_position_quantity_exceeds_token_precision",
+        "pending_wallet_withdrawal_reconciliation_required",
+        "insufficient_sol_for_burn_fee_and_reserve",
+    ):
+        assert f'"{code}"' in route
+    assert "status = 409 if code in {" in route
