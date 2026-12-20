@@ -32,3 +32,15 @@ def test_unknown_sell_preflight_never_authorizes_burn():
     assert 'if str(exc) == "live_sell_no_safe_chunk":' in module
     assert 'raise BurnError("sell_route_check_inconclusive")' in module
     assert 'raise BurnError("safe_sell_route_available")' in module
+
+
+def test_finalize_requires_same_parked_position_and_exact_quantity():
+    migration = (ROOT / "supabase" / "migrations" / "20261220210000_sniper_wallet_parked_burn.sql").read_text(encoding="utf-8")
+    finalize = migration.split("create or replace function public.sniper_wallet_burn_finalize(", 1)[1].split(
+        "create or replace function public.sniper_wallet_burn_status(", 1
+    )[0]
+    assert "parked_position_changed_before_burn_finalize" in finalize
+    assert "parked_position_quantity_changed_before_burn_finalize" in finalize
+    assert "parked_position_finalize_update_failed" in finalize
+    assert "if not found then" in finalize
+    assert "v_expected_raw <> v_row.amount_raw" in finalize
