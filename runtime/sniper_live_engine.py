@@ -1857,7 +1857,15 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 dex_tasks[key] = asyncio.create_task(process_live_entry_candidates(
                                     supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1, launch_enabled=launch_enabled),
                                     name="sniper-live-dex-entry")
-                            result = await process_live_entry_candidates(supabase_request, prefetched_rows=pump_rows, launch_enabled=launch_enabled)
+                            result = await process_live_entry_candidates(
+                                supabase_request, prefetched_rows=pump_rows,
+                                include_dex=any(
+                                    isinstance(candidate, dict)
+                                    and candidate.get("execution_route") == "boost_listing"
+                                    for candidate in pump_rows
+                                ),
+                                launch_enabled=launch_enabled,
+                            )
                         else:
                             result = {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0,
                                       "failed": 0, "errors": 1}
