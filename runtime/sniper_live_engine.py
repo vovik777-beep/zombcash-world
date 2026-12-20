@@ -1858,7 +1858,12 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                     supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1, launch_enabled=launch_enabled),
                                     name="sniper-live-dex-entry")
                             result = await process_live_entry_candidates(
-                                supabase_request, prefetched_rows=pump_rows, include_dex=True,
+                                supabase_request, prefetched_rows=pump_rows,
+                                include_dex=any(
+                                    isinstance(candidate, dict)
+                                    and candidate.get("execution_route") == "boost_listing"
+                                    for candidate in pump_rows
+                                ),
                                 launch_enabled=launch_enabled,
                             )
                         else:
