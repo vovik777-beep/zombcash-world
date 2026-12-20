@@ -860,10 +860,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     if launch:
                                         try:
                                             await persist_launch(launch)
-                                            FEED_STATE["lastEventAt"] = int(time.time() * 1000)
-                                            FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
-                                            FEED_STATE["lastError"] = None
-                                            log.info("[Sniper] PumpDev launch stored: %s", mint)
+                                            log.debug("[Sniper] PumpDev launch queued for batch persistence: %s", mint)
                                         except Exception as exc:
                                             FEED_STATE["pumpdevLastError"] = type(exc).__name__
                                             log.warning("[Sniper] PumpDev launch persist failed (%s)", type(exc).__name__)
@@ -1144,10 +1141,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         log.warning("[Sniper] PumpPortal mint queue full; paid secondary subscription skipped")
                                 try:
                                     await persist_launch(launch)
-                                    FEED_STATE["lastEventAt"] = int(time.time() * 1000)
-                                    FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
-                                    FEED_STATE["lastError"] = None
-                                    log.info("[Sniper] Launch event stored: %s (%s)", launch["mint"], launch["eventType"])
+                                    log.debug("[Sniper] Launch event queued for batch persistence: %s (%s)",
+                                              launch["mint"], launch["eventType"])
                                 except Exception as exc:
                                     FEED_STATE["lastError"] = type(exc).__name__
                                     log.warning("[Sniper] Could not store launch event (%s)", type(exc).__name__)
