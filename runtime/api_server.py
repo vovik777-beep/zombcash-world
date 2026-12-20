@@ -4530,8 +4530,14 @@ async def sniper_wallet_parked_burn(request):
             "safe_sell_route_available",
             "current_parked_position_not_found",
             "confirmed_token_balance_empty",
+            "confirmed_balance_below_tracked_parked_quantity",
+            "confirmed_balance_changed_repeat_preflight",
             "parked_position_has_no_confirmed_burnable_balance",
+            "parked_position_quantity_exceeds_token_precision",
+            "token_account_not_initialized_or_frozen",
+            "insufficient_sol_for_burn_fee_and_reserve",
             "pending_live_order_reconciliation_required",
+            "pending_wallet_withdrawal_reconciliation_required",
             "open_position_for_mint_exists",
         } else 400 if code.startswith("explicit_") or code.endswith("_invalid") else 503
         return web.json_response({"error": code}, status=status, headers={"Cache-Control": "no-store"})
