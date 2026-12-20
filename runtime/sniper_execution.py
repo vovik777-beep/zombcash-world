@@ -1130,6 +1130,47 @@ async def _validate_dex_buy_quote_with_retry(
     return order, minimum, quoted_at
 
 
+async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint: str,
+                                  amount: float, max_slippage_bps: int) -> None:
+    """Fail-closed cap on the complete native-SOL debit of a signed Jupiter BUY."""
+    try:
+        transaction = VersionedTransaction.from_bytes(signed_bytes)
+        message = transaction.message
+        if isinstance(message, MessageV0):
+            resolved_keys = await _resolve_message_v0_account_keys(message)
+        else:
+            resolved_keys = list(message.account_keys)
+        account_keys = [str(key) for key in resolved_keys]
+        if not account_keys or account_keys[0] != public_key or len(account_keys) > 100:
+            raise LiveExecutionError("jupiter_buy_cost_check_unavailable")
+        encoded = base64.b64encode(signed_bytes).decode("ascii")
+        result = await _solana_rpc_call("simulateTransaction", [encoded, {
+            "encoding": "base64",
+            "commitment": "confirmed",
+            "sigVerify": True,
+            "replaceRecentBlockhash": False,
+            "accounts": {"encoding": "base64", "addresses": account_keys},
+        }])
+        value = result.get("value") if isinstance(result, dict) else None
+        if not isinstance(value, dict) or value.get("err") is not None:
+            raise LiveExecutionError("jupiter_buy_cost_check_unavailable")
+        cost, rent, gross_debit = _pump_buy_simulated_cost_components(
+            value, public_key, mint,
+        )
+        cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
+        log.info(
+            "Jupiter BUY cost check mint=%s net_cost_lamports=%d token_account_rent_lamports=%d "
+            "gross_debit_lamports=%d cap_lamports=%d",
+            mint, cost, rent, gross_debit, cap,
+        )
+        if gross_debit > cap:
+            raise LiveExecutionError("jupiter_buy_cost_over_cap")
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError("jupiter_buy_cost_check_unavailable") from exc
+
+
 async def execute_jupiter_local_trade(
     *,
     public_key: str,
@@ -1191,6 +1232,11 @@ async def execute_jupiter_local_trade(
             raise LiveExecutionError("jupiter_sell_preflight_failed")
 
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
+    if side == "buy":
+        await _guard_jupiter_buy_cost(
+            signed_bytes, public_key=public_key, mint=mint, amount=amount,
+            max_slippage_bps=max_slippage_bps,
+        )
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
     signature = None
     if signed_transaction.signatures:
