@@ -175,9 +175,9 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
             raise BurnError("sell_route_check_rpc_unavailable")
         await _prepare_safe_live_sell_chunk(
             supabase_request,
-            int(telegram_id),
-            mint,
-            amount,
+            telegram_id=int(telegram_id),
+            mint=mint,
+            remaining=amount,
             simulator=simulate_pumpportal_sell,
         )
     except BurnError:
