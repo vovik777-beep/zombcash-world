@@ -880,15 +880,17 @@ def _validate_dex_exact_in_quote(order: dict, *, input_mint: str, output_mint: s
 
 
 def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int,
-                                max_slippage_bps: int, entry_reference_price_sol, public_key: str) -> int:
+                                max_slippage_bps: int, entry_reference_price_sol, public_key: str,
+                                require_reference_price: bool = True) -> int:
     raw = _dex_exact_sol_lamports(amount)
     output, minimum = _validate_dex_exact_in_quote(order, input_mint=SOL_MINT, output_mint=mint,
                                                    amount_raw=raw, max_slippage_bps=max_slippage_bps)
     try:
-        reference = Decimal(str(entry_reference_price_sol))
-        quote_price = (Decimal(raw) / Decimal(1_000_000_000)) / (Decimal(output) / (Decimal(10) ** decimals))
-        if not reference.is_finite() or reference <= 0 or quote_price > reference*(1+Decimal(max_slippage_bps)/10000):
-            raise ValueError("stale reference")
+        if require_reference_price:
+            reference = Decimal(str(entry_reference_price_sol))
+            quote_price = (Decimal(raw) / Decimal(1_000_000_000)) / (Decimal(output) / (Decimal(10) ** decimals))
+            if not reference.is_finite() or reference <= 0 or quote_price > reference*(1+Decimal(max_slippage_bps)/10000):
+                raise ValueError("stale reference")
         for field, payer, cap in (
             ("signatureFeeLamports", "signatureFeePayer", 50_000),
             ("prioritizationFeeLamports", "prioritizationFeePayer", 1_000),
@@ -1104,6 +1106,7 @@ def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> byt
 async def _validate_dex_buy_quote_with_retry(
     order: dict, *, public_key: str, mint: str, amount: float, decimals: int,
     max_slippage_bps: int, priority_fee_sol: float | None, entry_reference_price_sol,
+    require_reference_price: bool = True,
 ) -> tuple[dict, int, float]:
     """Validate a DEX buy quote; refresh exactly once for quote-quality rejection only."""
     quoted_at = time.monotonic()
@@ -1112,6 +1115,7 @@ async def _validate_dex_buy_quote_with_retry(
             order, mint=mint, amount=amount, decimals=decimals,
             max_slippage_bps=max_slippage_bps,
             entry_reference_price_sol=entry_reference_price_sol, public_key=public_key,
+            require_reference_price=require_reference_price,
         )
     except LiveExecutionError as exc:
         if str(exc) != "jupiter_dex_quote_quality_rejected":
@@ -1126,6 +1130,7 @@ async def _validate_dex_buy_quote_with_retry(
             order, mint=mint, amount=amount, decimals=decimals,
             max_slippage_bps=max_slippage_bps,
             entry_reference_price_sol=entry_reference_price_sol, public_key=public_key,
+            require_reference_price=require_reference_price,
         )
     return order, minimum, quoted_at
 
@@ -1250,6 +1255,7 @@ async def execute_jupiter_local_trade(
             order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
             entry_reference_price_sol=entry_reference_price_sol,
+            require_reference_price=(pool != "boost_listing"),
         )
         # Retain reverse-route sellability preflight and unsigned simulation.
         simulation, _ = await asyncio.gather(
