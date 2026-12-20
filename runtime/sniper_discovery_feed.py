@@ -176,12 +176,12 @@ async def _load_telegram_rss(session, bucket, stats):
             async with session.get(f"https://t.me/s/{quote(channel)}", headers=headers) as response:
                 response.raise_for_status()
                 body = await response.text()
-            markers = list(re.finditer(r'data-post=["\\']([^"\\']+/[0-9]+)["\\']', body))
+            markers = list(re.finditer(r"""data-post=["']([^"']+/[0-9]+)["']""", body))
             hits = 0
             for index, marker in enumerate(markers):
                 chunk_end = markers[index + 1].start() if index + 1 < len(markers) else len(body)
                 chunk = body[marker.start():chunk_end]
-                date_match = re.search(r'<time[^>]+datetime=["\\']([^"\\']+)["\\']', chunk)
+                date_match = re.search(r"""<time[^>]+datetime=["']([^"']+)["']""", chunk)
                 if not date_match:
                     continue
                 try:
