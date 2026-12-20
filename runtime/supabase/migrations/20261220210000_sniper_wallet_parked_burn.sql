@@ -249,7 +249,11 @@ begin
        and p.mint = v_row.mint
      for update;
 
-    if not found or v_position.status <> 'parked' or v_position.quantity <= 0 then
+    if not found then
+        raise exception 'parked_position_changed_before_burn_finalize';
+    end if;
+
+    if v_position.status <> 'parked' or v_position.quantity <= 0 then
         raise exception 'parked_position_changed_before_burn_finalize';
     end if;
 
