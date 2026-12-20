@@ -161,7 +161,7 @@ async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
                     queue.task_done()
                 feed_state["smartMoneyIngestionPersisted"] = int(feed_state.get("smartMoneyIngestionPersisted", 0)) + len(batch)
                 feed_state["smartMoneyIngestionLastAt"] = int(time.time() * 1000)
-            if time.monotonic() - last_refresh >= 120:
+            if time.monotonic() - last_refresh >= 60:
                 async with pool.acquire() as conn:
                     result = await conn.fetchrow("SELECT * FROM analytics.refresh_smart_money_scores()")
                 feed_state["smartMoneyIngestionLastRefresh"] = dict(result) if result else {}
