@@ -40,7 +40,6 @@ merged AS (
   SELECT d.telegram_id,d.mint,d.launch_at,d.entry_at,d.entry_price_sol,d.entry_trader,
          d.max_trade_sol,d.max_slippage_bps,'jupiter'::text,d.ordinality
   FROM dex d
-  WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=d.telegram_id AND p.mint=d.mint)
   UNION ALL
   SELECT b.telegram_id,b.mint,b.launch_at,b.entry_at,b.entry_price_sol,b.entry_trader,
          b.max_trade_sol,b.max_slippage_bps,'boost_listing'::text,b.ordinality
