@@ -1303,13 +1303,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["discoveryStatus"] = "disabled_by_config"
             log.warning("[Sniper] Social discovery disabled by SNIPER_SOURCE_SOCIAL_DISCOVERY")
         application["sniper_discovery_paper_task"] = asyncio.create_task(
-            discovery_paper_worker(supabase_request)
+            discovery_paper_worker(supabase_request, launch_enabled)
         )
         application["sniper_smart_money_neon_bridge_task"] = asyncio.create_task(
-            smart_money_neon_signal_bridge_worker(supabase_request, FEED_STATE)
+            smart_money_neon_signal_bridge_worker(supabase_request, FEED_STATE, launch_enabled)
         )
         application["sniper_smart_money_neon_task"] = asyncio.create_task(
-            smart_money_neon_shadow_worker(FEED_STATE)
+            smart_money_neon_shadow_worker(FEED_STATE, launch_enabled)
         )
         application["shrine_paper_subscription_task"] = asyncio.create_task(
             paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
