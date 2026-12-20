@@ -944,8 +944,6 @@ class PumpBuyCostGuardTests(unittest.TestCase):
             _pump_buy_simulated_cost({"err": None}, WALLET, MINT)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
@@ -1062,3 +1060,6 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
                 public_key=public_key, mint=MINT, amount=0.002,
                 max_slippage_bps=100,
             )
+
+if __name__ == "__main__":
+    unittest.main()
