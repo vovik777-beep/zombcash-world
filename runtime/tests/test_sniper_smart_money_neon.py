@@ -11,6 +11,7 @@ from sniper_smart_money_neon import (
     _fresh_signal,
     _paper_mode_enabled,
     _run_paper_sweep,
+    _copy_recent_signals,
     smart_money_neon_shadow_worker,
     smart_money_neon_signal_bridge_worker,
 )
@@ -64,7 +65,7 @@ class SmartMoneyNeonShadowTests(unittest.TestCase):
         worker_source = inspect.getsource(smart_money_neon_shadow_worker)
         self.assertNotIn("supabase", sweep_source.lower())
         self.assertNotIn("supabase_request", worker_source)
-        self.assertIn("analytics.smart_money_copy_signals", sweep_source)
+        self.assertIn("analytics.smart_money_copy_signals", inspect.getsource(_copy_recent_signals))
         self.assertIn("analytics.smart_money_shadow_settings", sweep_source)
 
     def test_supabase_access_is_confined_to_one_way_bridge(self):
