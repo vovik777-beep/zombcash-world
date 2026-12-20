@@ -218,7 +218,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         dex_started = asyncio.Event()
         dex_hold = asyncio.Event()
         calls = 0
-        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=False):
+        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None):
             nonlocal calls
             if include_dex:
                 self.assertEqual(limit, 1)
@@ -276,7 +276,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         started=set(); held=asyncio.Event(); ready=asyncio.Event()
         candidates=[{"execution_route":"jupiter","telegram_id":1,"mint":str(i)} for i in range(6)]
         candidates.insert(1,candidates[0])
-        async def process(_req,*,include_dex=False,prefetched_rows=None,limit=20,launch_enabled=False):
+        async def process(_req,*,include_dex=False,prefetched_rows=None,limit=20,launch_enabled=None):
             if include_dex:
                 self.assertEqual(len(prefetched_rows),1)
                 mint=prefetched_rows[0]["mint"]
