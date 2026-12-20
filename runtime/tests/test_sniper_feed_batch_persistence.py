@@ -19,8 +19,8 @@ class SniperFeedBatchPersistenceTests(unittest.TestCase):
         self.assertIn("PERFORM public.sniper_launch_upsert(v_event)", MIGRATION)
 
     def test_feed_uses_batch_rpcs_instead_of_single_event_http_writes(self):
-        self.assertIn('rpc/sniper_trade_upsert_batch', FEED)
-        self.assertIn('rpc/sniper_launch_upsert_batch', FEED)
+        self.assertIn('"sniper_trade_upsert_batch"', FEED)
+        self.assertIn('"sniper_launch_upsert_batch"', FEED)
         self.assertNotIn('rpc/sniper_trade_upsert"', FEED)
         self.assertNotIn('rpc/sniper_launch_upsert"', FEED)
         self.assertIn("maxsize=5000", FEED)
