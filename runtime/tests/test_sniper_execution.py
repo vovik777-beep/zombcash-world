@@ -33,8 +33,8 @@ from sniper_execution import (
     execute_jupiter_local_trade,
     LiveExecutionError,
     _pump_buy_simulated_cost_components,
-    _pump_buy_cost_cap_lamports,
     _guard_jupiter_buy_cost,
+    _guard_pump_buy_cost,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -1020,3 +1020,37 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
                     signed, public_key=public_key, mint=MINT, amount=0.002,
                     max_slippage_bps=100,
                 )
+
+
+    async def test_pump_guard_rejects_gross_debit_over_cap_before_relay(self):
+        value = self._simulation(WALLET, MINT, debit=3_000_000, rent=2_500_000)
+        session = MagicMock()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(return_value={"result": {"value": value}})
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=False)
+        session.post.return_value = context
+        with patch("sniper_execution._pump_new_program_account_rent", new=AsyncMock(return_value=0)):
+            with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_over_cap"):
+                await _guard_pump_buy_cost(
+                    session, "https://rpc.invalid", b"not-used",
+                    public_key=WALLET, mint=MINT, amount=0.002,
+                    max_slippage_bps=100,
+                )
+        session.post.assert_called_once()
+
+    async def test_pump_guard_fails_closed_when_simulation_response_is_incomplete(self):
+        session = MagicMock()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(return_value={"result": {"value": {"err": None}}})
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=False)
+        session.post.return_value = context
+        with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_check_unavailable"):
+            await _guard_pump_buy_cost(
+                session, "https://rpc.invalid", b"not-used",
+                public_key=WALLET, mint=MINT, amount=0.002,
+                max_slippage_bps=100,
+            )
