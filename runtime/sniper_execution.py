@@ -2205,22 +2205,23 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             value, public_key, mint, verified_program_rent_lamports=program_rent,
         )
     except LiveExecutionError as exc:
-        if str(exc) not in {"pump_buy_simulation_balances_unavailable", "pump_buy_cost_check_unavailable"}:
-            raise
-        log.info("Live BUY cost check unavailable; standard RPC preflight still required code=%s", str(exc))
-        return
+        # Cost simulation is a mandatory last-mile BUY guard. If the RPC cannot
+        # return complete wallet/token balances, fail closed before relay.
+        if str(exc) in {"pump_buy_simulation_balances_unavailable", "pump_buy_cost_check_unavailable"}:
+            raise LiveExecutionError("pump_buy_cost_check_unavailable") from exc
+        raise
     except Exception as exc:
-        # Still before any broadcast. Older RPC versions or transport/shape
-        # errors must not leave a durable order in the unknown state.
-        log.info("Live BUY cost check unavailable; standard RPC preflight still required type=%s", type(exc).__name__)
-        return
+        raise LiveExecutionError("pump_buy_cost_check_unavailable") from exc
     cap = _pump_buy_cost_cap_lamports(amount, max_slippage_bps)
     log.info(
         "Live BUY cost check mint=%s net_cost_lamports=%d verified_account_rent_lamports=%d "
         "gross_debit_lamports=%d cap_lamports=%d elapsed_ms=%.1f",
         mint, cost, rent, gross_debit, cap, (time.perf_counter() - started) * 1000,
     )
-    if cost > cap:
+    # Enforce the user's SOL ceiling against the full native wallet debit.
+    # Rent may be recoverable later, but it is still SOL removed at entry and
+    # must not silently push the actual spend above the configured cap.
+    if gross_debit > cap:
         raise LiveExecutionError("pump_buy_cost_over_cap")
 
 
