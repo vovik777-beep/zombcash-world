@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS smart_money_native_mint_time_idx
 CREATE INDEX IF NOT EXISTS smart_money_native_recent_idx
   ON analytics.smart_money_native_observations(event_at DESC);
 
-CREATE TABLE IF NOT EXISTS analytics.smart_money_wallet_scores (
+CREATE TABLE IF NOT EXISTS analytics.smart_money_native_wallet_scores (
   wallet text PRIMARY KEY,
   closed_mints integer NOT NULL DEFAULT 0,
   winning_mints integer NOT NULL DEFAULT 0,
@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS analytics.smart_money_wallet_scores (
   last_trade_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS smart_money_wallet_scores_rank_idx
-  ON analytics.smart_money_wallet_scores(qualified,score DESC,updated_at DESC);
+CREATE INDEX IF NOT EXISTS smart_money_native_wallet_scores_rank_idx
+  ON analytics.smart_money_native_wallet_scores(qualified,score DESC,updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS analytics.smart_money_discovery_candidates (
   mint text PRIMARY KEY,
@@ -54,7 +54,7 @@ DECLARE
   v_wallets integer := 0;
   v_signals integer := 0;
 BEGIN
-  UPDATE analytics.smart_money_wallet_scores SET qualified=false WHERE qualified=true;
+  UPDATE analytics.smart_money_native_wallet_scores SET qualified=false WHERE qualified=true;
 
   WITH per_mint AS (
     SELECT wallet,mint,
@@ -85,7 +85,7 @@ BEGIN
       sum(pnl) AS pnl,max(last_trade_at) AS last_trade_at
     FROM closed GROUP BY wallet
   ), upserted AS (
-    INSERT INTO analytics.smart_money_wallet_scores
+    INSERT INTO analytics.smart_money_native_wallet_scores
       (wallet,closed_mints,winning_mints,losing_mints,estimated_realized_pnl_sol,
        win_rate,score,qualified,last_trade_at,updated_at)
     SELECT wallet,closed_mints,wins,losses,pnl,
@@ -129,7 +129,7 @@ BEGIN
   SELECT o.signature,o.wallet,o.mint,o.event_at,s.score,s.win_rate,
          dc.liquidity_usd,dc.volume_h1_usd,'shadow_only',now()
   FROM analytics.smart_money_native_observations o
-  JOIN analytics.smart_money_wallet_scores s ON s.wallet=o.wallet AND s.qualified
+  JOIN analytics.smart_money_native_wallet_scores s ON s.wallet=o.wallet AND s.qualified
   JOIN analytics.smart_money_discovery_candidates dc
     ON dc.mint=o.mint AND dc.updated_at >= now()-interval '10 minutes'
   JOIN mint_flow mf ON mf.mint=o.mint
@@ -158,4 +158,4 @@ END;
 $$;
 
 REVOKE ALL ON analytics.smart_money_native_observations,
-  analytics.smart_money_wallet_scores FROM PUBLIC;
+  analytics.smart_money_native_wallet_scores FROM PUBLIC;
