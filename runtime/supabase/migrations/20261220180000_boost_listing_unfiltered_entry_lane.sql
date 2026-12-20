@@ -116,6 +116,64 @@ BEGIN
 END;
 $function$;
 
+
+
+-- Keep Boost / Listing distinguishable from ordinary DEX and Smart Money rows.
+CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates_mux()
+RETURNS TABLE(
+  telegram_id bigint, mint text, launch_at timestamptz, entry_at timestamptz,
+  entry_price_sol numeric, entry_trader text, max_trade_sol numeric,
+  max_slippage_bps integer, execution_route text
+)
+LANGUAGE sql SECURITY DEFINER SET search_path TO ''
+AS $function$
+WITH dex AS MATERIALIZED (
+  SELECT * FROM public.sniper_live_dex_entry_candidates() WITH ORDINALITY
+),
+pump AS MATERIALIZED (
+  SELECT * FROM public.sniper_live_entry_candidates() WITH ORDINALITY
+),
+smart_money AS MATERIALIZED (
+  SELECT * FROM public.sniper_live_smart_money_entry_candidates() WITH ORDINALITY
+),
+boost_listing AS MATERIALIZED (
+  SELECT * FROM public.sniper_live_boost_listing_entry_candidates() WITH ORDINALITY
+),
+merged AS (
+  SELECT p.telegram_id,p.mint,p.launch_at,p.entry_at,p.entry_price_sol,p.entry_trader,
+         p.max_trade_sol,p.max_slippage_bps,'pump'::text execution_route,p.ordinality
+  FROM pump p
+  WHERE NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint)
+    AND NOT EXISTS (SELECT 1 FROM smart_money sm WHERE sm.telegram_id=p.telegram_id AND sm.mint=p.mint)
+    AND NOT EXISTS (SELECT 1 FROM boost_listing bl WHERE bl.telegram_id=p.telegram_id AND bl.mint=p.mint)
+  UNION ALL
+  SELECT sm.telegram_id,sm.mint,sm.launch_at,sm.entry_at,sm.entry_price_sol,sm.entry_trader,
+         sm.max_trade_sol,sm.max_slippage_bps,'jupiter'::text,sm.ordinality
+  FROM smart_money sm
+  WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=sm.telegram_id AND p.mint=sm.mint)
+    AND NOT EXISTS (SELECT 1 FROM boost_listing bl WHERE bl.telegram_id=sm.telegram_id AND bl.mint=sm.mint)
+  UNION ALL
+  SELECT d.telegram_id,d.mint,d.launch_at,d.entry_at,d.entry_price_sol,d.entry_trader,
+         d.max_trade_sol,d.max_slippage_bps,'jupiter'::text,d.ordinality
+  FROM dex d
+  WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=d.telegram_id AND p.mint=d.mint)
+    AND NOT EXISTS (SELECT 1 FROM smart_money sm WHERE sm.telegram_id=d.telegram_id AND sm.mint=d.mint)
+    AND NOT EXISTS (SELECT 1 FROM boost_listing bl WHERE bl.telegram_id=d.telegram_id AND bl.mint=d.mint)
+  UNION ALL
+  SELECT bl.telegram_id,bl.mint,bl.launch_at,bl.entry_at,bl.entry_price_sol,bl.entry_trader,
+         bl.max_trade_sol,bl.max_slippage_bps,'boost_listing'::text,bl.ordinality
+  FROM boost_listing bl
+  WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=bl.telegram_id AND p.mint=bl.mint)
+    AND NOT EXISTS (SELECT 1 FROM smart_money sm WHERE sm.telegram_id=bl.telegram_id AND sm.mint=bl.mint)
+    AND NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=bl.telegram_id AND d.mint=bl.mint)
+)
+SELECT m.telegram_id,m.mint,m.launch_at,m.entry_at,m.entry_price_sol,m.entry_trader,
+       m.max_trade_sol,m.max_slippage_bps,m.execution_route
+FROM merged m
+ORDER BY m.ordinality,m.execution_route DESC
+LIMIT 100;
+$function$;
+
 -- Wrap only the strategic market-signal checks in the shared BUY prepare
 -- function. All wallet, idempotency, sizing, slot, duplicate-position and
 -- daily-loss checks remain outside this block and always execute.
