@@ -125,6 +125,55 @@ async def _monitoring_enabled(http):
         return None
 
 
+async def _batch_sender(http, queue):
+    """Send bounded batches and retain failed batches in memory for retry."""
+    pending = []
+    retry_delay = 2.0
+    headers = {
+        "Authorization": "Bearer " + API_TOKEN,
+        "Content-Type": "application/json",
+        "User-Agent": "ZombieCash-GMGN-MTProto-Shadow/1.0",
+    }
+    while True:
+        if not pending:
+            pending.append(await queue.get())
+            deadline = asyncio.get_running_loop().time() + 0.75
+            while len(pending) < 50:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    pending.append(await asyncio.wait_for(queue.get(), timeout=remaining))
+                except asyncio.TimeoutError:
+                    break
+
+        try:
+            async with http.post(API_URL, json={"events": pending}, headers=headers) as response:
+                if response.status in (200, 201, 202):
+                    for _ in pending:
+                        queue.task_done()
+                    log.info("Stored GMGN batch size=%s", len(pending))
+                    pending = []
+                    retry_delay = 2.0
+                    continue
+                if response.status == 409:
+                    # Monitoring was paused; stale queued events must not be replayed after resume.
+                    for _ in pending:
+                        queue.task_done()
+                    log.info("Dropped GMGN batch size=%s because Auto Sniper monitoring is paused", len(pending))
+                    pending = []
+                    retry_delay = 2.0
+                    continue
+                log.warning("GMGN batch API returned status=%s; retaining batch size=%s", response.status, len(pending))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("GMGN batch delivery failed (%s); retaining batch size=%s", type(exc).__name__, len(pending))
+
+        await asyncio.sleep(retry_delay)
+        retry_delay = min(30.0, retry_delay * 2.0)
+
+
 async def main():
     missing = []
     if not API_ID: missing.append("GMGN_TG_API_ID")
@@ -137,77 +186,78 @@ async def main():
         return
 
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
-    timeout = aiohttp.ClientTimeout(total=20)
+    timeout = aiohttp.ClientTimeout(total=30, connect=5)
+    queue = asyncio.Queue(maxsize=2000)
     async with aiohttp.ClientSession(timeout=timeout) as http:
+        sender = asyncio.create_task(_batch_sender(http, queue), name="gmgn-batch-sender")
         handler = None
         pause_guard = None
-        while True:
-            try:
-                enabled = await _monitoring_enabled(http)
-                if enabled is not True:
-                    reason = "paused" if enabled is False else "status unavailable"
-                    log.info("Auto Sniper %s; GMGN Telegram collection remains disconnected", reason)
-                    await asyncio.sleep(20)
-                    continue
+        try:
+            while True:
+                try:
+                    enabled = await _monitoring_enabled(http)
+                    if enabled is not True:
+                        reason = "paused" if enabled is False else "status unavailable"
+                        log.info("Auto Sniper %s; GMGN Telegram collection remains disconnected", reason)
+                        await asyncio.sleep(20)
+                        continue
 
-                await client.connect()
-                if not await client.is_user_authorized():
-                    raise RuntimeError("Telegram session is not authorized; regenerate it locally")
-                entities = []
-                for channel in CHANNELS:
-                    entities.append(await client.get_entity(channel))
-                log.info("Authorized; listening to %d explicitly configured GMGN channel(s)", len(entities))
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        raise RuntimeError("Telegram session is not authorized; regenerate it locally")
+                    entities = []
+                    for channel in CHANNELS:
+                        entities.append(await client.get_entity(channel))
+                    log.info("Authorized; listening to %d explicitly configured GMGN channel(s)", len(entities))
 
-                @client.on(events.NewMessage(chats=entities))
-                async def on_new_message(event):
-                    try:
-                        # The API endpoint enforces the in-process PAUSE gate,
-                        # so this listener does not add a status request per message.
-                        chat = await event.get_chat()
-                        item = parse_signal(event.message, chat)
-                        if not item:
-                            return
-                        headers = {
-                            "Authorization": "Bearer " + API_TOKEN,
-                            "Content-Type": "application/json",
-                            "User-Agent": "ZombieCash-GMGN-MTProto-Shadow/1.0",
-                        }
-                        async with http.post(API_URL, json=item, headers=headers) as response:
-                            if response.status not in (200, 201, 202):
-                                log.warning("Event API rejected message chat=%s message=%s status=%s",
-                                            item["telegram_chat_id"], item["telegram_message_id"], response.status)
+                    @client.on(events.NewMessage(chats=entities))
+                    async def on_new_message(event):
+                        try:
+                            chat = await event.get_chat()
+                            item = parse_signal(event.message, chat)
+                            if not item:
                                 return
-                            log.info("Stored GMGN event types=%s mint=%s source=%s",
-                                     ",".join(item["event_types"]), item["mint"], item["source_name"])
-                    except Exception as exc:
-                        log.warning("Signal handling failed (%s)", type(exc).__name__)
+                            try:
+                                queue.put_nowait(item)
+                            except asyncio.QueueFull:
+                                log.error("GMGN event queue full; dropping chat=%s message=%s",
+                                          item["telegram_chat_id"], item["telegram_message_id"])
+                                return
+                            log.debug("Queued GMGN event types=%s mint=%s queue=%s",
+                                      ",".join(item["event_types"]), item["mint"], queue.qsize())
+                        except Exception as exc:
+                            log.warning("Signal handling failed (%s)", type(exc).__name__)
 
-                async def pause_guard_worker():
-                    while client.is_connected():
-                        await asyncio.sleep(15)
-                        if await _monitoring_enabled(http) is not True:
-                            log.info("Auto Sniper paused or status unavailable; disconnecting GMGN Telegram feed")
-                            await client.disconnect()
-                            return
+                    async def pause_guard_worker():
+                        while client.is_connected():
+                            await asyncio.sleep(15)
+                            if await _monitoring_enabled(http) is not True:
+                                log.info("Auto Sniper paused or status unavailable; disconnecting GMGN Telegram feed")
+                                await client.disconnect()
+                                return
 
-                handler = on_new_message
-                pause_guard = asyncio.create_task(pause_guard_worker(), name="gmgn-pause-guard")
-                await client.run_until_disconnected()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log.error("Telegram listener disconnected (%s); retrying in 20 seconds", type(exc).__name__)
-                await asyncio.sleep(20)
-            finally:
-                if pause_guard is not None:
-                    pause_guard.cancel()
-                    await asyncio.gather(pause_guard, return_exceptions=True)
-                    pause_guard = None
-                if handler is not None:
-                    client.remove_event_handler(handler)
-                    handler = None
-                if client.is_connected():
-                    await client.disconnect()
+                    handler = on_new_message
+                    pause_guard = asyncio.create_task(pause_guard_worker(), name="gmgn-pause-guard")
+                    await client.run_until_disconnected()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.error("Telegram listener disconnected (%s); retrying in 20 seconds", type(exc).__name__)
+                    await asyncio.sleep(20)
+                finally:
+                    if pause_guard is not None:
+                        pause_guard.cancel()
+                        await asyncio.gather(pause_guard, return_exceptions=True)
+                        pause_guard = None
+                    if handler is not None:
+                        client.remove_event_handler(handler)
+                        handler = None
+                    if client.is_connected():
+                        await client.disconnect()
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
