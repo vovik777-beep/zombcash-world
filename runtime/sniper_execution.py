@@ -2176,7 +2176,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             # simulation evidence to identify the actual Pump/Solana failure.
             sim_logs = value.get("logs") if isinstance(value.get("logs"), list) else []
             safe_logs = [
-                re.sub(r"\\s+", " ", str(line))[:350]
+                re.sub(r"\s+", " ", str(line))[:350]
                 for line in sim_logs[:12]
                 if line is not None
             ]
