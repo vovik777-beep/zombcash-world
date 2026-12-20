@@ -423,7 +423,8 @@ class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
     def test_paper_watchdog_suppresses_shared_supabase_backoff_noise(self):
         from pathlib import Path
         source = Path("sniper_launch_feed.py").read_text(encoding="utf-8")
-        self.assertIn('paused = "supabase network backoff active" in str(exc).lower()', source)
+        self.assertIn('supabase timeout backoff active', source)
+        self.assertIn('any(marker in str(exc).lower()', source)
         self.assertIn('Paper position watchdog paused by shared Supabase circuit breaker', source)
         self.assertIn('log.warning("[Sniper] Paper position watchdog failed (%s)"', source)
 
