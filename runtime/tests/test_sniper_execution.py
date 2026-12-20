@@ -31,6 +31,10 @@ from sniper_execution import (
     _sign_versioned_transaction,
     _build_signed_pumpportal_transaction,
     execute_jupiter_local_trade,
+    LiveExecutionError,
+    _pump_buy_simulated_cost_components,
+    _guard_jupiter_buy_cost,
+    _guard_pump_buy_cost,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -939,6 +943,158 @@ class PumpBuyCostGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(LiveExecutionError, "balances_unavailable"):
             _pump_buy_simulated_cost({"err": None}, WALLET, MINT)
 
+
+
+
+class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
+    def _simulation(self, wallet, mint, *, debit, rent=0):
+        return {
+            "err": None,
+            "preBalances": [1_000_000_000, 0, 0],
+            "postBalances": [1_000_000_000 - debit, rent, 0],
+            "preTokenBalances": [],
+            "postTokenBalances": [{
+                "accountIndex": 1,
+                "mint": mint,
+                "owner": wallet,
+                "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "uiTokenAmount": {"amount": "100", "decimals": 0, "uiAmount": 100},
+            }],
+        }
+
+    def test_cost_components_use_full_wallet_debit_including_rent(self):
+        value = self._simulation(WALLET, MINT, debit=3_000_000, rent=2_000_000)
+        net, verified_rent, gross = _pump_buy_simulated_cost_components(value, WALLET, MINT)
+        self.assertEqual(net, 1_000_000)
+        self.assertEqual(verified_rent, 2_000_000)
+        self.assertEqual(gross, 3_000_000)
+
+    def test_cost_components_fail_closed_when_token_delivery_is_missing(self):
+        value = {
+            "preBalances": [1_000_000_000],
+            "postBalances": [999_000_000],
+            "preTokenBalances": [],
+            "postTokenBalances": [],
+        }
+        with self.assertRaisesRegex(LiveExecutionError, "token_delivery_missing"):
+            _pump_buy_simulated_cost_components(value, WALLET, MINT)
+
+    async def test_jupiter_guard_accepts_complete_simulation_under_gross_cap(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
+        simulation = self._simulation(public_key, MINT, debit=1_900_000)
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={"value": simulation})) as rpc:
+            await _guard_jupiter_buy_cost(
+                signed, public_key=public_key, mint=MINT, amount=0.002,
+                max_slippage_bps=100,
+            )
+        rpc.assert_awaited_once()
+        self.assertEqual(rpc.await_args.args[0], "simulateTransaction")
+
+    async def test_jupiter_guard_rejects_gross_debit_over_cap_even_if_net_is_low(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
+        # Most of the debit is account rent: net spend alone is below the cap.
+        simulation = self._simulation(public_key, MINT, debit=3_000_000, rent=2_500_000)
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={"value": simulation})):
+            with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_cost_over_cap"):
+                await _guard_jupiter_buy_cost(
+                    signed, public_key=public_key, mint=MINT, amount=0.002,
+                    max_slippage_bps=100,
+                )
+
+    async def test_jupiter_guard_fails_closed_when_simulation_unavailable(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(side_effect=TimeoutError())):
+            with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_cost_check_unavailable"):
+                await _guard_jupiter_buy_cost(
+                    signed, public_key=public_key, mint=MINT, amount=0.002,
+                    max_slippage_bps=100,
+                )
+
+
+    async def test_pump_guard_rejects_gross_debit_over_cap_before_relay(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
+        value = self._simulation(public_key, MINT, debit=3_000_000, rent=2_500_000)
+        session = MagicMock()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(return_value={"result": {"value": value}})
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=False)
+        session.post.return_value = context
+        with patch("sniper_execution._pump_new_program_account_rent", new=AsyncMock(return_value=0)):
+            with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_over_cap"):
+                await _guard_pump_buy_cost(
+                    session, "https://rpc.invalid", signed,
+                    public_key=public_key, mint=MINT, amount=0.002,
+                    max_slippage_bps=100,
+                )
+        session.post.assert_called_once()
+
+    async def test_pump_guard_fails_closed_when_simulation_response_is_incomplete(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        self.assertEqual(str(message.account_keys[1]), str(token_account))
+        session = MagicMock()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(return_value={"result": {"value": {"err": None}}})
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=False)
+        session.post.return_value = context
+        with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_check_unavailable"):
+            await _guard_pump_buy_cost(
+                session, "https://rpc.invalid", signed,
+                public_key=public_key, mint=MINT, amount=0.002,
+                max_slippage_bps=100,
+            )
 
 if __name__ == "__main__":
     unittest.main()

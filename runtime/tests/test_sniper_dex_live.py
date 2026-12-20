@@ -167,6 +167,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
              patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)) as get_order, \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
+             patch("sniper_execution._guard_jupiter_buy_cost",new=AsyncMock()) as cost_guard, \
              patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock()) as reverse, \
              patch("sniper_execution._jupiter_api_key",return_value="test"), \
              patch("sniper_execution.ClientSession") as factory:
@@ -181,6 +182,8 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         get_order.assert_awaited_once()
         self.assertEqual(get_order.call_args.kwargs["side"],"buy")
         reverse.assert_awaited_once()
+        cost_guard.assert_awaited_once()
+        self.assertEqual(cost_guard.call_args.kwargs["amount"],.02)
         self.assertEqual(reverse.call_args.kwargs["min_tokens_raw"],1940000000)
 
     async def test_unauthorized_dex_buy_never_reaches_pump_or_executor(self):

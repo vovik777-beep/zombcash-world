@@ -19,7 +19,8 @@ from smart_money_shadow_policy import evaluate_shadow_exit
 log = logging.getLogger("zombcash.sniper.discovery")
 DEX_API = "https://api.dexscreener.com"
 GECKO_API = "https://api.geckoterminal.com/api/v2"
-POLL_SECONDS = 120
+# Fast Boost / Listing collection cadence; GMGN keeps its independent DB polling.
+POLL_SECONDS = max(15, min(60, int(os.getenv("SNIPER_DISCOVERY_POLL_SECONDS", "30"))))
 GMGN_FAST_POLL_SECONDS = 25
 GMGN_FAST_MAX_MINTS = 25
 GMGN_RETRY_SECONDS = 60
@@ -75,8 +76,12 @@ def _remember(bucket, mint, source, detail=None):
     row["sources"].add(source)
     if detail:
         previous = row["details"].get(source) or {}
+        # Timestamp each provider observation independently. The DB candidate row
+        # is shared with GMGN/Smart Money, so global last_seen_at is not proof that
+        # a Boost / Listing source itself was refreshed recently.
+        observed = {**detail, "observed_at": datetime.now(timezone.utc).isoformat()}
         if not previous.get("source_message_at") or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"]):
-            row["details"][source] = detail
+            row["details"][source] = observed
 
 
 async def _json(session, url, *, headers=None, params=None):
@@ -157,37 +162,67 @@ async def _load_gecko_new_pools(session, bucket, stats):
 
 
 async def _load_telegram_rss(session, bucket, stats):
+    """Read only recent Telegram posts; old page items must never refresh candidates."""
     channels = _csv_env("SNIPER_DISCOVERY_TELEGRAM_CHANNELS", DEFAULT_TELEGRAM_CHANNELS)
-    total = 0
-    for channel in channels:
+    now = datetime.now(timezone.utc)
+    max_age = max(60, min(600, int(_num(os.getenv("SNIPER_TELEGRAM_MAX_POST_AGE_SECONDS"), 180))))
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,*/*",
+    }
+
+    async def load_channel(channel):
         switch = "SNIPER_SOURCE_TELEGRAM_" + re.sub(r"[^A-Z0-9]+", "_", channel.upper()).strip("_")
         if not _source_enabled(switch):
-            stats["telegram:" + channel] = "disabled"
-            continue
+            return channel, "disabled", 0
         source = "telegram:" + channel
         try:
-            async with session.get(
-                f"https://t.me/s/{quote(channel)}",
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36",
-                         "Accept": "text/html,application/xhtml+xml,*/*"},
-            ) as response:
+            async with session.get(f"https://t.me/s/{quote(channel)}", headers=headers) as response:
                 response.raise_for_status()
                 body = await response.text()
-            hits = set(MINT_RE.findall(body))
-            for mint in hits:
-                pos = body.find(mint)
-                excerpt = re.sub(r"<[^>]+>", " ", body[max(0, pos - 500):pos + 500])
+            markers = list(re.finditer(r"""data-post=["']([^"']+/[0-9]+)["']""", body))
+            hits = 0
+            for index, marker in enumerate(markers):
+                chunk_end = markers[index + 1].start() if index + 1 < len(markers) else len(body)
+                chunk = body[marker.start():chunk_end]
+                date_match = re.search(r"""<time[^>]+datetime=["']([^"']+)["']""", chunk)
+                if not date_match:
+                    continue
+                try:
+                    posted_at = datetime.fromisoformat(date_match.group(1).replace("Z", "+00:00"))
+                    if posted_at.tzinfo is None:
+                        posted_at = posted_at.replace(tzinfo=timezone.utc)
+                    posted_at = posted_at.astimezone(timezone.utc)
+                except (TypeError, ValueError):
+                    continue
+                age = (now - posted_at).total_seconds()
+                if age < -10 or age > max_age:
+                    continue
+                message_key = marker.group(1)
+                excerpt = re.sub(r"<[^>]+>", " ", chunk)
                 excerpt = re.sub(r"\s+", " ", excerpt)[:400]
-                _remember(bucket, mint, source, {
-                    "link": f"https://t.me/s/{channel}",
-                    "excerpt": excerpt,
-                })
-                total += 1
-            log.info("[Discovery] Telegram public channel=%s mint_hits=%s", channel, len(hits))
+                for mint in set(MINT_RE.findall(chunk)):
+                    _remember(bucket, mint, source, {
+                        "link": f"https://t.me/{message_key}",
+                        "excerpt": excerpt,
+                        "telegram_message_id": message_key.rsplit("/", 1)[-1],
+                        "source_message_at": posted_at.isoformat(),
+                    })
+                    hits += 1
+            return channel, "ok", hits
         except Exception as exc:
             log.info("[Discovery] Telegram public channel=%s unavailable (%s)",
                      channel, type(exc).__name__)
+            return channel, "error", 0
+
+    # Fetch channels concurrently so later channels do not age behind serial requests.
+    results = await asyncio.gather(*(load_channel(channel) for channel in channels))
+    total = 0
+    for channel, status, hits in results:
+        stats["telegram:" + channel] = status if status != "ok" else hits
+        total += hits
     stats["telegram_public"] = total
+
 
 async def _load_gmgn_events(supabase_request, bucket, stats):
     """Merge fresh GMGN Telegram event alerts into the shared discovery candidate bucket."""
@@ -526,10 +561,10 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
 
 async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues,
                                   feed_state, *, shard_count=2):
-    """Collect published token addresses, enrich them, and observe trades in Shadow only."""
+    """Collect fresh Boost / Listing events; execution is handled by the dedicated Live lane."""
     timeout = ClientTimeout(total=22, connect=6)
     headers = {"User-Agent": "ZombieCash-SocialDiscovery/1.0", "accept": "application/json"}
-    log.info("[Discovery] Social & Listing Shadow worker scheduled")
+    log.info("[Discovery] Boost / Listing fast collector scheduled (poll=%ss)", POLL_SECONDS)
     while True:
         if not launch_enabled.is_set():
             feed_state["discoveryStatus"] = "waiting_for_sniper_opt_in"
@@ -541,15 +576,22 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
             bucket = {}
             stats = {}
             async with ClientSession(timeout=timeout, headers=headers) as session:
+                source_tasks = []
                 if _source_enabled("SNIPER_SOURCE_DEXSCREENER", True):
-                    await _load_dex_sources(session, bucket, stats)
+                    source_tasks.append(_load_dex_sources(session, bucket, stats))
                 else:
                     for key in ("dex_latest_boost", "dex_top_boost", "dex_latest_ads"):
                         stats[key] = "disabled"
                 if _source_enabled("SNIPER_SOURCE_TELEGRAM_PUBLIC", True):
-                    await _load_telegram_rss(session, bucket, stats)
+                    source_tasks.append(_load_telegram_rss(session, bucket, stats))
                 else:
                     stats["telegram_public"] = "disabled"
+                if _source_enabled("SNIPER_SOURCE_GECKOTERMINAL", True):
+                    source_tasks.append(_load_gecko_new_pools(session, bucket, stats))
+                else:
+                    stats["geckoterminal_new_pools"] = "disabled"
+                if source_tasks:
+                    await asyncio.gather(*source_tasks)
                 fast_stats = feed_state.get("gmgnFastMetrics") or {}
                 stats["gmgn_telegram"] = fast_stats.get("gmgn_telegram", feed_state.get("gmgnFastStatus", "starting"))
                 stats["gmgn_unique_mints"] = fast_stats.get("gmgn_unique_mints", 0)
