@@ -70,8 +70,8 @@ begin
         raise exception 'parked_position_not_current';
     end if;
 
-    if p_amount_raw > trunc(v_position.quantity * power(10::numeric, p_decimals)) then
-        raise exception 'parked_burn_exceeds_tracked_quantity';
+    if p_amount_raw <> trunc(v_position.quantity * power(10::numeric, p_decimals)) then
+        raise exception 'parked_burn_must_equal_tracked_quantity';
     end if;
 
     if exists (
