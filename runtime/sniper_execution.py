@@ -1131,7 +1131,7 @@ async def _validate_dex_buy_quote_with_retry(
 
 
 async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint: str,
-                                  amount: float, max_slippage_bps: int) -> None:
+                                  amount: float, max_slippage_bps: int) -> dict:
     """Fail-closed cap on the complete native-SOL debit of a signed Jupiter BUY."""
     try:
         transaction = VersionedTransaction.from_bytes(signed_bytes)
