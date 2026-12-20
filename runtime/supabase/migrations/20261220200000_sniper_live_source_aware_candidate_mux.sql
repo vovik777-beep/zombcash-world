@@ -1,6 +1,6 @@
--- Additive, source-aware version of the Live candidate mux.
--- Mirrors the current Pump + DEX lanes only; Smart Money remains excluded.
--- No entry eligibility, freshness, ordering, route, or lot policy is changed.
+-- Source-aware Live candidate mux. Preserve Pump + DEX + Boost/Listing lanes;
+-- Smart Money remains excluded from the primary Live mux.
+-- Candidate eligibility, safety gates, route selection and lot sizing are unchanged.
 CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates_mux_v2()
 RETURNS TABLE(
   telegram_id bigint,
@@ -25,16 +25,25 @@ WITH dex AS MATERIALIZED (
 pump AS MATERIALIZED (
   SELECT * FROM public.sniper_live_entry_candidates() WITH ORDINALITY
 ),
+boost_listing AS MATERIALIZED (
+  SELECT * FROM public.sniper_live_boost_listing_entry_candidates() WITH ORDINALITY
+),
 merged AS (
   SELECT p.telegram_id,p.mint,p.launch_at,p.entry_at,p.entry_price_sol,p.entry_trader,
          p.max_trade_sol,p.max_slippage_bps,'pump'::text AS execution_route,p.ordinality
   FROM pump p
   WHERE NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint)
+    AND NOT EXISTS (SELECT 1 FROM boost_listing b WHERE b.telegram_id=p.telegram_id AND b.mint=p.mint)
   UNION ALL
   SELECT d.telegram_id,d.mint,d.launch_at,d.entry_at,d.entry_price_sol,d.entry_trader,
          d.max_trade_sol,d.max_slippage_bps,'jupiter'::text,d.ordinality
   FROM dex d
   WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=d.telegram_id AND p.mint=d.mint)
+    AND NOT EXISTS (SELECT 1 FROM boost_listing b WHERE b.telegram_id=d.telegram_id AND b.mint=d.mint)
+  UNION ALL
+  SELECT b.telegram_id,b.mint,b.launch_at,b.entry_at,b.entry_price_sol,b.entry_trader,
+         b.max_trade_sol,b.max_slippage_bps,'boost_listing'::text,b.ordinality
+  FROM boost_listing b
 )
 SELECT m.telegram_id,m.mint,m.launch_at,m.entry_at,m.entry_price_sol,m.entry_trader,
        m.max_trade_sol,m.max_slippage_bps,m.execution_route,
@@ -68,8 +77,20 @@ LEFT JOIN LATERAL (
   ORDER BY tt.id DESC
   LIMIT 1
 ) t ON true
-LEFT JOIN sniper.launches l ON l.mint=m.mint
-LEFT JOIN public.sniper_discovery_candidates dc ON dc.mint=m.mint
+LEFT JOIN LATERAL (
+  SELECT ll.source
+  FROM sniper.launches ll
+  WHERE ll.mint=m.mint
+  ORDER BY ll.event_at DESC
+  LIMIT 1
+) l ON true
+LEFT JOIN LATERAL (
+  SELECT dcc.source_keys,dcc.source_details
+  FROM public.sniper_discovery_candidates dcc
+  WHERE dcc.mint=m.mint
+  ORDER BY dcc.last_seen_at DESC
+  LIMIT 1
+) dc ON true
 ORDER BY m.ordinality,m.execution_route DESC
 LIMIT 100;
 $function$;
