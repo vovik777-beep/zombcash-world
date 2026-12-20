@@ -2776,6 +2776,33 @@ def _sniper_parse_paper_position(payload):
     }
 
 
+async def _set_boost_paper_user_active(application, user_id, enabled):
+    active_users = application.setdefault("boost_paper_active_users", set())
+    lock = application.setdefault("boost_paper_control_lock", asyncio.Lock())
+    async with lock:
+        if enabled:
+            active_users.add(str(int(user_id)))
+            task = application.get("boost_paper_task")
+            stop_event = application.get("boost_paper_stop_event")
+            if task is None or task.done():
+                stop_event = asyncio.Event()
+                application["boost_paper_stop_event"] = stop_event
+                application["boost_paper_task"] = asyncio.create_task(
+                    boost_paper_worker(_supabase_request, stop_event, active_users),
+                    name="sniper-boost-paper-worker",
+                )
+                log.info("Boost Paper explicitly launched from dashboard for user=%s", user_id)
+            elif stop_event is not None:
+                stop_event.clear()
+        else:
+            active_users.discard(str(int(user_id)))
+            if not active_users:
+                stop_event = application.get("boost_paper_stop_event")
+                if stop_event is not None:
+                    stop_event.set()
+                log.info("Boost Paper stopped: no dashboard-enabled users remain")
+
+
 async def sniper_boost_paper_settings(request):
     """Read/update a dedicated Boost-only Paper strategy; Live mode is not supported."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -2790,8 +2817,10 @@ async def sniper_boost_paper_settings(request):
             params={"select": "*", "telegram_id": "eq." + str(user_id), "limit": "1"},
         )
         if isinstance(rows, list) and rows:
-            return web.json_response({"ok": True, "settings": rows[0]})
-        return web.json_response({"ok": True, "settings": {
+            active_users = request.app.get("boost_paper_active_users", set())
+            return web.json_response({"ok": True, "settings": rows[0], "running": str(user_id) in active_users})
+        active_users = request.app.get("boost_paper_active_users", set())
+        return web.json_response({"ok": True, "running": str(user_id) in active_users, "settings": {
             "telegram_id": user_id, "enabled": False, "mode": "paper",
             "buy_amount_sol": 0.02, "max_open_positions": 2,
             "take_profit_pct": 12, "stop_loss_pct": 15, "min_buy_count": 4,
@@ -2824,7 +2853,10 @@ async def sniper_boost_paper_settings(request):
             "POST", "rpc/sniper_boost_paper_settings_upsert",
             payload={"p_row": row},
         )
-        return web.json_response({"ok": True, "settings": saved if isinstance(saved, dict) else row})
+        await _set_boost_paper_user_active(request.app, user_id, payload["enabled"])
+        active_users = request.app.get("boost_paper_active_users", set())
+        return web.json_response({"ok": True, "settings": saved if isinstance(saved, dict) else row,
+                                  "running": str(user_id) in active_users})
     except Exception:
         log.exception("Boost Paper settings save failed")
         return web.json_response({"error": "Could not save Boost Paper settings."}, status=502)
@@ -5945,6 +5977,7 @@ async def _start_boost_paper_worker(application):
     # Deliberately do not resume trade-related Boost Paper processes on server startup.
     # An authenticated user must explicitly enable the strategy from the dashboard.
     application["boost_paper_active_users"] = set()
+    application["boost_paper_control_lock"] = asyncio.Lock()
     application["boost_paper_stop_event"] = None
     application["boost_paper_task"] = None
     log.info("Sniper Boost Paper idle; awaiting explicit dashboard launch")
