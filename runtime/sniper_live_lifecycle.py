@@ -298,7 +298,8 @@ async def reconcile_unknown_live_orders(
         order_id = str(order.get("order_id") or "")
         signature = str(order.get("signature") or "")
         if not order_id:
-            errors += 1            continue
+            errors += 1
+            continue
         try:
             if not signature:
                 # Recover a signatureless BUY or SELL only from one unique,
@@ -597,7 +598,8 @@ async def _fail_prepared_order_result(supabase_request, order_id: str, error_cod
         "POST",
         "rpc/sniper_live_order_fail_if_prepared",
         payload={"p_order_id": order_id, "p_error_code": error_code},
-    )    if changed is True:
+    )
+    if changed is True:
         return {"orderId": order_id, "status": "failed", "errorCode": error_code}
     return {
         "orderId": order_id,
@@ -916,7 +918,8 @@ async def submit_live_order(
             for candidate_pool in route_candidates:
                 try:
                     if candidate_pool == "jupiter":
-                        simulation = await simulate_jupiter_sell(                            public_key=str(wallet["publicKey"]), mint=mint,
+                        simulation = await simulate_jupiter_sell(
+                            public_key=str(wallet["publicKey"]), mint=mint,
                             amount=numeric_amount, max_slippage_bps=max_slippage_bps,
                             priority_fee_sol=float(execution_fee), pool=candidate_pool,
                         )
@@ -1071,6 +1074,3 @@ async def submit_live_order(
         "chainSlot": saved.get("chainSlot") or slot,
         "errorCode": saved.get("errorCode") or error_code,
         "fillApplied": fill_applied,
-        "fillPending": final_status == "confirmed" and not fill_applied,
-        "reused": False,
-    }
