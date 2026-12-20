@@ -130,6 +130,22 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertEqual(item["buysM5"], 8)
         self.assertEqual(item["marketCapUsd"], 125000)
 
+    def test_dexscreener_prefilter_matches_relaxed_live_thresholds(self):
+        pair = {
+            "chainId": "solana",
+            "baseToken": {"address": MINT},
+            "quoteToken": {"address": "So11111111111111111111111111111111111111112", "symbol": "SOL"},
+            "liquidity": {"usd": 2000},
+            "volume": {"h1": 1500},
+            "txns": {"m5": {"buys": 3, "sells": 2}},
+            "priceChange": {"m5": 0.3},
+        }
+        self.assertIsNotNone(_dexscreener_pair_activity(pair))
+        pair["txns"]["m5"] = {"buys": 2, "sells": 2}
+        reasons = {}
+        self.assertIsNone(_dexscreener_pair_activity(pair, reasons))
+        self.assertEqual(reasons.get("buy_sell_ratio_below_1_5"), 1)
+
     def test_dexscreener_does_not_substitute_fdv_for_market_cap(self):
         pair = {
             "chainId": "solana",
@@ -164,7 +180,7 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertIsNone(_dexscreener_pair_activity(thin))
         thin_reasons = {}
         self.assertIsNone(_dexscreener_pair_activity(thin, thin_reasons))
-        self.assertEqual(thin_reasons.get("liquidity_below_3k"), 1)
+        self.assertEqual(thin_reasons.get("liquidity_below_2k"), 1)
 
 
     def test_normalizes_seconds_and_milliseconds(self):
