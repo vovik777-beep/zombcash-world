@@ -4,6 +4,7 @@ from sniper_discovery_feed import (
     _discovery_paper_candidate_is_fresh,
     _discovery_paper_entry_slots,
     _discovery_paper_exit_reason,
+    _discovery_paper_mint_can_enter,
 )
 
 
@@ -40,3 +41,16 @@ def test_paper_new_entries_require_a_successful_candidate_refresh():
     assert _discovery_paper_entry_slots(6, 2, True) == 4
     assert _discovery_paper_entry_slots(6, 6, True) == 0
     assert _discovery_paper_entry_slots(99, 0, True) == 6
+
+
+
+def test_paper_mint_cannot_reenter_in_same_sweep_after_exit():
+    assert not _discovery_paper_mint_can_enter(
+        "mint-a", set(), {"mint-a"}
+    )
+    assert not _discovery_paper_mint_can_enter(
+        "mint-a", {"mint-a"}, set()
+    )
+    assert _discovery_paper_mint_can_enter(
+        "mint-b", set(), {"mint-a"}
+    )
