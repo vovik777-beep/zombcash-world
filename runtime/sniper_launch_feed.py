@@ -606,6 +606,103 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     helius_mints_changed = asyncio.Event()
 
     monitoring_lock = asyncio.Lock()
+    trade_event_queue = asyncio.Queue(maxsize=5000)
+    launch_event_queue = asyncio.Queue(maxsize=2000)
+
+    async def _batch_persist_worker(queue: asyncio.Queue, rpc_name: str, kind: str) -> None:
+        pending = []
+        retry_delay = 1.0
+        while True:
+            if not pending:
+                pending.append(await queue.get())
+                deadline = asyncio.get_running_loop().time() + 0.25
+                while len(pending) < 16:
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        pending.append(await asyncio.wait_for(queue.get(), timeout=remaining))
+                    except asyncio.TimeoutError:
+                        break
+            events = [item[0] for item in pending]
+            sources = {item[1] for item in pending}
+            try:
+                result = await supabase_request(
+                    "POST", f"rpc/{rpc_name}", payload={"p_events": events}
+                )
+                accepted = int(result.get("accepted") or 0) if isinstance(result, dict) else len(events)
+                if accepted != len(events):
+                    raise RuntimeError(f"{rpc_name} accepted {accepted}/{len(events)} events")
+                for _ in pending:
+                    queue.task_done()
+                now_ms = int(time.time() * 1000)
+                if kind == "trade":
+                    FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + accepted
+                    FEED_STATE["lastTradeAt"] = now_ms
+                    FEED_STATE["tradeBatchPersistErrors"] = 0
+                    if "pumpdev" in sources:
+                        FEED_STATE["pumpdevLastError"] = None
+                    if "pumpportal" in sources:
+                        FEED_STATE["pumpportalTradeLastError"] = None
+                    if "helius" in sources:
+                        helius_count = sum(1 for item in pending if item[1] == "helius")
+                        FEED_STATE["heliusPendingWrites"] = max(0, int(FEED_STATE.get("heliusPendingWrites", 0)) - helius_count)
+                        FEED_STATE["heliusTradesPersisted"] = int(FEED_STATE.get("heliusTradesPersisted", 0)) + helius_count
+                        FEED_STATE["heliusTradeBatchRequests"] = int(FEED_STATE.get("heliusTradeBatchRequests", 0)) + 1
+                        FEED_STATE["heliusTradeBatchEvents"] = int(FEED_STATE.get("heliusTradeBatchEvents", 0)) + helius_count
+                        FEED_STATE["heliusError"] = None
+                        last_helius = next((item[0] for item in reversed(pending) if item[1] == "helius"), None)
+                        if isinstance(last_helius, dict) and last_helius.get("signature"):
+                            FEED_STATE["heliusLastSignature"] = str(last_helius["signature"])[:128]
+                else:
+                    FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + accepted
+                    FEED_STATE["lastEventAt"] = now_ms
+                    FEED_STATE["lastError"] = None
+                    FEED_STATE["launchBatchPersistErrors"] = 0
+                FEED_STATE["tradeBatchQueueSize" if kind == "trade" else "launchBatchQueueSize"] = queue.qsize()
+                pending = []
+                retry_delay = 1.0
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if kind == "trade":
+                    FEED_STATE["tradeBatchPersistErrors"] = int(FEED_STATE.get("tradeBatchPersistErrors", 0)) + 1
+                    if "pumpdev" in sources:
+                        FEED_STATE["pumpdevLastError"] = type(exc).__name__
+                    if "pumpportal" in sources:
+                        FEED_STATE["pumpportalTradeLastError"] = type(exc).__name__
+                    if "helius" in sources:
+                        FEED_STATE["heliusPersistErrors"] = int(FEED_STATE.get("heliusPersistErrors", 0)) + 1
+                        FEED_STATE["heliusError"] = type(exc).__name__
+                else:
+                    FEED_STATE["launchBatchPersistErrors"] = int(FEED_STATE.get("launchBatchPersistErrors", 0)) + 1
+                    FEED_STATE["lastError"] = type(exc).__name__
+                log.warning("[Sniper] %s batch persistence failed size=%s (%s); retaining batch",
+                            kind.capitalize(), len(pending), type(exc).__name__)
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(30.0, retry_delay * 2.0)
+
+    async def persist_trade(event: dict, source: str) -> None:
+        try:
+            trade_event_queue.put_nowait((event, source))
+        except asyncio.QueueFull as exc:
+            FEED_STATE["tradeBatchQueueDropped"] = int(FEED_STATE.get("tradeBatchQueueDropped", 0)) + 1
+            raise RuntimeError("trade_batch_queue_full") from exc
+        FEED_STATE["tradesQueued"] = int(FEED_STATE.get("tradesQueued", 0)) + 1
+        if source == "helius":
+            FEED_STATE["heliusPendingWrites"] = int(FEED_STATE.get("heliusPendingWrites", 0)) + 1
+            FEED_STATE["heliusTradesQueued"] = int(FEED_STATE.get("heliusTradesQueued", 0)) + 1
+        FEED_STATE["tradeBatchQueueSize"] = trade_event_queue.qsize()
+
+    async def persist_launch(event: dict) -> None:
+        source = str(event.get("source") or event.get("eventSource") or "unknown")[:32]
+        try:
+            launch_event_queue.put_nowait((event, source))
+        except asyncio.QueueFull as exc:
+            FEED_STATE["launchBatchQueueDropped"] = int(FEED_STATE.get("launchBatchQueueDropped", 0)) + 1
+            raise RuntimeError("launch_batch_queue_full") from exc
+        FEED_STATE["launchesQueued"] = int(FEED_STATE.get("launchesQueued", 0)) + 1
+        FEED_STATE["launchBatchQueueSize"] = launch_event_queue.qsize()
 
     async def set_enabled(enabled: bool, *, reconcile: bool = False) -> None:
         nonlocal active_launch_ws, active_pumpdev_ws
@@ -638,10 +735,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     await ws.close()
             FEED_STATE.update({"connected": False, "lastError": None})
             log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
-
-    async def persist_launch(event: dict) -> None:
-        await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
-
 
     async def pumpdev_trade_worker() -> None:
         """Discover new Pump.fun tokens only while Auto Sniper is enabled; then capture their trades."""
@@ -783,10 +876,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     if launch:
                                         try:
                                             await persist_launch(launch)
-                                            FEED_STATE["lastEventAt"] = int(time.time() * 1000)
-                                            FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
-                                            FEED_STATE["lastError"] = None
-                                            log.info("[Sniper] PumpDev launch stored: %s", mint)
+                                            log.debug("[Sniper] PumpDev launch queued for batch persistence: %s", mint)
                                         except Exception as exc:
                                             FEED_STATE["pumpdevLastError"] = type(exc).__name__
                                             log.warning("[Sniper] PumpDev launch persist failed (%s)", type(exc).__name__)
@@ -896,9 +986,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     continue
                                 enqueue_smart_money_trade(normalized, source="pumpdev")
                                 try:
-                                    await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
-                                    FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
-                                    FEED_STATE["lastTradeAt"] = int(time.time() * 1000)
+                                    await persist_trade(normalized, "pumpdev")
                                     FEED_STATE["pumpdevLastError"] = None
                                 except Exception as exc:
                                     FEED_STATE["pumpdevTradePersistErrors"] = int(FEED_STATE.get("pumpdevTradePersistErrors", 0)) + 1
@@ -1043,9 +1131,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     if normalized_trade:
                                         enqueue_smart_money_trade(normalized_trade, source="pumpportal")
                                         try:
-                                            await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized_trade})
-                                            FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + 1
-                                            FEED_STATE["lastTradeAt"] = int(time.time() * 1000)
+                                            await persist_trade(normalized_trade, "pumpportal")
                                             FEED_STATE["pumpportalTradeLastError"] = None
                                         except Exception as exc:
                                             FEED_STATE["pumpportalTradePersistErrors"] = int(FEED_STATE.get("pumpportalTradePersistErrors", 0)) + 1
@@ -1071,10 +1157,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         log.warning("[Sniper] PumpPortal mint queue full; paid secondary subscription skipped")
                                 try:
                                     await persist_launch(launch)
-                                    FEED_STATE["lastEventAt"] = int(time.time() * 1000)
-                                    FEED_STATE["received"] = int(FEED_STATE.get("received", 0)) + 1
-                                    FEED_STATE["lastError"] = None
-                                    log.info("[Sniper] Launch event stored: %s (%s)", launch["mint"], launch["eventType"])
+                                    log.debug("[Sniper] Launch event queued for batch persistence: %s (%s)",
+                                              launch["mint"], launch["eventType"])
                                 except Exception as exc:
                                     FEED_STATE["lastError"] = type(exc).__name__
                                     log.warning("[Sniper] Could not store launch event (%s)", type(exc).__name__)
@@ -1284,6 +1368,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_monitoring_sync_task"] = asyncio.create_task(
             _run_launch_monitoring_sync(set_enabled, launch_enabled)
         )
+        application["sniper_trade_batch_persist_task"] = asyncio.create_task(
+            _batch_persist_worker(trade_event_queue, "sniper_trade_upsert_batch", "trade"),
+            name="sniper-trade-batch-persist",
+        )
+        application["sniper_launch_batch_persist_task"] = asyncio.create_task(
+            _batch_persist_worker(launch_event_queue, "sniper_launch_upsert_batch", "launch"),
+            name="sniper-launch-batch-persist",
+        )
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
@@ -1334,7 +1426,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             log.warning("[Sniper] PublicNode Yellowstone disabled by SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE")
         if _source_enabled("SNIPER_SOURCE_HELIUS", True):
             application["helius_trade_feed_task"] = asyncio.create_task(
-                helius_trade_worker(launch_enabled, helius_active_mints, helius_mints_changed, supabase_request, FEED_STATE, priority_mints=helius_priority_mints)
+                helius_trade_worker(
+                    launch_enabled, helius_active_mints, helius_mints_changed,
+                    supabase_request, FEED_STATE, priority_mints=helius_priority_mints,
+                    persist_trade_event=persist_trade,
+                )
             )
         else:
             FEED_STATE["heliusEnabled"] = False
@@ -1368,6 +1464,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def cleanup(application: web.Application) -> None:
         monitoring_sync_task = application.get("sniper_monitoring_sync_task")
+        trade_batch_task = application.get("sniper_trade_batch_persist_task")
+        launch_batch_task = application.get("sniper_launch_batch_persist_task")
         task = application.get("sniper_launch_feed_task")
         trade_task = application.get("pumpdev_trade_feed_task")
         dex_task = application.get("dexscreener_active_feed_task")
@@ -1388,7 +1486,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (monitoring_sync_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:

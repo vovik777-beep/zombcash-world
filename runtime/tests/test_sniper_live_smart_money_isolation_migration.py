@@ -2,14 +2,14 @@ from pathlib import Path
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = (
     ROOT
     / "supabase"
     / "migrations"
     / "20261220201500_sniper_live_health_enforce_smart_money_isolation.sql"
 ).read_text(encoding="utf-8")
-ENGINE = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
+ENGINE = (ROOT / "runtime" / "sniper_live_engine.py").read_text(encoding="utf-8")
 
 
 class SniperLiveSmartMoneyIsolationTests(unittest.TestCase):
