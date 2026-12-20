@@ -71,7 +71,7 @@ async def get_live_database_health(supabase_request):
         raise
     except Exception as exc:
         if _LIVE_DB_HEALTH_INFLIGHT.get(supabase_request) is task:
-            if "supabase network backoff active" in str(exc).lower() or "supabase temporarily unavailable" in str(exc).lower():
+            if any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable")):
                 log.debug("[Sniper] Shared Live database health probe paused by Supabase backoff")
             else:
                 log.warning("[Sniper] Shared Live database health probe failed (%s)", type(exc).__name__)
