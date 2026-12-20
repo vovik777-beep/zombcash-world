@@ -362,7 +362,7 @@ $$;
 
 drop trigger if exists sniper_block_orders_during_parked_burn on sniper.live_orders;
 create trigger sniper_block_orders_during_parked_burn
-before insert on sniper.live_orders
+before insert or update of wallet_id, mint, status on sniper.live_orders
 for each row execute function public.sniper_block_orders_during_parked_burn();
 
 create or replace function public.sniper_block_withdrawals_during_parked_burn()
@@ -390,7 +390,7 @@ $$;
 
 drop trigger if exists sniper_block_withdrawals_during_parked_burn on sniper.wallet_withdrawals;
 create trigger sniper_block_withdrawals_during_parked_burn
-before insert on sniper.wallet_withdrawals
+before insert or update of wallet_id, status on sniper.wallet_withdrawals
 for each row execute function public.sniper_block_withdrawals_during_parked_burn();
 
 revoke all on function public.sniper_wallet_burn_claim(uuid,bigint,uuid,uuid,text,numeric,integer) from public, anon, authenticated;
