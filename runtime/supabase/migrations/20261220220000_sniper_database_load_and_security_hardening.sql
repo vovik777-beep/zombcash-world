@@ -36,3 +36,31 @@ GRANT EXECUTE ON FUNCTION public.sniper_block_withdrawals_during_parked_burn() T
 -- Remove inherited public access while preserving the runtime's cleanup call.
 REVOKE ALL ON FUNCTION public.sniper_launch_prune(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_launch_prune(integer) TO service_role;
+
+-- Keep candidate upserts on the ingestion hot path. The old function refreshed
+-- all active-candidate trade metrics inline after its 60s throttle; when that
+-- expensive aggregate timed out, the transaction rolled back the throttle
+-- timestamp and every subsequent ingest batch retried the same failing scan.
+CREATE OR REPLACE FUNCTION public.sniper_discovery_ingest_batch(p_rows jsonb)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SET search_path TO 'public', 'sniper', 'pg_temp'
+AS $function$
+DECLARE
+    v_count integer := 0;
+BEGIN
+    v_count := public.sniper_discovery_upsert_batch(p_rows);
+    RETURN v_count;
+END;
+$function$;
+
+-- Run the aggregate independently of ingest requests. A failed refresh can no
+-- longer roll back candidate ingestion or cause every new batch to retry it.
+SELECT cron.unschedule(jobid)
+  FROM cron.job
+ WHERE jobname = 'sniper-discovery-refresh-metrics';
+SELECT cron.schedule(
+    'sniper-discovery-refresh-metrics',
+    '*/3 * * * *',
+    'select public.sniper_discovery_refresh_metrics();'
+);
