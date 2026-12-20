@@ -4463,7 +4463,7 @@ async def sniper_wallet_activity(request):
             before = str(request.query.get("before", "")).strip()
             if before and (len(before) > 100 or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]+", before)):
                 return web.json_response({"error": "Invalid activity cursor."}, status=400)
-            signature_options = {"limit": 10, "commitment": "confirmed"}
+            signature_options = {"limit": 2, "commitment": "confirmed"}
             if before:
                 signature_options["before"] = before
             items = await solana_rpc(
@@ -4548,12 +4548,12 @@ async def sniper_wallet_reconciliation_scan(request):
 
         # Keep each page bounded: one getTransaction call is made for every
         # signature, and archival providers can rate-limit bursts of sequential calls.
-        timeout = ClientTimeout(total=90, connect=5)
+        timeout = ClientTimeout(total=8, connect=3)
         async with ClientSession(timeout=timeout) as session:
             async def rpc(method, params, request_id):
                 retryable_statuses = {429, 500, 502, 503, 504}
                 retryable_rpc_codes = {-32004, -32005, -32603}
-                for attempt in range(4):
+                for attempt in range(3):
                     retry_after = None
                     try:
                         async with session.post(
@@ -4562,7 +4562,7 @@ async def sniper_wallet_reconciliation_scan(request):
                             headers={"Content-Type": "application/json"},
                         ) as response:
                             if response.status != 200:
-                                if response.status not in retryable_statuses or attempt == 3:
+                                if response.status not in retryable_statuses or attempt == 2:
                                     raise RuntimeError("Archival RPC returned a non-200 response")
                                 retry_after = response.headers.get("Retry-After")
                                 body = None
