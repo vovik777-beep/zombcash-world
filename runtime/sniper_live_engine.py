@@ -26,7 +26,7 @@ LIVE_ENTRY_DATABASE_CHECKS = (
     "order_prepare", "order_transition", "order_wallet_secret", "fill_accounting",
     "price_marking", "fill_reconciliation", "unknown_order_reconciliation",
     "entry_candidates", "exit_monitoring", "exit_retry", "exit_attempt_recording",
-    "entry_buy_count_filter", "entry_social_filter",
+    "entry_buy_count_filter", "entry_social_filter", "smart_money_isolated",
 )
 LIVE_EXIT_DATABASE_CHECKS = (
     "fill_ledger", "wallet_bound_orders", "cost_basis", "movement_tracking",

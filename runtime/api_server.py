@@ -518,34 +518,17 @@ async def gmgn_listener_status(request):
                              headers={"Cache-Control": "no-store"})
 
 
-async def ingest_gmgn_signal_event(request):
-    """Store a forwarded GMGN alert as an immutable Shadow observation."""
-    if not NEWS_PUBLISH_TOKEN:
-        return web.json_response({"error": "GMGN ingestion is not configured."}, status=503)
-    supplied = request.headers.get("Authorization", "")
-    if not supplied.startswith("Bearer ") or not hmac.compare_digest(
-        supplied[7:].strip(), NEWS_PUBLISH_TOKEN
-    ):
-        return web.json_response({"error": "Unauthorized"}, status=401)
-    monitoring_enabled = _gmgn_launch_monitoring_enabled(request)
-    if monitoring_enabled is not True:
-        if monitoring_enabled is False:
-            log.info("GMGN event rejected: Auto Sniper monitoring is paused")
-            return web.json_response({"ok": False, "paused": True}, status=409)
-        return web.json_response({"ok": False, "error": "monitoring_status_unavailable"}, status=503)
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Expected JSON"}, status=400)
-
+def _normalize_gmgn_event_row(body):
+    if not isinstance(body, dict):
+        return None, "invalid_event"
     event_types = body.get("event_types")
     if not isinstance(event_types, list) or not event_types:
-        return web.json_response({"error": "Missing event_types"}, status=400)
+        return None, "missing_event_types"
     try:
         chat_id = int(body.get("telegram_chat_id"))
         message_id = int(body.get("telegram_message_id"))
     except (TypeError, ValueError):
-        return web.json_response({"error": "Invalid Telegram message identity"}, status=400)
+        return None, "invalid_telegram_identity"
 
     mint = str(body.get("mint") or "").strip()
     if mint and not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint):
@@ -571,20 +554,51 @@ async def ingest_gmgn_signal_event(request):
         "metrics": metrics,
         "raw_text": str(body.get("raw_text") or "")[:12000],
     }
+    return row, None
+
+
+async def ingest_gmgn_signal_event(request):
+    """Store one or a bounded batch of forwarded GMGN alerts as immutable Shadow observations."""
+    if not NEWS_PUBLISH_TOKEN:
+        return web.json_response({"error": "GMGN ingestion is not configured."}, status=503)
+    supplied = request.headers.get("Authorization", "")
+    if not supplied.startswith("Bearer ") or not hmac.compare_digest(
+        supplied[7:].strip(), NEWS_PUBLISH_TOKEN
+    ):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    monitoring_enabled = _gmgn_launch_monitoring_enabled(request)
+    if monitoring_enabled is not True:
+        if monitoring_enabled is False:
+            log.info("GMGN event rejected: Auto Sniper monitoring is paused")
+            return web.json_response({"ok": False, "paused": True}, status=409)
+        return web.json_response({"ok": False, "error": "monitoring_status_unavailable"}, status=503)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+
+    events = body.get("events") if isinstance(body, dict) and isinstance(body.get("events"), list) else [body]
+    if not events or len(events) > 100:
+        return web.json_response({"error": "Expected between 1 and 100 GMGN events."}, status=400)
+    rows = []
+    for item in events:
+        row, error = _normalize_gmgn_event_row(item)
+        if error:
+            return web.json_response({"error": error}, status=400)
+        rows.append(row)
+
     try:
         saved = await _supabase_request(
             "POST", "sniper_gmgn_signal_events",
-            payload=row,
+            payload=rows,
             params={"on_conflict": "telegram_chat_id,telegram_message_id"},
         )
-        log.info(
-            "GMGN Shadow event stored: types=%s mint=%s telegram_message_id=%s",
-            ",".join(row["event_types"]), row["mint"] or "missing", message_id,
-        )
-        return web.json_response({"ok": True, "stored": bool(saved), "mint": row["mint"]}, status=202)
+        stored_count = len(saved) if isinstance(saved, list) else (1 if saved else 0)
+        log.info("GMGN Shadow event batch stored: submitted=%s stored=%s", len(rows), stored_count)
+        return web.json_response({"ok": True, "submitted": len(rows), "stored": stored_count}, status=202)
     except Exception as exc:
-        log.warning("GMGN Shadow event storage failed (%s)", type(exc).__name__)
-        return web.json_response({"error": "Could not store GMGN event."}, status=503)
+        log.warning("GMGN Shadow event batch storage failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not store GMGN event batch."}, status=503)
 
 
 async def publish_news(request):
