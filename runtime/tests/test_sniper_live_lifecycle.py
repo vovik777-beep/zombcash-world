@@ -59,6 +59,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return settings or {"enabled": True, "mode": "live", "live_armed": True, "exclude_mayhem": False, "max_slippage_bps": 300}
             if path == "rpc/sniper_live_order_prepare":
                 return {"orderId": "22222222-2222-4222-8222-222222222222", "walletId": "33333333-3333-4333-8333-333333333333", "status": prepared_status}
+            if path == "rpc/sniper_live_order_set_source_attribution":
+                return True
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
             if path == "rpc/sniper_live_order_wallet_secret":
@@ -561,6 +563,32 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "broadcasting")
         self.assertTrue(result["reused"])
         self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
+
+    async def test_buy_source_attribution_is_persisted_before_wallet_secret_access(self):
+        request, calls = self.make_supabase()
+        async def executor(**kwargs):
+            return {"status": "confirmed", "signature": "source-attributed", "slot": 42}
+        attribution = {
+            "source_keys": ["dex_latest_boost", "telegram:gmgn"],
+            "source_details": {"telegram:gmgn": {"event_id": "evt-1"}},
+            "execution_route": "jupiter",
+            "source_status": "attributed",
+            "candidate_feed": "sniper_live_entry_candidates_mux_v2",
+        }
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok, source_attribution=attribution,
+            )
+        paths = [path for path, _ in calls]
+        self.assertLess(paths.index("rpc/sniper_live_order_set_source_attribution"),
+                        paths.index("rpc/sniper_live_order_wallet_get"))
+        self.assertLess(paths.index("rpc/sniper_live_order_set_source_attribution"),
+                        paths.index("rpc/sniper_live_order_wallet_secret"))
+        stored = next(payload for path, payload in calls if path == "rpc/sniper_live_order_set_source_attribution")
+        self.assertEqual(stored["p_source_attribution"]["source_keys"], attribution["source_keys"])
+        self.assertEqual(result["status"], "confirmed")
 
     async def test_confirmed_execution_uses_broadcasting_lock_and_two_phase_confirmation(self):
         request, calls = self.make_supabase()
