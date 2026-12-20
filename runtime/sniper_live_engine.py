@@ -305,7 +305,8 @@ _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
 _LIVE_SELL_POSITION_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
 
 
-def _live_sell_position_lock(telegram_id: int, mint: str) -> asyncio.Lock:    """Serialize automatic/manual exits for one wallet+mint in this runtime."""
+def _live_sell_position_lock(telegram_id: int, mint: str) -> asyncio.Lock:
+    """Serialize automatic/manual exits for one wallet+mint in this runtime."""
     key = (int(telegram_id), str(mint))
     lock = _LIVE_SELL_POSITION_LOCKS.get(key)
     if lock is None:
@@ -604,7 +605,8 @@ async def _prepare_safe_live_sell_chunk(
                 next_candidate = (
                     (slippage_lower_bound + overflow_upper_bound) / 2
                 ).quantize(unit, rounding=ROUND_DOWN)
-            else:                next_candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
+            else:
+                next_candidate = (candidate / 2).quantize(unit, rounding=ROUND_DOWN)
             if next_candidate <= 0 or next_candidate == candidate:
                 break
             candidate = next_candidate
@@ -903,7 +905,8 @@ async def manual_close_live_position(
             submit_order=submit_order,
             simulator=simulate_sell,
             allow_manual_exit=True,
-            expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),        )
+            expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
+        )
 
 
 async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, mint: str) -> bool:
@@ -1202,7 +1205,8 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
     if stop_loss > 0 and net_pct <= -_effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps):
         return "stop"
     if staged and stage == 0 and net_pct >= 15.0:
-        return "take_profit_stage_1"    if staged and stage == 1 and net_pct >= 25.0:
+        return "take_profit_stage_1"
+    if staged and stage == 1 and net_pct >= 25.0:
         return "take_profit_stage_2"
     if staged and stage < 2 and peak >= 15.0:
         # Do not wait for both partial fills if the recorded gain has already
@@ -1501,7 +1505,8 @@ async def process_live_exit_positions(
                     fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
                     fresh_price_reason = (_live_price_exit_reason(fresh_row, stage=0, staged=False)
                                           if _live_mark_is_fresh(fresh_row, fresh_now) else None)
-                    if fresh_price_reason:                        reason = fresh_price_reason
+                    if fresh_price_reason:
+                        reason = fresh_price_reason
                     elif not _dex_idle_exit_due(fresh_row, fresh_now):
                         changed_signal += 1
                         log.info(
@@ -1800,7 +1805,8 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                                      mint, status, str((result or {}).get("errorCode") or "none")[:80])
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:                    errors += 1
+                except Exception as exc:
+                    errors += 1
                     log.warning("[Sniper] Hourly parked SELL failed mint=%s (%s)",
                                 str(row.get("mint") or "")[:16], type(exc).__name__)
             state["parkedRecoveryLastAt"] = int(time.time() * 1000)
@@ -1972,9 +1978,3 @@ async def live_exit_worker(supabase_request, state) -> None:
         except Exception as exc:
             state["liveExitStatus"] = "error"
             state["liveExitLastError"] = type(exc).__name__
-            log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
-        try:
-            interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "1.0"))
-        except (TypeError, ValueError):
-            interval = 1.0
-        await asyncio.sleep(min(2.0, max(0.5, interval)))
