@@ -655,8 +655,17 @@ async def submit_live_order(
     # Settings and the authoritative Pump curve read are independent. Fetch
     # them concurrently to remove one full network round-trip from the BUY path;
     # all fail-closed checks still run before order preparation.
-    dex_buy = side == "buy" and pool == "jupiter"
-    if dex_buy:
+    dex_buy = side == "buy" and pool in {"jupiter", "boost_listing"}
+    boost_listing_buy = side == "buy" and pool == "boost_listing"
+    if boost_listing_buy:
+        # The dedicated order-prepare RPC performs the authoritative, fresh
+        # Boost/Listing membership check. Do not apply the DEX strategy gate.
+        settings = await supabase_request(
+            "POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": telegram_id},
+        )
+        curve_state = None
+    elif dex_buy:
         settings, authorized = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
             supabase_request("POST", "rpc/sniper_live_dex_entry_allowed_v2", payload={
@@ -734,7 +743,7 @@ async def submit_live_order(
     amount_unit = "sol" if side == "buy" else "token"
     prepared = await supabase_request(
         "POST",
-        "rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare",
+        "rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare"),
         payload={
             "p_telegram_id": telegram_id,
             "p_client_order_id": normalized_order_id,
@@ -911,7 +920,7 @@ async def submit_live_order(
             amount=numeric_amount,
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
-            pool=pool,
+            pool=("jupiter" if boost_listing_buy else pool),
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
         )
     except LiveExecutionDisabled as exc:

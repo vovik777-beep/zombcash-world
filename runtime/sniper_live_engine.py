@@ -171,12 +171,18 @@ async def process_live_entry_candidates(
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
                 continue
-            # SQL keeps the DEX event/receipt freshness window at 15s and returns the
-            # latest actual independent BUY. A queued candidate must still have
-            # that fresh tick when its turn arrives; never submit an old impulse.
+            route = row.get("execution_route", "pump")
+            is_boost_listing = route == "boost_listing"
+            # Boost/Listing freshness is the discovery observation timestamp, not
+            # an external trade tick. The SQL candidate RPC enforces its own
+            # short observation window and the order-prepare RPC revalidates it.
             entry_at = _parse_datetime(row.get("entry_at"))
             now = datetime.now(timezone.utc)
-            if entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
+            if is_boost_listing:
+                if entry_at is None or not now - timedelta(seconds=180) <= entry_at <= now + timedelta(seconds=5):
+                    stale += 1
+                    continue
+            elif entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
@@ -184,11 +190,15 @@ async def process_live_entry_candidates(
                 uuid.NAMESPACE_URL,
                 f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
             ))
-            route = row.get("execution_route", "pump")
-            if route not in {"pump", "jupiter"}:
+            if route not in {"pump", "jupiter", "boost_listing"}:
                 errors += 1
                 continue
             route_kwargs = {"pool": "jupiter"} if route == "jupiter" and include_dex else {}
+            if route == "boost_listing":
+                if not include_dex:
+                    errors += 1
+                    continue
+                route_kwargs = {"pool": "boost_listing"}
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
