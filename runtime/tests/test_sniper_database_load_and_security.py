@@ -37,6 +37,12 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
         ingest = ingest.split("$function$;", 1)[0]
         self.assertNotIn("sniper_discovery_refresh_metrics()", ingest)
 
+    def test_discovery_metrics_reuse_a_single_materialized_trade_scan(self):
+        self.assertIn("candidate_trades as materialized", MIGRATION)
+        self.assertIn("from candidate_trades t", MIGRATION)
+        self.assertIn("Discovery trade aggregation pattern changed", MIGRATION)
+        self.assertIn("sniper_discovery_refresh_metrics()", MIGRATION)
+
     def test_burn_trigger_functions_are_not_security_definer_public_rpcs(self):
         for name in (
             "sniper_block_orders_during_parked_burn",
