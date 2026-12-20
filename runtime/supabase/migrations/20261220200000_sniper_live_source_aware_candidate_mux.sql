@@ -83,6 +83,7 @@ LEFT JOIN LATERAL (
   SELECT ll.source
   FROM sniper.launches ll
   WHERE ll.mint=m.mint
+    AND ll.event_at=m.launch_at
   ORDER BY ll.event_at DESC
   LIMIT 1
 ) l ON true
