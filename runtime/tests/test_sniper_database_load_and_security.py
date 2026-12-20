@@ -21,7 +21,7 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
     def test_dashboard_history_window_is_bounded_and_timestamp_predicate_is_indexable(self):
         self.assertIn("recent_history_rows AS", MIGRATION)
         self.assertIn("history_prior AS", MIGRATION)
-        self.assertIn("ORDER BY t.block_time DESC, t.signature DESC", MIGRATION)
+        self.assertIn("ORDER BY t.block_time DESC, coalesce(t.signature, '') DESC", MIGRATION)
         self.assertIn("Dashboard history source pattern changed", MIGRATION)
         self.assertIn("FROM recent_history_rows r", MIGRATION)
         self.assertIn("t.block_time > extract(epoch FROM b.baseline_at)", MIGRATION)
