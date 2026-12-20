@@ -82,3 +82,11 @@ def test_wallet_api_enables_burn_only_after_successful_server_reconciliation():
     assert "burn_available = False" in balance
     assert "burn_available = isinstance(burn_rows, list)" in balance
     assert '"burnAvailable": burn_available' in balance
+
+
+def test_burn_capability_fails_closed_on_malformed_status_rpc_response():
+    module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    reconcile = module.split("async def reconcile_burn_status(", 1)[1].split(
+        "async def handle_parked_burn(", 1
+    )[0]
+    assert reconcile.count('raise BurnError("burn_status_response_invalid")') == 2
