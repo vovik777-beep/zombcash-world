@@ -196,14 +196,14 @@ DECLARE
       coalesce(sum(t.sol_amount) filter (where lower(t.side) in ('sell','s') and t.event_at >= now() - interval '5 minutes'),0) as sell_sol_5m,
       max(t.event_at) as last_trade_at
     from sniper.token_trades t join candidate_set c on c.mint=t.mint
-    where t.event_at >= now() - interval '15 minutes' and t.trader IS NOT NULL AND t.trader <> ''
+    where t.event_at >= now() - interval '15 minutes' and nullif(t.trader,'') is not null
     group by t.mint
   ),
   wallet_buys as (
     select t.mint, t.trader, sum(t.sol_amount) as wallet_buy_sol
     from sniper.token_trades t join candidate_set c on c.mint=t.mint
     where lower(t.side) in ('buy','b') and t.event_at >= now() - interval '5 minutes'
-      and t.trader IS NOT NULL AND t.trader <> ''
+      and nullif(t.trader,'') is not null
     group by t.mint, t.trader
   ),
 $old$;
