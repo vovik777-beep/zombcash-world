@@ -2626,13 +2626,24 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
     started = time.monotonic()
+    semaphore_wait = 0.0
+    http_elapsed = 0.0
+    response_read_elapsed = 0.0
+    response_status = None
     try:
+        semaphore_started = time.monotonic()
         async with _SUPABASE_REQUEST_LIMIT:
+            semaphore_wait = time.monotonic() - semaphore_started
+            request_started = time.monotonic()
             async with session.request(
                 method, base_url + "/rest/v1/" + path,
                 headers=headers, json=payload, params=params
             ) as response:
+                response_status = response.status
+                headers_received = time.monotonic()
                 raw = await response.text()
+                response_read_elapsed = time.monotonic() - headers_received
+                http_elapsed = time.monotonic() - request_started
                 if response.status >= 300:
                     if response.status in (503, 504) or "PGRST003" in raw or '"57014"' in raw:
                         await _record_supabase_timeout_backoff("postgrest_pool_or_statement_timeout")
@@ -2643,10 +2654,12 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
                 result = json.loads(raw) if raw else None
         elapsed = time.monotonic() - started
-        if elapsed >= 2.0:
+        if elapsed >= 1.0 or semaphore_wait >= 0.25 or response_read_elapsed >= 0.75:
             log.warning(
-                "Supabase slow request: method=%s path=%s elapsed=%.2fs",
-                method, path.split("?", 1)[0], elapsed,
+                "Supabase request timing: method=%s path=%s status=%s "
+                "semaphore_wait=%.3fs http_total=%.3fs response_read=%.3fs total=%.3fs",
+                method, path.split("?", 1)[0], response_status,
+                semaphore_wait, http_elapsed, response_read_elapsed, elapsed,
             )
         _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
         _SUPABASE_DNS_RETRY_AFTER = 0.0
@@ -2656,8 +2669,11 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     except (asyncio.TimeoutError, aiohttp.ServerTimeoutError):
         await _record_supabase_timeout_backoff("socket_timeout")
         log.error(
-            "Supabase request timeout: method=%s path=%s elapsed=%.2fs; request not replayed",
-            method, path.split("?", 1)[0], time.monotonic() - started,
+            "Supabase request timeout: method=%s path=%s semaphore_wait=%.3fs "
+            "http_elapsed=%.3fs total=%.3fs status=%s; request not replayed",
+            method, path.split("?", 1)[0], semaphore_wait,
+            (time.monotonic() - request_started) if "request_started" in locals() else 0.0,
+            time.monotonic() - started, response_status,
         )
         raise
     except aiohttp.ClientConnectorError as first_error:
