@@ -433,16 +433,16 @@ def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
     # Third scenario discovery: modest positive 5m impulse, real two-sided activity,
     # enough liquidity/volume to avoid the thinnest pairs. On-chain confirmation
     # remains mandatory in the LIVE candidate SQL.
-    if liquidity < 3000:
-        return reject("liquidity_below_3k")
-    if volume_h1 < 2500:
-        return reject("volume_h1_below_2_5k")
+    if liquidity < 2000:
+        return reject("liquidity_below_2k")
+    if volume_h1 < 1500:
+        return reject("volume_h1_below_1_5k")
     if buys_m5 < 2:
         return reject("fewer_than_2_buys_m5")
-    if buys_m5 < max(1, sells_m5) * 1.0:
-        return reject("buy_sell_ratio_below_1_0")
-    if change_m5 < 0.5:
-        return reject("m5_change_below_0_5pct")
+    if buys_m5 < max(1, sells_m5) * 1.5:
+        return reject("buy_sell_ratio_below_1_5")
+    if change_m5 < 0.3:
+        return reject("m5_change_below_0_3pct")
     if change_m5 > max_move_pct:
         return reject("m5_change_above_12pct" if max_move_pct == 12.0 else "m5_change_above_discovery_limit")
     return {
