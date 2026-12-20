@@ -33,6 +33,18 @@ CREATE TABLE IF NOT EXISTS analytics.smart_money_wallet_scores (
 CREATE INDEX IF NOT EXISTS smart_money_wallet_scores_rank_idx
   ON analytics.smart_money_wallet_scores(qualified,score DESC,updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS analytics.smart_money_discovery_candidates (
+  mint text PRIMARY KEY,
+  liquidity_usd numeric NOT NULL DEFAULT 0,
+  volume_h1_usd numeric NOT NULL DEFAULT 0,
+  buys_m5 integer NOT NULL DEFAULT 0,
+  sells_m5 integer NOT NULL DEFAULT 0,
+  change_m5_pct numeric NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS smart_money_discovery_candidates_fresh_idx
+  ON analytics.smart_money_discovery_candidates(updated_at DESC);
+
 CREATE OR REPLACE FUNCTION analytics.refresh_smart_money_scores()
 RETURNS TABLE(source_observations integer, qualified_wallets integer, copy_signals integer)
 LANGUAGE plpgsql
@@ -95,13 +107,43 @@ BEGIN
   )
   SELECT count(*)::integer INTO v_wallets FROM upserted;
 
+  WITH recent_wallet_mint AS (
+    SELECT mint,wallet,
+      sum(sol_amount) FILTER (WHERE side='buy') AS buy_sol,
+      sum(sol_amount) FILTER (WHERE side='sell') AS sell_sol
+    FROM analytics.smart_money_trade_observations
+    WHERE event_at >= now()-interval '5 minutes'
+    GROUP BY mint,wallet
+  ), mint_flow AS (
+    SELECT mint,
+      count(*) FILTER (WHERE buy_sol>0)::integer AS independent_buyers_5m,
+      sum(buy_sol) AS buy_sol_5m,
+      sum(sell_sol) AS sell_sol_5m,
+      max(buy_sol)/nullif(sum(buy_sol),0) AS max_buyer_share_5m
+    FROM recent_wallet_mint
+    GROUP BY mint
+  )
   INSERT INTO analytics.smart_money_copy_signals
     (signature,wallet,mint,event_at,wallet_score,wallet_win_rate,
      market_liquidity_usd,market_volume_h1_usd,status,source_created_at)
-  SELECT o.signature,o.wallet,o.mint,o.event_at,s.score,s.win_rate,0,0,'shadow_only',now()
+  SELECT o.signature,o.wallet,o.mint,o.event_at,s.score,s.win_rate,
+         dc.liquidity_usd,dc.volume_h1_usd,'shadow_only',now()
   FROM analytics.smart_money_trade_observations o
   JOIN analytics.smart_money_wallet_scores s ON s.wallet=o.wallet AND s.qualified
-  WHERE o.side='buy' AND o.event_at>=now()-interval '180 seconds'
+  JOIN analytics.smart_money_discovery_candidates dc
+    ON dc.mint=o.mint AND dc.updated_at >= now()-interval '10 minutes'
+  JOIN mint_flow mf ON mf.mint=o.mint
+  WHERE o.side='buy'
+    AND o.event_at>=now()-interval '180 seconds'
+    AND o.wallet <> 'BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s'
+    AND dc.liquidity_usd >= 5000
+    AND dc.volume_h1_usd >= 3000
+    AND dc.buys_m5 >= 4
+    AND mf.independent_buyers_5m >= 3
+    AND dc.buys_m5 > dc.sells_m5
+    AND mf.buy_sol_5m >= 1.5 * greatest(mf.sell_sol_5m,0.001)
+    AND mf.max_buyer_share_5m <= 0.65
+    AND dc.change_m5_pct > 0 AND dc.change_m5_pct <= 25
   ON CONFLICT(signature) DO NOTHING;
   GET DIAGNOSTICS v_signals = ROW_COUNT;
 
