@@ -163,9 +163,6 @@ merged AS (
   SELECT bl.telegram_id,bl.mint,bl.launch_at,bl.entry_at,bl.entry_price_sol,bl.entry_trader,
          bl.max_trade_sol,bl.max_slippage_bps,'boost_listing'::text,bl.ordinality
   FROM boost_listing bl
-  WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=bl.telegram_id AND p.mint=bl.mint)
-    AND NOT EXISTS (SELECT 1 FROM smart_money sm WHERE sm.telegram_id=bl.telegram_id AND sm.mint=bl.mint)
-    AND NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=bl.telegram_id AND d.mint=bl.mint)
 )
 SELECT m.telegram_id,m.mint,m.launch_at,m.entry_at,m.entry_price_sol,m.entry_trader,
        m.max_trade_sol,m.max_slippage_bps,m.execution_route
