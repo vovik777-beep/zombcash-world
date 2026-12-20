@@ -1444,6 +1444,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def cleanup(application: web.Application) -> None:
         monitoring_sync_task = application.get("sniper_monitoring_sync_task")
+        trade_batch_task = application.get("sniper_trade_batch_persist_task")
+        launch_batch_task = application.get("sniper_launch_batch_persist_task")
         task = application.get("sniper_launch_feed_task")
         trade_task = application.get("pumpdev_trade_feed_task")
         dex_task = application.get("dexscreener_active_feed_task")
@@ -1464,7 +1466,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (monitoring_sync_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, trade_pruner_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
