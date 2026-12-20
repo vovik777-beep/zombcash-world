@@ -10,6 +10,7 @@ from sniper_smart_money_neon import (
     SIGNAL_INSERT_SQL,
     _fresh_signal,
     _paper_mode_enabled,
+    _read_source_enabled,
     _run_paper_sweep,
     _copy_recent_signals,
     smart_money_neon_shadow_worker,
@@ -66,14 +67,13 @@ class SmartMoneyNeonShadowTests(unittest.TestCase):
         self.assertNotIn("supabase", sweep_source.lower())
         self.assertNotIn("supabase_request", worker_source)
         self.assertIn("analytics.smart_money_copy_signals", inspect.getsource(_copy_recent_signals))
-        self.assertIn("analytics.smart_money_shadow_settings", sweep_source)
+        self.assertIn("analytics.smart_money_shadow_settings", inspect.getsource(_read_source_enabled))
 
     def test_supabase_access_is_confined_to_one_way_bridge(self):
         import inspect
         bridge_source = inspect.getsource(smart_money_neon_signal_bridge_worker)
         self.assertIn("supabase_request", bridge_source)
         self.assertIn("analytics.smart_money_copy_signals", bridge_source)
-        self.assertIn("analytics.smart_money_shadow_settings", bridge_source)
 
 
 if __name__ == "__main__":
