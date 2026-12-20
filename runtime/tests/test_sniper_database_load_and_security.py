@@ -22,7 +22,7 @@ class SniperDatabaseLoadAndSecurityTests(unittest.TestCase):
         self.assertIn("recent_history_rows AS", MIGRATION)
         self.assertIn("history_prior AS", MIGRATION)
         self.assertIn("FROM recent_history_rows r", MIGRATION)
-        self.assertIn("t.block_time > pg_catalog.extract(epoch FROM b.baseline_at)", MIGRATION)
+        self.assertIn("t.block_time > extract(epoch FROM b.baseline_at)", MIGRATION)
         self.assertIn("wallet_transactions_wallet_signature_confirmed_idx", MIGRATION)
         self.assertIn("live_order_fills_position_wallet_cover_idx", MIGRATION)
         self.assertIn("refusing partial optimization", MIGRATION)
