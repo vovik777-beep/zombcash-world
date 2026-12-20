@@ -2540,12 +2540,12 @@ _SUPABASE_DNS_RETRY_AFTER = 0.0
 _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
 _SUPABASE_DNS_FAILURE_LOCK = asyncio.Lock()
 _SUPABASE_TIMEOUT_RETRY_AFTER = 0.0
-_SUPABASE_TIMEOUT_BACKOFF_SECONDS = 2.0
+_SUPABASE_TIMEOUT_BACKOFF_SECONDS = 15.0
 _SUPABASE_TIMEOUT_FAILURE_LOCK = asyncio.Lock()
 _SUPABASE_SESSION = None
 # Keep API concurrency below the small PostgREST pool and leave capacity for
 # the bot, news, radar, and boost-monitor processes sharing the same project.
-_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(4)
+_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(2)
 
 
 async def _record_supabase_timeout_backoff(reason):
@@ -2555,9 +2555,9 @@ async def _record_supabase_timeout_backoff(reason):
         now = time.monotonic()
         if now < _SUPABASE_TIMEOUT_RETRY_AFTER:
             return
-        delay = min(30.0, max(2.0, _SUPABASE_TIMEOUT_BACKOFF_SECONDS))
+        delay = min(300.0, max(15.0, _SUPABASE_TIMEOUT_BACKOFF_SECONDS))
         _SUPABASE_TIMEOUT_RETRY_AFTER = now + delay
-        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = min(30.0, delay * 2.0)
+        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = min(300.0, delay * 2.0)
         log.warning(
             "Supabase timeout circuit opened reason=%s pause=%.0fs",
             reason, delay,
@@ -2642,7 +2642,18 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     }
     started = time.monotonic()
     try:
-        async with _SUPABASE_REQUEST_LIMIT:
+        try:
+            await asyncio.wait_for(_SUPABASE_REQUEST_LIMIT.acquire(), timeout=3.0)
+        except asyncio.TimeoutError as exc:
+            await _record_supabase_timeout_backoff("request_queue_saturated")
+            raise RuntimeError("Supabase request queue saturated") from exc
+        try:
+            # Recheck after acquiring the slot: requests that were already queued
+            # when another worker opened the circuit must not hit PostgREST.
+            if time.monotonic() < _SUPABASE_DNS_RETRY_AFTER:
+                raise RuntimeError("Supabase network backoff active")
+            if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:
+                raise RuntimeError("Supabase timeout backoff active")
             async with session.request(
                 method, base_url + "/rest/v1/" + path,
                 headers=headers, json=payload, params=params
@@ -2657,6 +2668,8 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     )
                     raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
                 result = json.loads(raw) if raw else None
+        finally:
+            _SUPABASE_REQUEST_LIMIT.release()
         elapsed = time.monotonic() - started
         if elapsed >= 2.0:
             log.warning(
@@ -2665,7 +2678,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             )
         _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
         _SUPABASE_DNS_RETRY_AFTER = 0.0
-        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = 2.0
+        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = 15.0
         _SUPABASE_TIMEOUT_RETRY_AFTER = 0.0
         return result
     except (asyncio.TimeoutError, aiohttp.ServerTimeoutError):
@@ -2689,6 +2702,8 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                 await asyncio.sleep(0.35 * (2 ** retry_attempt))
                 try:
                     async with _SUPABASE_REQUEST_LIMIT:
+                        if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:
+                            raise RuntimeError("Supabase timeout backoff active")
                         async with session.request(
                             method, base_url + "/rest/v1/" + path,
                             headers=headers, json=payload, params=params
