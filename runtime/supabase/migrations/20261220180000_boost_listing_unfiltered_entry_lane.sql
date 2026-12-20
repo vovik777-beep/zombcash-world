@@ -211,3 +211,5 @@ REVOKE ALL ON FUNCTION public.sniper_live_boost_listing_order_prepare(bigint,uui
 GRANT EXECUTE ON FUNCTION public.sniper_live_boost_listing_order_prepare(bigint,uuid,text,text,numeric,text) TO service_role;
 REVOKE ALL ON FUNCTION public.sniper_live_boost_listing_entry_candidates() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_boost_listing_entry_candidates() TO service_role;
+
+NOTIFY pgrst, 'reload schema';
