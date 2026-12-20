@@ -11,7 +11,7 @@ import asyncio
 import base64
 import re
 import uuid
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from solders.hash import Hash
@@ -75,9 +75,10 @@ async def _build_signed_burn(
     if program_id not in {TOKEN_PROGRAM, TOKEN_2022_PROGRAM}:
         raise BurnError("unsupported_token_program")
 
-    ledger_raw = int(
-        (position_quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN)
-    )
+    scaled_quantity = position_quantity * (Decimal(10) ** decimals)
+    if scaled_quantity != scaled_quantity.to_integral_value():
+        raise BurnError("parked_position_quantity_exceeds_token_precision")
+    ledger_raw = int(scaled_quantity)
     if ledger_raw <= 0:
         raise BurnError("parked_position_has_no_confirmed_burnable_balance")
     if chain_raw < ledger_raw:
@@ -314,7 +315,10 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
         raise BurnError(exc.code) from exc
     if chain_raw <= 0 or not accounts:
         raise BurnError("confirmed_token_balance_empty")
-    ledger_raw = int((quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN))
+    scaled_quantity = quantity * (Decimal(10) ** decimals)
+    if scaled_quantity != scaled_quantity.to_integral_value():
+        raise BurnError("parked_position_quantity_exceeds_token_precision")
+    ledger_raw = int(scaled_quantity)
     if ledger_raw <= 0:
         raise BurnError("parked_position_has_no_confirmed_burnable_balance")
     if chain_raw < ledger_raw:
