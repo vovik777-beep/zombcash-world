@@ -27,6 +27,7 @@ from sniper_live_engine import (
     manual_close_live_position,
     process_live_entry_candidates,
     process_live_exit_positions,
+    _load_live_entry_candidate_rows,
 )
 
 
@@ -1782,3 +1783,56 @@ class LiveExitPositionRetentionTests(unittest.TestCase):
         self.assertIn("rpc/sniper_live_position_park_after_exit_failure", engine)
         self.assertIn('if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:', engine)
         self.assertIn("Provider/RPC/network failures do not start the timer and never", engine)
+
+
+
+class LiveCandidateFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mux_failure_restores_pump_and_dex_lanes_without_smart_money_call(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append(path)
+            if path == "rpc/sniper_live_entry_candidates_mux":
+                raise TimeoutError("mux timeout")
+            if path == "rpc/sniper_live_entry_candidates":
+                return [{"telegram_id": 7, "mint": MINT, "entry_at": "2026-11-28T20:00:00Z"}]
+            if path == "rpc/sniper_live_dex_entry_candidates":
+                return [{"telegram_id": 8, "mint": "DexMint", "entry_at": "2026-11-28T20:00:00Z"}]
+            raise AssertionError(path)
+
+        with self.assertLogs("zombcash.sniper.live_engine", level="WARNING") as messages:
+            rows = await _load_live_entry_candidate_rows(request, include_dex=True)
+
+        self.assertEqual(calls.count("rpc/sniper_live_entry_candidates_mux"), 1)
+        self.assertIn("rpc/sniper_live_entry_candidates", calls)
+        self.assertIn("rpc/sniper_live_dex_entry_candidates", calls)
+        self.assertNotIn("rpc/sniper_live_smart_money_entry_candidates", calls)
+        self.assertEqual([row["execution_route"] for row in rows], ["pump", "jupiter"])
+        self.assertTrue(any("Independent candidate fallback completed" in line for line in messages.output))
+
+    async def test_mux_success_is_authoritative_and_does_not_run_fallback(self):
+        calls = []
+        expected = [{"telegram_id": 7, "mint": MINT, "execution_route": "jupiter"}]
+        async def request(method, path, payload=None):
+            calls.append(path)
+            if path == "rpc/sniper_live_entry_candidates_mux":
+                return expected
+            raise AssertionError(f"unexpected fallback call: {path}")
+
+        rows = await _load_live_entry_candidate_rows(request, include_dex=True)
+        self.assertEqual(rows, expected)
+        self.assertEqual(calls, ["rpc/sniper_live_entry_candidates_mux"])
+
+    async def test_dex_lane_survives_pump_fallback_failure(self):
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_entry_candidates_mux":
+                raise TimeoutError("mux timeout")
+            if path == "rpc/sniper_live_entry_candidates":
+                raise TimeoutError("pump timeout")
+            if path == "rpc/sniper_live_dex_entry_candidates":
+                return [{"telegram_id": 8, "mint": "DexMint"}]
+            raise AssertionError(path)
+
+        with self.assertLogs("zombcash.sniper.live_engine", level="WARNING"):
+            rows = await _load_live_entry_candidate_rows(request, include_dex=True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["execution_route"], "jupiter")
