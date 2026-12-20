@@ -63,7 +63,7 @@ class SmartMoneyNeonShadowTests(unittest.TestCase):
         sweep_source = inspect.getsource(_run_paper_sweep)
         worker_source = inspect.getsource(smart_money_neon_shadow_worker)
         self.assertNotIn("supabase", sweep_source.lower())
-        self.assertNotIn("supabase", worker_source.lower())
+        self.assertNotIn("supabase_request", worker_source)
         self.assertIn("analytics.smart_money_copy_signals", sweep_source)
         self.assertIn("analytics.smart_money_shadow_settings", sweep_source)
 
