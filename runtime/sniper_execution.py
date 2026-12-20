@@ -1131,8 +1131,8 @@ async def _validate_dex_buy_quote_with_retry(
 
 
 async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint: str,
-                                  amount: float, max_slippage_bps: int) -> None:
-    """Fail-closed cap on the complete native-SOL debit of a signed Jupiter BUY."""
+                                  amount: float, max_slippage_bps: int, raise_on_over_cap: bool = True) -> dict:
+    """Measure complete native-SOL debit; execution callers fail closed over cap."""
     try:
         transaction = VersionedTransaction.from_bytes(signed_bytes)
         message = transaction.message
@@ -1163,12 +1163,52 @@ async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint:
             "gross_debit_lamports=%d cap_lamports=%d",
             mint, cost, rent, gross_debit, cap,
         )
-        if gross_debit > cap:
+        within_cap = gross_debit <= cap
+        if not within_cap and raise_on_over_cap:
             raise LiveExecutionError("jupiter_buy_cost_over_cap")
+        return {"netCostLamports": int(cost), "tokenAccountRentLamports": int(rent),
+                "grossDebitLamports": int(gross_debit), "capLamports": int(cap), "withinCap": within_cap}
     except LiveExecutionError:
         raise
     except Exception as exc:
         raise LiveExecutionError("jupiter_buy_cost_check_unavailable") from exc
+
+
+async def diagnose_jupiter_buy_cost(*, public_key: str, secret_key_base58: str, mint: str,
+                                 amount: float, max_slippage_bps: int,
+                                 priority_fee_sol: float | None = None) -> dict:
+    """Sign and simulate a Jupiter BUY for diagnostics; never broadcasts or creates an order."""
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
+        raise LiveExecutionError("invalid_wallet_public_key")
+    if not MINT_RE.fullmatch(str(mint or "")):
+        raise LiveExecutionError("invalid_token_mint")
+    amount = _positive_amount(amount, "trade_amount")
+    if not isinstance(max_slippage_bps, int) or not 1 <= max_slippage_bps <= 5000:
+        raise LiveExecutionError("invalid_stored_slippage")
+    try:
+        keypair = Keypair.from_base58_string(secret_key_base58)
+    except Exception as exc:
+        raise LiveExecutionError("wallet_secret_invalid") from exc
+    if str(keypair.pubkey()) != public_key:
+        raise LiveExecutionError("wallet_key_mismatch")
+    order = await _jupiter_get_order(public_key=public_key, mint=mint, amount=amount,
+        max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol, side="buy")
+    amount_raw = _dex_exact_sol_lamports(amount)
+    min_tokens, _ = _validate_dex_exact_in_quote(order, input_mint=SOL_MINT, output_mint=mint,
+        amount_raw=amount_raw, max_slippage_bps=max_slippage_bps)
+    unsigned_simulation = await _simulate_jupiter_order(order)
+    if unsigned_simulation.get("ok") is not True:
+        raise LiveExecutionError("jupiter_diagnostic_unsigned_simulation_failed")
+    await _check_dex_reverse_quote(mint=mint, min_tokens_raw=min_tokens, buy_lamports=amount_raw,
+        max_slippage_bps=max_slippage_bps)
+    signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
+    cost = await _guard_jupiter_buy_cost(signed_bytes, public_key=public_key, mint=mint,
+        amount=amount, max_slippage_bps=max_slippage_bps, raise_on_over_cap=False)
+    return {"ok": True, "provider": "jupiter_v2", "mint": mint, "amountSol": str(amount),
+        "quotedOutAmountRaw": str(order.get("outAmount") or ""),
+        "minimumOutAmountRaw": str(order.get("otherAmountThreshold") or ""),
+        "router": str(order.get("router") or ""), "cost": cost,
+        "broadcast": False, "orderCreated": False}
 
 
 async def execute_jupiter_local_trade(

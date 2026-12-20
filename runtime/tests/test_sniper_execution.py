@@ -34,6 +34,7 @@ from sniper_execution import (
     LiveExecutionError,
     _pump_buy_simulated_cost_components,
     _guard_jupiter_buy_cost,
+    diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
 )
 from solders.hash import Hash
@@ -1095,6 +1096,41 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
                 public_key=public_key, mint=MINT, amount=0.002,
                 max_slippage_bps=100,
             )
+
+
+
+class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
+    async def test_diagnostic_signs_and_simulates_without_broadcast_or_order_creation(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        secret = base58.b58encode(bytes(wallet)).decode()
+        order = {
+            "inputMint": WRAPPED_SOL_MINT, "outputMint": MINT,
+            "inAmount": "2000000", "outAmount": "100000",
+            "otherAmountThreshold": "95000", "taker": public_key,
+            "transaction": "unsigned", "requestId": "diagnostic-only", "router": "test-router",
+        }
+        cost = {"netCostLamports": 1_900_000, "tokenAccountRentLamports": 0,
+                "grossDebitLamports": 1_900_000, "capLamports": 2_100_000, "withinCap": True}
+        with patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)) as get_order, \
+             patch("sniper_execution._validate_dex_exact_in_quote", return_value=("95000", "95000")), \
+             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \
+             patch("sniper_execution._check_dex_reverse_quote", new=AsyncMock()) as reverse_quote, \
+             patch("sniper_execution._sign_jupiter_transaction", return_value=b"signed-but-not-broadcast"), \
+             patch("sniper_execution._guard_jupiter_buy_cost", new=AsyncMock(return_value=cost)) as guard, \
+             patch("sniper_execution.ClientSession") as http_session:
+            result = await diagnose_jupiter_buy_cost(
+                public_key=public_key, secret_key_base58=secret, mint=MINT,
+                amount=0.002, max_slippage_bps=500,
+            )
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["broadcast"])
+        self.assertFalse(result["orderCreated"])
+        self.assertEqual(result["cost"], cost)
+        get_order.assert_awaited_once()
+        reverse_quote.assert_awaited_once()
+        guard.assert_awaited_once()
+        http_session.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
