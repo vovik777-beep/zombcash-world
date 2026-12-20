@@ -51,3 +51,24 @@ def test_sell_preflight_uses_keyword_only_live_engine_contract():
     assert "telegram_id=int(telegram_id)" in module
     assert "mint=mint" in module
     assert "remaining=amount" in module
+
+
+def test_database_advisory_locks_serialize_burns_orders_and_withdrawals():
+    migration = (ROOT / "supabase" / "migrations" / "20261220210000_sniper_wallet_parked_burn.sql").read_text(encoding="utf-8")
+    claim = migration.split("create or replace function public.sniper_wallet_burn_claim(", 1)[1].split(
+        "create or replace function public.sniper_wallet_burn_update(", 1
+    )[0]
+    order_trigger = migration.split("create or replace function public.sniper_block_orders_during_parked_burn()", 1)[1].split(
+        "drop trigger if exists sniper_block_orders_during_parked_burn", 1
+    )[0]
+    withdrawal_trigger = migration.split("create or replace function public.sniper_block_withdrawals_during_parked_burn()", 1)[1].split(
+        "drop trigger if exists sniper_block_withdrawals_during_parked_burn", 1
+    )[0]
+    wallet_lock = "'sniper-wallet:'"
+    mint_lock = "'sniper-wallet-mint:'"
+    assert wallet_lock in claim and mint_lock in claim
+    assert wallet_lock in order_trigger and mint_lock in order_trigger
+    assert wallet_lock in withdrawal_trigger
+    assert "pg_advisory_xact_lock" in claim
+    assert "pg_advisory_xact_lock" in order_trigger
+    assert "pg_advisory_xact_lock" in withdrawal_trigger
