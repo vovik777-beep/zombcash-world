@@ -88,7 +88,38 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) l ON true
 LEFT JOIN LATERAL (
-  SELECT dcc.source_keys,dcc.source_details
+  SELECT
+    ARRAY(
+      SELECT k.source_key
+      FROM unnest(COALESCE(dcc.source_keys, ARRAY[]::text[])) AS k(source_key)
+      JOIN LATERAL (
+        SELECT dcc.source_details -> k.source_key AS detail
+      ) raw ON true
+      WHERE jsonb_typeof(raw.detail) = 'object'
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at') IS NOT NULL
+        AND pg_catalog.pg_input_is_valid(
+          COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'),
+          'timestamptz'
+        )
+        AND (COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'))::timestamptz
+            <= m.entry_at
+      ORDER BY k.source_key
+    ) AS source_keys,
+    COALESCE((
+      SELECT jsonb_object_agg(k.source_key, dcc.source_details -> k.source_key)
+      FROM unnest(COALESCE(dcc.source_keys, ARRAY[]::text[])) AS k(source_key)
+      JOIN LATERAL (
+        SELECT dcc.source_details -> k.source_key AS detail
+      ) raw ON true
+      WHERE jsonb_typeof(raw.detail) = 'object'
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at') IS NOT NULL
+        AND pg_catalog.pg_input_is_valid(
+          COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'),
+          'timestamptz'
+        )
+        AND (COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'observed_at'))::timestamptz
+            <= m.entry_at
+    ), '{}'::jsonb) AS source_details
   FROM public.sniper_discovery_candidates dcc
   WHERE dcc.mint=m.mint
   ORDER BY dcc.last_seen_at DESC
