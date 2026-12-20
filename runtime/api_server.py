@@ -4355,12 +4355,30 @@ async def sniper_wallet_balance(request):
                 "accounts": item["accounts"],
             })
         tokens.sort(key=lambda item: (item["mint"]))
+        burn_rows = []
+        try:
+            from sniper_wallet_burn import reconcile_burn_status
+            burn_rows = await reconcile_burn_status(int(telegram_id), _supabase_request)
+        except Exception as burn_exc:
+            log.warning("Parked burn reconciliation unavailable (%s)", type(burn_exc).__name__)
         parked_positions = await _supabase_request(
             "POST", "rpc/sniper_live_parked_positions",
             payload={"p_telegram_id": int(telegram_id)},
         )
         if not isinstance(parked_positions, list):
             parked_positions = []
+        active_burns = {
+            str(item.get("position_id") or ""): item
+            for item in burn_rows if isinstance(item, dict)
+        }
+        for parked_position in parked_positions:
+            if not isinstance(parked_position, dict):
+                continue
+            active_burn = active_burns.get(str(parked_position.get("position_id") or ""))
+            if active_burn:
+                parked_position["latest_burn_status"] = active_burn.get("status")
+                parked_position["latest_burn_signature"] = active_burn.get("signature")
+                parked_position["latest_burn_request_id"] = active_burn.get("request_id")
         return web.json_response({
             "ok": True, "publicKey": public_key,
             "lamports": lamports, "sol": lamports / 1_000_000_000,
@@ -4483,6 +4501,40 @@ async def _sniper_enrich_wallet_activity(
     ]
     results = await asyncio.gather(*tasks)
     return [entry for entry in results if entry is not None]
+
+
+
+
+async def sniper_wallet_parked_burn(request):
+    """Burn only a verified parked position after a conclusive no-safe-SELL preflight."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    try:
+        from sniper_wallet_burn import BurnError, handle_parked_burn
+        result = await handle_parked_burn(int(telegram_id), body, _supabase_request)
+        status = 200 if result.get("status") == "confirmed" else 202
+        return web.json_response(result, status=status, headers={"Cache-Control": "no-store"})
+    except BurnError as exc:
+        code = exc.code
+        status = 409 if code in {
+            "safe_sell_route_available",
+            "current_parked_position_not_found",
+            "confirmed_token_balance_empty",
+            "parked_position_has_no_confirmed_burnable_balance",
+            "pending_live_order_reconciliation_required",
+            "open_position_for_mint_exists",
+        } else 400 if code.startswith("explicit_") or code.endswith("_invalid") else 503
+        return web.json_response({"error": code}, status=status, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Parked token burn failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "parked_burn_unavailable"}, status=502)
 
 
 async def sniper_wallet_activity(request):
@@ -6134,6 +6186,7 @@ app.router.add_post("/api/sniper/wallet/rent-execute", sniper_wallet_rent_execut
 app.router.add_post("/api/sniper/wallet/withdraw", sniper_wallet_withdraw)
 app.router.add_get("/api/sniper/wallet/withdrawal-status", sniper_wallet_withdrawal_status)
 app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
+app.router.add_post("/api/sniper/wallet/parked-burn", sniper_wallet_parked_burn)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
 app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_reconciliation_baseline)
