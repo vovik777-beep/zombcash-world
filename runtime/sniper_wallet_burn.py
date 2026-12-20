@@ -1,0 +1,429 @@
+"""User-initiated, guarded SPL-token burn for parked managed-wallet positions.
+
+A burn is deliberately fail-closed: it is possible only for a current parked
+position with a confirmed non-zero chain balance, after the live SELL preflight
+proves that no safe sell chunk exists. Unknown RPC/preflight outcomes never
+authorize burning.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import re
+import uuid
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from typing import Any
+
+from solders.hash import Hash
+from solders.instruction import AccountMeta, Instruction
+from solders.keypair import Keypair
+from solders.message import Message
+from solders.pubkey import Pubkey
+from solders.transaction import Transaction
+
+from sniper_wallet_withdrawal import (
+    SIGNATURE_RE,
+    TOKEN_2022_PROGRAM,
+    TOKEN_PROGRAM,
+    WithdrawalError,
+    _account_meta,
+    _rpc,
+    _token_accounts_result,
+)
+
+PUBKEY_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+ACTIVE_STATUSES = {"prepared", "broadcasting", "submitted", "unknown"}
+
+
+class BurnError(RuntimeError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _token_amount(raw: int, decimals: int) -> str:
+    value = Decimal(raw) / (Decimal(10) ** decimals)
+    return format(value, "f")
+
+
+async def _build_signed_burn(
+    public_key: str,
+    secret: str,
+    mint: str,
+    position_quantity: Decimal,
+) -> tuple[bytes, str, int, int, int]:
+    try:
+        keypair = Keypair.from_base58_string(secret)
+        owner = Pubkey.from_string(public_key)
+        mint_key = Pubkey.from_string(mint)
+    except Exception as exc:
+        raise BurnError("managed_wallet_key_or_mint_invalid") from exc
+    if str(keypair.pubkey()) != public_key:
+        raise BurnError("managed_wallet_key_mismatch")
+
+    try:
+        token_result = await _rpc(
+            "getTokenAccountsByOwner",
+            [public_key, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+        )
+        accounts, chain_raw, decimals, program_id = _token_accounts_result(token_result, public_key, mint)
+    except WithdrawalError as exc:
+        raise BurnError(exc.code) from exc
+
+    if chain_raw <= 0 or not accounts:
+        raise BurnError("confirmed_token_balance_empty")
+    if program_id not in {TOKEN_PROGRAM, TOKEN_2022_PROGRAM}:
+        raise BurnError("unsupported_token_program")
+
+    ledger_raw = int(
+        (position_quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN)
+    )
+    amount_raw = min(chain_raw, ledger_raw)
+    if amount_raw <= 0:
+        raise BurnError("parked_position_has_no_confirmed_burnable_balance")
+
+    # Reject frozen accounts before constructing a transaction. The on-chain
+    # simulation below remains the final authority for Token-2022 extensions.
+    values = token_result.get("value", []) if isinstance(token_result, dict) else []
+    state_by_address = {}
+    for row in values if isinstance(values, list) else []:
+        try:
+            info = row["account"]["data"]["parsed"]["info"]
+            state_by_address[str(row["pubkey"])] = str(info.get("state") or "")
+        except (KeyError, TypeError):
+            continue
+
+    token_program = Pubkey.from_string(program_id)
+    instructions: list[Instruction] = []
+    remaining = amount_raw
+    for account in accounts:
+        if remaining <= 0:
+            break
+        address = str(account["address"])
+        if state_by_address.get(address) != "initialized":
+            raise BurnError("token_account_not_initialized_or_frozen")
+        part = min(int(account["amount"]), remaining)
+        if part <= 0:
+            continue
+        # SPL Token / Token-2022 BurnChecked instruction: tag 15, amount u64,
+        # decimals u8. Source account and mint are writable; owner signs.
+        instructions.append(Instruction(
+            token_program,
+            bytes([15]) + int(part).to_bytes(8, "little") + bytes([decimals]),
+            [
+                _account_meta(Pubkey.from_string(address), False, True),
+                _account_meta(mint_key, False, True),
+                _account_meta(owner, True, False),
+            ],
+        ))
+        remaining -= part
+        if len(instructions) > 8:
+            raise BurnError("too_many_token_accounts_for_safe_burn")
+    if remaining != 0 or not instructions:
+        raise BurnError("confirmed_token_balance_changed_during_burn_preparation")
+
+    latest = await _rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
+    blockhash_text = (((latest or {}).get("value") or {}).get("blockhash"))
+    if not isinstance(blockhash_text, str):
+        raise BurnError("latest_blockhash_unavailable")
+    blockhash = Hash.from_string(blockhash_text)
+    transaction = Transaction.new_signed_with_payer(instructions, owner, [keypair], blockhash)
+    raw = bytes(transaction)
+    if len(raw) > 1232:
+        raise BurnError("burn_transaction_too_large")
+
+    signature = str(transaction.signatures[0]) if transaction.signatures else ""
+    if not SIGNATURE_RE.fullmatch(signature):
+        raise BurnError("burn_signature_invalid")
+
+    fee_result = await _rpc("getFeeForMessage", [
+        base64.b64encode(bytes(transaction.message)).decode("ascii"),
+        {"commitment": "confirmed"},
+    ])
+    fee_lamports = fee_result.get("value") if isinstance(fee_result, dict) else None
+    if not isinstance(fee_lamports, int) or isinstance(fee_lamports, bool) or fee_lamports < 0:
+        raise BurnError("burn_fee_quote_unavailable")
+    balance_result = await _rpc("getBalance", [public_key, {"commitment": "confirmed"}])
+    source_lamports = balance_result.get("value") if isinstance(balance_result, dict) else None
+    if not isinstance(source_lamports, int) or source_lamports < fee_lamports + 5_000_000:
+        raise BurnError("insufficient_sol_for_burn_fee_and_reserve")
+
+    simulation = await _rpc("simulateTransaction", [
+        base64.b64encode(raw).decode("ascii"),
+        {"encoding": "base64", "sigVerify": True, "commitment": "confirmed"},
+    ])
+    sim_value = simulation.get("value") if isinstance(simulation, dict) else None
+    if not isinstance(sim_value, dict) or sim_value.get("err") is not None:
+        raise BurnError("burn_simulation_failed")
+
+    return raw, signature, amount_raw, decimals, fee_lamports
+
+
+async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, supabase_request) -> None:
+    try:
+        from sniper_execution import check_execution_rpc, simulate_pumpportal_sell
+        from sniper_live_engine import _prepare_safe_live_sell_chunk
+    except Exception as exc:
+        raise BurnError("sell_route_check_unavailable") from exc
+
+    try:
+        if not await check_execution_rpc():
+            raise BurnError("sell_route_check_rpc_unavailable")
+        await _prepare_safe_live_sell_chunk(
+            supabase_request,
+            int(telegram_id),
+            mint,
+            amount,
+            simulator=simulate_pumpportal_sell,
+        )
+    except RuntimeError as exc:
+        if str(exc) == "live_sell_no_safe_chunk":
+            return
+        raise BurnError("sell_route_check_inconclusive") from exc
+    except BurnError:
+        raise
+    except Exception as exc:
+        raise BurnError("sell_route_check_inconclusive") from exc
+
+    # A safe sell chunk was returned. Burning is forbidden.
+    raise BurnError("safe_sell_route_available")
+
+
+async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict[str, Any]]:
+    """Resolve known signatures before exposing parked positions to the UI."""
+    rows = await supabase_request(
+        "POST", "rpc/sniper_wallet_burn_status",
+        payload={"p_telegram_id": int(telegram_id)},
+    )
+    if not isinstance(rows, list):
+        return []
+
+    now_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        request_id = str(row.get("request_id") or "")
+        status = str(row.get("status") or "")
+        signature = str(row.get("signature") or "")
+        if status == "prepared" and not signature:
+            # No signature means sendTransaction could not have been called.
+            try:
+                created = row.get("created_at")
+                from datetime import datetime, timezone
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(created).replace("Z", "+00:00"))).total_seconds()
+            except Exception:
+                age = 0
+            if age >= 120:
+                await supabase_request(
+                    "POST", "rpc/sniper_wallet_burn_update",
+                    payload={"p_request_id": request_id, "p_status": "failed",
+                             "p_signature": None, "p_error_code": "prepared_burn_expired_before_broadcast"},
+                )
+                continue
+        elif signature and status in {"broadcasting", "submitted", "unknown"}:
+            try:
+                result = await _rpc("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
+                values = result.get("value") if isinstance(result, dict) else None
+                entry = values[0] if isinstance(values, list) and values else None
+                if isinstance(entry, dict) and entry.get("err") is not None:
+                    await supabase_request(
+                        "POST", "rpc/sniper_wallet_burn_update",
+                        payload={"p_request_id": request_id, "p_status": "failed",
+                                 "p_signature": signature, "p_error_code": "burn_transaction_failed_on_chain"},
+                    )
+                    continue
+                if isinstance(entry, dict) and entry.get("confirmationStatus") in {"confirmed", "finalized"}:
+                    await supabase_request(
+                        "POST", "rpc/sniper_wallet_burn_finalize",
+                        payload={"p_request_id": request_id, "p_signature": signature},
+                    )
+                    continue
+            except Exception:
+                # A status lookup failure is not proof of failure; keep the lock.
+                pass
+        now_rows.append(row)
+
+    refreshed = await supabase_request(
+        "POST", "rpc/sniper_wallet_burn_status",
+        payload={"p_telegram_id": int(telegram_id)},
+    )
+    return refreshed if isinstance(refreshed, list) else now_rows
+
+
+async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
+    if not isinstance(body, dict) or body.get("confirmation") != "BURN PARKED TOKEN":
+        raise BurnError("explicit_parked_burn_confirmation_required")
+    try:
+        request_id = str(uuid.UUID(str(body.get("requestId") or "")))
+        position_id = str(uuid.UUID(str(body.get("positionId") or "")))
+    except Exception as exc:
+        raise BurnError("parked_burn_request_or_position_id_invalid") from exc
+
+    wallet = await supabase_request(
+        "POST", "rpc/sniper_wallet_get",
+        payload={"p_telegram_id": int(telegram_id)},
+    )
+    if (not isinstance(wallet, dict) or wallet.get("status") != "active"
+            or wallet.get("custodyMode") != "managed" or not wallet.get("publicKey")
+            or not wallet.get("walletId")):
+        raise BurnError("active_managed_wallet_required")
+
+    positions = await supabase_request(
+        "POST", "rpc/sniper_live_parked_positions",
+        payload={"p_telegram_id": int(telegram_id)},
+    )
+    if not isinstance(positions, list):
+        raise BurnError("parked_position_state_unavailable")
+    position = next((
+        item for item in positions
+        if isinstance(item, dict)
+        and str(item.get("position_id") or "") == position_id
+        and int(item.get("telegram_id") or 0) == int(telegram_id)
+        and str(item.get("position_status") or "") == "parked"
+    ), None)
+    if not position:
+        raise BurnError("current_parked_position_not_found")
+
+    mint = str(position.get("mint") or "")
+    try:
+        quantity = Decimal(str(position.get("quantity") or "0"))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise BurnError("parked_position_quantity_invalid") from exc
+    if not PUBKEY_RE.fullmatch(mint) or not quantity.is_finite() or quantity <= 0:
+        raise BurnError("parked_position_has_no_burnable_quantity")
+
+    # The route check must be conclusive before an irreversible instruction is
+    # built. Chain balance is read at confirmed commitment and capped by ledger
+    # quantity, so untracked wallet surplus is never burned.
+    from sniper_wallet_withdrawal import _rpc as wallet_rpc, _token_accounts_result
+    try:
+        token_result = await wallet_rpc(
+            "getTokenAccountsByOwner",
+            [str(wallet["publicKey"]), {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+        )
+        accounts, chain_raw, decimals, _program_id = _token_accounts_result(
+            token_result, str(wallet["publicKey"]), mint
+        )
+    except WithdrawalError as exc:
+        raise BurnError(exc.code) from exc
+    if chain_raw <= 0 or not accounts:
+        raise BurnError("confirmed_token_balance_empty")
+    ledger_raw = int((quantity * (Decimal(10) ** decimals)).to_integral_value(rounding=ROUND_DOWN))
+    preflight_raw = min(chain_raw, ledger_raw)
+    if preflight_raw <= 0:
+        raise BurnError("parked_position_has_no_confirmed_burnable_balance")
+    await _preflight_no_safe_sell(
+        int(telegram_id), mint,
+        Decimal(preflight_raw) / (Decimal(10) ** decimals),
+        supabase_request,
+    )
+
+    secret = await supabase_request(
+        "POST", "rpc/sniper_wallet_secret",
+        payload={"p_telegram_id": int(telegram_id)},
+    )
+    if not isinstance(secret, str) or not secret:
+        raise BurnError("managed_wallet_secret_unavailable")
+
+    raw, signature, amount_raw, decimals, fee_lamports = await _build_signed_burn(
+        str(wallet["publicKey"]), secret, mint, quantity
+    )
+    if amount_raw > preflight_raw:
+        raise BurnError("confirmed_balance_changed_repeat_preflight")
+    claim = await supabase_request(
+        "POST", "rpc/sniper_wallet_burn_claim",
+        payload={
+            "p_request_id": request_id,
+            "p_telegram_id": int(telegram_id),
+            "p_wallet_id": wallet["walletId"],
+            "p_position_id": position_id,
+            "p_mint": mint,
+            "p_amount_raw": str(amount_raw),
+            "p_decimals": decimals,
+        },
+    )
+    if not isinstance(claim, dict):
+        raise BurnError("parked_burn_claim_invalid")
+
+    if claim.get("claimed") is not True:
+        same_request = str(claim.get("request_id") or "") == request_id
+        return {
+            "ok": claim.get("status") == "confirmed",
+            "status": str(claim.get("status") or "unknown"),
+            "requestId": claim.get("request_id") or request_id,
+            "signature": claim.get("signature"),
+            "note": "An existing or concurrent burn owns this parked mint; no duplicate transaction was broadcast.",
+            "sameRequest": same_request,
+        }
+
+    await supabase_request(
+        "POST", "rpc/sniper_wallet_burn_update",
+        payload={"p_request_id": request_id, "p_status": "broadcasting",
+                 "p_signature": signature, "p_error_code": None},
+    )
+    try:
+        result = await _rpc("sendTransaction", [
+            base64.b64encode(raw).decode("ascii"),
+            {"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 3},
+        ], timeout_seconds=20)
+        if result != signature:
+            await supabase_request(
+                "POST", "rpc/sniper_wallet_burn_update",
+                payload={"p_request_id": request_id, "p_status": "unknown",
+                         "p_signature": signature, "p_error_code": "broadcast_signature_mismatch"},
+            )
+            return {"ok": False, "status": "unknown", "requestId": request_id, "signature": signature}
+    except WithdrawalError as exc:
+        await supabase_request(
+            "POST", "rpc/sniper_wallet_burn_update",
+            payload={"p_request_id": request_id, "p_status": "unknown",
+                     "p_signature": signature, "p_error_code": exc.code},
+        )
+        return {
+            "ok": False, "status": "unknown", "requestId": request_id, "signature": signature,
+            "note": "Broadcast outcome is uncertain. Do not retry; wait for chain reconciliation.",
+        }
+
+    await supabase_request(
+        "POST", "rpc/sniper_wallet_burn_update",
+        payload={"p_request_id": request_id, "p_status": "submitted",
+                 "p_signature": signature, "p_error_code": None},
+    )
+    for _ in range(8):
+        try:
+            status_result = await _rpc(
+                "getSignatureStatuses", [[signature], {"searchTransactionHistory": True}]
+            )
+            values = status_result.get("value") if isinstance(status_result, dict) else None
+            entry = values[0] if isinstance(values, list) and values else None
+            if isinstance(entry, dict):
+                if entry.get("err") is not None:
+                    await supabase_request(
+                        "POST", "rpc/sniper_wallet_burn_update",
+                        payload={"p_request_id": request_id, "p_status": "failed",
+                                 "p_signature": signature, "p_error_code": "burn_transaction_failed_on_chain"},
+                    )
+                    return {"ok": False, "status": "failed", "requestId": request_id, "signature": signature}
+                if entry.get("confirmationStatus") in {"confirmed", "finalized"}:
+                    finalized = await supabase_request(
+                        "POST", "rpc/sniper_wallet_burn_finalize",
+                        payload={"p_request_id": request_id, "p_signature": signature},
+                    )
+                    return {
+                        "ok": True, "status": "confirmed", "requestId": request_id,
+                        "positionId": position_id, "mint": mint,
+                        "burnedAmount": _token_amount(amount_raw, decimals),
+                        "feeLamports": fee_lamports, "signature": signature,
+                        "finalized": isinstance(finalized, dict),
+                    }
+        except Exception:
+            pass
+        await asyncio.sleep(0.75)
+
+    return {
+        "ok": False, "status": "submitted", "requestId": request_id,
+        "positionId": position_id, "mint": mint,
+        "burnedAmount": _token_amount(amount_raw, decimals),
+        "feeLamports": fee_lamports, "signature": signature,
+        "note": "Transaction submitted but not yet confirmed. Do not retry; refresh the wallet for reconciliation.",
+    }
