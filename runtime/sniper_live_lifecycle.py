@@ -35,6 +35,7 @@ from sniper_execution import (
     _get_pump_curve_mayhem_status,
 )
 from sniper_live_transaction import extract_live_fill
+from sniper_rug_guard import RUG_GUARD
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
@@ -671,6 +672,8 @@ async def submit_live_order(
         raise ValueError("invalid_trade_amount") from exc
     if not math.isfinite(numeric_amount) or numeric_amount <= 0:
         raise ValueError("invalid_trade_amount")
+    if side == "buy" and RUG_GUARD.reason(mint):
+        raise LiveExecutionDisabled("live_rug_risk")
     # Settings and the authoritative Pump curve read are independent. Fetch
     # them concurrently to remove one full network round-trip from the BUY path;
     # all fail-closed checks still run before order preparation.
@@ -772,6 +775,8 @@ async def submit_live_order(
     if not 1 <= max_slippage_bps <= 5000:
         raise LiveExecutionError("invalid_stored_slippage")
 
+    if side == "buy" and RUG_GUARD.reason(mint):
+        raise LiveExecutionDisabled("live_rug_risk")
     amount_unit = "sol" if side == "buy" else "token"
     prepared = await supabase_request(
         "POST",
@@ -929,6 +934,8 @@ async def submit_live_order(
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
 
+    if side == "buy" and RUG_GUARD.reason(mint):
+        return await _fail_prepared_order_result(supabase_request, order_id, "live_rug_risk")
     # Retrieve the Vault secret only after all balance and (for SELL) route
     # preflight checks pass. Never fetch signing material for a rejected order.
     secret = await supabase_request(
@@ -940,6 +947,9 @@ async def submit_live_order(
         # Do not mark an order failed if another worker already claimed it.
         return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
 
+    if side == "buy" and RUG_GUARD.reason(mint):
+        secret = None
+        return await _fail_prepared_order_result(supabase_request, order_id, "live_rug_risk")
     # This durable transition is the retry lock. Do not call the executor unless
     # the database has acknowledged that the order entered broadcasting.
     try:

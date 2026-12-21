@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 
 from aiohttp import ClientSession, ClientTimeout
+from sniper_rug_guard import RUG_GUARD
 
 log = logging.getLogger("zombcash.sniper.paper_prices")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -519,6 +520,7 @@ async def live_price_mark_worker(supabase_request, state):
                     log.warning("[Sniper] Live DexScreener batch lookup failed (%s)", type(exc).__name__)
 
                 for mint in mints:
+                    RUG_GUARD.observe_pairs(pair_map.get(mint, []), mint)
                     mark = normalize_dexscreener_paper_mark(pair_map.get(mint, []), mint)
                     if mark is None:
                         continue
@@ -674,6 +676,7 @@ async def paper_price_mark_worker(supabase_request, state):
 
                 for mint in mints:
                     try:
+                        RUG_GUARD.observe_pairs(pairs_by_mint.get(mint, []), mint)
                         mark = normalize_dexscreener_paper_mark(pairs_by_mint.get(mint, []), mint)
                         if mark is not None:
                             saved_ok, live_updated = await _save_price_mark(supabase_request, mark)
