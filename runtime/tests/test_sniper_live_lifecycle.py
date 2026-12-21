@@ -87,8 +87,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "order_id": ORDER_ID, "telegram_id": 123456789,
                     "mint": MINT, "side": "sell", "signature": None,
                     "status": "broadcasting",
-                    "created_at": (broadcast - timedelta(seconds=2)).isoformat(),
-                    "broadcast_started_at": broadcast.isoformat(),
+                    "created_at": broadcast.isoformat(),
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"walletId": "33333333-3333-4333-8333-333333333333",
