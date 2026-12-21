@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import re
@@ -16,6 +17,8 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass
 
 from aiohttp import ClientSession, ClientTimeout
+
+log = logging.getLogger(__name__)
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 URL = "https://api.rugcheck.xyz/v1/tokens/{}/report"
@@ -60,6 +63,7 @@ def _market_type(value):
 class Report:
     status: str
     locked_pools: frozenset[str] = frozenset()
+    reason: str = "unspecified"
 
 
 def parse_report(payload, mint):
@@ -68,28 +72,42 @@ def parse_report(payload, mint):
     No missing fields, zero-supply placeholders or incomplete report qualify
     as locked. Even a small known unlocked portion is rejected by the filter.
     """
-    if not isinstance(payload, dict) or payload.get("mint") != mint:
-        return Report(UNKNOWN)
+    if not isinstance(payload, dict):
+        return Report(UNKNOWN, reason="payload_invalid")
+    if payload.get("mint") != mint:
+        return Report(UNKNOWN, reason="mint_mismatch")
+    if "markets" not in payload:
+        return Report(UNKNOWN, reason="markets_missing")
     markets = payload.get("markets")
-    if not isinstance(markets, list) or not markets:
-        return Report(UNKNOWN)
+    if not isinstance(markets, list):
+        return Report(UNKNOWN, reason="markets_invalid")
+    if not markets:
+        return Report(UNKNOWN, reason="markets_empty")
     statuses = {}
     incomplete = False
+    reasons = set()
     for market in markets:
         if not isinstance(market, dict):
             incomplete = True
+            reasons.add("market_invalid")
             continue
         if _market_type(market.get("marketType")) in _CURVE_TYPES:
             continue
         lp = market.get("lp")
         address = _address(market.get("pubkey"))
-        if not address or not isinstance(lp, dict):
+        if not address:
             incomplete = True
+            reasons.add("pool_address_missing")
+            continue
+        if not isinstance(lp, dict):
+            incomplete = True
+            reasons.add("lp_data_missing")
             continue
         base = _address(lp.get("baseMint"))
         quote = _address(lp.get("quoteMint"))
         if not base or not quote or base == quote or mint not in (base, quote):
             incomplete = True
+            reasons.add("pool_mints_invalid")
             continue
         pct = _number(lp.get("lpLockedPct"))
         unlocked = _number(lp.get("lpUnlocked"))
@@ -98,9 +116,11 @@ def parse_report(payload, mint):
         # Do not turn it into a verified result, even if percentage says 100.
         if supply is not None and supply <= 0:
             incomplete = True
+            reasons.add("lp_supply_zero")
             continue
         if pct is None or not 0 <= pct <= 100 or (unlocked is not None and unlocked < 0):
             incomplete = True
+            reasons.add("lp_fields_invalid")
             continue
         status = UNLOCKED if pct < 100 or (unlocked is not None and unlocked > 0) else LOCKED
         previous = statuses.get(address)
@@ -109,14 +129,21 @@ def parse_report(payload, mint):
         else:
             statuses[address] = LOCKED
     if UNLOCKED in statuses.values():
-        return Report(UNLOCKED)
+        return Report(UNLOCKED, reason="pool_unlocked")
     if incomplete or not statuses:
-        return Report(UNKNOWN)
-    return Report(LOCKED, frozenset(statuses))
+        reason = ",".join(sorted(reasons)) if reasons else "no_verifiable_conventional_pool"
+        return Report(UNKNOWN, reason=reason)
+    return Report(LOCKED, frozenset(statuses), "verified_locked")
 
 
 class RateLimited(Exception):
     pass
+
+
+class ProviderHTTPError(Exception):
+    def __init__(self, status):
+        self.status = int(status)
+        super().__init__(f"rugcheck_http_{self.status}")
 
 
 async def _fetch_report(mint):
@@ -133,12 +160,12 @@ async def _fetch_report(mint):
                 # Avoid a repeated burst on upstream denial/maintenance.
                 raise RateLimited()
             if response.status != 200:
-                return None
+                raise ProviderHTTPError(response.status)
             body = bytearray()
             async for chunk in response.content.iter_chunked(65536):
                 body.extend(chunk)
                 if len(body) > MAX_RESPONSE_BYTES:
-                    return None
+                    raise ValueError("rugcheck_response_too_large")
             return json.loads(body)
 
 
@@ -200,6 +227,8 @@ class LPGuard:
         """Counts entry-gate decisions, not unique mints or submitted orders."""
         if status in (UNLOCKED, UNKNOWN, PENDING, "route_unverified"):
             self.counts["entry_skipped_" + status] += 1
+        elif status == "pending_second_check_bypass":
+            self.counts["pending_second_check_bypass"] += 1
 
     def check(self, mint, *, enqueue=True):
         """O(1) cached decision. A miss queues background work and returns."""
@@ -314,12 +343,26 @@ class LPGuard:
                 except RateLimited:
                     self.backoff_until = self.clock() + 60.0
                     self.counts["provider_backoff"] += 1
-                    result = Report(UNKNOWN)
+                    result = Report(UNKNOWN, reason="http_rate_limited_or_denied")
+                except ProviderHTTPError as exc:
+                    reason = f"http_status_{exc.status}"
+                    self.counts["provider_errors"] += 1
+                    result = Report(UNKNOWN, reason=reason)
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except json.JSONDecodeError:
                     self.counts["provider_errors"] += 1
-                    result = Report(UNKNOWN)
+                    result = Report(UNKNOWN, reason="json_invalid")
+                except asyncio.TimeoutError:
+                    self.counts["provider_errors"] += 1
+                    result = Report(UNKNOWN, reason="request_timeout")
+                except Exception as exc:
+                    self.counts["provider_errors"] += 1
+                    result = Report(UNKNOWN, reason=f"provider_error_{type(exc).__name__.lower()}")
+                if result.status == UNKNOWN:
+                    reason_key = "unknown_reason_" + result.reason
+                    self.counts[reason_key] += 1
+                    log.warning("[Sniper][LPGuard] report_unverified mint=%s reason=%s", mint, result.reason)
                 self._save(mint, result)
                 self.in_flight = None
         finally:
@@ -334,6 +377,7 @@ class LPGuard:
             "entry_skipped_unverified": self.counts["entry_skipped_unverified"],
             "entry_skipped_pending": self.counts["entry_skipped_pending"],
             "entry_skipped_route_unverified": self.counts["entry_skipped_route_unverified"],
+            "pending_second_check_bypass": self.counts["pending_second_check_bypass"],
             "active": int(self.in_flight is not None),
             "backoff_seconds": max(0, round(self.backoff_until - self.clock())),
             **dict(self.counts),
