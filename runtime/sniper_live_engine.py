@@ -702,7 +702,8 @@ async def _prepare_safe_live_sell_chunk(
                 )
                 if preview_details is not None:
                     preview_details["estimatedOutLamports"] = estimated_out
-                return candidate, unit, pool
+                execution_pool = f"shrine:{shrine_pool_address}" if pool == "shrine" and shrine_pool_address else pool
+                return candidate, unit, execution_pool
             log.warning(
                 "Live SELL preflight rejected mint=%s pool=%s amount=%s overflow_6024=%s too_little_sol_6003=%s error=%s logs=%s",
                 mint, pool, str(candidate), overflow_6024, too_little_sol,
