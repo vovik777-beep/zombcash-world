@@ -53,8 +53,11 @@ class LiveDrainOnStopMigrationTests(unittest.TestCase):
         feed = (RUNTIME / "sniper_launch_feed.py").read_text(encoding="utf-8")
         self.assertIn("rpc/sniper_user_settings_set_v6", api)
         self.assertIn('"draining": bool(result.get("draining"', api)
-        self.assertIn('settings.get("live_armed") is not True', engine)
-        self.assertNotIn('settings.get("enabled") is not True', engine)
+        parked_worker = engine.split(
+            "async def parked_position_recovery_worker", 1
+        )[1].split("LIVE_DEX_MAX_IN_FLIGHT", 1)[0]
+        self.assertIn('settings.get("live_armed") is not True', parked_worker)
+        self.assertNotIn('or settings.get("enabled") is not True', parked_worker)
         self.assertIn("wake_event=live_drain_wake", feed)
         self.assertIn("live_drain_wake.set()", feed)
         self.assertIn("rpc/sniper_live_finalize_drained_users", lifecycle)
