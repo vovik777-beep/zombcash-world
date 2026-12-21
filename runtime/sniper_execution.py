@@ -1304,10 +1304,7 @@ async def execute_jupiter_local_trade(
             entry_reference_price_sol=entry_reference_price_sol,
             require_reference_price=require_reference_price,
         )
-        if not is_pumpfun_mint(mint):
-            lp_status = LP_GUARD.route_status(mint, order)
-            if lp_status != LP_LOCKED:
-                raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_route_unverified")
+
         # Retain reverse-route sellability preflight and unsigned simulation.
         simulation, _ = await asyncio.gather(
             _simulate_jupiter_order(order),
@@ -1336,11 +1333,6 @@ async def execute_jupiter_local_trade(
             signed_bytes, public_key=public_key, mint=mint, amount=amount,
             max_slippage_bps=max_slippage_bps,
         )
-    if side == "buy":
-        if not is_pumpfun_mint(mint):
-            lp_status = LP_GUARD.route_status(mint, order)
-            if lp_status != LP_LOCKED:
-                raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_route_unverified")
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
     signature = None
     if signed_transaction.signatures:
