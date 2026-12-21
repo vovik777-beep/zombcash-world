@@ -19,6 +19,7 @@ from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
 from sniper_smart_money_neon import smart_money_neon_shadow_worker
 from smart_money_neon_ingest import enqueue_smart_money_trade, smart_money_neon_ingestion_worker
+from sniper_rug_guard import RUG_GUARD
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -695,6 +696,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         FEED_STATE["tradeBatchQueueSize"] = trade_event_queue.qsize()
 
     async def persist_launch(event: dict) -> None:
+        RUG_GUARD.observe_launch(event)
         source = str(event.get("source") or event.get("eventSource") or "unknown")[:32]
         try:
             launch_event_queue.put_nowait((event, source))
@@ -1233,6 +1235,18 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 raise RuntimeError(f"DexScreener pair HTTP {response.status}")
                             pairs = await response.json(content_type=None)
                         pairs_seen += len(pairs) if isinstance(pairs, list) else 0
+                        # One pass over the existing bounded batch, no extra calls.
+                        by_mint = {}
+                        batch_mints = set(batch)
+                        for pair in pairs if isinstance(pairs, list) else []:
+                            if not isinstance(pair, dict):
+                                continue
+                            for token in (pair.get("baseToken"), pair.get("quoteToken")):
+                                address = token.get("address") if isinstance(token, dict) else None
+                                if isinstance(address, str) and address in batch_mints:
+                                    by_mint.setdefault(address, []).append(pair)
+                        for mint, mint_pairs in by_mint.items():
+                            RUG_GUARD.observe_pairs(mint_pairs, mint)
                         for pair in pairs if isinstance(pairs, list) else []:
                             item = _dexscreener_pair_activity(pair, rejected, max_move_pct=40.0)
                             if not item:
@@ -1559,6 +1573,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "liveEntryStatus": FEED_STATE.get("liveEntryStatus"),
                     "liveEntryLastAt": FEED_STATE.get("liveEntryLastAt"),
                     "liveEntryLastSweep": FEED_STATE.get("liveEntryLastSweep"),
+                    "rugGuard": RUG_GUARD.snapshot(),
                     "liveEntryLastError": FEED_STATE.get("liveEntryLastError"),
                     "liveExitStatus": FEED_STATE.get("liveExitStatus"),
                     "liveExitLastAt": FEED_STATE.get("liveExitLastAt"),

@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from aiohttp import ClientSession, ClientTimeout
+from sniper_rug_guard import RUG_GUARD
 
 from sniper_execution import (
     _solana_rpc_call, classify_signature_status, fetch_signature_status,
@@ -126,95 +126,6 @@ async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool
     return rows
 
 
-# Boost-only LP rug check. Unknown reports never block; only a confirmed creator/
-# insider-held, unlocked LP position is rejected. Pump.fun bonding-curve launches
-# without a conventional LP simply have no RugCheck market LP data and pass.
-_BOOST_LP_CHECK_CACHE: dict[str, tuple[float, bool]] = {}
-_BOOST_LP_CHECK_CACHE_TTL_SECONDS = 60.0
-_BOOST_LP_CHECK_UNKNOWN_TTL_SECONDS = 15.0
-
-
-def _boost_lp_creator_controls_unlocked_lp(report: Any) -> bool:
-    """Return true only when report proves creator-linked ownership of unlocked LP."""
-    if not isinstance(report, dict):
-        return False
-    creator = str(report.get("creator") or "").strip()
-    markets = report.get("markets")
-    if not creator or not isinstance(markets, list):
-        return False
-    for market in markets:
-        if not isinstance(market, dict):
-            continue
-        lp = market.get("lp")
-        if not isinstance(lp, dict):
-            continue
-        locked_pct = lp.get("lpLockedPct", lp.get("lp_locked_pct"))
-        try:
-            locked_pct = float(locked_pct)
-        except (TypeError, ValueError):
-            locked_pct = None
-        if locked_pct is None:
-            try:
-                total = float(lp.get("lpTotalSupply", lp.get("lp_total_supply")))
-                unlocked = float(lp.get("lpUnlocked", lp.get("lp_unlocked")))
-                locked_pct = (1.0 - unlocked / total) * 100.0 if total > 0 else None
-            except (TypeError, ValueError, ZeroDivisionError):
-                locked_pct = None
-        if locked_pct is None or not 0.0 <= locked_pct < 99.999999:
-            continue
-        holders = lp.get("holders")
-        if not isinstance(holders, list):
-            continue
-        for holder in holders:
-            if not isinstance(holder, dict):
-                continue
-            try:
-                amount = float(holder.get("amount") or holder.get("uiAmount") or 0)
-            except (TypeError, ValueError):
-                amount = 0
-            if amount <= 0:
-                continue
-            addresses = {
-                str(holder.get("address") or "").strip(),
-                str(holder.get("owner") or "").strip(),
-            }
-            if creator in addresses or holder.get("insider") is True:
-                return True
-    return False
-
-
-async def _boost_lp_creator_control_check(mint: str) -> bool:
-    """Check RugCheck once per mint/TTL; API errors and unknown data are pass-through."""
-    mint = str(mint or "").strip()
-    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint):
-        return False
-    now = time.monotonic()
-    cached = _BOOST_LP_CHECK_CACHE.get(mint)
-    if cached and now < cached[0]:
-        return cached[1]
-    blocked = False
-    cache_ttl = _BOOST_LP_CHECK_UNKNOWN_TTL_SECONDS
-    try:
-        timeout = ClientTimeout(total=2.5, connect=1.0)
-        async with ClientSession(timeout=timeout) as session:
-            async with session.get(
-                f"https://api.rugcheck.xyz/v1/tokens/{mint}/report",
-                headers={"Accept": "application/json"},
-            ) as response:
-                if response.status == 200:
-                    report = await response.json(content_type=None)
-                    blocked = _boost_lp_creator_controls_unlocked_lp(report)
-                    cache_ttl = _BOOST_LP_CHECK_CACHE_TTL_SECONDS
-    except Exception as exc:
-        log.debug("[Sniper] Boost LP check unavailable (%s); candidate left unchanged", type(exc).__name__)
-    _BOOST_LP_CHECK_CACHE[mint] = (time.monotonic() + cache_ttl, blocked)
-    if len(_BOOST_LP_CHECK_CACHE) > 512:
-        oldest = sorted(_BOOST_LP_CHECK_CACHE.items(), key=lambda item: item[1][0])[:128]
-        for old_mint, _ in oldest:
-            _BOOST_LP_CHECK_CACHE.pop(old_mint, None)
-    return blocked
-
-
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -233,7 +144,7 @@ async def process_live_entry_candidates(
             "failed": 0, "errors": 1,
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
-    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = boost_lp_blocked = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = rug_blocked = rug_unknown = 0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -293,11 +204,11 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
-            # This guard is deliberately limited to Boost/Listing BUYs.
-            if is_boost_listing and await _boost_lp_creator_control_check(mint):
-                boost_lp_blocked += 1
-                log.info("[Sniper] Boost BUY skipped: creator-linked wallet controls unlocked LP")
+            if RUG_GUARD.reason(mint):
+                rug_blocked += 1
                 continue
+            # No fresh adverse evidence is not a safety certificate.
+            rug_unknown += 1
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -309,6 +220,10 @@ async def process_live_entry_candidates(
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            if isinstance(result, dict) and result.get("errorCode") == "live_rug_risk":
+                rug_blocked += 1
+                rug_unknown -= 1
+                continue
             if status in {"prepared", "broadcasting", "submitted"}:
                 submitted += 1
             elif status == "confirmed":
@@ -319,6 +234,10 @@ async def process_live_entry_candidates(
                 unknown += 1
         except Exception as exc:
             detail = str(exc).lower()
+            if "live_rug_risk" in detail:
+                rug_blocked += 1
+                rug_unknown = max(0, rug_unknown - 1)
+                continue
             if "live_entry_signal_stale_or_reversed" in detail or "live_entry_sell_pressure" in detail:
                 signal_skips += 1
                 continue
@@ -351,7 +270,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips, "boost_lp_blocked": boost_lp_blocked,
+        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips, "rug_blocked": rug_blocked, "rug_no_alert": rug_unknown,
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
@@ -1397,7 +1316,7 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
     """Risk exits then fresh opportunities, then round-robin stale recovery."""
     if not isinstance(row, dict):
         return (5, 0.0)
-    if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
+    if RUG_GUARD.reason(str(row.get("mint") or "")) or (row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints):
         return (0, 0.0)
     if _live_mark_is_fresh(row, current):
         try:
@@ -1517,7 +1436,10 @@ async def process_live_exit_positions(
             reason = None
             # A flash-dump signal is an explicit exit trigger and does not depend
             # on a current valuation mark.
-            if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
+            rug_reason = RUG_GUARD.reason(mint_for_recovery)
+            if rug_reason:
+                reason = "rug_" + rug_reason
+            elif row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
                 reason = "flash_dump"
             elif mark_is_fresh:
                 reason = _live_price_exit_reason(
@@ -1617,7 +1539,7 @@ async def process_live_exit_positions(
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
                 continue
-            if not mark_is_fresh and reason != "flash_dump":
+            if not mark_is_fresh and reason != "flash_dump" and not reason.startswith("rug_"):
                 if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
                     stale_deferred += 1
                     continue
@@ -1697,6 +1619,12 @@ async def process_live_exit_positions(
                             mint, idle_seconds,
                         )
                         continue
+                elif reason.startswith("rug_"):
+                    fresh_rug_reason = RUG_GUARD.reason(mint)
+                    if not fresh_rug_reason:
+                        changed_signal += 1
+                        continue
+                    reason = "rug_" + fresh_rug_reason
                 elif reason == "flash_dump":
                     # Flash-dump is computed by a DB RPC and may reverse while
                     # this worker waits for the position lock. Re-read it under
@@ -1795,7 +1723,7 @@ async def process_live_exit_positions(
                     initial_quantity=fresh_quantity,
                     submit_order=submit_order,
                     simulator=simulate_sell,
-                    expected_exit_sol=expected_exit_sol if mark_is_fresh else Decimal("0"),
+                    expected_exit_sol=expected_exit_sol if mark_is_fresh and not reason.startswith("rug_") else Decimal("0"),
                     target_quantity=target_quantity,
                     **({"prefer_jupiter": True} if fresh_row.get("execution_route") == "jupiter" else {}),
                 )
@@ -2060,7 +1988,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                         state["liveEntryLastSweep"] = result
                         now_monotonic = time.monotonic()
                         if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
-                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s rug_blocked=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("rug_blocked", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
                             last_sweep_log_at = now_monotonic
             except asyncio.CancelledError:
                 raise
