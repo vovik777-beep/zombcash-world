@@ -7,6 +7,9 @@ from typing import Any
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
 WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+STABLECOIN_MINTS = {USDC_MINT, USDT_MINT}
 
 
 def _account_key(value: Any) -> str | None:
@@ -126,6 +129,9 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if side == "sell" and token_delta >= 0:
         return None
     filled_tokens = abs(token_delta)
+    quote_mint = None
+    quote_amount = None
+    quote_decimals = None
 
     token_account_indexes = pre_indexes | post_indexes
     token_accounts_lamport_delta = 0
@@ -159,11 +165,9 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if side == "buy" and trade_delta_lamports >= 0:
         return None
     if side == "sell" and trade_delta_lamports <= 0:
-        # The token balance can be reduced by a confirmed SELL while the
-        # wallet receives no native SOL/WSOL (for example, a dust/empty-pool
-        # exit where fees consume the entire output). Record the token movement
-        # with zero proceeds, but fail closed if any other wallet-owned token
-        # increased, because that may be a non-SOL quote asset.
+        # Stablecoin proceeds are recorded separately from SOL-denominated PnL.
+        # Only accept one recognized stablecoin increase; arbitrary token
+        # increases remain ambiguous and must not be mistaken for SELL proceeds.
         other_mints = {
             entry.get("mint")
             for entry in pre_entries + post_entries
@@ -171,13 +175,37 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
             and entry.get("owner") == wallet_public_key
             and entry.get("mint") not in {mint, WRAPPED_SOL_MINT}
         }
+        positive_quotes = []
         for other_mint in other_mints:
             if not isinstance(other_mint, str):
                 continue
             before, _, _ = owned_amounts(pre_entries, other_mint)
             after, _, _ = owned_amounts(post_entries, other_mint)
-            if before is None or after is None or after > before:
+            if before is None or after is None:
                 return None
+            if after > before:
+                if other_mint not in STABLECOIN_MINTS:
+                    return None
+                decimals = {
+                    entry.get("uiTokenAmount", {}).get("decimals")
+                    for entry in pre_entries + post_entries
+                    if isinstance(entry, dict)
+                    and entry.get("mint") == other_mint
+                    and entry.get("owner") == wallet_public_key
+                    and isinstance(entry.get("uiTokenAmount"), dict)
+                }
+                decimals.discard(None)
+                if len(decimals) != 1:
+                    return None
+                quote_decimals_value = next(iter(decimals))
+                if not isinstance(quote_decimals_value, int) or isinstance(quote_decimals_value, bool) or not 0 <= quote_decimals_value <= 18:
+                    return None
+                positive_quotes.append((other_mint, after - before, quote_decimals_value))
+        if len(positive_quotes) > 1:
+            return None
+        if positive_quotes:
+            quote_mint, quote_amount_value, quote_decimals = positive_quotes[0]
+            quote_amount = str(quote_amount_value)
         trade_delta_lamports = 0
 
     filled_sol = Decimal(max(0, abs(trade_delta_lamports))) / LAMPORTS_PER_SOL
@@ -202,6 +230,9 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
         "tokenAmount": str(filled_tokens),
         "solAmount": str(filled_sol),
         "priceSol": str(price_sol),
+        "quoteMint": quote_mint,
+        "quoteAmount": quote_amount,
+        "quoteDecimals": quote_decimals,
         "feeSol": str(Decimal(fee_lamports) / LAMPORTS_PER_SOL),
         "feeLamports": fee_lamports,
         "walletNetLamports": wallet_delta,
