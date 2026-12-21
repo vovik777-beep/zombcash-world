@@ -2105,9 +2105,11 @@ async def execute_shrine_local_trade(
     if str(keypair.pubkey()) != public_key:
         raise LiveExecutionError("wallet_key_mismatch")
 
+    pool_address = pool.split(":", 1)[1] if pool.startswith("shrine:") else None
     order, simulation, _modified = await _get_preflighted_shrine_sell_order(
         public_key=public_key, mint=mint, amount=amount,
         max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+        pool_address=pool_address,
     )
     if simulation.get("ok") is not True:
         log.warning("Shrine SELL unsigned simulation rejected mint=%s", mint)
@@ -2429,7 +2431,7 @@ async def execute_pumpportal_local_trade(
             pool=pool, entry_reference_price_sol=entry_reference_price_sol,
             require_reference_price=require_reference_price,
         )
-    if side == "sell" and pool == "shrine":
+    if side == "sell" and (pool == "shrine" or pool.startswith("shrine:")):
         shrine_result = await execute_shrine_local_trade(
             public_key=public_key,
             secret_key_base58=secret_key_base58,
