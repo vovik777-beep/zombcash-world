@@ -15,7 +15,6 @@ from aiohttp import ClientSession, ClientTimeout
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
 from smart_money_neon_ingest import enqueue_smart_money_candidate
 from sniper_lp_guard import LP_GUARD, CONVENTIONAL_DEX
-from sniper_execution import live_execution_enabled, live_buy_enabled
 from smart_money_shadow_policy import evaluate_shadow_exit
 
 log = logging.getLogger("zombcash.sniper.discovery")
@@ -340,7 +339,11 @@ def _best_sol_pair(rows, mint):
 
 def prewarm_discovered_lp(rows):
     """Use existing enriched pair data, before the DB publishes entry candidates."""
-    if not (live_execution_enabled() and live_buy_enabled()):
+    # Discovery is also used by the signer-free Smart Money shadow worker.
+    # Read the same two arming flags without importing the signing stack.
+    enabled_values = {"1", "true", "yes", "on"}
+    if (os.getenv("SNIPER_LIVE_TRADING_ENABLED", "").strip().lower() not in enabled_values
+            or os.getenv("SNIPER_LIVE_BUY_ENABLED", "true").strip().lower() not in enabled_values):
         return
     eligible = [row for row in rows if str(row.get("dex_id", "")).lower() in CONVENTIONAL_DEX and row.get("pair_address")]
     # GMGN/boost alerts first, then active pairs. A full warm queue never
