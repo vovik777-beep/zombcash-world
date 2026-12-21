@@ -11,7 +11,10 @@ import base64
 import hashlib
 import json
 import logging
+import os
+from pathlib import Path
 import time
+import tempfile
 import uuid
 from datetime import datetime, timezone
 
@@ -31,10 +34,79 @@ from sniper_wallet_reconciliation import wallet_transaction_delta
 log = logging.getLogger("zombcash.wallet_rent")
 CONTROL = "rpc/sniper_wallet_rent_control"
 RESERVE_LAMPORTS = 5_000_000
-# A bulk approval is a short-lived, server-owned exact snapshot. Only the client
-# drives one step at a time; no background signing or new accounts are added.
+# The exact snapshot and its progress survive API restarts on FadeHost /data.
+# The authenticated client still drives each step; GET/status never signs.
 BULK_PLAN_TTL = 45 * 60
+SIGNED_EXPIRY_SECONDS = 20 * 60
 _BULK_PLANS = {}
+EXPIRED_ERROR = "expired_signature_absent_accounts_unchanged"
+PLAN_DIR = Path(os.environ.get("SNIPER_RENT_PLAN_DIR", "/data/sniper-rent-plans-v1"))
+
+
+def _plan_path(plan_id):
+    if not isinstance(plan_id, str) or str(uuid.UUID(plan_id)) != plan_id:
+        raise ValueError("invalid plan id")
+    return PLAN_DIR / (plan_id + ".json")
+
+
+def _save_plan(plan):
+    # A failed write prevents initiating any new signing operation. A prior
+    # signed request is always protected by the independent durable DB ledger.
+    PLAN_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = _plan_path(plan["id"])
+    snapshot = {key: value for key, value in plan.items() if key != "lock"}
+    fd, name = tempfile.mkstemp(prefix=".plan-", dir=PLAN_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(snapshot, f, separators=(",", ":"), allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+        dir_fd = os.open(PLAN_DIR, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def _get_plan(plan_id):
+    try:
+        path = _plan_path(plan_id)
+        plan = _BULK_PLANS.get(plan_id)
+        if plan is not None:
+            return plan
+        with path.open(encoding="utf-8") as f:
+            plan = json.load(f)
+        if plan.get("id") != plan_id or time.time() >= plan["expires"]:
+            return None
+        plan["lock"] = asyncio.Lock()
+        _BULK_PLANS[plan_id] = plan
+        return plan
+    except (OSError, TypeError, KeyError, ValueError):
+        return None
+
+
+def _prune_plans(now, telegram_id):
+    for key, plan in list(_BULK_PLANS.items()):
+        if now >= plan["expires"] and not plan["lock"].locked():
+            _BULK_PLANS.pop(key, None)
+        elif (plan["telegram_id"] == int(telegram_id) and not plan["lock"].locked()
+              and not plan["pending_id"] and (not plan.get("started") or plan["blocked"] or plan["index"] == len(plan["batches"]))):
+            # A new explicit scan supersedes unused previews and old terminal plans.
+            _plan_path(key).unlink(missing_ok=True)
+            _BULK_PLANS.pop(key, None)
+    if PLAN_DIR.is_dir():
+        for path in PLAN_DIR.glob("*.json"):
+            try:
+                # Only delete snapshots older than their maximum lifetime.
+                if now - path.stat().st_mtime > BULK_PLAN_TTL:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
 
 async def _control(req, telegram_id, action, **fields):
@@ -49,6 +121,13 @@ async def _control(req, telegram_id, action, **fields):
 def _public_status(row):
     if not isinstance(row, dict) or not row.get("request_id"):
         return None
+    retry_after = None
+    if row.get("status") == "signed":
+        try:
+            updated = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
+            retry_after = max(0, int(SIGNED_EXPIRY_SECONDS - (datetime.now(timezone.utc)-updated).total_seconds()) + 1)
+        except (KeyError, TypeError, ValueError):
+            pass
     return {
         "requestId": str(row["request_id"]),
         "status": row.get("status"),
@@ -57,6 +136,7 @@ def _public_status(row):
         "feeLamports": row.get("fee_lamports"),
         "netLamports": row.get("net_lamports"),
         "error": row.get("error_code"),
+        "recheckAfterSeconds": retry_after,
     }
 
 
@@ -130,13 +210,10 @@ async def _quote_batch(items, wallet_id):
 
 
 def _register_bulk_plan(telegram_id, wallet_id, items, fee):
-    now = time.monotonic()
-    for key, plan in list(_BULK_PLANS.items()):
-        if (now >= plan["expires"] or (plan["telegram_id"]==int(telegram_id) and plan["pending_id"] is None)) and not plan["lock"].locked():
-            _BULK_PLANS.pop(key, None)
-    # Avoid unbounded memory use. An existing plan is never silently replaced
-    # while its step is running; a new scan requires a fresh user approval.
-    if len(_BULK_PLANS) >= 12:
+    now = time.time()
+    _prune_plans(now, telegram_id)
+    # Bound stored previews; do not replace a signed/in-progress approval.
+    if len(_BULK_PLANS) >= 12 or (PLAN_DIR.is_dir() and sum(1 for _ in PLAN_DIR.glob("*.json")) >= 24):
         raise ReclaimRejected("rent_bulk_plan_capacity_wait")
     plan_id = str(uuid.uuid4())
     batches = [items[i:i+MAX_BATCH] for i in range(0,len(items),MAX_BATCH)]
@@ -146,12 +223,15 @@ def _register_bulk_plan(telegram_id, wallet_id, items, fee):
     fee_total = fee*len(batches)
     if gross <= fee_total:
         raise ReclaimRejected("rent_bulk_not_profitable")
-    _BULK_PLANS[plan_id] = {"telegram_id":int(telegram_id),"wallet_id":str(wallet_id),
+    plan = {"id":plan_id,"telegram_id":int(telegram_id),"wallet_id":str(wallet_id),
         "batches":batches,"fee_cap":fee,"expires":now+BULK_PLAN_TTL,"index":0,
         "accounts":len(items),"gross":gross,"fee":0,"net":0,"confirmed":0,
-        "pending_id":None,"last":None,"blocked":None,"lock":asyncio.Lock()}
+        "pending_id":None,"last":None,"blocked":None,"attempt":0,"started":False,"lock":asyncio.Lock()}
+    _save_plan(plan)
+    _BULK_PLANS[plan_id] = plan
     return {"bulkPlanId":plan_id,"bulkBatches":len(batches),"bulkFeeLamports":fee_total,
-            "bulkNetLamports":gross-fee_total,"bulkAccounts":len(items)}
+            "bulkNetLamports":gross-fee_total,"bulkAccounts":len(items),
+            "bulkExpiresAt":int(plan["expires"]*1000)}
 
 
 async def _build_close_preview(telegram_id, req, *, include_bulk=False):
@@ -200,15 +280,18 @@ async def _reconcile(telegram_id, req, row):
     request_id = row["request_id"]
     result = await _rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
     values = result.get("value") if isinstance(result, dict) else None
-    status = values[0] if isinstance(values, list) and values else None
+    # A malformed or incomplete provider response is not proof of absence.
+    if not isinstance(values, list) or len(values) != 1:
+        return _public_status(row)
+    status = values[0]
     if status is None:
         # Never infer expiry from a timeout. Require expiry on-chain, both
         # history lookups absent, unchanged accounts, and the DB age guard.
         try:
             age = (datetime.now(timezone.utc)-datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))).total_seconds()
             last_height = row.get("last_valid_block_height")
-            if age >= 1200 and type(last_height) is int:
-                height = await _rpc("getBlockHeight", [{"commitment": "confirmed"}])
+            if age >= SIGNED_EXPIRY_SECONDS and type(last_height) is int:
+                height = await _rpc("getBlockHeight", [{"commitment": "finalized"}])
                 if type(height) is int and height > last_height:
                     probe = await _rpc("getTransaction", [sig, {"encoding": "json", "commitment": "confirmed",
                                                                "maxSupportedTransactionVersion": 0}])
@@ -218,7 +301,7 @@ async def _reconcile(telegram_id, req, row):
                         released = await _control(req, telegram_id, "abandon_expired", request_id=request_id,
                                                   signature=sig, block_height=height)
                         if released.get("ok") is True:
-                            return _public_status({**row, "status": "skipped", "error_code": "expired_signature_absent_accounts_unchanged"})
+                            return _public_status({**row, "status": "skipped", "error_code": EXPIRED_ERROR})
         except Exception:
             pass
         return _public_status(row)
@@ -318,7 +401,8 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
         if mark.get("ok") is not True:
             raise ReclaimRejected("rent_ledger_changed_before_broadcast")
         signed = True
-        row = {**claim, "status": "signed", "signature": signature, "last_valid_block_height": last_valid_height}
+        row = {**claim, "status": "signed", "signature": signature, "last_valid_block_height": last_valid_height,
+               "updated_at": datetime.now(timezone.utc).isoformat()}
         try:
             await _rpc("sendTransaction", [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
                                                      "maxRetries": 2}], timeout_seconds=20)
@@ -348,11 +432,11 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
 
 
 def _bulk_state(plan, status, *, error=None, request=None):
-    return {"ok":status in ("running","complete"),"bulk":{
+    return {"ok":status in ("running","complete","retry"),"bulk":{
         "status":status,"nextBatch":plan["index"],"totalBatches":len(plan["batches"]),
         "confirmedAccounts":plan["confirmed"],"totalAccounts":plan["accounts"],
         "netLamports":plan["net"],"feeLamports":plan["fee"],"grossLamports":plan["gross"],
-        "error":error}, "request":request or plan["last"],"error":error}
+        "error":error,"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
 
 
 def _advance_bulk(plan, request):
@@ -363,6 +447,7 @@ def _advance_bulk(plan, request):
             or request.get("accounts") != len(items) or type(fee) is not int or type(net) is not int
             or not 0 < fee <= plan["fee_cap"] or net <= 0 or net+fee != gross):
         plan["blocked"] = "rent_bulk_receipt_mismatch"
+        _save_plan(plan)
         return _bulk_state(plan,"blocked",error=plan["blocked"],request=request)
     plan["index"] += 1
     plan["confirmed"] += len(items)
@@ -370,6 +455,8 @@ def _advance_bulk(plan, request):
     plan["net"] += net
     plan["last"] = request
     plan["pending_id"] = None
+    plan["attempt"] = 0
+    _save_plan(plan)
     return _bulk_state(plan,"complete" if plan["index"]==len(plan["batches"]) else "running")
 
 
@@ -378,19 +465,22 @@ async def _rent_bulk_step(telegram_id, body, req):
     # server-issued exact snapshot, and each batch still uses the durable DB claim.
     plan_id = body.get("bulkPlanId")
     index = body.get("batchIndex")
-    plan = _BULK_PLANS.get(plan_id) if isinstance(plan_id,str) else None
+    plan = _get_plan(plan_id)
     if (not plan or plan["telegram_id"]!=int(telegram_id) or type(index) is not int
-            or index<0 or time.monotonic()>=plan["expires"]):
+            or index<0 or time.time()>=plan["expires"]):
         raise ReclaimRejected("rent_bulk_plan_expired_recalculate")
     async with plan["lock"]:
-        if time.monotonic()>=plan["expires"]:
+        if time.time()>=plan["expires"]:
             raise ReclaimRejected("rent_bulk_plan_expired_recalculate")
         if plan["blocked"]:
             return _bulk_state(plan,"blocked",error=plan["blocked"])
         if plan["index"]==len(plan["batches"]):
             return _bulk_state(plan,"complete")
-        if index!=plan["index"]:
-            # A duplicated or out-of-order request never signs another batch.
+        if index < plan["index"]:
+            # The previous HTTP response may have been lost after confirmation.
+            # Return the durable cursor without signing anything.
+            return _bulk_state(plan,"running")
+        if index > plan["index"]:
             return _bulk_state(plan,"blocked",error="rent_bulk_step_out_of_order")
         if plan["pending_id"]:
             # Reconcile existing signature only. Never repeat a send even if the
@@ -399,12 +489,25 @@ async def _rent_bulk_step(telegram_id, body, req):
             request=result.get("request")
             if not request or request.get("requestId")!=plan["pending_id"]:
                 plan["blocked"]="rent_bulk_pending_receipt_unavailable"
+                _save_plan(plan)
                 return _bulk_state(plan,"blocked",error=plan["blocked"])
             if request.get("status")=="confirmed":
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
+            if (request.get("status") == "skipped" and request.get("error") == EXPIRED_ERROR
+                    and plan["attempt"] == 0):
+                # A new attempt (never a replay) is allowed only after the
+                # existing ledger confirms expiry, both history checks were
+                # absent, and the exact accounts remained untouched. No chain
+                # fee was spent. Retain the original per-batch fee ceiling.
+                plan["attempt"] = 1
+                plan["pending_id"] = None
+                plan["last"] = request
+                _save_plan(plan)
+                return _bulk_state(plan,"retry",request=request)
             plan["blocked"]="rent_bulk_batch_not_confirmed"
+            _save_plan(plan)
             return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
         # First recheck wallet and prior operation. All account eligibility is
         # independently enforced by the existing claim function inside the DB.
@@ -420,9 +523,12 @@ async def _rent_bulk_step(telegram_id, body, req):
         quote,bundle=await _quote_batch(items,plan["wallet_id"])
         if not quote["canExecute"] or quote["feeLamports"]>plan["fee_cap"]:
             plan["blocked"]="rent_bulk_fee_or_reserve_changed"
+            _save_plan(plan)
             return _bulk_state(plan,"blocked",error=plan["blocked"])
-        request_id=str(uuid.uuid5(uuid.UUID(plan_id),f"batch:{index}"))
+        request_id=str(uuid.uuid5(uuid.UUID(plan_id),f"batch:{index}:attempt:{plan['attempt']}"))
         plan["pending_id"]=request_id
+        plan["started"]=True
+        _save_plan(plan)  # Must be durable before the DB claim or signature.
         result=await _execute_close_bundle(telegram_id,req,request_id,quote,bundle)
         request=result.get("request")
         if request and request.get("requestId")==request_id:
@@ -431,4 +537,5 @@ async def _rent_bulk_step(telegram_id, body, req):
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
         plan["blocked"]="rent_bulk_batch_not_confirmed"
+        _save_plan(plan)
         return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
