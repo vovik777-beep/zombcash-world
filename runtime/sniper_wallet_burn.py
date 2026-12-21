@@ -180,6 +180,7 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
             mint=mint,
             remaining=amount,
             simulator=simulate_pumpportal_sell,
+            require_conclusive_routes=True,
         )
     except BurnError:
         raise
