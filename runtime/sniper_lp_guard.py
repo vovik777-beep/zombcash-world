@@ -137,7 +137,9 @@ def parse_report(payload, mint):
 
 
 class RateLimited(Exception):
-    pass
+    def __init__(self, status=None):
+        self.status = status
+        super().__init__(f"rugcheck_rate_limited_{status or 'unknown'}")
 
 
 class ProviderHTTPError(Exception):
@@ -154,11 +156,9 @@ async def _fetch_report(mint):
         headers["X-API-KEY"] = api_key
     async with ClientSession(timeout=ClientTimeout(total=2.5, connect=1.0)) as session:
         async with session.get(URL.format(mint), headers=headers, allow_redirects=False) as response:
-            if response.status == 429:
-                raise RateLimited()
-            if response.status in (401, 403, 503):
-                # Avoid a repeated burst on upstream denial/maintenance.
-                raise RateLimited()
+            if response.status in (429, 401, 403, 503):
+                # Avoid a repeated burst on upstream throttling/denial/maintenance.
+                raise RateLimited(response.status)
             if response.status != 200:
                 raise ProviderHTTPError(response.status)
             body = bytearray()
@@ -340,10 +340,10 @@ class LPGuard:
                 try:
                     payload = await self.fetch(mint)
                     result = parse_report(payload, mint)
-                except RateLimited:
+                except RateLimited as exc:
                     self.backoff_until = self.clock() + 60.0
                     self.counts["provider_backoff"] += 1
-                    result = Report(UNKNOWN, reason="http_rate_limited_or_denied")
+                    result = Report(UNKNOWN, reason=f"http_status_{exc.status}" if exc.status else "provider_rate_limited")
                 except ProviderHTTPError as exc:
                     reason = f"http_status_{exc.status}"
                     self.counts["provider_errors"] += 1
