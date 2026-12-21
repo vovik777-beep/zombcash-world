@@ -10,6 +10,7 @@ WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+PUMP_AMM_SELL_V2_DISCRIMINATOR = bytes.fromhex("5df6823ce7e940b2")
 TOKEN_PROGRAM_IDS = {
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
@@ -83,6 +84,9 @@ def _pump_amm_quote_transfer_proven(
         outer = instructions[outer_index]
         if not isinstance(outer, dict) or indexed_key(outer.get("programIdIndex")) != PUMP_AMM_PROGRAM_ID:
             continue
+        outer_data = _base58_decode(outer.get("data"))
+        if outer_data is None or not outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR):
+            continue
         outer_accounts = {
             item for item in (outer.get("accounts") or [])
             if isinstance(item, int) and not isinstance(item, bool)
@@ -98,6 +102,7 @@ def _pump_amm_quote_transfer_proven(
                 continue
             opcode = data[0]
             source_index = destination_index = None
+            mint_account_index = None
             instruction_mint = None
             amount_offset = 1
             decimals_offset = None
@@ -105,6 +110,7 @@ def _pump_amm_quote_transfer_proven(
                 source_index, destination_index = accounts[0], accounts[1]
             elif opcode == 12 and len(data) >= 10 and len(accounts) >= 4:
                 source_index, mint_index, destination_index = accounts[0], accounts[1], accounts[2]
+                mint_account_index = mint_index
                 instruction_mint = indexed_key(mint_index)
                 amount_offset, decimals_offset = 1, 9
             elif opcode == 26 and len(data) >= 19 and data[1] == 1 and len(accounts) >= 4:
@@ -118,6 +124,7 @@ def _pump_amm_quote_transfer_proven(
                 or not isinstance(destination_index, int) or isinstance(destination_index, bool)
                 or indexed_key(source_index) is None or indexed_key(destination_index) is None
                 or source_index not in outer_accounts or destination_index not in outer_accounts
+                or (mint_account_index is not None and mint_account_index not in outer_accounts)
                 or destination_index not in quote_account_indexes
                 or source_index in quote_account_indexes
                 or (instruction_mint is not None and instruction_mint != quote_mint)
