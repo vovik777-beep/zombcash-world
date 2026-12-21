@@ -25,6 +25,43 @@ def base58_encode(raw):
     return ("1" * leading_zeroes) + (encoded or ("" if leading_zeroes else "1"))
 
 
+def make_tx(*, side="buy", token_amount="1000", fee=5000):
+    if side == "buy":
+        pre_wallet, post_wallet = 10_000_000_000, 8_997_955_720
+        pre_token_lamports, post_token_lamports = 0, 2_039_280
+        pre_token_amount, post_token_amount = None, token_amount
+    else:
+        pre_wallet, post_wallet = 8_997_955_000, 9_999_989_280
+        pre_token_lamports, post_token_lamports = 2_039_280, 0
+        pre_token_amount, post_token_amount = token_amount, None
+
+    def token_entry(amount):
+        if amount is None:
+            return None
+        return {
+            "accountIndex": 1,
+            "mint": MINT,
+            "owner": WALLET,
+            "uiTokenAmount": {"amount": str(int(float(amount))), "decimals": 0, "uiAmountString": str(amount)},
+        }
+
+    pre = [token_entry(pre_token_amount)] if pre_token_amount is not None else []
+    post = [token_entry(post_token_amount)] if post_token_amount is not None else []
+    return {
+        "slot": 123,
+        "blockTime": 1788976012,
+        "transaction": {"message": {"accountKeys": [WALLET, TOKEN_ACCOUNT]}},
+        "meta": {
+            "err": None,
+            "fee": fee,
+            "preBalances": [pre_wallet, pre_token_lamports],
+            "postBalances": [post_wallet, post_token_lamports],
+            "preTokenBalances": pre,
+            "postTokenBalances": post,
+        },
+    }
+
+
 def make_pump_amm_token_quote_tx(
     *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
     gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
