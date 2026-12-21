@@ -111,10 +111,11 @@ class Background(unittest.IsolatedAsyncioTestCase):
 
         fetch.assert_not_awaited()
         stats = guard.snapshot()
-        self.assertEqual(stats["requests"], 0)
+        self.assertEqual(stats.get("requests", 0), 0)
         self.assertEqual(stats.get("unverified", 0), 0)
         self.assertEqual(stats.get("unknown_reason_curve_only_markets", 0), 0)
         self.assertEqual(stats["queued"], 0)
+        self.assertEqual(stats.get("pumpfun_skipped_queued", 0), 0)
 
     async def test_expiry_and_provider_backoff(self):
         clock = [100.]
