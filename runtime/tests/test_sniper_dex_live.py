@@ -60,13 +60,17 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("pg_catalog.pg_input_is_valid", migration)
         self.assertIn("t.source <> 'legacy_unattributed'", migration)
 
-    def test_boost_listing_reentry_only_after_non_loss_close(self):
+    def test_boost_listing_reentry_uses_latest_position_result(self):
         migration = (
             Path(__file__).resolve().parents[1]
-            / "supabase/migrations/20261221235000_sniper_boost_listing_reentry_after_profit.sql"
+            / "supabase/migrations/20261222001500_sniper_boost_listing_latest_position_loss_gate.sql"
         ).read_text(encoding="utf-8")
         self.assertIn("p.status IN ('buy_pending','open','sell_pending','parked')", migration)
-        self.assertIn("(p.status='closed' AND p.net_pnl_sol < 0)", migration)
+        self.assertIn("p.status='closed' AND p.net_pnl_sol < 0", migration)
+        self.assertIn("interval '5 minutes'", migration)
+        self.assertIn("coalesce(p.closed_at,p.updated_at,p.opened_at,p.created_at)", migration)
+        self.assertIn("newer.telegram_id=p.telegram_id AND newer.mint=p.mint", migration)
+        self.assertIn("coalesce(newer.closed_at,newer.updated_at,newer.opened_at,newer.created_at)", migration)
         self.assertIn("o.status IN ('prepared','broadcasting','submitted','unknown')", migration)
         self.assertIn("o.status='confirmed' AND NOT EXISTS", migration)
         self.assertNotIn("FROM sniper.live_orders_archive", migration)
