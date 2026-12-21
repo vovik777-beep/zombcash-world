@@ -19,7 +19,6 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
-from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader, to_bytes_versioned
