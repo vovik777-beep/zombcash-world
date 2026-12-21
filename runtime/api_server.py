@@ -4610,6 +4610,36 @@ async def sniper_wallet_parked_burn(request):
         return web.json_response({"error": "parked_burn_unavailable"}, status=502)
 
 
+
+
+async def sniper_wallet_parked_burn_preflight(request):
+    """Read-only BURN readiness check; this endpoint never broadcasts."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    try:
+        from sniper_wallet_burn import BurnError, handle_parked_burn_preflight
+        result = await handle_parked_burn_preflight(int(telegram_id), body, _supabase_request)
+        return web.json_response(result, status=200 if result.get("ok") else 409,
+                                 headers={"Cache-Control": "no-store"})
+    except BurnError as exc:
+        code = exc.code
+        status = 409 if code in {"current_parked_position_not_found", "confirmed_token_balance_empty",
+            "confirmed_balance_below_tracked_parked_quantity", "parked_position_quantity_exceeds_token_precision"} else 503
+        return web.json_response({"error": code, "status": "blocked", "broadcasted": False},
+                                 status=status, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Parked burn preflight failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "parked_burn_preflight_unavailable", "broadcasted": False},
+                                 status=502, headers={"Cache-Control": "no-store"})
+
+
 async def sniper_wallet_activity(request):
     """Return confirmed wallet transactions with read-only native SOL accounting."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -6198,6 +6228,7 @@ app.router.add_post("/api/sniper/wallet/withdraw", sniper_wallet_withdraw)
 app.router.add_get("/api/sniper/wallet/withdrawal-status", sniper_wallet_withdrawal_status)
 app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
 app.router.add_post("/api/sniper/wallet/parked-burn", sniper_wallet_parked_burn)
+app.router.add_post("/api/sniper/wallet/parked-burn-preflight", sniper_wallet_parked_burn_preflight)
 app.router.add_get("/api/sniper/wallet/activity", sniper_wallet_activity)
 app.router.add_get("/api/sniper/wallet/reconciliation", sniper_wallet_reconciliation_state)
 app.router.add_post("/api/sniper/wallet/reconciliation/baseline", sniper_wallet_reconciliation_baseline)
