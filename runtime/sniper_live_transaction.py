@@ -31,7 +31,7 @@ def _base58_decode(value: Any) -> bytes | None:
         return None
     raw = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
     leading_zeroes = len(value) - len(value.lstrip("1"))
-    return (b"\\x00" * leading_zeroes) + raw
+    return (b"\x00" * leading_zeroes) + raw
 
 
 def _pump_amm_quote_transfer_proven(
