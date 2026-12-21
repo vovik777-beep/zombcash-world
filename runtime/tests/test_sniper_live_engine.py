@@ -415,7 +415,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(chunk, Decimal("6208.755170"))
         self.assertEqual(unit, Decimal("0.000001"))
-        self.assertEqual(selected_pool, "shrine")
+        self.assertEqual(selected_pool, "shrine:" + pool_address)
         self.assertIn((pool_address, 6208.75517), simulated)
         self.assertNotIn((pool_address, 3104.377585), simulated)
 
