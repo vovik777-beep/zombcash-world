@@ -118,3 +118,14 @@ def test_parked_burn_precondition_conflicts_return_http_409():
     ):
         assert f'"{code}"' in route
     assert "status = 409 if code in {" in route
+
+def test_burn_requires_conclusive_sell_route_checks():
+    burn = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    engine = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
+    preflight = burn.split("async def _preflight_no_safe_sell(", 1)[1].split(
+        "async def reconcile_burn_status(", 1
+    )[0]
+    assert "require_conclusive_routes=True" in preflight
+    assert "route_check_inconclusive = True" in engine
+    assert 'raise RuntimeError("live_sell_route_check_inconclusive")' in engine
+    assert "live_sell_route_check_inconclusive" in preflight
