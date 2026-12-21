@@ -77,7 +77,13 @@ def make_pump_amm_token_quote_tx(
     tx["transaction"]["message"]["instructions"] = [{
         "programIdIndex": 5,
         "accounts": [3, 0, 1, 2, 4, 6, 7],
-        "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
+        "data": base58_encode(
+            (
+                bytes.fromhex("1c92de7726c469d5")
+                if pump_sell_version == "v3"
+                else bytes.fromhex("5df6823ce7e940b2")
+            ) + bytes.fromhex("6ea98f3700000000016e000000000000")
+        ),
     }]
     tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0, 0]
     tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0, 0]
