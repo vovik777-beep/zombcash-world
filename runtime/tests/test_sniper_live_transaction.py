@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from sniper_live_transaction import extract_live_fill
 
@@ -10,6 +11,7 @@ TOKEN_ACCOUNT = "22222222222222222222222222222222"
 OPENAI_MINT = "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF"
 PUMP_AMM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+TOKEN_CLASSIC = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 
 
 def base58_encode(raw):
@@ -23,11 +25,15 @@ def base58_encode(raw):
     return ("1" * leading_zeroes) + (encoded or ("" if leading_zeroes else "1"))
 
 
-def make_pump_amm_token_quote_tx():
+def make_pump_amm_token_quote_tx(
+    *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
+    gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
+    transfer_kind="checked_with_fee",
+):
     tx = make_tx(side="sell")
     tx["transaction"]["message"]["accountKeys"] = [
         WALLET, TOKEN_ACCOUNT, "33333333333333333333333333333333",
-        "44444444444444444444444444444444", OPENAI_MINT, PUMP_AMM, TOKEN_2022,
+        "44444444444444444444444444444444", quote_mint, PUMP_AMM, token_program,
     ]
     tx["transaction"]["message"]["instructions"] = [{
         "programIdIndex": 5,
@@ -40,60 +46,29 @@ def make_pump_amm_token_quote_tx():
         "accountIndex": 1, "mint": MINT, "owner": WALLET,
         "uiTokenAmount": {"amount": "1000", "decimals": 0, "uiAmountString": "1000"},
     }]
+    net_ui = str(Decimal(net_amount) / (Decimal(10) ** quote_decimals))
     tx["meta"]["postTokenBalances"] = [{
-        "accountIndex": 2, "mint": OPENAI_MINT, "owner": WALLET,
-        "uiTokenAmount": {"amount": "28871", "decimals": 9, "uiAmountString": "0.000028871"},
+        "accountIndex": 2, "mint": quote_mint, "owner": WALLET,
+        "uiTokenAmount": {"amount": str(net_amount), "decimals": quote_decimals, "uiAmountString": net_ui},
     }]
-    # Token-2022 TransferCheckedWithFee: opcode 26, sub-opcode 1,
-    # gross amount 29237, decimals 9, transfer fee 366 raw units.
-    transfer_data = base58_encode(bytes([26, 1]) + (29237).to_bytes(8, "little") + bytes([9]) + (366).to_bytes(8, "little"))
+    if transfer_kind == "checked_with_fee":
+        raw_data = bytes([26, 1]) + int(gross_amount).to_bytes(8, "little") + bytes([quote_decimals]) + int(transfer_fee).to_bytes(8, "little")
+        accounts = [3, 4, 2, 0]
+    elif transfer_kind == "transfer":
+        raw_data = bytes([3]) + int(gross_amount).to_bytes(8, "little")
+        accounts = [3, 2, 0]
+    else:
+        raise AssertionError("unsupported transfer fixture")
     tx["meta"]["innerInstructions"] = [{
         "index": 0,
         "instructions": [{
             "programIdIndex": 6,
-            "accounts": [3, 4, 2, 0],
-            "data": transfer_data,
+            "accounts": accounts,
+            "data": base58_encode(raw_data),
         }],
     }]
     return tx
 
-
-
-def make_tx(*, side="buy", token_amount="1000", fee=5000):
-    if side == "buy":
-        pre_wallet, post_wallet = 10_000_000_000, 8_997_955_720
-        pre_token_lamports, post_token_lamports = 0, 2_039_280
-        pre_token_amount, post_token_amount = None, token_amount
-    else:
-        pre_wallet, post_wallet = 8_997_955_000, 9_999_989_280
-        pre_token_lamports, post_token_lamports = 2_039_280, 0
-        pre_token_amount, post_token_amount = token_amount, None
-
-    def token_entry(amount):
-        if amount is None:
-            return None
-        return {
-            "accountIndex": 1,
-            "mint": MINT,
-            "owner": WALLET,
-            "uiTokenAmount": {"amount": str(int(float(amount))), "decimals": 0, "uiAmountString": str(amount)},
-        }
-
-    pre = [token_entry(pre_token_amount)] if pre_token_amount is not None else []
-    post = [token_entry(post_token_amount)] if post_token_amount is not None else []
-    return {
-        "slot": 123,
-        "blockTime": 1788976012,
-        "transaction": {"message": {"accountKeys": [WALLET, TOKEN_ACCOUNT]}},
-        "meta": {
-            "err": None,
-            "fee": fee,
-            "preBalances": [pre_wallet, pre_token_lamports],
-            "postBalances": [post_wallet, post_token_lamports],
-            "preTokenBalances": pre,
-            "postTokenBalances": post,
-        },
-    }
 
 
 class LiveTransactionFillTests(unittest.TestCase):
@@ -182,21 +157,12 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
 
-    def test_sell_fill_records_usdc_quote_proceeds_without_fabricating_sol_value(self):
-        tx = make_tx(side="sell")
-        tx["meta"]["preBalances"][0] = 8_997_955_000
-        tx["meta"]["postBalances"][0] = 8_997_948_774
-        tx["meta"]["preBalances"][1] = 0
-        tx["meta"]["postBalances"][1] = 0
-        tx["transaction"]["message"]["accountKeys"].append("44444444444444444444444444444444")
-        tx["meta"]["preBalances"].append(0)
-        tx["meta"]["postBalances"].append(0)
-        tx["meta"]["postTokenBalances"].append({
-            "accountIndex": 2,
-            "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-            "owner": WALLET,
-            "uiTokenAmount": {"amount": "121571", "decimals": 6, "uiAmountString": "0.121571"},
-        })
+    def test_sell_fill_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
+        tx = make_pump_amm_token_quote_tx(
+            quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            quote_decimals=6, net_amount=121571, gross_amount=121877,
+            token_program=TOKEN_CLASSIC, transfer_kind="transfer",
+        )
         fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
         self.assertIsNotNone(fill)
         self.assertEqual(fill["tokenAmount"], "1000")
