@@ -1,6 +1,6 @@
 -- Patch the deployed dashboard definition in place instead of replacing it
 -- with a copied snapshot. This preserves current-main optimizations and fields.
--- Depends on 20261220190000_sniper_end_to_end_source_attribution.
+-- Depends on 20261221150000_sniper_end_to_end_source_attribution.
 DO $dashboard_source_attribution$
 DECLARE
   v_definition text;
