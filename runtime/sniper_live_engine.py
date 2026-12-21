@@ -2033,9 +2033,23 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             if not dex_task.done():
                                 continue
                             try:
-                                state["dexLiveEntryLastSweep"] = dex_task.result()
+                                dex_result = dex_task.result()
+                                state["dexLiveEntryLastSweep"] = dex_result
+                                log.info(
+                                    "[Sniper] DEX/Boost entry task mint=%s checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s lp_checked=%s lp_second_checked=%s lp_unlocked_first=%s lp_unlocked_second=%s lp_first_ms_avg=%s lp_first_ms_max=%s lp_second_ms_avg=%s lp_second_ms_max=%s candidate_age_max_ms=%s sweep_ms=%s",
+                                    key[1], dex_result.get("checked", 0), dex_result.get("submitted", 0),
+                                    dex_result.get("confirmed", 0), dex_result.get("unknown", 0),
+                                    dex_result.get("failed", 0), dex_result.get("errors", 0),
+                                    dex_result.get("stale", 0), dex_result.get("lp_checked", 0),
+                                    dex_result.get("lp_second_checked", 0),
+                                    dex_result.get("lp_unlocked_first", 0),
+                                    dex_result.get("lp_unlocked_second", 0),
+                                    dex_result.get("lp_first_ms_avg", 0), dex_result.get("lp_first_ms_max", 0),
+                                    dex_result.get("lp_second_ms_avg", 0), dex_result.get("lp_second_ms_max", 0),
+                                    dex_result.get("candidate_age_max_ms", 0), dex_result.get("sweep_ms", 0),
+                                )
                             except Exception as exc:
-                                log.warning("[Sniper] DEX entry lane failed (%s)", type(exc).__name__)
+                                log.warning("[Sniper] DEX entry lane failed mint=%s (%s)", key[1], type(exc).__name__)
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
