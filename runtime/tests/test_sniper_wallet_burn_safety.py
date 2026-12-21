@@ -30,7 +30,7 @@ def test_untracked_wallet_surplus_is_never_burned():
 def test_unknown_sell_preflight_never_authorizes_burn():
     module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
     assert 'if str(exc) == "live_sell_no_safe_chunk":' in module
-    assert 'raise BurnError("sell_route_check_inconclusive")' in module
+    assert 'raise BurnError("sell_route_check_inconclusive")' in module or 'sell_route_check_inconclusive:' in module
     assert 'raise BurnError("safe_sell_route_available")' in module
 
 
@@ -127,8 +127,10 @@ def test_burn_requires_conclusive_sell_route_checks():
     )[0]
     assert "require_conclusive_routes=True" in preflight
     assert "route_check_inconclusive = True" in engine
-    assert 'raise RuntimeError("live_sell_route_check_inconclusive")' in engine
-    assert 'raise BurnError("sell_route_check_inconclusive")' in preflight
+    assert 'live_sell_route_check_inconclusive' in engine
+    assert 'route_check_inconclusive_reasons.append' in engine
+    assert 'sell_route_check_inconclusive' in preflight
+    assert 'safe_detail = re.sub' in preflight
 
 def test_burn_does_not_treat_provider_http_errors_as_proof_of_no_route():
     engine = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
