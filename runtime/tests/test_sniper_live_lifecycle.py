@@ -396,6 +396,84 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         call_paths = [path for path, _ in calls]
         self.assertLess(call_paths.index("rpc/sniper_wallet_transaction_upsert"), call_paths.index("rpc/sniper_live_position_apply_fill"))
 
+    async def test_reconciler_persists_verified_token_quote_fill_atomically(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unfilled_confirmed_orders":
+                return [{
+                    "order_id": "22222222-2222-4222-8222-222222222222",
+                    "telegram_id": 123456789, "signature": "usdc-sell-sig",
+                    "mint": MINT, "side": "sell", "chain_slot": 124,
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET}
+            if path == "rpc/sniper_wallet_transaction_upsert":
+                return None
+            if path == "rpc/sniper_live_position_apply_fill_with_quote":
+                return {"positionId": "44444444-4444-4444-8444-444444444444", "status": "open"}
+            if path == "rpc/sniper_live_order_fill_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        tx = {
+            "slot": 124, "blockTime": 1788976012,
+            "transaction": {"message": {
+                "accountKeys": [
+                    WALLET, "22222222222222222222222222222222",
+                    "44444444444444444444444444444444",
+                    "55555555555555555555555555555555",
+                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+                    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                    MINT,
+                ],
+                "instructions": [{
+                    "programIdIndex": 5,
+                    "accounts": [3, 0, 1, 2, 4, 6, 7],
+                    "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
+                }],
+            }},
+            "meta": {
+                "err": None, "fee": 5000,
+                "preBalances": [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0, 0],
+                "postBalances": [8_997_948_774, 0, 0, 0, 0, 0, 0, 0],
+                "preTokenBalances": [{
+                    "accountIndex": 1, "mint": MINT, "owner": WALLET,
+                    "uiTokenAmount": {"amount": "1000", "decimals": 0, "uiAmountString": "1000"},
+                }],
+                "postTokenBalances": [{
+                    "accountIndex": 2, "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "owner": WALLET,
+                    "uiTokenAmount": {"amount": "121571", "decimals": 6, "uiAmountString": "0.121571"},
+                }],
+                "innerInstructions": [{
+                    "index": 0,
+                    "instructions": [{
+                        "programIdIndex": 6,
+                        "accounts": [3, 2, 0],
+                        "data": "3H7dHCFnzsMy",
+                    }],
+                }],
+            },
+        }
+
+        async def fetcher(signature):
+            self.assertEqual(signature, "usdc-sell-sig")
+            return tx
+
+        result = await reconcile_confirmed_live_orders(request, transaction_fetcher=fetcher)
+        self.assertEqual(result, {"checked": 1, "applied": 1, "pending": 0, "errors": 0})
+        fill_call = next(
+            payload for path, payload in calls
+            if path == "rpc/sniper_live_position_apply_fill_with_quote"
+        )
+        self.assertEqual(fill_call["p_sol_amount"], "0")
+        self.assertEqual(fill_call["p_quote_mint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        self.assertEqual(fill_call["p_quote_amount"], "0.121571")
+        self.assertEqual(fill_call["p_quote_decimals"], 6)
+        self.assertFalse(any(path == "rpc/sniper_live_position_apply_fill" for path, _ in calls))
+
     async def test_reconciler_does_not_call_chain_when_no_confirmed_orders(self):
         calls = []
         async def request(method, path, payload=None):

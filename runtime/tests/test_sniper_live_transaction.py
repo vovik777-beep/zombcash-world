@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from sniper_live_transaction import extract_live_fill
 
@@ -6,6 +7,22 @@ from sniper_live_transaction import extract_live_fill
 WALLET = "11111111111111111111111111111111"
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 TOKEN_ACCOUNT = "22222222222222222222222222222222"
+
+OPENAI_MINT = "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF"
+PUMP_AMM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+TOKEN_CLASSIC = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+
+def base58_encode(raw):
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    number = int.from_bytes(raw, "big")
+    encoded = ""
+    while number:
+        number, remainder = divmod(number, 58)
+        encoded = alphabet[remainder] + encoded
+    leading_zeroes = len(raw) - len(raw.lstrip(b"\x00"))
+    return ("1" * leading_zeroes) + (encoded or ("" if leading_zeroes else "1"))
 
 
 def make_tx(*, side="buy", token_amount="1000", fee=5000):
@@ -43,6 +60,56 @@ def make_tx(*, side="buy", token_amount="1000", fee=5000):
             "postTokenBalances": post,
         },
     }
+
+
+def make_pump_amm_token_quote_tx(
+    *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
+    gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
+    transfer_kind="checked", sold_amount_raw=1000, sold_decimals=0,
+):
+    tx = make_tx(side="sell")
+    tx["transaction"]["message"]["accountKeys"] = [
+        WALLET, TOKEN_ACCOUNT, "33333333333333333333333333333333",
+        "44444444444444444444444444444444", quote_mint, PUMP_AMM, token_program, MINT,
+    ]
+    tx["transaction"]["message"]["instructions"] = [{
+        "programIdIndex": 5,
+        "accounts": [3, 0, 1, 2, 4, 6, 7],
+        "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
+    }]
+    tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0, 0]
+    tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0, 0]
+    sold_ui = str(Decimal(sold_amount_raw) / (Decimal(10) ** sold_decimals))
+    tx["meta"]["preTokenBalances"] = [{
+        "accountIndex": 1, "mint": MINT, "owner": WALLET,
+        "uiTokenAmount": {"amount": str(sold_amount_raw), "decimals": sold_decimals, "uiAmountString": sold_ui},
+    }]
+    net_ui = str(Decimal(net_amount) / (Decimal(10) ** quote_decimals))
+    tx["meta"]["postTokenBalances"] = [{
+        "accountIndex": 2, "mint": quote_mint, "owner": WALLET,
+        "uiTokenAmount": {"amount": str(net_amount), "decimals": quote_decimals, "uiAmountString": net_ui},
+    }]
+    if transfer_kind == "checked":
+        raw_data = bytes([12]) + int(gross_amount).to_bytes(8, "little") + bytes([quote_decimals])
+        accounts = [3, 4, 2, 0]
+    elif transfer_kind == "checked_with_fee":
+        raw_data = bytes([26, 1]) + int(gross_amount).to_bytes(8, "little") + bytes([quote_decimals]) + int(transfer_fee).to_bytes(8, "little")
+        accounts = [3, 4, 2, 0]
+    elif transfer_kind == "transfer":
+        raw_data = bytes([3]) + int(gross_amount).to_bytes(8, "little")
+        accounts = [3, 2, 0]
+    else:
+        raise AssertionError("unsupported transfer fixture")
+    tx["meta"]["innerInstructions"] = [{
+        "index": 0,
+        "instructions": [{
+            "programIdIndex": 6,
+            "accounts": accounts,
+            "data": base58_encode(raw_data),
+        }],
+    }]
+    return tx
+
 
 
 class LiveTransactionFillTests(unittest.TestCase):
@@ -131,7 +198,56 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
 
-    def test_sell_with_non_sol_quote_token_increase_stays_unreconciled(self):
+    def test_sell_fill_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
+        tx = make_pump_amm_token_quote_tx(
+            quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            quote_decimals=6, net_amount=121571, gross_amount=121877,
+            token_program=TOKEN_CLASSIC, transfer_kind="transfer",
+            sold_amount_raw=24555125, sold_decimals=6,
+        )
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "24.555125")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["priceSol"], "0")
+        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        self.assertEqual(fill["quoteAmount"], "0.121571")
+        self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_sell_accepts_nonstable_quote_only_when_pump_amm_transfers_it_to_wallet(self):
+        tx = make_pump_amm_token_quote_tx(sold_amount_raw=932161902, sold_decimals=6)
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "932.161902")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["quoteMint"], OPENAI_MINT)
+        self.assertEqual(fill["quoteAmount"], "0.000028871")
+        self.assertEqual(fill["quoteDecimals"], 9)
+
+    def test_sell_rejects_token_transfer_under_non_sell_pump_amm_instruction(self):
+        tx = make_pump_amm_token_quote_tx()
+        tx["transaction"]["message"]["instructions"][0]["data"] = "1"
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_sell_rejects_quote_transfer_from_pump_sell_of_another_mint(self):
+        tx = make_pump_amm_token_quote_tx()
+        tx["transaction"]["message"]["instructions"][0]["accounts"].remove(7)
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_sell_rejects_nonstable_quote_if_transfer_source_is_not_in_swap_accounts(self):
+        tx = make_pump_amm_token_quote_tx()
+        tx["transaction"]["message"]["instructions"][0]["accounts"].remove(3)
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_sell_rejects_nonstable_quote_if_gross_swap_transfer_does_not_cover_wallet_delta(self):
+        tx = make_pump_amm_token_quote_tx()
+        # The transaction only transfers 0.000010000 OPENAI, but the wallet
+        # balance delta claims 0.000028871; an incomplete pool transfer is rejected.
+        transfer_data = base58_encode(bytes([26, 1]) + (10000).to_bytes(8, "little") + bytes([9]) + (0).to_bytes(8, "little"))
+        tx["meta"]["innerInstructions"][0]["instructions"][0]["data"] = transfer_data
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_sell_rejects_stablecoin_delta_without_swap_transfer_proof(self):
         tx = make_tx(side="sell")
         tx["meta"]["preBalances"][0] = 8_997_955_000
         tx["meta"]["postBalances"][0] = 8_997_948_774
@@ -143,6 +259,23 @@ class LiveTransactionFillTests(unittest.TestCase):
         tx["meta"]["postTokenBalances"].append({
             "accountIndex": 2,
             "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "owner": WALLET,
+            "uiTokenAmount": {"amount": "121571", "decimals": 6, "uiAmountString": "0.121571"},
+        })
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_sell_with_unrecognized_quote_token_increase_stays_unreconciled(self):
+        tx = make_tx(side="sell")
+        tx["meta"]["preBalances"][0] = 8_997_955_000
+        tx["meta"]["postBalances"][0] = 8_997_948_774
+        tx["meta"]["preBalances"][1] = 0
+        tx["meta"]["postBalances"][1] = 0
+        tx["transaction"]["message"]["accountKeys"].append("44444444444444444444444444444444")
+        tx["meta"]["preBalances"].append(0)
+        tx["meta"]["postBalances"].append(0)
+        tx["meta"]["postTokenBalances"].append({
+            "accountIndex": 2,
+            "mint": "So11111111111111111111111111111111111111113",
             "owner": WALLET,
             "uiTokenAmount": {"amount": "1000000", "decimals": 6, "uiAmountString": "1"},
         })
