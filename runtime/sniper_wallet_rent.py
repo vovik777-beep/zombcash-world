@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -30,6 +31,10 @@ from sniper_wallet_reconciliation import wallet_transaction_delta
 log = logging.getLogger("zombcash.wallet_rent")
 CONTROL = "rpc/sniper_wallet_rent_control"
 RESERVE_LAMPORTS = 5_000_000
+# A bulk approval is a short-lived, server-owned exact snapshot. Only the client
+# drives one step at a time; no background signing or new accounts are added.
+BULK_PLAN_TTL = 45 * 60
+_BULK_PLANS = {}
 
 
 async def _control(req, telegram_id, action, **fields):
@@ -104,7 +109,52 @@ def _preview_hash(items, fee):
                                      sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-async def _build_close_preview(telegram_id, req):
+async def _quote_batch(items, wallet_id):
+    recent = await _rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
+    blockhash = Hash.from_string(recent["value"]["blockhash"])
+    last_valid_height = recent["value"].get("lastValidBlockHeight")
+    if type(last_valid_height) is not int or last_valid_height <= 0:
+        raise ReclaimRejected("rent_blockhash_expiry_unavailable")
+    instructions = _instructions(items, burn=False)
+    message = Message.new_with_blockhash(instructions, Pubkey.from_string(WALLET), blockhash)
+    quote = await _rpc("getFeeForMessage", [base64.b64encode(bytes(message)).decode("ascii"),
+                                          {"commitment": "confirmed"}])
+    fee = quote.get("value") if isinstance(quote, dict) else None
+    gross = sum(item["rent"] for item in items)
+    if type(fee) is not int or not 0 < fee <= MAX_FEE or gross <= fee:
+        raise ReclaimRejected("rent_fee_quote_unavailable_or_not_profitable")
+    balance = await _rpc("getBalance", [WALLET, {"commitment": "confirmed"}])
+    available = isinstance(balance, dict) and type(balance.get("value")) is int and balance["value"] >= fee + RESERVE_LAMPORTS
+    return {"grossLamports": gross, "feeLamports": fee, "netLamports": gross-fee,
+            "canExecute": bool(available)}, (items, blockhash, instructions, wallet_id, last_valid_height)
+
+
+def _register_bulk_plan(telegram_id, wallet_id, items, fee):
+    now = time.monotonic()
+    for key, plan in list(_BULK_PLANS.items()):
+        if (now >= plan["expires"] or (plan["telegram_id"]==int(telegram_id) and plan["pending_id"] is None)) and not plan["lock"].locked():
+            _BULK_PLANS.pop(key, None)
+    # Avoid unbounded memory use. An existing plan is never silently replaced
+    # while its step is running; a new scan requires a fresh user approval.
+    if len(_BULK_PLANS) >= 12:
+        raise ReclaimRejected("rent_bulk_plan_capacity_wait")
+    plan_id = str(uuid.uuid4())
+    batches = [items[i:i+MAX_BATCH] for i in range(0,len(items),MAX_BATCH)]
+    gross = sum(item["rent"] for item in items)
+    # Each close-only transaction has one signer. Requote before every send;
+    # stop if the live fee exceeds the approved per-batch ceiling.
+    fee_total = fee*len(batches)
+    if gross <= fee_total:
+        raise ReclaimRejected("rent_bulk_not_profitable")
+    _BULK_PLANS[plan_id] = {"telegram_id":int(telegram_id),"wallet_id":str(wallet_id),
+        "batches":batches,"fee_cap":fee,"expires":now+BULK_PLAN_TTL,"index":0,
+        "accounts":len(items),"gross":gross,"fee":0,"net":0,"confirmed":0,
+        "pending_id":None,"last":None,"blocked":None,"lock":asyncio.Lock()}
+    return {"bulkPlanId":plan_id,"bulkBatches":len(batches),"bulkFeeLamports":fee_total,
+            "bulkNetLamports":gross-fee_total,"bulkAccounts":len(items)}
+
+
+async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     db = await _control(req, telegram_id, "scan")
     if db.get("ok") is not True or db.get("public_key") != WALLET:
         raise ReclaimRejected("rent_managed_wallet_not_allowlisted")
@@ -127,32 +177,19 @@ async def _build_close_preview(telegram_id, req):
         return {"ok": True, "wallet": WALLET, "accounts": 0, "totalAccounts": 0,
                 "grossLamports": 0, "totalGrossLamports": 0, "feeLamports": 0,
                 "netLamports": 0, "canExecute": False, "request": _public_status(db.get("request"))}, None
-    recent = await _rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
-    blockhash = Hash.from_string(recent["value"]["blockhash"])
-    last_valid_height = recent["value"].get("lastValidBlockHeight")
-    if type(last_valid_height) is not int or last_valid_height <= 0:
-        raise ReclaimRejected("rent_blockhash_expiry_unavailable")
-    instructions = _instructions(items, burn=False)
-    message = Message.new_with_blockhash(instructions, Pubkey.from_string(WALLET), blockhash)
-    quote = await _rpc("getFeeForMessage", [base64.b64encode(bytes(message)).decode("ascii"),
-                                          {"commitment": "confirmed"}])
-    fee = quote.get("value") if isinstance(quote, dict) else None
-    gross = sum(item["rent"] for item in items)
-    if type(fee) is not int or not 0 < fee <= MAX_FEE or gross <= fee:
-        raise ReclaimRejected("rent_fee_quote_unavailable_or_not_profitable")
-    balance = await _rpc("getBalance", [WALLET, {"commitment": "confirmed"}])
-    available = isinstance(balance, dict) and type(balance.get("value")) is int and balance["value"] >= fee + RESERVE_LAMPORTS
+    quote, bundle = await _quote_batch(items, db["wallet_id"])
     response = {"ok": True, "wallet": WALLET, "accounts": len(items), "totalAccounts": len(all_items),
-                "grossLamports": gross, "totalGrossLamports": total, "feeLamports": fee,
-                "netLamports": gross-fee, "canExecute": bool(available),
-                "reason": None if available else "fee_reserve_unavailable",
-                "previewId": _preview_hash(items, fee),
+                **quote, "totalGrossLamports": total,
+                "reason": None if quote["canExecute"] else "fee_reserve_unavailable",
+                "previewId": _preview_hash(items, quote["feeLamports"]),
                 "request": _public_status(db.get("request"))}
-    return response, (items, blockhash, instructions, db["wallet_id"], last_valid_height)
+    if include_bulk and quote["canExecute"]:
+        response.update(_register_bulk_plan(telegram_id, db["wallet_id"], all_items, quote["feeLamports"]))
+    return response, bundle
 
 
 async def rent_preview(telegram_id, req):
-    response, _ = await _build_close_preview(telegram_id, req)
+    response, _ = await _build_close_preview(telegram_id, req, include_bulk=True)
     return response
 
 
@@ -231,6 +268,8 @@ async def rent_status(telegram_id, req):
 
 
 async def rent_execute(telegram_id, body, req):
+    if isinstance(body,dict) and body.get("confirmation") == "RECLAIM ALL EMPTY ACCOUNTS":
+        return await _rent_bulk_step(telegram_id, body, req)
     if not isinstance(body, dict) or body.get("confirmation") != "RECLAIM EMPTY ACCOUNTS":
         raise ReclaimRejected("explicit_rent_confirmation_required")
     try:
@@ -244,6 +283,10 @@ async def rent_execute(telegram_id, body, req):
     preview, bundle = await _build_close_preview(telegram_id, req)
     if not preview.get("canExecute") or bundle is None or preview.get("previewId") != body.get("previewId"):
         raise ReclaimRejected("rent_preview_changed_refresh_required")
+    return await _execute_close_bundle(telegram_id, req, request_id, preview, bundle)
+
+
+async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
     items, blockhash, instructions, wallet_id, last_valid_height = bundle
     claim = await _control(req, telegram_id, "claim", request_id=request_id, items=items, fee=preview["feeLamports"])
     if claim.get("new_claim") is not True or str(claim.get("request_id")) != request_id:
@@ -301,3 +344,91 @@ async def rent_execute(telegram_id, body, req):
             except Exception:
                 pass
         raise
+
+
+
+def _bulk_state(plan, status, *, error=None, request=None):
+    return {"ok":status in ("running","complete"),"bulk":{
+        "status":status,"nextBatch":plan["index"],"totalBatches":len(plan["batches"]),
+        "confirmedAccounts":plan["confirmed"],"totalAccounts":plan["accounts"],
+        "netLamports":plan["net"],"feeLamports":plan["fee"],"grossLamports":plan["gross"],
+        "error":error}, "request":request or plan["last"],"error":error}
+
+
+def _advance_bulk(plan, request):
+    items = plan["batches"][plan["index"]]
+    gross = sum(item["rent"] for item in items)
+    fee, net = request.get("feeLamports"), request.get("netLamports")
+    if (request.get("requestId") != plan["pending_id"] or request.get("status") != "confirmed"
+            or request.get("accounts") != len(items) or type(fee) is not int or type(net) is not int
+            or not 0 < fee <= plan["fee_cap"] or net <= 0 or net+fee != gross):
+        plan["blocked"] = "rent_bulk_receipt_mismatch"
+        return _bulk_state(plan,"blocked",error=plan["blocked"],request=request)
+    plan["index"] += 1
+    plan["confirmed"] += len(items)
+    plan["fee"] += fee
+    plan["net"] += net
+    plan["last"] = request
+    plan["pending_id"] = None
+    return _bulk_state(plan,"complete" if plan["index"]==len(plan["batches"]) else "running")
+
+
+async def _rent_bulk_step(telegram_id, body, req):
+    # No account/recipient/fee supplied by the browser. All come from the
+    # server-issued exact snapshot, and each batch still uses the durable DB claim.
+    plan_id = body.get("bulkPlanId")
+    index = body.get("batchIndex")
+    plan = _BULK_PLANS.get(plan_id) if isinstance(plan_id,str) else None
+    if (not plan or plan["telegram_id"]!=int(telegram_id) or type(index) is not int
+            or index<0 or time.monotonic()>=plan["expires"]):
+        raise ReclaimRejected("rent_bulk_plan_expired_recalculate")
+    async with plan["lock"]:
+        if time.monotonic()>=plan["expires"]:
+            raise ReclaimRejected("rent_bulk_plan_expired_recalculate")
+        if plan["blocked"]:
+            return _bulk_state(plan,"blocked",error=plan["blocked"])
+        if plan["index"]==len(plan["batches"]):
+            return _bulk_state(plan,"complete")
+        if index!=plan["index"]:
+            # A duplicated or out-of-order request never signs another batch.
+            return _bulk_state(plan,"blocked",error="rent_bulk_step_out_of_order")
+        if plan["pending_id"]:
+            # Reconcile existing signature only. Never repeat a send even if the
+            # caller lost the original HTTP response or refreshed its page.
+            result=await rent_status(telegram_id,req)
+            request=result.get("request")
+            if not request or request.get("requestId")!=plan["pending_id"]:
+                plan["blocked"]="rent_bulk_pending_receipt_unavailable"
+                return _bulk_state(plan,"blocked",error=plan["blocked"])
+            if request.get("status")=="confirmed":
+                return _advance_bulk(plan,request)
+            if request.get("status") in ("claimed","signed"):
+                return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
+            plan["blocked"]="rent_bulk_batch_not_confirmed"
+            return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
+        # First recheck wallet and prior operation. All account eligibility is
+        # independently enforced by the existing claim function inside the DB.
+        db=await _control(req,telegram_id,"status")
+        if (db.get("ok") is not True or db.get("public_key")!=WALLET
+                or str(db.get("wallet_id"))!=plan["wallet_id"] or _is_active(db.get("request"))):
+            return _bulk_state(plan,"blocked",error="rent_bulk_wallet_or_pending_changed")
+        items=plan["batches"][index]
+        # Recheck this exact set of accounts, never perform another full wallet
+        # scan inside the loop. No newly empty account enters the approval.
+        for item,account in zip(items,await _accounts(items)):
+            _verified_account(item,account,burn=False)
+        quote,bundle=await _quote_batch(items,plan["wallet_id"])
+        if not quote["canExecute"] or quote["feeLamports"]>plan["fee_cap"]:
+            plan["blocked"]="rent_bulk_fee_or_reserve_changed"
+            return _bulk_state(plan,"blocked",error=plan["blocked"])
+        request_id=str(uuid.uuid5(uuid.UUID(plan_id),f"batch:{index}"))
+        plan["pending_id"]=request_id
+        result=await _execute_close_bundle(telegram_id,req,request_id,quote,bundle)
+        request=result.get("request")
+        if request and request.get("requestId")==request_id:
+            if request.get("status")=="confirmed":
+                return _advance_bulk(plan,request)
+            if request.get("status") in ("claimed","signed"):
+                return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
+        plan["blocked"]="rent_bulk_batch_not_confirmed"
+        return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
