@@ -129,3 +129,14 @@ def test_burn_requires_conclusive_sell_route_checks():
     assert "route_check_inconclusive = True" in engine
     assert 'raise RuntimeError("live_sell_route_check_inconclusive")' in engine
     assert 'raise BurnError("sell_route_check_inconclusive")' in preflight
+
+def test_burn_does_not_treat_provider_http_errors_as_proof_of_no_route():
+    engine = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
+    route_check = engine.split("async def _prepare_safe_live_sell_chunk(", 1)[1].split(
+        "async def _submit_live_sell_in_chunks(", 1
+    )[0]
+    assert '"no_route"' in route_check
+    assert '"insufficient_liquidity"' in route_check
+    assert '"http_400"' not in route_check
+    assert '"http_404"' not in route_check
+    assert 'if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:' in route_check
