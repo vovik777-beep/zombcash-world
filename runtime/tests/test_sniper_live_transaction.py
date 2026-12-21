@@ -65,7 +65,7 @@ def make_tx(*, side="buy", token_amount="1000", fee=5000):
 
 
 def make_pump_amm_token_quote_tx(
-    *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
+    *, pump_sell_version="v2", quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
     gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
     transfer_kind="checked", sold_amount_raw=1000, sold_decimals=0,
 ):
@@ -211,6 +211,29 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["tokenAmount"], "1000")
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
+
+    def test_sell_v3_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
+        tx = make_pump_amm_token_quote_tx(
+            pump_sell_version="v3",
+            quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            quote_decimals=6, net_amount=121571, gross_amount=121877,
+            token_program=TOKEN_CLASSIC, transfer_kind="transfer",
+            sold_amount_raw=24555125, sold_decimals=6,
+        )
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "24.555125")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        self.assertEqual(fill["quoteAmount"], "0.121571")
+        self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_sell_v3_rejects_quote_transfer_without_matching_wallet_credit(self):
+        tx = make_pump_amm_token_quote_tx(
+            pump_sell_version="v3",
+            net_amount=28871, gross_amount=10000,
+        )
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
     def test_sell_fill_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
         tx = make_pump_amm_token_quote_tx(
