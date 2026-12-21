@@ -503,6 +503,12 @@ async def _prepare_safe_live_sell_chunk(
                         route_detail = "http_400"
                     elif "http 5" in error_text or "status=5" in error_text:
                         route_detail = "http_5xx"
+                    elif re.fullmatch(r"(?:pumpportal|jupiter|shrine|solana)_[a-z0-9_]{1,72}", error_text):
+                        # Provider adapters raise stable, code-only LiveExecutionError
+                        # identifiers. Preserve these allowlisted codes so BURN
+                        # diagnostics distinguish auth/config, HTTP and RPC failures.
+                        # Never surface arbitrary exception text, URLs, headers or payloads.
+                        route_detail = error_text
                     else:
                         route_detail = type(exc).__name__.lower()
                     route_check_inconclusive_reasons.append(f"{pool}:{route_detail}")
