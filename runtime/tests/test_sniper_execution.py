@@ -28,6 +28,7 @@ from sniper_execution import (
     execute_shrine_local_trade,
     _token_amount_to_base_units,
     _jupiter_order_query_params,
+    _jupiter_safe_error_suffix,
     _sign_jupiter_transaction,
     _sign_versioned_transaction,
     _build_signed_pumpportal_transaction,
@@ -1207,3 +1208,23 @@ class JupiterOrderQueryParameterTests(unittest.TestCase):
         )
         self.assertNotIn("priorityFeeLamports", params)
         self.assertNotIn("broadcastFeeType", params)
+
+
+class JupiterSafeErrorDiagnosticTests(unittest.TestCase):
+    def test_machine_error_code_is_preserved_safely(self):
+        self.assertEqual(
+            _jupiter_safe_error_suffix({"code": "TOKEN_NOT_TRADABLE"}, "ignored"),
+            "_token_not_tradable",
+        )
+
+    def test_human_error_maps_to_allowlisted_category(self):
+        self.assertEqual(
+            _jupiter_safe_error_suffix({}, "Token is not tradable for this route"),
+            "_token_not_tradable",
+        )
+
+    def test_unknown_error_does_not_leak_provider_text(self):
+        self.assertEqual(
+            _jupiter_safe_error_suffix({}, "wallet=secret-token-123 request-id=abc"),
+            "_provider_rejected",
+        )
