@@ -349,11 +349,22 @@ async def process_live_entry_candidates(
                 "pump_curve_real_reserves_below_minimum", "pump_curve_non_sol_quote_unsupported",
                 "pump_buy_cost_simulation_rejected", "pump_buy_cost_over_cap",
                 "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
+                "boost_listing_entry_not_authorized", "boost_listing_candidate_not_currently_authorized",
+                "boost_listing_amount_mismatch",
                 "dex_mint_safety_unverified", "dex_mint_authority_active",
                 "dex_mint_layout_unverified", "dex_mint_extension_unsafe",
             }
             reason = detail if detail in safe_codes else type(exc).__name__
-            log.warning("Live entry candidate failed (%s)", reason)
+            # Include only non-secret candidate context. This is essential for
+            # diagnosing last-mile source authorization races without logging
+            # wallet data, signed transactions, or provider response bodies.
+            log.warning(
+                "Live entry candidate failed (%s) mint=%s route=%s amount=%s",
+                reason,
+                str(row.get("mint") or "")[:64],
+                str(row.get("execution_route") or "pump")[:24],
+                str(row.get("max_trade_sol") or "")[:32],
+            )
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
