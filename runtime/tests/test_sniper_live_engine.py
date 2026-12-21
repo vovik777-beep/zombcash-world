@@ -1169,7 +1169,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                     "created_at": (NOW - timedelta(minutes=10)).isoformat(),
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111"}
+                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed"}
             if path == "rpc/sniper_live_order_transition":
                 return {"status": "failed"}
             if path == "rpc/sniper_live_exit_retry_allowed":
@@ -1228,7 +1228,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111"}
+                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed"}
             if path == "rpc/sniper_user_settings_get":
                 return {"max_slippage_bps": 300}
             if path == "rpc/sniper_wallet_get":
@@ -1278,7 +1278,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111"}
+                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed"}
             if path == "rpc/sniper_live_order_transition":
                 return {"status": "failed"}
             if path == "rpc/sniper_user_settings_get":
@@ -1956,3 +1956,4 @@ class LiveExitPositionRetentionTests(unittest.TestCase):
         self.assertIn("rpc/sniper_live_position_park_after_exit_failure", engine)
         self.assertIn('if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:', engine)
         self.assertIn("Provider/RPC/network failures do not start the timer and never", engine)
+
