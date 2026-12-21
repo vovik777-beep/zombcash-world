@@ -327,21 +327,25 @@ async def reconcile_unknown_live_orders(
                 if not isinstance(wallet, dict) or not wallet.get("publicKey") or not wallet.get("walletId"):
                     pending += 1
                     continue
-                created_at = order.get("created_at")
-                created_dt = None
-                if isinstance(created_at, str):
+                # Anchor reconciliation to the actual broadcast start when
+                # available. The old 120s look-back could include a previous
+                # successful SELL for the same mint and falsely classify it as
+                # ambiguous activity for this still-signatureless order.
+                order_started_at = order.get("broadcast_started_at") or order.get("created_at")
+                started_dt = None
+                if isinstance(order_started_at, str):
                     try:
-                        created_dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                        started_dt = datetime.fromisoformat(order_started_at.replace("Z", "+00:00"))
                     except ValueError:
                         pass
-                if created_dt is None:
+                if started_dt is None:
                     pending += 1
                     continue
-                if created_dt.tzinfo is None:
-                    created_dt = created_dt.replace(tzinfo=timezone.utc)
-                order_epoch = int(created_dt.timestamp())
+                if started_dt.tzinfo is None:
+                    started_dt = started_dt.replace(tzinfo=timezone.utc)
+                order_epoch = int(started_dt.timestamp())
                 history_scan = await fetch_wallet_signatures_since_with_status(
-                    str(wallet["publicKey"]), max(1, order_epoch - 120),
+                    str(wallet["publicKey"]), max(1, order_epoch - 5),
                 )
                 history = history_scan.get("signatures", []) if isinstance(history_scan, dict) else []
                 candidates = []
@@ -351,7 +355,9 @@ async def reconcile_unknown_live_orders(
                     block_time = item.get("blockTime")
                     if item.get("err") is not None or not isinstance(block_time, int):
                         continue
-                    if not order_epoch - 120 <= block_time <= order_epoch + 180:
+                    # Transactions confirmed before this order began broadcasting
+                    # cannot explain or make this order ambiguous.
+                    if not order_epoch <= block_time <= order_epoch + 180:
                         continue
                     tx = await transaction_fetcher(str(item["signature"]))
                     if not isinstance(tx, dict) or not isinstance(tx.get("meta"), dict) or tx["meta"].get("err") is not None:
