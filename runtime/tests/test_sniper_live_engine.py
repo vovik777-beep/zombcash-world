@@ -670,7 +670,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             waits.append((mint, timeout))
             await asyncio.sleep(0.01)  # Simulate provider time passing within the shared budget.
             return "pending"
-        with patch("sniper_live_engine.LP_GUARD.check", side_effect=["pending", "unknown", "pending", "unknown"]), \\
+        with patch("sniper_live_engine.LP_GUARD.check", side_effect=["pending", "unknown", "pending", "unknown"]), \
              patch("sniper_live_engine.LP_GUARD.wait_for_pending", side_effect=wait_for_pending):
             result = await process_live_entry_candidates(
                 AsyncMock(), submit_order=submit, include_dex=True, prefetched_rows=rows)
