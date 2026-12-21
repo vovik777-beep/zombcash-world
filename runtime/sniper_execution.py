@@ -2376,6 +2376,16 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
                 mint, sim_error, safe_logs,
                 value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
             )
+            too_much_sol_required = any(
+                isinstance(line, str) and (
+                    "Error Number: 6002" in line
+                    or "custom program error: 0x1772" in line.lower()
+                    or "TooMuchSolRequired" in line
+                )
+                for line in sim_logs
+            )
+            if too_much_sol_required:
+                raise LiveExecutionError("pump_buy_cost_simulation_rejected_6002")
             raise LiveExecutionError("pump_buy_cost_simulation_rejected")
         value["_pump_simulation_account_keys"] = account_addresses if request_accounts is not None else []
         return value
@@ -2517,8 +2527,25 @@ async def execute_pumpportal_local_trade(
     async with ClientSession(timeout=timeout) as session:
         signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
         if side == "buy":
-            await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
-                                       mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
+            try:
+                await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
+                                           mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
+            except LiveExecutionError as exc:
+                if str(exc) != "pump_buy_cost_simulation_rejected_6002":
+                    raise
+                # A definitive Pump TooMuchSolRequired result from the local
+                # simulation means the unsigned quote is stale. Rebuild once
+                # from PumpPortal at the same configured slippage, then run the
+                # mandatory cost simulation again before any broadcast.
+                log.warning(
+                    "Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage mint=%s",
+                    mint,
+                )
+                signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                await _guard_pump_buy_cost(
+                    session, rpc_url, signed_bytes, public_key=public_key,
+                    mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                )
         prepare_signed_ms = (time.perf_counter() - execution_started) * 1000
         log.info(
             "Live execution phase=prepare_signed side=%s mint=%s elapsed_ms=%.1f",
