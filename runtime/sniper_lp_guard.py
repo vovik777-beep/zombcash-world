@@ -133,7 +133,7 @@ def parse_report(payload, mint):
     if incomplete or not statuses:
         reason = ",".join(sorted(reasons)) if reasons else "no_verifiable_conventional_pool"
         return Report(UNKNOWN, reason=reason)
-    return Report(LOCKED, frozenset(statuses), "verified_locked")
+    return Report(LOCKED, frozenset(statuses))
 
 
 class RateLimited(Exception):
