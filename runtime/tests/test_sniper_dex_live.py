@@ -60,15 +60,16 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("pg_catalog.pg_input_is_valid", migration)
         self.assertIn("t.source <> 'legacy_unattributed'", migration)
 
-    def test_boost_listing_candidate_lane_skips_any_prior_buy_order(self):
+    def test_boost_listing_reentry_only_after_non_loss_close(self):
         migration = (
             Path(__file__).resolve().parents[1]
-            / "supabase/migrations/20261221211000_sniper_boost_listing_skip_previously_ordered_mints.sql"
+            / "supabase/migrations/20261221235000_sniper_boost_listing_reentry_after_profit.sql"
         ).read_text(encoding="utf-8")
-        self.assertIn("SELECT 1 FROM sniper.live_orders o", migration)
-        self.assertIn("o.telegram_id=s.telegram_id AND o.mint=c.mint AND o.side='buy'", migration)
-        self.assertIn("SELECT 1 FROM sniper.live_orders_archive a", migration)
-        self.assertIn("a.telegram_id=s.telegram_id AND a.mint=c.mint AND a.side='buy'", migration)
+        self.assertIn("p.status IN ('buy_pending','open','sell_pending','parked')", migration)
+        self.assertIn("(p.status='closed' AND p.net_pnl_sol < 0)", migration)
+        self.assertIn("o.status IN ('prepared','broadcasting','submitted','unknown')", migration)
+        self.assertIn("o.status='confirmed' AND NOT EXISTS", migration)
+        self.assertNotIn("FROM sniper.live_orders_archive", migration)
         self.assertIn("c.last_seen_at BETWEEN pg_catalog.now() - interval '180 seconds'", migration)
         self.assertIn("AND s.max_trade_sol > 0 AND s.max_trade_sol <= opt.max_lot_sol", migration)
         self.assertIn("AND (NOT s.exclude_mayhem OR c.is_mayhem IS NOT TRUE)", migration)
