@@ -96,12 +96,12 @@ WHERE opt.enabled IS TRUE
       AND NOT EXISTS (
         SELECT 1 FROM sniper.live_orders o
         WHERE o.telegram_id=s.telegram_id AND o.mint=c.mint AND o.side='buy'
-          AND o.created_at > last_position.closed_at
+          AND o.created_at >= last_position.closed_at
       )
       AND NOT EXISTS (
         SELECT 1 FROM sniper.live_orders_archive a
         WHERE a.telegram_id=s.telegram_id AND a.mint=c.mint AND a.side='buy'
-          AND a.created_at > last_position.closed_at
+          AND a.created_at >= last_position.closed_at
       )
     )
   )
