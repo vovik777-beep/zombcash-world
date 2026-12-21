@@ -11,6 +11,8 @@ WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 PUMP_AMM_SELL_V2_DISCRIMINATOR = bytes.fromhex("5df6823ce7e940b2")
+RAYDIUM_CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
+RAYDIUM_CPMM_SWAP_BASE_INPUT_DISCRIMINATOR = bytes.fromhex("8fbe5adac41e33de")
 TOKEN_PROGRAM_IDS = {
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
@@ -32,7 +34,7 @@ def _base58_decode(value: Any) -> bytes | None:
     return (b"\x00" * leading_zeroes) + raw
 
 
-def _pump_amm_quote_transfer_proven(
+def _swap_quote_transfer_proven(
     transaction: dict,
     *,
     wallet_public_key: str,
@@ -42,10 +44,11 @@ def _pump_amm_quote_transfer_proven(
     quote_amount: Decimal,
     quote_decimals: int,
 ) -> bool:
-    """Require the wallet's incoming token delta to be a Pump AMM swap output.
+    """Require the wallet's incoming token delta to be an output of a supported swap.
 
-    The destination must be a wallet-owned account for the positive quote mint;
-    the source must be a pool account passed to the same top-level Pump AMM
+    The outer instruction must be a recognized Pump AMM V2 SELL or Raydium CPMM
+    swap_base_input. The destination must be a wallet-owned account for the positive quote mint;
+    the source must be a pool account passed to the same top-level swap
     instruction. Transfer-fee tokens may credit less than the gross transfer,
     so the gross transfer must cover the exact net wallet balance increase.
     """
@@ -83,10 +86,20 @@ def _pump_amm_quote_transfer_proven(
         if not isinstance(outer_index, int) or isinstance(outer_index, bool) or not 0 <= outer_index < len(instructions):
             continue
         outer = instructions[outer_index]
-        if not isinstance(outer, dict) or indexed_key(outer.get("programIdIndex")) != PUMP_AMM_PROGRAM_ID:
+        if not isinstance(outer, dict):
             continue
+        outer_program = indexed_key(outer.get("programIdIndex"))
         outer_data = _base58_decode(outer.get("data"))
-        if outer_data is None or not outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR):
+        supported_swap = (
+            outer_program == PUMP_AMM_PROGRAM_ID
+            and outer_data is not None
+            and outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
+        ) or (
+            outer_program == RAYDIUM_CPMM_PROGRAM_ID
+            and outer_data is not None
+            and outer_data.startswith(RAYDIUM_CPMM_SWAP_BASE_INPUT_DISCRIMINATOR)
+        )
+        if not supported_swap:
             continue
         outer_accounts = {
             item for item in (outer.get("accounts") or [])
@@ -298,8 +311,8 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
         return None
     if side == "sell" and trade_delta_lamports <= 0:
         # A non-SOL quote is accepted only when the exact incoming wallet token
-        # account is funded by a transfer nested under the same Pump AMM swap.
-        # This applies to stablecoins and other token quotes alike.
+        # account is funded by a transfer nested under the same recognized swap
+        # instruction (currently Pump AMM V2 SELL or Raydium CPMM swap_base_input).
         other_mints = {
             entry.get("mint")
             for entry in pre_entries + post_entries
@@ -332,7 +345,7 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
                     return None
                 quote_delta = after - before
                 _, quote_account_indexes, _ = owned_amounts(post_entries, other_mint)
-                if not _pump_amm_quote_transfer_proven(
+                if not _swap_quote_transfer_proven(
                     transaction,
                     wallet_public_key=wallet_public_key,
                     sold_mint=mint,

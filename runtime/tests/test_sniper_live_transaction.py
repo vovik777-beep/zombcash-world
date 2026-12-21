@@ -10,6 +10,8 @@ TOKEN_ACCOUNT = "22222222222222222222222222222222"
 
 OPENAI_MINT = "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF"
 PUMP_AMM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+RAYDIUM_CPMM = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
+RAYDIUM_SWAP_BASE_INPUT = bytes.fromhex("8fbe5adac41e33de")
 TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 TOKEN_CLASSIC = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 
@@ -108,6 +110,18 @@ def make_pump_amm_token_quote_tx(
             "data": base58_encode(raw_data),
         }],
     }]
+    return tx
+
+
+def make_raydium_cpmm_token_quote_tx(**kwargs):
+    tx = make_pump_amm_token_quote_tx(**kwargs)
+    # Same verified account relationships as the swap: sold mint and quote
+    # mint are in the Raydium CPMM instruction; its inner token transfer sends
+    # the quote output from a pool account to the wallet-owned quote account.
+    tx["transaction"]["message"]["accountKeys"][5] = RAYDIUM_CPMM
+    tx["transaction"]["message"]["instructions"][0]["data"] = base58_encode(
+        RAYDIUM_SWAP_BASE_INPUT + bytes(8)
+    )
     return tx
 
 
@@ -213,6 +227,26 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
         self.assertEqual(fill["quoteAmount"], "0.121571")
         self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_sell_fill_records_usdc_quote_proceeds_from_raydium_cpmm_swap(self):
+        tx = make_raydium_cpmm_token_quote_tx(
+            quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            quote_decimals=6, net_amount=116810, gross_amount=116810,
+            token_program=TOKEN_CLASSIC, transfer_kind="transfer",
+            sold_amount_raw=464551154, sold_decimals=6,
+        )
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "464.551154")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        self.assertEqual(fill["quoteAmount"], "0.11681")
+        self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_sell_rejects_raydium_cpmm_quote_transfer_without_swap_base_input_discriminator(self):
+        tx = make_raydium_cpmm_token_quote_tx()
+        tx["transaction"]["message"]["instructions"][0]["data"] = base58_encode(bytes(16))
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
     def test_sell_accepts_nonstable_quote_only_when_pump_amm_transfers_it_to_wallet(self):
         tx = make_pump_amm_token_quote_tx(sold_amount_raw=932161902, sold_decimals=6)
