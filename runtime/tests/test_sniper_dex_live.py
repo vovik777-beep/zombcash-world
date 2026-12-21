@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import unittest
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,6 +26,48 @@ def buy_quote():
             "otherAmountThreshold":"1940000000","swapMode":"ExactIn","slippageBps":300,
             "priceImpact":-0.4,"routePlan":[{"swapInfo":{"label":"Raydium"}}],
             "signatureFeeLamports":5000,"prioritizationFeeLamports":1000,"rentFeeLamports":2039280}
+
+class SourceAwareMuxSqlTests(unittest.TestCase):
+    def test_position_trigger_copies_attribution_only_from_same_wallet_buy(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase/migrations/20261221150000_sniper_end_to_end_source_attribution.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn("AND o.telegram_id = NEW.telegram_id", migration)
+        self.assertIn("AND o.wallet_id = NEW.wallet_id", migration)
+        self.assertIn("AND o.side = 'buy'", migration)
+
+    def test_boost_listing_wins_overlap_then_dex_then_pump(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase/migrations/20261221151000_sniper_live_source_aware_candidate_mux.sql"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("FROM boost_listing b", migration)
+        self.assertIn("FROM dex d", migration)
+        self.assertIn("FROM pump p", migration)
+        self.assertIn("WHERE NOT EXISTS (\n    SELECT 1 FROM boost_listing b\n    WHERE b.telegram_id=d.telegram_id AND b.mint=d.mint\n  )", migration)
+        self.assertIn("SELECT 1 FROM dex d\n      WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint", migration)
+        self.assertIn("3 AS route_priority", migration)
+        self.assertIn("2 AS route_priority", migration)
+        self.assertIn("1 AS route_priority", migration)
+        self.assertIn("ORDER BY m.route_priority DESC,m.ordinality,m.mint", migration)
+        self.assertIn("AND ll.event_at=m.launch_at", migration)
+        self.assertIn("raw.detail ->> 'source_message_at'", migration)
+        self.assertIn("raw.detail ->> 'observed_at'", migration)
+        self.assertIn("<= m.entry_at", migration)
+        self.assertIn("jsonb_object_agg(k.source_key", migration)
+        self.assertIn("pg_catalog.pg_input_is_valid", migration)
+        self.assertIn("t.source <> 'legacy_unattributed'", migration)
+
+    def test_attribution_rpc_only_updates_prepared_buy_orders(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase/migrations/20261221150000_sniper_end_to_end_source_attribution.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn("v_side <> 'buy'", migration)
+        self.assertIn("AND status = 'prepared' AND side = 'buy'", migration)
+
 
 class DexQuoteTests(unittest.TestCase):
     def test_exact_lot(self):
@@ -232,11 +275,22 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"],1)
         self.assertEqual(submit.call_args.kwargs["pool"],"jupiter")
 
-    async def test_mux_failure_preserves_legacy_pump(self):
-        req=AsyncMock(side_effect=[RuntimeError("not deployed"),[]])
+    async def test_source_aware_and_legacy_mux_failure_preserves_legacy_pump(self):
+        req=AsyncMock(side_effect=[
+            RuntimeError("source-aware mux not deployed"),
+            RuntimeError("legacy mux unavailable"),
+            [],
+        ])
         result=await process_live_entry_candidates(req,include_dex=True)
         self.assertEqual(result["checked"],0)
-        self.assertEqual(req.call_args_list[-1].args[1],"rpc/sniper_live_entry_candidates")
+        self.assertEqual(
+            [call.args[1] for call in req.call_args_list],
+            [
+                "rpc/sniper_live_entry_candidates_mux_v2",
+                "rpc/sniper_live_entry_candidates_mux",
+                "rpc/sniper_live_entry_candidates",
+            ],
+        )
 
     async def test_slow_dex_lane_does_not_block_next_pump_sweep(self):
         import asyncio

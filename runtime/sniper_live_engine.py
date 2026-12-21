@@ -116,13 +116,26 @@ LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is c
 
 async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool = False):
     rows = None
+    candidate_feed = None
     if include_dex:
         try:
-            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+            rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux_v2", payload={})
+            if isinstance(rows, list):
+                candidate_feed = "sniper_live_entry_candidates_mux_v2"
         except Exception:
-            log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
+            log.debug("Source-aware candidate mux unavailable; trying compatible legacy mux")
+        if not isinstance(rows, list):
+            try:
+                rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates_mux", payload={})
+                if isinstance(rows, list):
+                    candidate_feed = "sniper_live_entry_candidates_mux"
+            except Exception:
+                log.debug("DEX candidate mux unavailable; preserving legacy Pump entry scan")
     if not isinstance(rows, list):
         rows = await supabase_request("POST", "rpc/sniper_live_entry_candidates", payload={})
+        candidate_feed = "sniper_live_entry_candidates" if isinstance(rows, list) else None
+    if isinstance(rows, list) and candidate_feed:
+        return [dict(row, _candidate_feed=candidate_feed) if isinstance(row, dict) else row for row in rows]
     return rows
 
 
@@ -259,6 +272,13 @@ async def process_live_entry_candidates(
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
                 lp_first_status=lp_first_status,
+                source_attribution={
+                    "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
+                    "source_details": row.get("source_details") if isinstance(row.get("source_details"), dict) else {},
+                    "execution_route": str(route),
+                    "source_status": "attributed" if row.get("source_keys") else "candidate_rpc_source_missing",
+                    "candidate_feed": str(row.get("_candidate_feed") or ("prefetched_rows" if prefetched_rows is not None else "unknown"))[:64],
+                },
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
