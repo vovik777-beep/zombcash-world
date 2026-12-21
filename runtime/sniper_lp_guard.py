@@ -85,6 +85,7 @@ def parse_report(payload, mint):
         return Report(UNKNOWN, reason="markets_empty")
     statuses = {}
     incomplete = False
+    curve_markets = 0
     reasons = set()
     for market in markets:
         if not isinstance(market, dict):
@@ -92,6 +93,7 @@ def parse_report(payload, mint):
             reasons.add("market_invalid")
             continue
         if _market_type(market.get("marketType")) in _CURVE_TYPES:
+            curve_markets += 1
             continue
         lp = market.get("lp")
         address = _address(market.get("pubkey"))
@@ -131,7 +133,10 @@ def parse_report(payload, mint):
     if UNLOCKED in statuses.values():
         return Report(UNLOCKED, reason="pool_unlocked")
     if incomplete or not statuses:
-        reason = ",".join(sorted(reasons)) if reasons else "no_verifiable_conventional_pool"
+        if not incomplete and not statuses and curve_markets:
+            reason = "curve_only_markets"
+        else:
+            reason = ",".join(sorted(reasons)) if reasons else "no_verifiable_conventional_pool"
         return Report(UNKNOWN, reason=reason)
     return Report(LOCKED, frozenset(statuses))
 
@@ -368,6 +373,11 @@ class LPGuard:
         finally:
             self.in_flight = None
             self.task = None
+
+    def cached_reason(self, mint):
+        """Return the reason attached to a cached report, without triggering I/O."""
+        result = self._cached(mint)
+        return result.reason if result is not None else "cache_miss"
 
     def snapshot(self):
         return {
