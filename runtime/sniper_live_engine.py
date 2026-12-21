@@ -187,7 +187,7 @@ def _lp_creator_controls_unlocked_lp(report: Any) -> bool | None:
             }
             if creator in addresses or holder.get("insider") is True:
                 return True
-    return False if saw_lp else False
+    return False if saw_lp else None
 
 
 async def _lp_safety_check(mint: str) -> str:
@@ -240,7 +240,7 @@ async def process_live_entry_candidates(
             "failed": 0, "errors": 1,
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
-    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = boost_lp_blocked = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_safety_blocked = 0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -303,7 +303,7 @@ async def process_live_entry_candidates(
             # One LP safety gate for every source/route, immediately before BUY.
             lp_verdict = await _lp_safety_check(mint)
             if lp_verdict != "safe":
-                boost_lp_blocked += 1
+                lp_safety_blocked += 1
                 reason = "creator-controlled unlocked LP" if lp_verdict == "blocked" else "LP safety could not be verified"
                 log.info("[Sniper] BUY skipped by unified LP safety gate: %s", reason)
                 continue
@@ -360,7 +360,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips, "boost_lp_blocked": boost_lp_blocked,
+        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips, "lp_safety_blocked": lp_safety_blocked,
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
