@@ -206,6 +206,20 @@ async def process_live_entry_candidates(
                 continue
             if route != "pump":
                 lp_status = LP_GUARD.check(mint)
+                # RugCheck is deliberately asynchronous and rate-limited. Do not
+                # discard a still-fresh DEX/Boost/Social candidate on the first
+                # PENDING result: give its already-queued verification a short,
+                # bounded chance to finish inside the signal freshness budget.
+                if lp_status == LP_PENDING:
+                    max_wait = 3.0
+                    if not is_boost_listing:
+                        age_seconds = max(0.0, (now - entry_at).total_seconds())
+                        freshness_remaining = max(0.0, LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS - age_seconds - 0.5)
+                        max_wait = min(max_wait, freshness_remaining)
+                    wait_deadline = time.monotonic() + max_wait
+                    while lp_status == LP_PENDING and time.monotonic() < wait_deadline:
+                        await asyncio.sleep(min(0.10, max(0.0, wait_deadline - time.monotonic())))
+                        lp_status = LP_GUARD.check(mint, enqueue=False)
                 if lp_status != LP_LOCKED:
                     LP_GUARD.record_entry_skip(lp_status)
                     if lp_status == LP_UNLOCKED:
