@@ -1,6 +1,38 @@
 -- Preserve confirmed non-SOL quote proceeds for SELL fills without pretending
 -- token amounts are SOL. Position quantity/PnL remain SOL-denominated; exact
 -- quote proceeds are retained on the immutable fill ledger for later valuation.
+
+ALTER TABLE sniper.positions
+  ADD COLUMN IF NOT EXISTS quote_valuation_pending boolean NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION public.sniper_positions_keep_quote_pnl_unvalued()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+BEGIN
+  IF OLD.quote_valuation_pending IS TRUE AND NEW.quote_valuation_pending IS TRUE THEN
+    NEW.gross_pnl_sol := NULL;
+    NEW.net_pnl_sol := NULL;
+    NEW.net_pnl_pct := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.sniper_positions_keep_quote_pnl_unvalued()
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_positions_keep_quote_pnl_unvalued()
+  TO service_role;
+
+DROP TRIGGER IF EXISTS sniper_positions_keep_quote_pnl_unvalued
+  ON sniper.positions;
+CREATE TRIGGER sniper_positions_keep_quote_pnl_unvalued
+  BEFORE UPDATE ON sniper.positions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.sniper_positions_keep_quote_pnl_unvalued();
+
 ALTER TABLE sniper.live_order_fills
   ADD COLUMN IF NOT EXISTS quote_mint text,
   ADD COLUMN IF NOT EXISTS quote_amount numeric,
@@ -36,6 +68,7 @@ AS $function$
 DECLARE
   v_result jsonb;
   v_existing sniper.live_order_fills%rowtype;
+  v_position_id uuid;
 BEGIN
   IF p_quote_mint IS NULL
      OR p_quote_mint !~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'
@@ -50,6 +83,20 @@ BEGIN
   v_result := public.sniper_live_position_apply_fill(
     p_order_id,p_token_amount,p_sol_amount,p_fee_sol,p_chain_slot,p_block_time
   );
+
+  v_position_id := NULLIF(v_result->>'positionId','')::uuid;
+  IF v_position_id IS NULL THEN
+    RAISE EXCEPTION 'live_quote_fill_position_missing';
+  END IF;
+  UPDATE sniper.positions
+     SET quote_valuation_pending = true,
+         gross_pnl_sol = NULL,
+         net_pnl_sol = NULL,
+         net_pnl_pct = NULL
+   WHERE id = v_position_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'live_quote_fill_position_missing';
+  END IF;
 
   SELECT * INTO v_existing
     FROM sniper.live_order_fills
