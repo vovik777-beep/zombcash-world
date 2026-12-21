@@ -15,6 +15,22 @@ WITH wallet AS (
   ORDER BY w.created_at DESC
   LIMIT 1
 ),
+position_quote_assets AS (
+  SELECT f.position_id, f.quote_mint, f.quote_decimals,
+         sum(f.quote_amount) AS quote_amount,
+         coalesce(max(nullif(l.token_symbol, '')), 'UNKNOWN') AS quote_symbol
+    FROM sniper.live_order_fills f
+    LEFT JOIN LATERAL (
+      SELECT l.token_symbol
+        FROM sniper.launches l
+       WHERE l.mint = f.quote_mint
+       ORDER BY l.event_at DESC NULLS LAST
+       LIMIT 1
+    ) l ON true
+   WHERE f.telegram_id = p_telegram_id
+     AND f.quote_mint IS NOT NULL
+   GROUP BY f.position_id, f.quote_mint, f.quote_decimals
+),
 closed_wallet_flow AS MATERIALIZED (
   SELECT p.id AS position_id,
          count(*) AS fill_count, count(wt.net_lamports) AS matched_count,
@@ -95,6 +111,16 @@ SELECT pg_catalog.jsonb_build_object(
       'totalFeesSol', p.total_fees_sol, 'netPnlSol', p.net_pnl_sol,
       'netPnlPct', p.net_pnl_pct,
       'quoteValuationPending', p.quote_valuation_pending,
+      'quoteAssets', coalesce((
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+          'symbol', qa.quote_symbol,
+          'mint', qa.quote_mint,
+          'amount', qa.quote_amount,
+          'decimals', qa.quote_decimals
+        ) ORDER BY qa.quote_symbol, qa.quote_mint)
+        FROM position_quote_assets qa
+        WHERE qa.position_id = p.id
+      ), '[]'::jsonb),
       'walletCashReconciled', CASE WHEN p.status='closed' THEN coalesce(cf.complete,false) ELSE NULL END,
       'walletBuyDebitSol', CASE WHEN cf.complete THEN cf.buy_debit_sol ELSE NULL END,
       'walletSellCreditSol', CASE WHEN cf.complete THEN cf.sell_credit_sol ELSE NULL END,
@@ -163,6 +189,7 @@ SELECT pg_catalog.jsonb_build_object(
       'entryStrategy', q.entry_strategy,
       'solAmount', q.sol_amount, 'feeSol', q.fee_sol,
       'priceSol', q.price_sol, 'quoteMint', q.quote_mint,
+      'quoteSymbol', q.quote_symbol,
       'quoteAmount', q.quote_amount, 'quoteDecimals', q.quote_decimals,
       'blockTime', q.block_time,
       'signature', q.signature
@@ -170,6 +197,7 @@ SELECT pg_catalog.jsonb_build_object(
     FROM (
       SELECT f.order_id, f.position_id, f.mint, f.side, f.token_amount,
              f.sol_amount, f.fee_sol, f.price_sol, f.quote_mint,
+             coalesce(nullif(ql.token_symbol, ''), 'UNKNOWN') AS quote_symbol,
              f.quote_amount, f.quote_decimals, f.block_time, o.signature,
              CASE WHEN dr.order_id IS NOT NULL THEN 'dex' ELSE NULL END AS entry_strategy
       FROM sniper.live_order_fills f
@@ -177,6 +205,13 @@ SELECT pg_catalog.jsonb_build_object(
       LEFT JOIN sniper.live_orders o ON o.id = f.order_id
       LEFT JOIN sniper.positions p ON p.id=f.position_id AND p.telegram_id=f.telegram_id
       LEFT JOIN sniper.dex_entry_orders dr ON dr.order_id=p.entry_order_id AND dr.telegram_id=f.telegram_id
+      LEFT JOIN LATERAL (
+        SELECT l.token_symbol
+          FROM sniper.launches l
+         WHERE l.mint = f.quote_mint
+         ORDER BY l.event_at DESC NULLS LAST
+         LIMIT 1
+      ) ql ON true
       WHERE f.telegram_id = p_telegram_id
       ORDER BY f.block_time DESC
       LIMIT 200
