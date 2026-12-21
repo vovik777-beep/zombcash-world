@@ -101,12 +101,20 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def history_fetcher(public_key, since):
             self.assertEqual(public_key, WALLET)
             self.assertGreaterEqual(since, int(broadcast.timestamp()) - 5)
-            # Complete history after broadcast is empty. An older same-mint
-            # SELL is outside this scan and must not keep this order locked.
-            return {"signatures": [], "complete": True}
+            # The RPC may return a prior same-mint SELL in its lookback.
+            # Its block time is before this order's broadcast and must be ignored.
+            return {"signatures": [{
+                "signature": "prior-sell-signature", "slot": 100,
+                "blockTime": int(broadcast.timestamp()) - 10, "err": None,
+            }], "complete": True}
+
+        async def transaction_fetcher(signature):
+            raise AssertionError("pre-broadcast transaction must not be inspected")
 
         with patch("sniper_live_lifecycle.fetch_wallet_signatures_since_with_status", new=history_fetcher):
-            result = await reconcile_unknown_live_orders(request)
+            result = await reconcile_unknown_live_orders(
+                request, transaction_fetcher=transaction_fetcher,
+            )
         self.assertEqual(result["failed"], 1)
         self.assertEqual(result["pending"], 0)
         transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
