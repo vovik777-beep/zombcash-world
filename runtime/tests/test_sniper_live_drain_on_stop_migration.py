@@ -20,6 +20,7 @@ class LiveDrainOnStopMigrationTests(unittest.TestCase):
         self.assertIn("o.status = 'confirmed'", sql)
         self.assertIn("not exists (", sql)
         self.assertIn("'draining'", sql)
+        self.assertIn("live_positions_must_be_closed_before_mode_change", sql)
 
     def test_open_and_parked_exit_snapshots_ignore_enabled_but_require_live_armed(self):
         sql = MIGRATION.read_text(encoding="utf-8").lower()
