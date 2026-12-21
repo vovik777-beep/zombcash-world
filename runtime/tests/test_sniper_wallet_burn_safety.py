@@ -98,7 +98,7 @@ def test_burn_capability_fails_closed_on_malformed_status_rpc_response():
 def test_burn_rejects_tracked_quantity_beyond_mint_precision():
     module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
     migration = (ROOT / "supabase" / "migrations" / "20261220210000_sniper_wallet_parked_burn.sql").read_text(encoding="utf-8")
-    assert module.count('raise BurnError("parked_position_quantity_exceeds_token_precision")') == 2
+    assert module.count('raise BurnError("parked_position_quantity_exceeds_token_precision")') == 3
     assert "scaled_quantity != scaled_quantity.to_integral_value()" in module
     assert "p_amount_raw <> v_position.quantity * power(10::numeric, p_decimals)" in migration
     assert "v_expected_raw := v_position.quantity * power(10::numeric, v_row.decimals);" in migration
