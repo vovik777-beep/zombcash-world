@@ -139,8 +139,9 @@ def test_burn_does_not_treat_provider_http_errors_as_proof_of_no_route():
     )[0]
     assert '"no_route"' in route_check
     assert '"insufficient_liquidity"' in route_check
-    assert '"http_400"' not in route_check
-    assert '"http_404"' not in route_check
+    assert 'route_detail = "http_400"' in route_check
+    assert 'route_detail = "http_5xx"' in route_check
+    assert '"http_400"' not in route_check.split("definitive_no_route = any", 1)[1].split("))", 1)[0]
     assert 'if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:' in route_check
 
 def test_burn_preflight_bypasses_only_the_mint_exit_backoff():
