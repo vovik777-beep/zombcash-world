@@ -13,8 +13,8 @@ ALTER TABLE sniper.live_order_fills
   CHECK (
     (quote_mint IS NULL AND quote_amount IS NULL AND quote_decimals IS NULL)
     OR
-    (quote_mint IS NOT NULL AND quote_amount > 0
-      AND quote_decimals BETWEEN 0 AND 18)
+    (quote_mint IS NOT NULL AND quote_amount IS NOT NULL AND quote_amount > 0
+      AND quote_decimals IS NOT NULL AND quote_decimals BETWEEN 0 AND 18)
   );
 
 CREATE OR REPLACE FUNCTION public.sniper_live_position_apply_fill_with_quote(
@@ -38,7 +38,7 @@ DECLARE
   v_updated integer;
   v_existing sniper.live_order_fills%rowtype;
 BEGIN
-  IF p_quote_mint NOT IN (
+  IF p_quote_mint IS NULL OR p_quote_mint NOT IN (
        'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
        'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
      )
