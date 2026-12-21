@@ -103,8 +103,8 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("last_position.status = 'closed'", migration)
         self.assertIn("last_position.net_pnl_sol > 0", migration)
         self.assertIn("last_position.quote_valuation_pending IS FALSE", migration)
-        self.assertIn("o.created_at > last_position.closed_at", migration)
-        self.assertIn("a.created_at > last_position.closed_at", migration)
+        self.assertIn("o.created_at >= last_position.closed_at", migration)
+        self.assertIn("a.created_at >= last_position.closed_at", migration)
         self.assertIn("'reentry_after_position_id'", migration)
         self.assertIn("p.status IN ('buy_pending','open','sell_pending','parked')", migration)
 
