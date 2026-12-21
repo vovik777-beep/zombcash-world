@@ -226,8 +226,8 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
 
-    def test_sell_v3_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
-        tx = make_pump_amm_token_quote_tx(
+    def test_pump_bonding_curve_sell_v3_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
+        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
             pump_sell_version="v3",
             quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
             quote_decimals=6, net_amount=121571, gross_amount=121877,
@@ -242,8 +242,8 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["quoteAmount"], "0.121571")
         self.assertEqual(fill["quoteDecimals"], 6)
 
-    def test_sell_v3_rejects_quote_transfer_without_matching_wallet_credit(self):
-        tx = make_pump_amm_token_quote_tx(
+    def test_pump_bonding_curve_sell_v3_rejects_quote_transfer_without_matching_wallet_credit(self):
+        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
             pump_sell_version="v3",
             net_amount=28871, gross_amount=10000,
         )
