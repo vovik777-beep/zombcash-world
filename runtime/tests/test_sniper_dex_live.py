@@ -63,7 +63,7 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
     def test_boost_listing_reentry_uses_latest_position_result(self):
         migration = (
             Path(__file__).resolve().parents[1]
-            / "supabase/migrations/20261221235000_sniper_boost_listing_reentry_after_profit.sql"
+            / "supabase/migrations/20261222001500_sniper_boost_listing_latest_position_loss_gate.sql"
         ).read_text(encoding="utf-8")
         self.assertIn("p.status IN ('buy_pending','open','sell_pending','parked')", migration)
         self.assertIn("p.status='closed' AND p.net_pnl_sol < 0", migration)
