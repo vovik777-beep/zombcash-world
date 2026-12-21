@@ -223,6 +223,11 @@ async def process_live_entry_candidates(
                         LP_GUARD.record_entry_skip("pending_second_check_bypass")
                         lp_status = LP_LOCKED
                 if lp_status != LP_LOCKED:
+                    if lp_status == LP_UNKNOWN:
+                        log.warning(
+                            "[Sniper][LPGuard] entry_block route=%s mint=%s status=%s reason=%s",
+                            route, mint, lp_status, LP_GUARD.cached_reason(mint),
+                        )
                     LP_GUARD.record_entry_skip(lp_status)
                     if lp_status == LP_UNLOCKED:
                         lp_unlocked += 1
