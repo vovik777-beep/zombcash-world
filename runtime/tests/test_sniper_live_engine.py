@@ -630,6 +630,25 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["lp_pending"], 0 if allowed else int(status == "pending"))
         request.assert_not_awaited()
 
+    async def test_pumpfun_mint_from_boost_skips_rugcheck_without_disarming_live(self):
+        request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
+        submit = AsyncMock(return_value={"status": "confirmed"})
+        rows = [{
+            "telegram_id": 7, "mint": MINT,
+            "launch_at": NOW.isoformat(),
+            "entry_at": datetime.now(timezone.utc).isoformat(),
+            "max_trade_sol": 0.002, "execution_route": "boost_listing",
+        }]
+        with patch("sniper_live_engine.LP_GUARD.check") as check:
+            with self.assertLogs("zombcash.sniper.live_engine", level="INFO") as captured:
+                result = await process_live_entry_candidates(
+                    request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(submit.await_count, 1)
+        check.assert_not_called()
+        self.assertTrue(any("pumpfun_rugcheck_skipped" in line for line in captured.output))
+        self.assertEqual(submit.await_args.kwargs["pool"], "boost_listing")
+
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
         calls = []
         async def request(method, path, payload=None):
