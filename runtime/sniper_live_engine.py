@@ -160,6 +160,9 @@ async def process_live_entry_candidates(
     checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_unlocked = lp_unverified = lp_pending = lp_route_unverified = 0
     lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = 0
     lp_first_ms_total = lp_first_ms_max = lp_second_ms_total = lp_second_ms_max = 0.0
+    # One shared wait budget per sweep: never multiply the LP provider wait by
+    # the number of sequential candidates in the batch.
+    lp_sweep_wait_deadline: float | None = None
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -245,7 +248,14 @@ async def process_live_entry_candidates(
                 if lp_first_status != LP_LOCKED:
                     lp_second_checked += 1
                     lp_second_started = time.perf_counter()
-                    await LP_GUARD.wait_for_pending(mint, timeout=3.2)
+                    if lp_sweep_wait_deadline is None:
+                        lp_sweep_wait_deadline = time.monotonic() + 3.2
+                    # The first uncertain candidate may use the remaining
+                    # provider window. Later candidates re-check against the
+                    # same sweep deadline instead of each adding another 3.2s.
+                    lp_wait_remaining = max(0.0, lp_sweep_wait_deadline - time.monotonic())
+                    if lp_wait_remaining > 0:
+                        await LP_GUARD.wait_for_pending(mint, timeout=lp_wait_remaining)
                     lp_second_status = LP_GUARD.check(mint, enqueue=False)
                     lp_second_elapsed = (time.perf_counter() - lp_second_started) * 1000
                     lp_second_ms_total += lp_second_elapsed
