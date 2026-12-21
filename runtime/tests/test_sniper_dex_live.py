@@ -67,6 +67,8 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("p.status IN ('buy_pending','open','sell_pending','parked')", migration)
         self.assertIn("p.status='closed' AND p.net_pnl_sol < 0", migration)
+        self.assertIn("interval '5 minutes'", migration)
+        self.assertIn("coalesce(p.closed_at,p.updated_at,p.opened_at,p.created_at)", migration)
         self.assertIn("newer.telegram_id=p.telegram_id AND newer.mint=p.mint", migration)
         self.assertIn("coalesce(newer.closed_at,newer.updated_at,newer.opened_at,newer.created_at)", migration)
         self.assertIn("o.status IN ('prepared','broadcasting','submitted','unknown')", migration)
