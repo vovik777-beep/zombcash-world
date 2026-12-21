@@ -27,6 +27,7 @@ from sniper_execution import (
     simulate_shrine_sell,
     execute_shrine_local_trade,
     _token_amount_to_base_units,
+    _jupiter_order_query_params,
     _sign_jupiter_transaction,
     _sign_versioned_transaction,
     _build_signed_pumpportal_transaction,
@@ -1184,3 +1185,25 @@ class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JupiterOrderQueryParameterTests(unittest.TestCase):
+    def test_numeric_query_fields_use_documented_integer_types(self):
+        params = _jupiter_order_query_params(
+            input_mint=MINT, output_mint=WRAPPED_SOL_MINT,
+            amount_raw="36028572000", taker=WALLET,
+            slippage_bps=300, fee_lamports=1000,
+        )
+        self.assertIs(type(params["slippageBps"]), int)
+        self.assertIs(type(params["priorityFeeLamports"]), int)
+        self.assertEqual(params["broadcastFeeType"], "maxCap")
+        self.assertEqual(params["amount"], "36028572000")
+
+    def test_zero_priority_fee_omits_optional_fee_parameters(self):
+        params = _jupiter_order_query_params(
+            input_mint=MINT, output_mint=WRAPPED_SOL_MINT,
+            amount_raw="1", taker=WALLET,
+            slippage_bps=300, fee_lamports=0,
+        )
+        self.assertNotIn("priorityFeeLamports", params)
+        self.assertNotIn("broadcastFeeType", params)

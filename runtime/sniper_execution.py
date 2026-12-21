@@ -921,6 +921,25 @@ async def _check_dex_reverse_quote(*, mint: str, min_tokens_raw: int, buy_lampor
         raise LiveExecutionError("jupiter_dex_round_trip_too_expensive")
 
 
+def _jupiter_order_query_params(
+    *, input_mint: str, output_mint: str, amount_raw: str,
+    taker: str, slippage_bps: int, fee_lamports: int,
+) -> dict:
+    """Build Jupiter v2 query parameters using documented scalar types."""
+    params = {
+        "inputMint": input_mint,
+        "outputMint": output_mint,
+        "amount": amount_raw,
+        "taker": taker,
+        # Jupiter v2 schema defines these as numbers, not strings.
+        "slippageBps": int(slippage_bps),
+    }
+    if fee_lamports > 0:
+        params["priorityFeeLamports"] = int(fee_lamports)
+        params["broadcastFeeType"] = "maxCap"
+    return params
+
+
 async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
     priority_fee_sol: float | None = None,
@@ -947,16 +966,10 @@ async def _jupiter_get_order(
     if not math.isfinite(fee_sol) or fee_sol < 0 or fee_sol > 0.000001:
         raise LiveExecutionError("invalid_jupiter_priority_fee")
     fee_lamports = int(fee_sol * 1_000_000_000)
-    params = {
-        "inputMint": input_mint,
-        "outputMint": output_mint,
-        "amount": amount_raw,
-        "taker": public_key,
-        "slippageBps": str(int(max_slippage_bps)),
-    }
-    if fee_lamports > 0:
-        params["priorityFeeLamports"] = str(fee_lamports)
-        params["broadcastFeeType"] = "maxCap"
+    params = _jupiter_order_query_params(
+        input_mint=input_mint, output_mint=output_mint, amount_raw=amount_raw,
+        taker=public_key, slippage_bps=max_slippage_bps, fee_lamports=fee_lamports,
+    )
     timeout = ClientTimeout(total=18, connect=5)
     async with ClientSession(timeout=timeout) as session:
         async with session.get(
@@ -974,11 +987,19 @@ async def _jupiter_get_order(
                     provider_error = str(provider_error or "unspecified")[:320]
                 else:
                     provider_error = "non_json_error_response"
+                # Preserve only a compact provider error identifier. The
+                # message may contain request metadata and is never surfaced.
+                provider_code = payload.get("errorCode") or payload.get("code") if isinstance(payload, dict) else None
+                safe_code = ""
+                if isinstance(provider_code, (str, int)) and not isinstance(provider_code, bool):
+                    candidate_code = re.sub(r"[^a-zA-Z0-9_]+", "_", str(provider_code).lower()).strip("_")
+                    if re.fullmatch(r"[a-z0-9_]{1,48}", candidate_code):
+                        safe_code = "_" + candidate_code
                 log.warning(
-                    "Jupiter v2 order rejected http=%s provider_error=%s",
-                    response.status, provider_error,
+                    "Jupiter v2 order rejected http=%s provider_error=%s provider_code=%s",
+                    response.status, provider_error, safe_code.lstrip("_") or "unavailable",
                 )
-                raise LiveExecutionError("jupiter_order_http_" + str(response.status))
+                raise LiveExecutionError("jupiter_order_http_" + str(response.status) + safe_code)
     if not isinstance(payload, dict):
         raise LiveExecutionError("jupiter_order_response_invalid")
     transaction = payload.get("transaction")
