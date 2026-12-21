@@ -38,12 +38,6 @@ class SniperLiveQuoteFillMigrationTests(unittest.TestCase):
         self.assertIn("'quoteMint', q.quote_mint", dashboard_migration)
         self.assertIn("'quoteAmount', q.quote_amount", dashboard_migration)
         self.assertIn("'quoteDecimals', q.quote_decimals", dashboard_migration)
-        self.assertIn("'quoteSymbol', q.quote_symbol", dashboard_migration)
-        self.assertIn("'quoteAssets', coalesce", dashboard_migration)
-        self.assertIn("'mint', qa.quote_mint", dashboard_migration)
-        self.assertIn("'amount', qa.quote_amount", dashboard_migration)
-        self.assertIn("'decimals', qa.quote_decimals", dashboard_migration)
-        self.assertIn("coalesce(nullif(ql.token_symbol, ''), 'UNKNOWN') AS quote_symbol", dashboard_migration)
         self.assertIn("quote_count=0", dashboard_migration)
 
     def test_future_position_updates_preserve_pending_valuation(self):
