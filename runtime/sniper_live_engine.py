@@ -204,18 +204,22 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
-            # One LP decision per candidate: reject only a positively verified
-            # unlocked pool. LOCKED, PENDING, UNKNOWN and route-unknown all pass;
-            # never wait/retry or turn missing provider data into an entry filter.
-            lp_status = LP_GUARD.check(mint)
-            if lp_status == LP_UNLOCKED:
-                log.warning(
-                    "[Sniper][LPGuard] entry_block route=%s mint=%s status=unlocked reason=%s",
-                    route, mint, LP_GUARD.cached_reason(mint),
-                )
-                LP_GUARD.record_entry_skip(LP_UNLOCKED)
-                lp_unlocked += 1
-                continue
+            # Pump.fun candidates bypass LPGuard entirely. Other candidates get
+            # a first check: LOCKED proceeds without a second check; UNLOCKED is
+            # rejected; every other result is rechecked once in the lifecycle gate.
+            if route == "pump" or is_pumpfun_mint(mint):
+                lp_first_status = "pumpfun_bypass"
+                log.info("[Sniper][LPGuard] pumpfun_lp_check_skipped route=%s mint=%s", route, mint)
+            else:
+                lp_first_status = LP_GUARD.check(mint)
+                if lp_first_status == LP_UNLOCKED:
+                    log.warning(
+                        "[Sniper][LPGuard] entry_block route=%s mint=%s check=first status=unlocked reason=%s",
+                        route, mint, LP_GUARD.cached_reason(mint),
+                    )
+                    LP_GUARD.record_entry_skip(LP_UNLOCKED)
+                    lp_unlocked += 1
+                    continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -224,6 +228,7 @@ async def process_live_entry_candidates(
                 amount=amount,
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
+                lp_first_status=lp_first_status,
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
