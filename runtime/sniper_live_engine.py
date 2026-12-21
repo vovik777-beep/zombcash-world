@@ -95,6 +95,19 @@ async def _live_database_missing_checks(supabase_request, required_checks):
     return [name for name in required_checks if checks.get(name) is not True]
 
 
+def _live_entry_client_order_id(*, telegram_id: int, mint: str, launch_at: str, route: str, source_details: dict[str, Any] | None = None) -> str:
+    """Keep normal entries idempotent; give each profitable Boost/Listing re-entry one stable new key."""
+    seed = f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}"
+    if route == "boost_listing" and isinstance(source_details, dict):
+        reentry_after = source_details.get("reentry_after_position_id")
+        if reentry_after:
+            # The database supplies the last verified profitable closed position.
+            # A UUID-derived key remains stable across repeated sweeps, while
+            # differing from the original entry's key to permit one re-entry.
+            seed += f":reentry-after:{uuid.UUID(str(reentry_after))}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+
+
 def _parse_datetime(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         parsed = value
@@ -206,10 +219,14 @@ async def process_live_entry_candidates(
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
-            client_order_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
-            ))
+            source_details = row.get("source_details") if isinstance(row.get("source_details"), dict) else {}
+            client_order_id = _live_entry_client_order_id(
+                telegram_id=telegram_id,
+                mint=mint,
+                launch_at=launch_at,
+                route=str(route),
+                source_details=source_details,
+            )
             if route not in {"pump", "jupiter", "boost_listing"}:
                 errors += 1
                 continue
@@ -284,7 +301,7 @@ async def process_live_entry_candidates(
                 lp_first_status=lp_first_status,
                 source_attribution={
                     "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
-                    "source_details": row.get("source_details") if isinstance(row.get("source_details"), dict) else {},
+                    "source_details": source_details,
                     "execution_route": str(route),
                     "source_status": "attributed" if row.get("source_keys") else "candidate_rpc_source_missing",
                     "candidate_feed": str(row.get("_candidate_feed") or ("prefetched_rows" if prefetched_rows is not None else "unknown"))[:64],
