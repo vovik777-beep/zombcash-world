@@ -995,6 +995,28 @@ async def _jupiter_get_order(
                     candidate_code = re.sub(r"[^a-zA-Z0-9_]+", "_", str(provider_code).lower()).strip("_")
                     if re.fullmatch(r"[a-z0-9_]{1,48}", candidate_code):
                         safe_code = "_" + candidate_code
+                if not safe_code and isinstance(provider_error, str):
+                    # Some Jupiter 400 responses contain only a human-readable
+                    # error and no machine code. Map known categories to a
+                    # fixed allowlist; never expose or slug arbitrary payload text.
+                    normalized_error = provider_error.lower()
+                    known_reasons = (
+                        ("token_not_tradable", ("not tradable", "token is not tradable")),
+                        ("no_route", ("no route", "route not found")),
+                        ("insufficient_liquidity", ("insufficient liquidity",)),
+                        ("invalid_amount", ("invalid amount", "amount is invalid")),
+                        ("amount_too_small", ("amount too small", "below minimum")),
+                        ("slippage", ("slippage",)),
+                        ("unauthorized", ("unauthorized", "invalid api key")),
+                        ("rate_limited", ("rate limit", "too many requests")),
+                        ("unsupported_token", ("unsupported token", "unsupported mint")),
+                    )
+                    reason = next(
+                        (name for name, phrases in known_reasons
+                         if any(phrase in normalized_error for phrase in phrases)),
+                        "provider_rejected",
+                    )
+                    safe_code = "_" + reason
                 log.warning(
                     "Jupiter v2 order rejected http=%s provider_error=%s provider_code=%s",
                     response.status, provider_error, safe_code.lstrip("_") or "unavailable",
