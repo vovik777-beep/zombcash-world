@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
@@ -231,8 +232,8 @@ async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint
     return raw, signature, amount_raw, fee_lamports
 
 
-async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> dict:
-    if not isinstance(body, dict) or body.get("confirmation") != "WITHDRAW ASSET":
+async def handle_withdrawal(telegram_id: int, body: dict, supabase_request, *, preview: bool = False) -> dict:
+    if not isinstance(body, dict) or (not preview and body.get("confirmation") != "WITHDRAW ASSET"):
         raise WithdrawalError("explicit_withdrawal_confirmation_required")
     config = await supabase_request(
         "POST", "rpc/sniper_wallet_withdrawal_config_get",
@@ -250,7 +251,7 @@ async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> d
             or allowed_source == destination or not 5000000 <= reserve_lamports <= 1000000000):
         raise WithdrawalError("withdrawal_database_config_invalid")
     try:
-        request_id = str(uuid.UUID(str(body.get("requestId") or "")))
+        request_id = str(uuid.UUID(str(body.get("requestId") or ""))) if not preview else None
     except Exception as exc:
         raise WithdrawalError("withdrawal_request_id_invalid") from exc
     kind = str(body.get("kind") or "").lower()
@@ -275,9 +276,37 @@ async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> d
     if kind == "token" and any(str(p.get("mint") or "") == mint for p in open_positions):
         raise WithdrawalError("park_or_close_this_token_position_before_withdrawal")
 
+    position_id = str(body.get("positionId") or "")
+    tracked_raw = None
+    if position_id or preview:
+        if kind != "token" or not position_id:
+            raise WithdrawalError("parked_transfer_position_required")
+        matching = [p for p in positions if isinstance(p,dict) and str(p.get("mint") or "") == mint]
+        if len(matching) != 1 or str(matching[0].get("position_id") or "") != position_id or matching[0].get("position_status") != "parked":
+            raise WithdrawalError("current_parked_position_not_found")
+        if matching[0].get("latest_sell_status") in {"prepared","broadcasting","submitted","unknown"} or (matching[0].get("latest_sell_status")=="confirmed" and matching[0].get("latest_sell_fill_exists") is not True):
+            raise WithdrawalError("pending_live_order_reconciliation_required")
+        burns = await supabase_request("POST","rpc/sniper_wallet_burn_status",payload={"p_telegram_id":int(telegram_id)})
+        if not isinstance(burns,list) or burns:
+            raise WithdrawalError("pending_wallet_burn_reconciliation_required")
+        token_result = await _rpc("getTokenAccountsByOwner", [allowed_source, {"mint":mint}, {"encoding":"jsonParsed","commitment":"confirmed"}])
+        _, chain_raw, decimals, _ = _token_accounts_result(token_result,allowed_source,mint)
+        try:
+            quantity = Decimal(str(matching[0]["quantity"]))
+            raw_quantity = quantity * (Decimal(10) ** decimals)
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise WithdrawalError("parked_position_quantity_invalid") from exc
+        if not raw_quantity.is_finite() or raw_quantity <= 0 or raw_quantity != raw_quantity.to_integral_value() or int(raw_quantity) != chain_raw:
+            raise WithdrawalError("parked_transfer_requires_exact_chain_balance")
+        tracked_raw = int(raw_quantity)
+        if not preview and (str(body.get("expectedAmountRaw")) != str(tracked_raw) or body.get("expectedDestination") != destination):
+            raise WithdrawalError("parked_transfer_changed_repeat_preview")
+
     pending = await supabase_request("POST", "rpc/sniper_wallet_withdrawal_preflight", payload={"p_telegram_id": int(telegram_id)})
     if not isinstance(pending, dict) or int(pending.get("pending_orders") or 0) > 0:
         raise WithdrawalError("pending_live_order_reconciliation_required")
+    if preview and pending.get("active_withdrawal"):
+        raise WithdrawalError("pending_wallet_withdrawal_reconciliation_required")
 
     secret = await supabase_request("POST", "rpc/sniper_wallet_secret", payload={"p_telegram_id": int(telegram_id)})
     if not isinstance(secret, str) or not secret:
@@ -286,6 +315,12 @@ async def handle_withdrawal(telegram_id: int, body: dict, supabase_request) -> d
     raw, signature, amount_raw, fee_lamports = await _build_signed_withdrawal(
         str(wallet["publicKey"]), secret, kind, mint, destination, reserve_lamports
     )
+    if tracked_raw is not None and amount_raw != tracked_raw:
+        raise WithdrawalError("parked_transfer_changed_repeat_preview")
+    if preview:
+        return {"ok":True,"status":"transfer_ready","mint":mint,"trackedAmount":str(quantity),
+                "onChainAmount":str(quantity),"amountRaw":str(amount_raw),"destination":destination,
+                "feeLamports":fee_lamports,"destinationAccountRentPossible":True,"simulated":True,"broadcasted":False}
     claim = await supabase_request("POST", "rpc/sniper_wallet_withdrawal_claim", payload={
         "p_request_id": request_id, "p_telegram_id": int(telegram_id),
         "p_wallet_id": wallet.get("walletId"), "p_kind": kind, "p_mint": mint,

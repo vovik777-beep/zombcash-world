@@ -3269,6 +3269,10 @@ async def sniper_wallet_parked_sell(request):
     position_id = str(body.get("positionId") or "").strip()
     if not position_id:
         return web.json_response({"error": "A parked positionId is required."}, status=400)
+    orders = []
+    submission_started = False
+    received_sol = None
+    received_sol_complete = False
     try:
         position_id = str(__import__("uuid").UUID(position_id))
         from decimal import Decimal, InvalidOperation
@@ -3353,6 +3357,12 @@ async def sniper_wallet_parked_sell(request):
                 "recoveryStatus":recovery,
             },status=409)
 
+        # Reconciliation may change the ledger. Always use the fresh quantity.
+        ledger_quantity = Decimal(str(position.get("quantity") or "0"))
+        if not ledger_quantity.is_finite() or ledger_quantity <= 0:
+            return web.json_response({"error":"Parked quantity changed. Refresh the position."},status=409)
+        if body.get("expectedQuantity") is not None and Decimal(str(body["expectedQuantity"])) != ledger_quantity:
+            return web.json_response({"error":"parked_quantity_changed_repeat_preview"},status=409)
         chain_balance = await get_wallet_token_balance(str(wallet["publicKey"]),mint)
         onchain_amount = Decimal(str(chain_balance.get("amount") or "0"))
         decimals = int(chain_balance.get("decimals",0))
@@ -3360,9 +3370,12 @@ async def sniper_wallet_parked_sell(request):
             return web.json_response({"error":"The wallet has no confirmed token balance for this mint."},status=409)
         # Never sell untracked surplus. If chain balance is lower, sell only the
         # actual confirmed balance; fill reconciliation reduces the parked row.
-        sell_amount = min(ledger_quantity,onchain_amount)
+        if onchain_amount < ledger_quantity:
+            return web.json_response({"error":"confirmed_balance_below_tracked_parked_quantity"},status=409)
+        sell_amount = ledger_quantity
         unit = Decimal(1).scaleb(-decimals)
-        sell_amount = sell_amount.quantize(unit)
+        if sell_amount != sell_amount.quantize(unit):
+            return web.json_response({"error":"parked_position_quantity_exceeds_token_precision"},status=409)
         if sell_amount<=0:
             return web.json_response({"error":"Confirmed token balance is below sell precision."},status=409)
 
@@ -3386,6 +3399,7 @@ async def sniper_wallet_parked_sell(request):
                 remaining=remaining,
                 simulator=simulate_pumpportal_sell,
             )
+            submission_started = True
             result = await submit_live_order(
                 telegram_id=int(telegram_id),
                 client_order_id=str(__import__("uuid").uuid4()),
@@ -3400,6 +3414,7 @@ async def sniper_wallet_parked_sell(request):
             if not isinstance(result,dict):
                 result = {"status":"unknown","errorCode":"invalid_execution_result"}
             orders.append(result)
+            submission_started = False
             status = str(result.get("status") or "unknown")
             if status == "confirmed":
                 signature = str(result.get("signature") or "")
@@ -3444,6 +3459,8 @@ async def sniper_wallet_parked_sell(request):
             )
             updated_position = next((p for p in parked_after if isinstance(p,dict)
                 and str(p.get("position_id") or "")==position_id),None) if isinstance(parked_after,list) else None
+            if not isinstance(parked_after,list):
+                return web.json_response({"ok":True,"status":"confirmed_pending_reconciliation","orders":orders,"positionId":position_id,"mint":mint,"receivedSol":str(received_sol) if received_sol_complete else None},status=202,headers={"Cache-Control":"no-store"})
             if updated_position is None:
                 remaining = Decimal("0")
                 break
@@ -3482,6 +3499,10 @@ async def sniper_wallet_parked_sell(request):
     except RuntimeError as exc:
         code = str(exc)[:120]
         log.warning("Manual parked-token SELL preflight failed code=%s",code)
+        if submission_started:
+            return web.json_response({"ok":False,"status":"unknown","orders":orders,"positionId":position_id,"errorCode":code},status=502,headers={"Cache-Control":"no-store"})
+        if orders:
+            return web.json_response({"ok":True,"status":"partial" if all(str(o.get("status"))=="confirmed" for o in orders) else "unknown","orders":orders,"positionId":position_id,"errorCode":code,"receivedSol":str(received_sol) if received_sol_complete else None,"note":"Earlier chunks may have executed; reconcile before retrying."},status=202,headers={"Cache-Control":"no-store"})
         return web.json_response({
             "error":"SELL preflight could not find a safe executable chunk.",
             "errorCode":code,
@@ -3490,7 +3511,7 @@ async def sniper_wallet_parked_sell(request):
         },status=409)
     except Exception as exc:
         log.warning("Manual parked-token SELL failed (%s)",type(exc).__name__)
-        return web.json_response({"error":"Could not safely submit parked-token SELL."},status=502)
+        return web.json_response({"error":"Could not verify parked-token SELL outcome.","status":"unknown","orders":orders,"positionId":position_id},status=502,headers={"Cache-Control":"no-store"})
 
 
 async def sniper_live_manual_close(request):
@@ -4371,7 +4392,9 @@ async def sniper_wallet_balance(request):
         # and preserve balances spread across multiple token accounts.
         totals = {}
         for token_result in token_results:
-            values = token_result.get("value", []) if isinstance(token_result, dict) else []
+            if not isinstance(token_result,dict) or not isinstance(token_result.get("value"),list):
+                raise RuntimeError("invalid_token_accounts_response")
+            values = token_result["value"]
             for account in values if isinstance(values, list) else []:
                 info = (((account or {}).get("account") or {}).get("data") or {}).get("parsed", {}).get("info", {})
                 mint = str(info.get("mint") or "")
@@ -4444,12 +4467,15 @@ async def sniper_wallet_balance(request):
                 parked_position["latest_burn_status"] = active_burn.get("status")
                 parked_position["latest_burn_signature"] = active_burn.get("signature")
                 parked_position["latest_burn_request_id"] = active_burn.get("request_id")
+                parked_position["latest_burn_created_at"] = active_burn.get("created_at")
+                parked_position["latest_burn_error_code"] = active_burn.get("reconciliation_error") or active_burn.get("error_code")
         return web.json_response({
             "ok": True, "publicKey": public_key,
             "lamports": lamports, "sol": lamports / 1_000_000_000,
             "tokens": tokens, "tokenCount": len(tokens),
             "tokenAccounts": sum(item["accounts"] for item in tokens),
             "parkedPositions": parked_positions,
+            "parkedActionsPreview": True,
             "burnAvailable": burn_available,
             "burnUnavailableReason": burn_unavailable_reason,
             "commitment": "confirmed",
@@ -4572,6 +4598,72 @@ async def _sniper_enrich_wallet_activity(
 
 
 
+async def sniper_wallet_parked_action_preview(request):
+    """Authenticated inspection only; no claim, send, or ledger mutation."""
+    headers = {"Cache-Control": "no-store"}
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error":"Invalid website origin"},status=403,headers=headers)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error":"Please log in with Telegram again."},status=401,headers=headers)
+    from sniper_wallet_withdrawal import WithdrawalError, handle_withdrawal
+    from sniper_wallet_burn import BurnError, handle_parked_burn_preflight
+    try:
+        from decimal import Decimal
+        from uuid import UUID
+        body = await request.json()
+        if not isinstance(body,dict):
+            raise ValueError("invalid_preview")
+        position_id = str(UUID(str(body.get("positionId") or "")))
+        action = str(body.get("action") or "")
+        if action == "burn":
+            result = await asyncio.wait_for(handle_parked_burn_preflight(int(telegram_id),body,_supabase_request),timeout=35)
+        elif action == "transfer":
+            result = await asyncio.wait_for(handle_withdrawal(int(telegram_id),body,_supabase_request,preview=True),timeout=35)
+        elif action == "sell":
+            from sniper_execution import get_wallet_token_balance, simulate_pumpportal_sell, check_execution_rpc, live_execution_ready, live_execution_enabled
+            from sniper_live_engine import _prepare_safe_live_sell_chunk
+            if not live_execution_ready() or not live_execution_enabled() or not await check_execution_rpc():
+                raise RuntimeError("live_execution_unavailable")
+            positions = await _supabase_request("POST","rpc/sniper_live_parked_positions",payload={"p_telegram_id":int(telegram_id)})
+            position = next((p for p in positions if isinstance(p,dict) and str(p.get("position_id"))==position_id and p.get("position_status")=="parked"),None) if isinstance(positions,list) else None
+            if not position:
+                raise RuntimeError("current_parked_position_not_found")
+            wallet = await _supabase_request("POST","rpc/sniper_wallet_get",payload={"p_telegram_id":int(telegram_id)})
+            if not isinstance(wallet,dict) or not wallet.get("publicKey") or wallet.get("status")!="active" or wallet.get("custodyMode")!="managed":
+                raise RuntimeError("active_managed_wallet_required")
+            mint=str(position["mint"])
+            quantity=Decimal(str(position["quantity"]))
+            balance=await get_wallet_token_balance(str(wallet["publicKey"]),mint)
+            amount=Decimal(str(balance.get("amount") or "0"))
+            if not quantity.is_finite() or quantity<=0 or not amount.is_finite() or amount<quantity:
+                raise RuntimeError("confirmed_balance_below_tracked_parked_quantity")
+            details={}
+            chunk, _, pool = await asyncio.wait_for(_prepare_safe_live_sell_chunk(
+                _supabase_request,telegram_id=int(telegram_id),mint=mint,remaining=quantity,
+                simulator=simulate_pumpportal_sell,bypass_preflight_cooldown=True,
+                require_conclusive_routes=True,preview_details=details),timeout=30)
+            result={"ok":True,"status":"sell_ready","mint":mint,"trackedAmount":str(quantity),
+                    "onChainAmount":str(amount),"firstChunk":str(chunk),"pool":pool,
+                    "estimatedFirstChunkLamports":str(details["estimatedOutLamports"]) if details.get("estimatedOutLamports") is not None else None,
+                    "broadcasted":False,"simulated":True}
+        else:
+            raise ValueError("invalid_parked_action")
+        return web.json_response(result,status=200 if result.get("ok") else 409,headers=headers)
+    except (BurnError,WithdrawalError) as exc:
+        return web.json_response({"ok":False,"status":"blocked","error":exc.code,"broadcasted":False},status=409,headers=headers)
+    except asyncio.TimeoutError:
+        return web.json_response({"ok":False,"status":"check_inconclusive","error":"preview_timeout","broadcasted":False},status=503,headers=headers)
+    except (ValueError,RuntimeError) as exc:
+        code=str(exc)
+        if not __import__("re").fullmatch(r"[a-z0-9_,:.-]{1,250}",code):
+            code="parked_action_preview_unavailable"
+        return web.json_response({"ok":False,"status":"blocked","error":code,"broadcasted":False},status=409,headers=headers)
+    except Exception as exc:
+        log.warning("Parked action preview failed (%s)",type(exc).__name__)
+        return web.json_response({"ok":False,"status":"blocked","error":"parked_action_preview_unavailable","broadcasted":False},status=503,headers=headers)
+
+
 async def sniper_wallet_parked_burn(request):
     """Burn only a verified parked position after a conclusive no-safe-SELL preflight."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4596,6 +4688,7 @@ async def sniper_wallet_parked_burn(request):
             "confirmed_token_balance_empty",
             "confirmed_balance_below_tracked_parked_quantity",
             "confirmed_balance_changed_repeat_preflight",
+            "burn_fee_changed_repeat_preview",
             "parked_position_has_no_confirmed_burnable_balance",
             "parked_position_quantity_exceeds_token_precision",
             "token_account_not_initialized_or_frozen",
@@ -6226,6 +6319,7 @@ app.router.add_get("/api/sniper/wallet/rent-status", sniper_wallet_rent_status)
 app.router.add_post("/api/sniper/wallet/rent-execute", sniper_wallet_rent_execute)
 app.router.add_post("/api/sniper/wallet/withdraw", sniper_wallet_withdraw)
 app.router.add_get("/api/sniper/wallet/withdrawal-status", sniper_wallet_withdrawal_status)
+app.router.add_post("/api/sniper/wallet/parked-action-preview", sniper_wallet_parked_action_preview)
 app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
 app.router.add_post("/api/sniper/wallet/parked-burn", sniper_wallet_parked_burn)
 app.router.add_post("/api/sniper/wallet/parked-burn-preflight", sniper_wallet_parked_burn_preflight)
