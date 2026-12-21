@@ -197,6 +197,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
              patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock(side_effect=LiveExecutionError("reverse"))), \
+             patch("sniper_execution.LP_GUARD.route_status",return_value="locked"), \
              patch("sniper_execution._sign_jupiter_transaction") as sign:
             with self.assertRaisesRegex(LiveExecutionError,"reverse"):
                 await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
@@ -212,6 +213,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
              patch("sniper_execution._guard_jupiter_buy_cost",new=AsyncMock()) as cost_guard, \
              patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock()) as reverse, \
+             patch("sniper_execution.LP_GUARD.route_status",return_value="locked"), \
              patch("sniper_execution._jupiter_api_key",return_value="test"), \
              patch("sniper_execution.ClientSession") as factory:
             session=factory.return_value.__aenter__.return_value
