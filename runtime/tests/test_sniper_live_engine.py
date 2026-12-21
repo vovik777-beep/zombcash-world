@@ -31,7 +31,8 @@ from sniper_live_engine import (
 )
 
 
-MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+MINT = "So11111111111111111111111111111111111111112"
+PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
@@ -634,7 +635,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
         submit = AsyncMock(return_value={"status": "confirmed"})
         rows = [{
-            "telegram_id": 7, "mint": MINT,
+            "telegram_id": 7, "mint": PUMPFUN_MINT,
             "launch_at": NOW.isoformat(),
             "entry_at": datetime.now(timezone.utc).isoformat(),
             "max_trade_sol": 0.002, "execution_route": "boost_listing",
