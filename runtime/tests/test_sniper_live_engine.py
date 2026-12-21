@@ -619,7 +619,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(submit.await_count, int(allowed))
                 self.assertEqual(check.call_count, int(route != "pump"))
                 self.assertEqual(result["lp_unlocked"], int(not allowed and status == "unlocked"))
-                self.assertEqual(result["lp_unverified"], int(not allowed and status != "unlocked"))
+                self.assertEqual(result["lp_unverified"], int(not allowed and status == "unverified"))
+                self.assertEqual(result["lp_pending"], int(not allowed and status == "pending"))
         request.assert_not_awaited()
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):

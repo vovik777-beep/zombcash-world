@@ -22,6 +22,8 @@ URL = "https://api.rugcheck.xyz/v1/tokens/{}/report"
 # Public API is documented at 1 request/s. Keep a margin, even on retries.
 REQUEST_INTERVAL = 1.1
 QUEUE_LIMIT = 24
+WARM_LIMIT = 6
+CONVENTIONAL_DEX = frozenset({"raydium", "orca", "meteora", "pumpswap", "pump-amm"})
 CACHE_LIMIT = 2048
 QUEUE_MAX_AGE = 20.0
 LOCKED_TTL = 45.0
@@ -147,6 +149,7 @@ class LPGuard:
         self.interval = interval
         self.cache = OrderedDict()
         self.queue = OrderedDict()
+        self.warm_queue = OrderedDict()
         self.in_flight = None
         self.task = None
         self.next_request_at = 0.0
@@ -172,6 +175,32 @@ class LPGuard:
             self.cache.popitem(last=False)
         self.counts[result.status] += 1
 
+    def prewarm(self, mint, dex_id, pair_address):
+        """Discovery only: eligible, identified conventional pairs; lower priority."""
+        if not _address(mint) or not _address(pair_address) or str(dex_id).lower() not in CONVENTIONAL_DEX:
+            return False
+        if self._cached(mint) is not None or mint == self.in_flight or mint in self.queue or mint in self.warm_queue:
+            return False
+        if self.clock() < self.backoff_until or len(self.warm_queue) >= WARM_LIMIT or len(self.queue) + len(self.warm_queue) >= QUEUE_LIMIT:
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        self.warm_queue[mint] = self.clock()
+        self.counts["prewarm_queued"] += 1
+        self._start(loop)
+        return True
+
+    def _start(self, loop):
+        if self.task is None or self.task.done():
+            self.task = loop.create_task(self._drain(), name="sniper-lp-background")
+
+    def record_entry_skip(self, status):
+        """Counts entry-gate decisions, not unique mints or submitted orders."""
+        if status in (UNLOCKED, UNKNOWN, PENDING, "route_unverified"):
+            self.counts["entry_skipped_" + status] += 1
+
     def check(self, mint, *, enqueue=True):
         """O(1) cached decision. A miss queues background work and returns."""
         if not _address(mint):
@@ -181,8 +210,17 @@ class LPGuard:
             return result.status
         if mint == self.in_flight or mint in self.queue:
             return PENDING
+        if mint in self.warm_queue:
+            if enqueue:
+                self.queue[mint] = self.warm_queue.pop(mint)
+                self.counts["prewarm_promoted"] += 1
+            return PENDING
         if not enqueue or self.clock() < self.backoff_until:
             return UNKNOWN
+        # Real entry requests may displace speculative work, never vice versa.
+        if len(self.queue) + len(self.warm_queue) >= QUEUE_LIMIT and self.warm_queue:
+            self.warm_queue.popitem(last=False)
+            self.counts["prewarm_evicted"] += 1
         if len(self.queue) >= QUEUE_LIMIT:
             self.counts["queue_full"] += 1
             return UNKNOWN
@@ -191,8 +229,7 @@ class LPGuard:
         except RuntimeError:
             return UNKNOWN
         self.queue[mint] = self.clock()
-        if self.task is None or self.task.done():
-            self.task = loop.create_task(self._drain(), name="sniper-lp-background")
+        self._start(loop)
         return PENDING
 
     def route_status(self, mint, order):
@@ -225,20 +262,32 @@ class LPGuard:
 
     async def _drain(self):
         try:
-            while self.queue:
-                mint, queued_at = self.queue.popitem(last=False)
-                self.in_flight = mint
+            while self.queue or self.warm_queue:
+                # Choose the next job *after* rate-limited sleep, so a live
+                # candidate arriving during the sleep outranks speculative work.
                 wait = max(0.0, self.next_request_at - self.clock(), self.backoff_until - self.clock())
-                if self.clock() + wait - queued_at > QUEUE_MAX_AGE:
-                    self.counts["expired"] += 1
-                    self.in_flight = None
-                    continue
+                now = self.clock()
+                for queue in (self.queue, self.warm_queue):
+                    while queue:
+                        first = next(iter(queue))
+                        if now + wait - queue[first] <= QUEUE_MAX_AGE:
+                            break
+                        queue.popitem(last=False)
+                        self.counts["expired"] += 1
+                if not self.queue and not self.warm_queue:
+                    break
                 if wait:
                     await asyncio.sleep(wait)
+                queue = self.queue if self.queue else self.warm_queue
+                if not queue:
+                    continue
+                mint, queued_at = queue.popitem(last=False)
                 if self.clock() - queued_at > QUEUE_MAX_AGE:
                     self.counts["expired"] += 1
-                    self.in_flight = None
                     continue
+                self.in_flight = mint
+                if queue is self.warm_queue:
+                    self.counts["prewarm_requests"] += 1
                 self.next_request_at = self.clock() + self.interval
                 self.counts["requests"] += 1
                 try:
@@ -261,7 +310,12 @@ class LPGuard:
 
     def snapshot(self):
         return {
-            "cache": len(self.cache), "queued": len(self.queue),
+            "cache": len(self.cache), "queued": len(self.queue) + len(self.warm_queue),
+            "prewarm_pending": len(self.warm_queue), "entry_pending": len(self.queue),
+            "entry_skipped_unlocked": self.counts["entry_skipped_unlocked"],
+            "entry_skipped_unverified": self.counts["entry_skipped_unverified"],
+            "entry_skipped_pending": self.counts["entry_skipped_pending"],
+            "entry_skipped_route_unverified": self.counts["entry_skipped_route_unverified"],
             "active": int(self.in_flight is not None),
             "backoff_seconds": max(0, round(self.backoff_until - self.clock())),
             **dict(self.counts),

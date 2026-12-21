@@ -29,6 +29,7 @@ SHRINE_TRADE_LANES = 4
 SHRINE_TRADE_LANE_CAPACITY = 128
 # Drain only already-queued events; the first event never waits for a batch.
 SHRINE_TRADE_BATCH_SIZE = 16
+SHRINE_QUOTE_FAILURE_COOLDOWN = 5.0
 
 SHRINE_SOCKET_SHARDS = 2
 SHRINE_LAUNCH_CACHE_LIMIT = 2048
@@ -54,7 +55,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "tradesReceived")
+    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -69,11 +70,11 @@ async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
             values = [(s.get(key), s.get("shrineTradeLastEventAt", 0) or 0) for s in states if s.get(key) is not None]
             if values:
                 feed_state[key] = max(values, key=lambda item: item[1])[0]
-        for key in ("shrineTradeIngressLagEwmaMs", "shrineTradeQueueDelayEwmaMs", "shrineTradePersistEwmaMs"):
+        for key in ("shrineTradeIngressLagEwmaMs", "shrineTradeQueueDelayEwmaMs", "shrineTradePersistEwmaMs", "shrineTradeQuoteWaitEwmaMs", "shrineTradeBackpressureEwmaMs"):
             values = [float(s[key]) for s in states if isinstance(s.get(key), (int, float))]
             if values:
                 feed_state[key] = round(sum(values) / len(values), 1)
-        for key in ("shrineTradeIngressLagLastMs", "shrineTradeQueueDelayLastMs", "shrineTradePersistLastMs"):
+        for key in ("shrineTradeIngressLagLastMs", "shrineTradeQueueDelayLastMs", "shrineTradePersistLastMs", "shrineTradeQuoteWaitLastMs", "shrineTradeBackpressureLastMs"):
             values = [int(s[key]) for s in states if isinstance(s.get(key), (int, float))]
             if values:
                 feed_state[key] = max(values)
@@ -97,22 +98,24 @@ def observe_shrine_timing(feed_state, metric, milliseconds):
     feed_state[metric + "EwmaMs"] = round(value if previous is None else previous * 0.9 + value * 0.1, 1)
 
 
+def shrine_ingress_freshness_key(lag_ms):
+    if lag_ms is None or not math.isfinite(lag_ms):
+        return "shrineTradeTimestampMissing"
+    if lag_ms < -5000:
+        return "shrineTradeFutureTimestamp"
+    return "shrineTradeFresh15" if lag_ms <= 15000 else "shrineTradeLate15"
+
+
 async def shrine_trade_lane(queue, handler, feed_state, all_queues=None, *, batch_handler=None):
     """Bounded FIFO consumer; batch only backlog already waiting, never delay a first tick."""
     while True:
         entries = [await queue.get()]
         if batch_handler is not None:
-            # Coalesce a short burst across concurrent mint subscriptions.
-            # 50 ms is negligible against the entry freshness window and
-            # materially improves batch size under sustained feed traffic.
-            deadline = time.monotonic() + 0.050
+            # Drain only existing backlog, never wait for a future event.
             while len(entries) < SHRINE_TRADE_BATCH_SIZE:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
                 try:
-                    entries.append(await asyncio.wait_for(queue.get(), timeout=remaining))
-                except asyncio.TimeoutError:
+                    entries.append(queue.get_nowait())
+                except asyncio.QueueEmpty:
                     break
         if all_queues is not None:
             feed_state["shrineTradeLaneDepth"] = sum(q.qsize() for q in all_queues)
@@ -658,15 +661,19 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineLaunchPersistErrors"] = int(feed_state.get("shrineLaunchPersistErrors", 0)) + 1
                             log.warning("[Sniper] Shrine launch persist failed (%s)", type(exc).__name__)
 
-                    sol_usd_cache = {"price": None, "fetched_at": 0.0}
+                    sol_usd_cache = {"price": None, "fetched_at": 0.0, "retry_after": 0.0}
                     sol_usd_lock = asyncio.Lock()
 
                     async def current_sol_usd_price():
                         now = time.monotonic()
                         if sol_usd_cache["price"] is not None and now - sol_usd_cache["fetched_at"] < 15:
                             return sol_usd_cache["price"]
+                        if now < sol_usd_cache["retry_after"]:
+                            return None
                         async with sol_usd_lock:
                             now = time.monotonic()
+                            if now < sol_usd_cache["retry_after"]:
+                                return None
                             if sol_usd_cache["price"] is not None and now - sol_usd_cache["fetched_at"] < 15:
                                 return sol_usd_cache["price"]
                             try:
@@ -737,6 +744,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     )
                                     return fallback_price
                                 except Exception as fallback_exc:
+                                    sol_usd_cache["retry_after"] = time.monotonic() + SHRINE_QUOTE_FAILURE_COOLDOWN
                                     feed_state["shrineSolUsdFallbackError"] = type(fallback_exc).__name__
                                     log.warning(
                                         "[Sniper] SOL/USD fallback unavailable (%s)",
@@ -767,12 +775,12 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             return None
                         now = time.monotonic()
                         cached = quote_usd_cache.get(quote_mint)
-                        if cached and now - cached["fetched_at"] < 15:
+                        if cached and now - cached["fetched_at"] < (15 if cached["price"] is not None else SHRINE_QUOTE_FAILURE_COOLDOWN):
                             return cached["price"]
                         async with quote_usd_lock:
                             now = time.monotonic()
                             cached = quote_usd_cache.get(quote_mint)
-                            if cached and now - cached["fetched_at"] < 15:
+                            if cached and now - cached["fetched_at"] < (15 if cached["price"] is not None else SHRINE_QUOTE_FAILURE_COOLDOWN):
                                 return cached["price"]
                             try:
                                 async with session.get(
@@ -800,6 +808,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     feed_state["shrinePumpUsdPriceAt"] = int(time.time() * 1000)
                                 return price
                             except Exception as exc:
+                                remember_shrine_value(quote_usd_cache, quote_mint, {"price": None, "fetched_at": time.monotonic()})
                                 feed_state["shrineQuoteUsdPriceError"] = type(exc).__name__
                                 log.warning("[Sniper] Shrine quote conversion unavailable mint=%s error=%s", quote_mint, type(exc).__name__)
                                 return None
@@ -809,6 +818,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                     async def persist_trade(payload, resolved_quote=None):
                         quote_asset = str(resolved_quote or payload.get("quote") or payload.get("quoteMint") or "").strip()
+                        quote_started = time.monotonic()
                         sol_usd = None
                         pump_usd = None
                         quote_usd = None
@@ -818,6 +828,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             pump_usd = await current_pump_usd_price()
                         elif payload.get("sol_amount") in (None, "") and quote_asset not in USD_STABLE_QUOTES and quote_asset not in {SOL_MINT, "SOL", "WSOL"}:
                             quote_usd = await current_quote_usd_price(quote_asset)
+                        if payload.get("sol_amount") in (None, "") and quote_asset not in {SOL_MINT, "SOL", "WSOL"}:
+                            observe_shrine_timing(feed_state, "shrineTradeQuoteWait", (time.monotonic() - quote_started) * 1000)
                         # A temporary price-provider failure is retryable. Do not
                         # normalize it into a rejected event or lose the raw trade.
                         if payload.get("sol_amount") in (None, ""):
@@ -854,6 +866,37 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             log.warning("[Sniper] Shrine trade persist failed (%s)", type(exc).__name__)
                             return False
 
+                    async def persist_ready_batch(events):
+                        if not await persist_shrine_trade_batch(events, supabase_request, feed_state):
+                            return False
+                        for event in events:
+                            enqueue_smart_money_trade(event, source="shrine")
+                        return True
+
+                    async def replay_pending(queued, mint, quote):
+                        nonlocal batch_retry_after
+                        retry_queue = []
+                        offset = 0
+                        while offset < len(queued):
+                            if time.monotonic() >= batch_retry_after:
+                                events = ready_shrine_trade_prefix(
+                                    queued[offset:], {mint: quote}, supply_by_mint, {})
+                                if len(events) >= 2:
+                                    if await persist_ready_batch(events):
+                                        offset += len(events)
+                                        continue
+                                    batch_retry_after = time.monotonic() + 60.0
+                            result = await persist_trade(queued[offset], quote)
+                            if result == "retry":
+                                # No more price-provider requests for this backlog
+                                # during the same failed conversion. Keep raw order.
+                                retry_queue.extend(queued[offset:])
+                                break
+                            if result is not True:
+                                retry_queue.append(queued[offset])
+                            offset += 1
+                        return retry_queue
+
                     async def handle_trade(payload):
                         mint_value = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
                         async with lane_locks[shrine_trade_lane_index(mint_value)]:
@@ -876,11 +919,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # quote-price outages without dropping the original trades.
                             if metadata_quote and pending_trades.get(mint_value):
                                 queued = pending_trades.pop(mint_value, [])
-                                retry_queue = []
-                                for pending_payload in queued:
-                                    retry_result = await persist_trade(pending_payload, metadata_quote)
-                                    if retry_result is not True:
-                                        retry_queue.append(pending_payload)
+                                retry_queue = await replay_pending(queued, mint_value, metadata_quote)
                                 if retry_queue:
                                     pending_trades[mint_value] = retry_queue[-20:]
                             if (
@@ -956,7 +995,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         payloads[offset:], quote_mints, supply_by_mint, pending_trades,
                                     )
                                     if len(events) >= 2:
-                                        if await persist_shrine_trade_batch(events, supabase_request, feed_state):
+                                        if await persist_ready_batch(events):
                                             offset += len(events)
                                             continue
                                         # Idempotent fallback; throttle only genuine RPC failure,
@@ -1016,16 +1055,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         and "mint_authority" in metadata and metadata.get("mint_authority") is None):
                                     remember_shrine_value(supply_by_mint, mint, verified_supply)
                                 queued = pending_trades.get(mint, [])
-                                retry_queue = []
-                                for pending in queued:
-                                    result = await persist_trade(pending, quote)
-                                    if result is not True:
-                                        # Keep transient quote-price or Supabase failures
-                                        # for a later retry; the queue remains bounded.
-                                        retry_queue.append(pending)
-                                        if result is None:
-                                            feed_state["shrineTradeInvalidEvents"] = int(feed_state.get("shrineTradeInvalidEvents", 0)) + 1
-                                            feed_state["shrineTradeLastInvalidReason"] = "metadata_quote_not_supported"
+                                retry_queue = await replay_pending(queued, mint, quote)
                                 if retry_queue:
                                     pending_trades[mint] = retry_queue[-20:]
                                     feed_state["shrineTradePendingQuoteRetries"] = int(feed_state.get("shrineTradePendingQuoteRetries", 0)) + len(retry_queue)
@@ -1305,6 +1335,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         pending_acks.pop(ack_id, None)
                                         launch_metadata.pop(mint_value, None)
                             received_mono = time.monotonic()
+                            lag_ms = None
                             if isinstance(payload, dict):
                                 try:
                                     timestamp = float(payload.get("timestamp"))
@@ -1319,11 +1350,16 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                             subscriptions_at_fresh = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
                                 except (TypeError, ValueError, OverflowError):
                                     pass
+                            freshness_key = shrine_ingress_freshness_key(lag_ms)
+                            feed_state[freshness_key] = int(feed_state.get(freshness_key, 0)) + 1
                             queue = trade_queues[shrine_trade_lane_index(mint_value)]
-                            if queue.full():
+                            was_full = queue.full()
+                            if was_full:
                                 feed_state["shrineTradeLaneBackpressure"] = int(feed_state.get("shrineTradeLaneBackpressure", 0)) + 1
                             # Backpressure rather than dropping possible first-buy evidence.
                             await queue.put((payload, received_mono))
+                            if was_full:
+                                observe_shrine_timing(feed_state, "shrineTradeBackpressure", (time.monotonic() - received_mono) * 1000)
                             feed_state["shrineTradeLaneDepth"] = sum(q.qsize() for q in trade_queues)
 
                         elif message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE, WSMsgType.ERROR):
