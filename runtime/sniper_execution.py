@@ -19,7 +19,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
-from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED
+from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader, to_bytes_versioned
@@ -1304,9 +1304,10 @@ async def execute_jupiter_local_trade(
             entry_reference_price_sol=entry_reference_price_sol,
             require_reference_price=require_reference_price,
         )
-        lp_status = LP_GUARD.route_status(mint, order)
-        if lp_status != LP_LOCKED:
-            raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_route_unverified")
+        if not is_pumpfun_mint(mint):
+            lp_status = LP_GUARD.route_status(mint, order)
+            if lp_status != LP_LOCKED:
+                raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_route_unverified")
         # Retain reverse-route sellability preflight and unsigned simulation.
         simulation, _ = await asyncio.gather(
             _simulate_jupiter_order(order),
@@ -1336,9 +1337,10 @@ async def execute_jupiter_local_trade(
             max_slippage_bps=max_slippage_bps,
         )
     if side == "buy":
-        lp_status = LP_GUARD.route_status(mint, order)
-        if lp_status != LP_LOCKED:
-            raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_route_unverified")
+        if not is_pumpfun_mint(mint):
+            lp_status = LP_GUARD.route_status(mint, order)
+            if lp_status != LP_LOCKED:
+                raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_route_unverified")
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
     signature = None
     if signed_transaction.signatures:
