@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 from sniper_lp_guard import (
     LPGuard, Report, RateLimited, parse_report, LOCKED, UNLOCKED, UNKNOWN, PENDING,
-    QUEUE_LIMIT,
+    QUEUE_LIMIT, is_pumpfun_mint,
 )
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
@@ -29,6 +29,12 @@ def route(pool=POOL):
 
 
 class Reports(unittest.TestCase):
+    def test_pumpfun_mint_detection_is_narrow_and_case_sensitive(self):
+        self.assertTrue(is_pumpfun_mint(MINT))
+        self.assertFalse(is_pumpfun_mint(MINT[:-4] + "PUMP"))
+        self.assertFalse(is_pumpfun_mint("So11111111111111111111111111111111111111112"))
+        self.assertFalse(is_pumpfun_mint(None))
+
     def test_all_reported_pools_must_be_locked(self):
         self.assertEqual(parse_report(report(market()), MINT), Report(LOCKED, frozenset({POOL})))
         self.assertEqual(parse_report(report(market(), market(99.99, pool=POOL2)), MINT).status, UNLOCKED)

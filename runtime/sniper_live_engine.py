@@ -19,7 +19,7 @@ from sniper_execution import (
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
-from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN
+from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
@@ -204,7 +204,7 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
-            if route != "pump":
+            if route != "pump" and not is_pumpfun_mint(mint):
                 # First decision may enqueue one background RugCheck request.
                 # Wait for that real report before making the one permitted second
                 # decision. Only a still-pending request after the bounded wait may
@@ -236,6 +236,8 @@ async def process_live_entry_candidates(
                     else:
                         lp_unverified += 1
                     continue
+            elif route != "pump" and is_pumpfun_mint(mint):
+                log.info("[Sniper][LPGuard] pumpfun_rugcheck_skipped route=%s mint=%s", route, mint)
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
