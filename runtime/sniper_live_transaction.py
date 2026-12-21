@@ -53,7 +53,7 @@ def _pump_amm_quote_transfer_proven(
     if not isinstance(meta, dict) or not isinstance(message, dict):
         return False
     account_keys = [_account_key(item) for item in (message.get("accountKeys") or [])]
-    if any(not key for key in account_keys):
+    if any(not key for key in account_keys) or wallet_public_key not in account_keys:
         return False
     loaded = meta.get("loadedAddresses") or {}
     if isinstance(loaded, dict):
@@ -116,6 +116,7 @@ def _pump_amm_quote_transfer_proven(
             if (
                 not isinstance(source_index, int) or isinstance(source_index, bool)
                 or not isinstance(destination_index, int) or isinstance(destination_index, bool)
+                or indexed_key(source_index) is None or indexed_key(destination_index) is None
                 or source_index not in outer_accounts or destination_index not in outer_accounts
                 or destination_index not in quote_account_indexes
                 or source_index in quote_account_indexes
