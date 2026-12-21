@@ -1770,11 +1770,11 @@ async def parked_position_recovery_worker(supabase_request, state, wake_event=No
     while True:
         try:
             if wake_event is not None:
+                wake_event.clear()
                 try:
                     await asyncio.wait_for(wake_event.wait(), timeout=interval)
                 except asyncio.TimeoutError:
                     pass
-                wake_event.clear()
             else:
                 await asyncio.sleep(interval)
             if not live_execution_ready() or not live_execution_enabled():
@@ -1886,9 +1886,12 @@ async def parked_position_recovery_worker(supabase_request, state, wake_event=No
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            interval = min(interval, 300.0)
+            state["parkedRecoveryIntervalSeconds"] = int(interval)
             state["parkedRecoveryStatus"] = "error"
             state["parkedRecoveryLastError"] = type(exc).__name__
-            log.warning("[Sniper] Hourly parked recovery worker failed (%s)", type(exc).__name__)
+            log.warning("[Sniper] Parked recovery worker failed (%s); retry_interval_s=%s",
+                        type(exc).__name__, int(interval))
 
 
 LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared account slots.
