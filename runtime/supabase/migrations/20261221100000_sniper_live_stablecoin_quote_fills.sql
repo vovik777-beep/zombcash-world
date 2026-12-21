@@ -39,10 +39,8 @@ DECLARE
 BEGIN
   IF p_quote_mint IS NULL
      OR p_quote_mint !~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'
-     OR p_quote_amount IS NULL
-     OR p_quote_amount <= 0
-     OR p_quote_decimals IS NULL
-     OR p_quote_decimals NOT BETWEEN 0 AND 18
+     OR p_quote_amount IS NULL OR p_quote_amount <= 0
+     OR p_quote_decimals IS NULL OR p_quote_decimals NOT BETWEEN 0 AND 18
      OR p_sol_amount <> 0 THEN
     RAISE EXCEPTION 'invalid_token_quote_live_fill';
   END IF;
