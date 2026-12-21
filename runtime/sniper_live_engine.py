@@ -213,14 +213,14 @@ async def process_live_entry_candidates(
                 lp_status = LP_GUARD.check(mint)
                 if lp_status == LP_PENDING:
                     lp_status = LP_GUARD.check(mint, enqueue=False)
-                    if is_boost_listing and lp_status == LP_PENDING:
+                    if lp_status == LP_PENDING:
                         log.warning(
-                            "[Sniper][LPGuard] boost_pending_second_check_bypass mint=%s "
+                            "[Sniper][LPGuard] pending_second_check_bypass route=%s mint=%s "
                             "telegram_id=%s signal_age_ms=%s; continuing BUY without verified LP lock",
-                            mint, telegram_id,
+                            route, mint, telegram_id,
                             round(max(0.0, (now - entry_at).total_seconds()) * 1000),
                         )
-                        LP_GUARD.record_entry_skip("boost_pending_second_check_bypass")
+                        LP_GUARD.record_entry_skip("pending_second_check_bypass")
                         lp_status = LP_LOCKED
                 if lp_status != LP_LOCKED:
                     LP_GUARD.record_entry_skip(lp_status)
