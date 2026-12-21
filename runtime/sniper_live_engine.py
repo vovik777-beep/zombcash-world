@@ -114,6 +114,63 @@ def _parse_datetime(value: Any) -> datetime | None:
 LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is capped at 15s in SQL.
 
 
+def _boost_candidate_priority(row: dict, now: datetime) -> float:
+    """Soft GMGN priority; old/cumulative tags must not masquerade as fresh signals.
+
+    Uses only the source attribution already returned by the mux. Unknown
+    metrics and other sources remain eligible; no new network checks or gates.
+    """
+    details = row.get("source_details")
+    if not isinstance(details, dict):
+        return 0.0
+    discovery = details.get("discovery_source_details", details)
+    if not isinstance(discovery, dict):
+        return 0.0
+    signals = []
+    for key, detail in discovery.items():
+        if (key != "telegram:gmgn" and not key.startswith("gmgn_")) or not isinstance(detail, dict):
+            continue
+        observed = _parse_datetime(detail.get("observed_at"))
+        message = _parse_datetime(detail.get("source_message_at"))
+        # A fresh observation of an old Telegram message is not a fresh signal.
+        if observed is None or message is None:
+            continue
+        age = (now - message).total_seconds()
+        if -5 <= age <= 180 and -5 <= (now - observed).total_seconds() <= 180:
+            signals.append((message, observed, detail))
+    if not signals:
+        return 0.0
+    message, _, detail = max(signals, key=lambda s: (s[0], s[1]))
+    metrics = detail.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
+
+    def number(key):
+        try:
+            value = float(metrics.get(key))
+            return value if math.isfinite(value) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    cap, holders, volume, growth = (number(k) for k in (
+        "market_cap_usd", "holders", "volume_5m_usd", "price_change_5m_pct",
+    ))
+    # Exploratory ranges from the trade audit, not hard eligibility filters.
+    # Freshness contributes continuously; a missing value earns no penalty.
+    score = 1.0 + 2.0 * (1.0 - min(180.0, max(0.0, (now - message).total_seconds())) / 180.0)
+    if cap is not None and 2000 <= cap < 30000:
+        score += 1.5
+    if holders is not None and 5 <= holders < 50:
+        score += 1.0
+    if volume is not None and 300 <= volume < 5000:
+        score += 1.0
+    if growth is not None and growth >= 300:
+        score -= 1.0
+    if volume is not None and volume >= 20000:
+        score -= 0.5
+    return max(0.0, score)
+
+
 async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool = False):
     rows = None
     candidate_feed = None
@@ -837,12 +894,13 @@ async def _submit_live_sell_in_chunks(
     # its mock/custom RPC environment. The production default executor always
     # follows the built-in fresh-quote + simulation path below.
     if submit_order is not submit_live_order and simulator is simulate_pumpportal_sell:
+        adapter_target = min(initial_quantity, target_quantity) if target_quantity is not None else initial_quantity
         result = await submit_order(
             telegram_id=telegram_id,
             client_order_id=str(uuid.uuid4()),
             mint=mint,
             side="sell",
-            amount=float(initial_quantity),
+            amount=float(adapter_target),
             supabase_request=supabase_request,
             allow_manual_exit=allow_manual_exit,
         )
@@ -984,7 +1042,12 @@ async def _submit_live_sell_in_chunks(
                 "remainingAmount": 0, "orders": orders,
             }
         sold_total = original_quantity - next_remaining
-        if sold_total >= target:
+        if sold_total >= target or (
+            target < original_quantity and sold_total > 0 and target - sold_total < unit
+        ):
+            # A mint has discrete units. Once the requested partial is filled
+            # to within one atomic unit, attempting another chunk is impossible
+            # and would prevent durable exit-stage advancement.
             return {
                 "status": "confirmed", "closed": False,
                 "remainingAmount": float(next_remaining), "soldAmount": float(sold_total),
@@ -1139,7 +1202,7 @@ async def _verified_retryable_exit_balance(
     order_id: str,
     mint: str,
 ) -> bool:
-    """Use the database retry gate, then require a positive on-chain token balance."""
+    """Resume a failed SELL, never a confirmed partial fill or pending order."""
     try:
         allowed = await supabase_request(
             "POST", "rpc/sniper_live_exit_retry_allowed",
@@ -1155,7 +1218,8 @@ async def _verified_retryable_exit_balance(
             "POST", "rpc/sniper_live_order_wallet_get",
             payload={"p_order_id": order_id},
         )
-        if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+        if (not isinstance(wallet, dict) or not wallet.get("publicKey")
+                or wallet.get("orderStatus") != "failed"):
             return False
         balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
@@ -1390,11 +1454,16 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
         return None
     if stop_loss > 0 and net_pct <= -_effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps):
         return "stop"
-    if staged and stage == 0 and net_pct >= 15.0:
+    # Boost buys are routed through Jupiter but keep their staged exits. Use
+    # the configured take-profit for stage one instead of silently waiting
+    # for the hardcoded Pump threshold. Keep the existing second-stage floor.
+    first_target = take_profit if row.get("execution_route") == "boost_listing" and take_profit > 0 else 15.0
+    second_target = max(25.0, first_target + 10.0)
+    if staged and stage == 0 and net_pct >= first_target:
         return "take_profit_stage_1"
-    if staged and stage == 1 and net_pct >= 25.0:
+    if staged and stage == 1 and net_pct >= second_target:
         return "take_profit_stage_2"
-    if staged and stage < 2 and peak >= 15.0:
+    if staged and stage < 2 and peak >= first_target:
         # Do not wait for both partial fills if the recorded gain has already
         # retraced. Normal 15%/25% stages above retain priority while the
         # current executable mark still qualifies. This guard also covers a
@@ -1402,7 +1471,7 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
         retrace = max(8.0, min(10.0, trailing or 9.0))
         if net_pct <= max(0.0, peak - retrace):
             return "profit_lock"
-    if staged and stage >= 2 and peak >= 25.0 and net_pct <= peak - max(8.0, min(10.0, trailing or 9.0)):
+    if staged and stage >= 2 and peak >= second_target and net_pct <= peak - max(8.0, min(10.0, trailing or 9.0)):
         return "trailing_profit_exit"
     if not staged and take_profit > 0:
         if net_pct >= take_profit:
@@ -1416,6 +1485,20 @@ _LIVE_PRICE_EXIT_REASONS = {
     "stop", "take_profit", "profit_lock", "take_profit_stage_1",
     "take_profit_stage_2", "trailing_profit_exit",
 }
+
+
+def _staged_exit_target_quantity(row: dict, quantity: Decimal, stage: int) -> Decimal:
+    """Target 30%/60% cumulative disposal, not 30% again after a lost ACK."""
+    try:
+        original = Decimal(str(row.get("entry_token_amount") or "0"))
+    except (InvalidOperation, TypeError, ValueError):
+        original = Decimal("0")
+    if original.is_finite() and original >= quantity and original > 0:
+        retained = original * (Decimal("0.70") if stage == 0 else Decimal("0.40"))
+        amount = max(Decimal("0"), quantity - retained)
+    else:
+        amount = quantity * (Decimal("0.30") if stage == 0 else Decimal(3) / Decimal(7))
+    return amount.quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
 
 
 def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, stale_schedule):
@@ -1568,7 +1651,7 @@ async def process_live_exit_positions(
                 last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                 if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
                     reason = "stagnant"
-            if reason is None:
+            if reason is None and row.get("last_exit_status") != "confirmed":
                 # A previous unknown SELL whose recent-blockhash window expired
                 # is itself an outstanding exit intent. Reconcile its chain age
                 # and current token balance, then resume the close even if the
@@ -1582,10 +1665,8 @@ async def process_live_exit_positions(
                     recovered = await _verified_retryable_exit_balance(
                         supabase_request, previous_exit_candidate, mint_for_recovery
                     )
-                    if not recovered:
-                        recovered = await _verified_expired_unknown_sell_retry(
-                            supabase_request, previous_exit_candidate, mint_for_recovery
-                        )
+                    # Age alone cannot prove a pending SELL failed. The
+                    # reconciliation pass above must make it terminal first.
                 else:
                     # Use the reconciler's already-fetched unknown SELL rows.
                     # This avoids racing its unknown_reconciled_at throttle and
@@ -1623,7 +1704,7 @@ async def process_live_exit_positions(
                         mint_for_recovery, previous_exit_candidate,
                     )
             if reason is None:
-                if str(row.get("last_exit_order_id") or "") or unknown_sell_orders:
+                if row.get("last_exit_status") != "confirmed" and (str(row.get("last_exit_order_id") or "") or unknown_sell_orders):
                     matching = [
                         str(item.get("order_id") or "")
                         for item in (unknown_sell_orders or [])
@@ -1790,12 +1871,17 @@ async def process_live_exit_positions(
                     mark_age_ms, movement_age_s, fresh_row.get("idle_exit_seconds"),
                 )
                 target_quantity = fresh_quantity
-                if reason == "take_profit_stage_1":
-                    target_quantity = (fresh_quantity * Decimal("0.30")).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
-                elif reason == "take_profit_stage_2":
-                    # Sell 30% of the original position: after the first 30% sale,
-                    # this equals 3/7 of the remaining 70%.
-                    target_quantity = (fresh_quantity * Decimal(3) / Decimal(7)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
+                if reason in {"take_profit_stage_1", "take_profit_stage_2"}:
+                    stage = 0 if reason == "take_profit_stage_1" else 1
+                    target_quantity = _staged_exit_target_quantity(fresh_row, fresh_quantity, stage)
+                    if target_quantity <= 0:
+                        # Previously confirmed fills may have already met this
+                        # cumulative target even if the stage ACK was lost.
+                        await supabase_request(
+                            "POST", "rpc/sniper_live_position_advance_exit_stage",
+                            payload={"p_position_id": position_id, "p_expected_stage": stage},
+                        )
+                        continue
                 expected_exit_sol = Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
                 if (
                     reason in {"take_profit_stage_1", "take_profit_stage_2"}
@@ -1820,9 +1906,9 @@ async def process_live_exit_positions(
                     initial_quantity=fresh_quantity,
                     submit_order=submit_order,
                     simulator=simulate_sell,
-                    expected_exit_sol=expected_exit_sol if mark_is_fresh else Decimal("0"),
+                    expected_exit_sol=expected_exit_sol if _live_mark_is_fresh(fresh_row, fresh_now) else Decimal("0"),
                     target_quantity=target_quantity,
-                    **({"prefer_jupiter": True} if fresh_row.get("execution_route") == "jupiter" else {}),
+                    **({"prefer_jupiter": True} if fresh_row.get("execution_route") in {"jupiter", "boost_listing"} else {}),
                 )
                 if isinstance(result, dict) and result.get("status") in {"confirmed", "partial"}:
                     try:
@@ -2066,6 +2152,10 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                         if isinstance(rows, list):
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
                             boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
+                            # Stable sort within Boost only; preserve independent
+                            # DEX/Pump ordering and every candidate's eligibility.
+                            ranking_now = datetime.now(timezone.utc)
+                            boost_rows.sort(key=lambda row: _boost_candidate_priority(row, ranking_now), reverse=True)
                             pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
                             # Scan Jupiter and Boost/Listing independently without
                             # waiting on their quotes or confirmations in the Pump lane.
@@ -2206,3 +2296,4 @@ async def live_exit_worker(supabase_request, state) -> None:
         except (TypeError, ValueError):
             interval = 5.0
         await asyncio.sleep(min(10.0, max(5.0, interval)))
+
