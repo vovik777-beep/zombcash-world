@@ -604,27 +604,30 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["submitted"], 0)
         self.assertEqual(calls, [])
 
-    async def test_lp_filter_is_single_pass_and_rejects_only_verified_unlocked(self):
+    async def test_lp_filter_uses_locked_fast_pass_and_one_second_check_for_other_statuses(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
-        for route in ("pump", "jupiter", "boost_listing"):
-            for status in ("locked", "unlocked", "pending", "unverified"):
+        for route in ("jupiter", "boost_listing"):
+            for first_status, second_status, allowed, expected_calls in (
+                ("locked", "unlocked", True, 1),
+                ("unlocked", "locked", False, 1),
+                ("pending", "unlocked", False, 2),
+                ("pending", "unknown", True, 2),
+                ("unverified", "pending", True, 2),
+            ):
                 submit = AsyncMock(return_value={"status": "confirmed"})
                 rows = [{"telegram_id": 7, "mint": MINT,
                          "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
                          "max_trade_sol": 0.002, "execution_route": route}]
-                with patch("sniper_live_engine.LP_GUARD.check", return_value=status) as check:
+                with patch("sniper_live_engine.LP_GUARD.check", side_effect=[first_status, second_status]) as check:
                     result = await process_live_entry_candidates(
                         request, submit_order=submit, include_dex=True, prefetched_rows=rows)
-                allowed = status != "unlocked"
-                self.assertEqual(result["confirmed"], int(allowed), (route, status))
+                self.assertEqual(result["confirmed"], int(allowed), (route, first_status, second_status))
                 self.assertEqual(submit.await_count, int(allowed))
-                self.assertEqual(check.call_count, 1)
+                self.assertEqual(check.call_count, expected_calls)
                 self.assertEqual(result["lp_unlocked"], int(not allowed))
-                self.assertEqual(result["lp_unverified"], 0)
-                self.assertEqual(result["lp_pending"], 0)
         request.assert_not_awaited()
 
-    async def test_pumpfun_mint_gets_one_lp_check_and_unknown_passes_without_retry(self):
+    async def test_pumpfun_mint_bypasses_both_lp_checks(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
         submit = AsyncMock(return_value={"status": "confirmed"})
         rows = [{
@@ -633,13 +636,25 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             "entry_at": datetime.now(timezone.utc).isoformat(),
             "max_trade_sol": 0.002, "execution_route": "boost_listing",
         }]
-        with patch("sniper_live_engine.LP_GUARD.check", return_value="unverified") as check:
+        with patch("sniper_live_engine.LP_GUARD.check") as check:
             result = await process_live_entry_candidates(
                 request, submit_order=submit, include_dex=True, prefetched_rows=rows)
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(submit.await_count, 1)
-        check.assert_called_once_with(PUMPFUN_MINT)
+        check.assert_not_called()
         self.assertEqual(submit.await_args.kwargs["pool"], "boost_listing")
+
+    async def test_pump_route_bypasses_lp_guard(self):
+        request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
+        submit = AsyncMock(return_value={"status": "confirmed"})
+        rows = [{"telegram_id": 7, "mint": MINT,
+                 "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
+                 "max_trade_sol": 0.002, "execution_route": "pump"}]
+        with patch("sniper_live_engine.LP_GUARD.check") as check:
+            result = await process_live_entry_candidates(
+                request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+        self.assertEqual(result["confirmed"], 1)
+        check.assert_not_called()
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
         calls = []
