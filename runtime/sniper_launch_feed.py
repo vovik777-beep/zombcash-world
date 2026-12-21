@@ -606,6 +606,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     helius_mints_changed = asyncio.Event()
 
     monitoring_lock = asyncio.Lock()
+    live_drain_wake = asyncio.Event()
     trade_event_queue = asyncio.Queue(maxsize=5000)
     launch_event_queue = asyncio.Queue(maxsize=2000)
 
@@ -707,6 +708,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def set_enabled(enabled: bool, *, reconcile: bool = False) -> None:
         nonlocal active_launch_ws, active_pumpdev_ws
         async with monitoring_lock:
+            if not enabled:
+                live_drain_wake.set()
             persisted = await _read_launch_monitoring_opt_in(supabase_request, quiet=reconcile)
             if persisted is None:
                 # If the database cannot confirm a new opt-in, do not start new feeds.
@@ -1457,7 +1460,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_exit_worker(supabase_request, FEED_STATE)
         )
         application["sniper_live_parked_recovery_task"] = asyncio.create_task(
-            parked_position_recovery_worker(supabase_request, FEED_STATE)
+            parked_position_recovery_worker(supabase_request, FEED_STATE, wake_event=live_drain_wake)
         )
         if restored:
             log.info("[Sniper] Restored launch monitoring from persisted Auto Sniper settings")
