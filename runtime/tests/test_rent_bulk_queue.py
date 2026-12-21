@@ -1,5 +1,8 @@
 """Pure mocked queue tests: no secrets, transaction signing, DB, or network."""
 import ast
+import os
+import json
+import tempfile
 import asyncio
 import time
 import uuid
@@ -29,11 +32,12 @@ def harness():
         return {"request":receipt}
     async def status(user,req):
         return {"request":data["last"]}
-    ns={"time":time,"uuid":uuid,"asyncio":asyncio,"ReclaimRejected":ReclaimRejected,"MAX_BATCH":16,
+    directory=tempfile.TemporaryDirectory()
+    ns={"_tempdir":directory,"PLAN_DIR":Path(directory.name),"Path":Path,"tempfile":tempfile,"os":os,"json":json,"EXPIRED_ERROR":"expired_signature_absent_accounts_unchanged","time":time,"uuid":uuid,"asyncio":asyncio,"ReclaimRejected":ReclaimRejected,"MAX_BATCH":16,
         "BULK_PLAN_TTL":2700,"_BULK_PLANS":{},"WALLET":owner,"_control":control,"_is_active":lambda _:False,
         "_accounts":accounts,"_verified_account":lambda item,account,burn:None,
         "_quote_batch":quote,"_execute_close_bundle":execute,"rent_status":status}
-    wanted={"_register_bulk_plan","_bulk_state","_advance_bulk","_rent_bulk_step"}
+    wanted={"_plan_path","_get_plan","_save_plan","_prune_plans","_register_bulk_plan","_bulk_state","_advance_bulk","_rent_bulk_step"}
     nodes=[n for n in ast.parse(SRC.read_text()).body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
     exec(compile(ast.Module(body=nodes,type_ignores=[]),"<mock queue>","exec"),ns)
     return ns,calls,data
@@ -92,9 +96,116 @@ def test_wrong_owner_and_expired_plan_cannot_execute():
         try: await ns["_rent_bulk_step"](2,body,None)
         except ReclaimRejected: pass
         else: raise AssertionError("another user could execute the plan")
-        ns["_BULK_PLANS"][q["bulkPlanId"]]["expires"]=time.monotonic()-1
+        ns["_BULK_PLANS"][q["bulkPlanId"]]["expires"]=time.time()-1
         try: await ns["_rent_bulk_step"](1,body,None)
         except ReclaimRejected: pass
         else: raise AssertionError("expired plan accepted")
         assert not calls
+    asyncio.run(run())
+
+
+def test_api_restart_during_signed_request_and_lost_response():
+    ns,calls,data=harness()
+    async def run():
+        q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
+        body={"bulkPlanId":q["bulkPlanId"],"batchIndex":0}
+        data["mode"]="pending"
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="pending"
+        ns["_BULK_PLANS"].clear()  # Simulate a real worker restart.
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="pending"
+        assert len(calls)==1
+        data["last"]["status"]="confirmed"
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["nextBatch"]==1
+        ns["_BULK_PLANS"].clear()
+        # The HTTP confirmation response was lost, so the UI still has cursor zero.
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["nextBatch"]==1
+        assert len(calls)==1
+        data["mode"]="confirmed"
+        assert (await ns["_rent_bulk_step"](1,{**body,"batchIndex":1},None))["bulk"]["status"]=="complete"
+        assert len(calls)==2
+    asyncio.run(run())
+
+
+def test_only_proven_expiry_allows_one_fresh_attempt():
+    ns,calls,data=harness()
+    async def run():
+        q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
+        body={"bulkPlanId":q["bulkPlanId"],"batchIndex":0}
+        data["mode"]="pending"
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="pending"
+        data["last"].update(status="skipped",error=ns["EXPIRED_ERROR"])
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="retry"
+        assert len(calls)==1
+        ns["_BULK_PLANS"].clear()
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="pending"
+        assert len(calls)==2 and calls[0][0]!=calls[1][0] and calls[0][1]==calls[1][1]
+        data["last"].update(status="skipped",error=ns["EXPIRED_ERROR"])
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="blocked"
+        assert len(calls)==2
+    asyncio.run(run())
+
+
+def test_confirmed_failure_never_retries():
+    ns,calls,data=harness()
+    async def run():
+        q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
+        body={"bulkPlanId":q["bulkPlanId"],"batchIndex":0}
+        data["mode"]="pending"
+        await ns["_rent_bulk_step"](1,body,None)
+        data["last"].update(status="failed",error="confirmed_chain_failure")
+        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="blocked"
+        assert len(calls)==1
+    asyncio.run(run())
+
+
+def test_disk_error_never_starts_new_claim():
+    ns,calls,data=harness()
+    async def run():
+        q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
+        def fail(plan): raise OSError("disk unavailable")
+        ns["_save_plan"]=fail
+        try:
+            await ns["_rent_bulk_step"](1,{"bulkPlanId":q["bulkPlanId"],"batchIndex":0},None)
+        except OSError: pass
+        else: raise AssertionError("persistence failure must fail closed")
+        assert not calls
+    asyncio.run(run())
+
+
+def test_expiry_requires_well_formed_absence_finalized_height_and_unchanged_accounts():
+    from datetime import datetime,timedelta,timezone
+    src=ast.parse(SRC.read_text())
+    async def scenario(values, height, history, changed, age=1300):
+        actions=[]
+        async def rpc(method,params):
+            actions.append(method)
+            if method=="getSignatureStatuses":return values
+            if method=="getBlockHeight":
+                assert params==[{"commitment":"finalized"}]
+                return height
+            if method=="getTransaction":return history
+            raise AssertionError(method)
+        async def accounts(items):return [None if changed else {"same":True} for _ in items]
+        def verify(item,account,burn):
+            if not account:raise ReclaimRejected("changed")
+        async def control(req,owner,action,**kwargs):
+            actions.append(action)
+            assert action=="abandon_expired" and kwargs["block_height"]>100
+            return {"ok":True}
+        namespace={"datetime":datetime,"timezone":timezone,"SIGNED_EXPIRY_SECONDS":1200,"EXPIRED_ERROR":"expired_signature_absent_accounts_unchanged","_rpc":rpc,"_accounts":accounts,"_verified_account":verify,"_control":control}
+        wanted={"_public_status","_reconcile"}
+        nodes=[n for n in src.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),"<reconcile mock>","exec"),namespace)
+        row={"status":"signed","signature":"test","request_id":"id","last_valid_block_height":100,"updated_at":(datetime.now(timezone.utc)-timedelta(seconds=age)).isoformat(),"items":[{"rent":1000}]}
+        result=await namespace["_reconcile"](1,None,row)
+        return result,actions
+    async def run():
+        for bad in (None,{},{"value":[]},{"value":[None,None]}):
+            result,actions=await scenario(bad,200,None,False)
+            assert result["status"]=="signed" and actions==["getSignatureStatuses"]
+        for height,history,changed,age in ((99,None,False,1300),(200,{"found":True},False,1300),(200,None,True,1300),(200,None,False,500)):
+            result,actions=await scenario({"value":[None]},height,history,changed,age)
+            assert result["status"]=="signed" and "abandon_expired" not in actions
+        result,actions=await scenario({"value":[None]},200,None,False)
+        assert result["status"]=="skipped" and actions[-1]=="abandon_expired"
     asyncio.run(run())
