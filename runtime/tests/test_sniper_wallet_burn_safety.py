@@ -165,3 +165,26 @@ def test_burn_diagnostics_preserve_only_allowlisted_provider_error_codes():
     assert 're.fullmatch(r"(?:pumpportal|jupiter|shrine|solana)_[a-z0-9_]{1,72}", error_text)' in route_check
     assert "route_detail = error_text" in route_check
     assert "type(exc).__name__.lower()" in route_check
+
+
+def test_read_only_burn_preflight_never_claims_or_broadcasts():
+    module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    preflight = module.split("async def handle_parked_burn_preflight(", 1)[1]
+    assert "sniper_wallet_burn_claim" not in preflight
+    assert "sniper_wallet_burn_update" not in preflight
+    assert '"sendTransaction"' not in preflight
+    assert '"broadcasted": False' in preflight
+    assert '"status": "burn_ready"' in preflight
+    assert '"status": "sell_available"' in preflight
+    assert '"status": "check_inconclusive"' in preflight
+
+
+def test_burn_preflight_endpoint_is_separate_and_authenticated():
+    api = (ROOT / "api_server.py").read_text(encoding="utf-8")
+    route = api.split("async def sniper_wallet_parked_burn_preflight(request):", 1)[1].split(
+        "async def ", 1
+    )[0]
+    assert 'request.headers.get("Origin", "") != ALLOWED_ORIGIN' in route
+    assert "_read_survivor_session(request)" in route
+    assert '"broadcasted": False' in route
+    assert 'app.router.add_post("/api/sniper/wallet/parked-burn-preflight", sniper_wallet_parked_burn_preflight)' in api
