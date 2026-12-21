@@ -561,6 +561,7 @@ async def _prepare_safe_live_sell_chunk(
         route_attempts = [(pool, min(attempts, 2)) for pool, attempts in route_attempts]
     for pool, attempts in route_attempts:
         candidate = initial_candidate
+        shrine_pool_address: str | None = None
         overflow_upper_bound: Decimal | None = None
         slippage_lower_bound: Decimal | None = None
         for _ in range(attempts):
@@ -583,14 +584,31 @@ async def _prepare_safe_live_sell_chunk(
                     mint=mint,
                     amount=float(candidate),
                     max_slippage_bps=slippage_bps,
-                    pool=pool,
+                    pool=shrine_pool_address or pool,
                 )
                 simulation = await asyncio.wait_for(call, timeout=4) if manual_probe else await call
             except Exception as exc:
                 # Jupiter can have no route for a large lot but quote a smaller
                 # one. Retry with a fresh order after halving only that unsigned
                 # candidate. Other venue errors move to the next route.
-                error_text = str(exc).lower()
+                error_raw = str(exc)
+                error_text = error_raw.lower()
+                shrine_pool_hint = (
+                    re.search(
+                        r"this_coin_trades_in_the_pool_([1-9A-HJ-NP-Za-km-z]{32,44})",
+                        error_raw,
+                    )
+                    if pool == "shrine" else None
+                )
+                if shrine_pool_hint:
+                    hinted_pool = shrine_pool_hint.group(1)
+                    if hinted_pool != shrine_pool_address:
+                        shrine_pool_address = hinted_pool
+                        log.warning(
+                            "Shrine SELL identified active pool; retrying same unsigned amount mint=%s pool=%s",
+                            mint, hinted_pool,
+                        )
+                        continue
                 definitive_no_route = any(marker in error_text for marker in (
                     "no_route", "route_not_found", "no route", "no swap route",
                     "insufficient_liquidity", "pool_not_found", "market_not_found",
