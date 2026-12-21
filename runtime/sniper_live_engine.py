@@ -486,10 +486,9 @@ async def _prepare_safe_live_sell_chunk(
                 # candidate. Other venue errors move to the next route.
                 error_text = str(exc).lower()
                 definitive_no_route = any(marker in error_text for marker in (
-                    "http_400", "http_404", "no_route", "route_not_found",
-                    "no route", "no swap route", "insufficient_liquidity",
-                    "pool_not_found", "market_not_found", "token_not_tradable",
-                    "not tradable",
+                    "no_route", "route_not_found", "no route", "no swap route",
+                    "insufficient_liquidity", "pool_not_found", "market_not_found",
+                    "token_not_tradable", "not tradable",
                 ))
                 if require_conclusive_routes and not definitive_no_route:
                     route_check_inconclusive = True
@@ -522,7 +521,7 @@ async def _prepare_safe_live_sell_chunk(
                 break
             if (simulation.get("ok") is False
                     and simulation.get("error") is None
-                    and not isinstance(simulation.get("logs"), list)):
+                    and not simulation.get("logs")):
                 if require_conclusive_routes:
                     route_check_inconclusive = True
             simulation_error = simulation.get("error")
