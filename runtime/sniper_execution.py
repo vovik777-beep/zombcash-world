@@ -940,6 +940,35 @@ def _jupiter_order_query_params(
     return params
 
 
+def _jupiter_safe_error_suffix(payload: object, provider_error: object) -> str:
+    """Return only an allowlisted provider error category for diagnostics."""
+    provider_code = payload.get("errorCode") or payload.get("code") if isinstance(payload, dict) else None
+    if isinstance(provider_code, (str, int)) and not isinstance(provider_code, bool):
+        candidate_code = re.sub(r"[^a-zA-Z0-9_]+", "_", str(provider_code).lower()).strip("_")
+        if re.fullmatch(r"[a-z0-9_]{1,48}", candidate_code):
+            return "_" + candidate_code
+    if isinstance(provider_error, str):
+        normalized_error = provider_error.lower()
+        known_reasons = (
+            ("token_not_tradable", ("not tradable", "token is not tradable")),
+            ("no_route", ("no route", "route not found")),
+            ("insufficient_liquidity", ("insufficient liquidity",)),
+            ("invalid_amount", ("invalid amount", "amount is invalid")),
+            ("amount_too_small", ("amount too small", "below minimum")),
+            ("slippage", ("slippage",)),
+            ("unauthorized", ("unauthorized", "invalid api key")),
+            ("rate_limited", ("rate limit", "too many requests")),
+            ("unsupported_token", ("unsupported token", "unsupported mint")),
+        )
+        reason = next(
+            (name for name, phrases in known_reasons
+             if any(phrase in normalized_error for phrase in phrases)),
+            "provider_rejected",
+        )
+        return "_" + reason
+    return "_provider_rejected"
+
+
 async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
     priority_fee_sol: float | None = None,
@@ -989,12 +1018,7 @@ async def _jupiter_get_order(
                     provider_error = "non_json_error_response"
                 # Preserve only a compact provider error identifier. The
                 # message may contain request metadata and is never surfaced.
-                provider_code = payload.get("errorCode") or payload.get("code") if isinstance(payload, dict) else None
-                safe_code = ""
-                if isinstance(provider_code, (str, int)) and not isinstance(provider_code, bool):
-                    candidate_code = re.sub(r"[^a-zA-Z0-9_]+", "_", str(provider_code).lower()).strip("_")
-                    if re.fullmatch(r"[a-z0-9_]{1,48}", candidate_code):
-                        safe_code = "_" + candidate_code
+                safe_code = _jupiter_safe_error_suffix(payload, provider_error)
                 log.warning(
                     "Jupiter v2 order rejected http=%s provider_error=%s provider_code=%s",
                     response.status, provider_error, safe_code.lstrip("_") or "unavailable",
