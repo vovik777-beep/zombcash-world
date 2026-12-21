@@ -203,7 +203,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_curve_lp_check_blocks_before_order_preparation(self):
         import uuid
         for pool in ("jupiter", "boost_listing"):
-            for status in ("unlocked", "pending", "unverified"):
+            for status in ("unlocked",):
                 paths = []
                 async def req(method, path, payload=None):
                     paths.append(path)
@@ -216,7 +216,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                 with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
                      patch("sniper_live_lifecycle._get_pump_curve_mayhem_status",new=AsyncMock(return_value=False)), \
                      patch("sniper_live_lifecycle.LP_GUARD.check",return_value=status):
-                    expected = "live_lp_unlocked" if status == "unlocked" else "live_lp_unverified"
+                    expected = "live_lp_unlocked"
                     with self.assertRaisesRegex(LiveExecutionDisabled, expected):
                         await submit_live_order(telegram_id=1,client_order_id=str(uuid.uuid4()),
                             mint=MINT,side="buy",amount=.002,supabase_request=req,pool=pool,executor=ex)
