@@ -396,6 +396,7 @@ async def _prepare_safe_live_sell_chunk(
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     expected_exit_sol: Decimal | None = None,
     prefer_jupiter: bool = False,
+    require_conclusive_routes: bool = False,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -438,6 +439,10 @@ async def _prepare_safe_live_sell_chunk(
 
     initial_candidate = min(remaining, available, configured_chunk).quantize(unit, rounding=ROUND_DOWN)
     saw_overflow_6024 = False
+    # Irreversible BURN callers may require proof that every SELL provider
+    # was actually checked. A timeout, provider cooldown or malformed response
+    # is not evidence that the token is unsellable.
+    route_check_inconclusive = False
     route_attempts = [("auto", 8)]
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
@@ -460,6 +465,8 @@ async def _prepare_safe_live_sell_chunk(
             try:
                 if pool in {"jupiter", "shrine"} and _live_sell_provider_rate_limited(pool):
                     log.info("Live SELL provider cooldown active pool=%s mint=%s", pool, mint)
+                    if require_conclusive_routes:
+                        route_check_inconclusive = True
                     break
                 route_simulator = (
                     simulate_jupiter_sell if pool == "jupiter" and simulator is simulate_pumpportal_sell
@@ -478,7 +485,17 @@ async def _prepare_safe_live_sell_chunk(
                 # one. Retry with a fresh order after halving only that unsigned
                 # candidate. Other venue errors move to the next route.
                 error_text = str(exc).lower()
+                definitive_no_route = any(marker in error_text for marker in (
+                    "http_400", "http_404", "no_route", "route_not_found",
+                    "no route", "no swap route", "insufficient_liquidity",
+                    "pool_not_found", "market_not_found", "token_not_tradable",
+                    "not tradable",
+                ))
+                if require_conclusive_routes and not definitive_no_route:
+                    route_check_inconclusive = True
                 if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:
+                    if require_conclusive_routes:
+                        route_check_inconclusive = True
                     _record_live_sell_provider_rate_limit(pool)
                     log.warning(
                         "%s SELL provider rate-limited; pausing this provider for %.0fs",
@@ -497,10 +514,19 @@ async def _prepare_safe_live_sell_chunk(
                     mint, pool, type(exc).__name__,
                 )
                 break
-            simulation_error = (
-                simulation.get("error") if isinstance(simulation, dict) else "invalid_simulation_response"
-            )
-            simulation_logs = simulation.get("logs", []) if isinstance(simulation, dict) else []
+            if not isinstance(simulation, dict) or not isinstance(simulation.get("ok"), bool):
+                if require_conclusive_routes:
+                    route_check_inconclusive = True
+                log.warning("Live SELL preflight returned an inconclusive response mint=%s pool=%s",
+                            mint, pool)
+                break
+            if (simulation.get("ok") is False
+                    and simulation.get("error") is None
+                    and not isinstance(simulation.get("logs"), list)):
+                if require_conclusive_routes:
+                    route_check_inconclusive = True
+            simulation_error = simulation.get("error")
+            simulation_logs = simulation.get("logs", [])
             overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
             too_little_sol = isinstance(simulation, dict) and _sell_too_little_sol_6003(simulation)
             saw_overflow_6024 = saw_overflow_6024 or overflow_6024
@@ -590,6 +616,9 @@ async def _prepare_safe_live_sell_chunk(
             if next_candidate <= 0 or next_candidate == candidate:
                 break
             candidate = next_candidate
+
+    if require_conclusive_routes and route_check_inconclusive:
+        raise RuntimeError("live_sell_route_check_inconclusive")
 
     _record_live_sell_preflight_failure(telegram_id, mint)
     if (
