@@ -156,3 +156,12 @@ def test_burn_preflight_bypasses_only_the_mint_exit_backoff():
     assert "bypass_preflight_cooldown=True" in preflight
     assert "if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active" in prepare
     assert "require_conclusive_routes=True" in preflight
+
+def test_burn_diagnostics_preserve_only_allowlisted_provider_error_codes():
+    engine = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
+    route_check = engine.split("async def _prepare_safe_live_sell_chunk(", 1)[1].split(
+        "async def _submit_live_sell_in_chunks(", 1
+    )[0]
+    assert 're.fullmatch(r"(?:pumpportal|jupiter|shrine|solana)_[a-z0-9_]{1,72}", error_text)' in route_check
+    assert "route_detail = error_text" in route_check
+    assert "type(exc).__name__.lower()" in route_check
