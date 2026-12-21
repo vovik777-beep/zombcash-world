@@ -43,6 +43,20 @@ class Reports(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(parse_report(case, MINT).status, UNKNOWN)
 
+    def test_unknown_reports_include_actionable_reason(self):
+        cases = [
+            (None, "payload_invalid"),
+            ({}, "mint_mismatch"),
+            ({"mint": MINT}, "markets_missing"),
+            ({"mint": MINT, "markets": []}, "markets_empty"),
+            (report({"pubkey": POOL, "marketType": "raydium"}), "lp_data_missing"),
+        ]
+        for payload, reason in cases:
+            with self.subTest(reason=reason):
+                result = parse_report(payload, MINT)
+                self.assertEqual(result.status, UNKNOWN)
+                self.assertEqual(result.reason, reason)
+
     def test_old_pump_curve_is_not_a_migrated_pool(self):
         curve = {"pubkey": POOL2, "marketType": "pumpfun"}
         self.assertEqual(parse_report(report(curve), MINT).status, UNKNOWN)
@@ -131,6 +145,8 @@ class Background(unittest.IsolatedAsyncioTestCase):
         for status in (UNLOCKED, UNKNOWN, PENDING, "route_unverified"):
             self.assertEqual(guard.snapshot()["entry_skipped_" + status], 1)
         self.assertEqual(guard.snapshot().get(UNLOCKED, 0), 0)
+        guard.record_entry_skip("pending_second_check_bypass")
+        self.assertEqual(guard.snapshot()["pending_second_check_bypass"], 1)
 
     async def test_queue_bounded_no_duplicate_tasks(self):
         guard = LPGuard(fetch=AsyncMock(return_value=None), interval=0)
