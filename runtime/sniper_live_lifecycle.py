@@ -12,6 +12,7 @@ import math
 import os
 import uuid
 import time
+import json
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
@@ -646,6 +647,7 @@ async def submit_live_order(
     preflight_verified: bool = False,
     entry_reference_price_sol=None,
     lp_first_status: str | None = None,
+    source_attribution: dict | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -812,6 +814,48 @@ async def submit_live_order(
             "signature": prepared.get("signature"),
             "reused": True,
         }
+
+    if side == "buy" and isinstance(source_attribution, dict):
+        raw_keys = source_attribution.get("source_keys")
+        raw_details = source_attribution.get("source_details")
+        source_keys = [str(x)[:96] for x in raw_keys[:32]
+                       if isinstance(x, str) and x.strip()] if isinstance(raw_keys, list) else []
+        details = raw_details if isinstance(raw_details, dict) else {}
+        attribution = {
+            "source_keys": source_keys,
+            "source_details": {},
+            "execution_route": str(source_attribution.get("execution_route") or pool)[:32],
+            "source_status": str(source_attribution.get("source_status") or "unattributed")[:48],
+            "candidate_feed": str(source_attribution.get("candidate_feed") or "unknown")[:64],
+        }
+        max_payload_bytes = 12 * 1024
+        truncated = False
+        for source in sorted(details, key=lambda item: str(item)):
+            detail = details[source]
+            if not isinstance(source, str) or not isinstance(detail, dict):
+                truncated = True
+                continue
+            attribution["source_details"][source[:96]] = detail
+            encoded = json.dumps(attribution, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
+            if len(encoded) > max_payload_bytes:
+                attribution["source_details"].pop(source[:96], None)
+                truncated = True
+        if truncated:
+            attribution["source_details_truncated"] = True
+            attribution["source_status"] = "attributed_partial" if source_keys else "partial_unattributed"
+        try:
+            stored_attribution = await supabase_request(
+                "POST", "rpc/sniper_live_order_set_source_attribution",
+                payload={"p_order_id": order_id, "p_source_attribution": attribution},
+            )
+            if stored_attribution is not True:
+                return await _fail_prepared_order_result(
+                    supabase_request, order_id, "live_source_attribution_persist_failed"
+                )
+        except Exception:
+            return await _fail_prepared_order_result(
+                supabase_request, order_id, "live_source_attribution_persist_failed"
+            )
 
     wallet = await supabase_request(
         "POST",

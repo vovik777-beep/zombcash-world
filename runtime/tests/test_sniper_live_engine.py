@@ -604,6 +604,30 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["submitted"], 0)
         self.assertEqual(calls, [])
 
+    async def test_source_aware_candidate_provenance_is_forwarded_to_live_order(self):
+        calls = []
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "confirmed"}
+        rows = [{
+            "telegram_id": 7, "mint": MINT,
+            "launch_at": datetime.now(timezone.utc).isoformat(),
+            "entry_at": datetime.now(timezone.utc).isoformat(),
+            "max_trade_sol": 0.002, "max_slippage_bps": 300,
+            "execution_route": "jupiter",
+            "source_keys": ["dex_latest_boost", "telegram:gmgn"],
+            "source_details": {"telegram:gmgn": {"event_id": "evt-1"}},
+        }]
+        with patch("sniper_live_engine.LP_GUARD.check", return_value="locked"):
+            result = await process_live_entry_candidates(
+                lambda *args, **kwargs: asyncio.sleep(0, result=[]),
+                submit_order=submit_order, prefetched_rows=rows, include_dex=True,
+            )
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(calls[0]["source_attribution"]["source_keys"], ["dex_latest_boost", "telegram:gmgn"])
+        self.assertEqual(calls[0]["source_attribution"]["source_details"]["telegram:gmgn"]["event_id"], "evt-1")
+        self.assertEqual(calls[0]["source_attribution"]["source_status"], "attributed")
+
     async def test_lp_filter_uses_locked_fast_pass_and_one_second_check_for_other_statuses(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
         for route in ("jupiter", "boost_listing"):
@@ -681,6 +705,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(calls[0]["pool"], "boost_listing")
         self.assertIsNone(calls[0]["entry_reference_price_sol"])
+        self.assertEqual(calls[0]["source_attribution"]["source_keys"], [])
+        self.assertEqual(calls[0]["source_attribution"]["source_status"], "candidate_rpc_source_missing")
 
     async def test_entry_candidates_use_deterministic_order_id(self):
         calls = []
