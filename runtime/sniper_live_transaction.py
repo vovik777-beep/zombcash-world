@@ -36,6 +36,7 @@ def _pump_amm_quote_transfer_proven(
     transaction: dict,
     *,
     wallet_public_key: str,
+    sold_mint: str,
     quote_mint: str,
     quote_account_indexes: set[int],
     quote_amount: Decimal,
@@ -91,7 +92,8 @@ def _pump_amm_quote_transfer_proven(
             item for item in (outer.get("accounts") or [])
             if isinstance(item, int) and not isinstance(item, bool)
         }
-        if not outer_accounts or quote_mint not in {indexed_key(index) for index in outer_accounts}:
+        outer_mints = {indexed_key(index) for index in outer_accounts}
+        if not outer_accounts or sold_mint not in outer_mints or quote_mint not in outer_mints:
             continue
         for inner in group.get("instructions") or []:
             if not isinstance(inner, dict) or indexed_key(inner.get("programIdIndex")) not in TOKEN_PROGRAM_IDS:
@@ -333,6 +335,7 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
                 if not _pump_amm_quote_transfer_proven(
                     transaction,
                     wallet_public_key=wallet_public_key,
+                    sold_mint=mint,
                     quote_mint=other_mint,
                     quote_account_indexes=quote_account_indexes,
                     quote_amount=quote_delta,
