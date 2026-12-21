@@ -59,7 +59,9 @@ class Reports(unittest.TestCase):
 
     def test_old_pump_curve_is_not_a_migrated_pool(self):
         curve = {"pubkey": POOL2, "marketType": "pumpfun"}
-        self.assertEqual(parse_report(report(curve), MINT).status, UNKNOWN)
+        curve_only = parse_report(report(curve), MINT)
+        self.assertEqual(curve_only.status, UNKNOWN)
+        self.assertEqual(curve_only.reason, "curve_only_markets")
         result = parse_report(report(curve, market()), MINT)
         self.assertEqual(result, Report(LOCKED, frozenset({POOL})))
         self.assertEqual(parse_report(report(curve, market(0)), MINT).status, UNLOCKED)
