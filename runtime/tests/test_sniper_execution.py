@@ -577,6 +577,8 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)', source)
         self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)', source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
+        self.assertIn('pump_buy_cost_simulation_rejected_6002', source)
+        self.assertIn('Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage', source)
         self.assertIn('solana_" + side + "_fresh_quote_retry_rejected_', source)
 
     def test_pump_sell_6024_requotes_once_without_widening_slippage(self):
@@ -1120,6 +1122,36 @@ class BuyCostCapTests(unittest.IsolatedAsyncioTestCase):
                 session, "https://rpc.invalid", signed,
                 public_key=public_key, mint=MINT, amount=0.002,
                 max_slippage_bps=100,
+            )
+        session.post.assert_called_once()
+
+    async def test_pump_guard_classifies_6002_as_requotable_simulation_failure(self):
+        wallet = Keypair()
+        public_key = str(wallet.pubkey())
+        token_account = Pubkey.new_unique()
+        program_id = Pubkey.new_unique()
+        instruction = Instruction(
+            program_id, b"simulation-fixture",
+            [AccountMeta(token_account, is_signer=False, is_writable=True)],
+        )
+        message = MessageV0.try_compile(wallet.pubkey(), [instruction], [], Hash.default())
+        signed = bytes(VersionedTransaction(message, [wallet]))
+        session = MagicMock()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(return_value={"result": {"value": {
+            "err": {"InstructionError": [3, {"Custom": 6002}]},
+            "logs": ["Program log: Error Number: 6002", "Program log: TooMuchSolRequired"],
+            "unitsConsumed": 107460,
+        }}})
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=False)
+        session.post.return_value = context
+        with self.assertRaisesRegex(LiveExecutionError, "pump_buy_cost_simulation_rejected_6002"):
+            await _guard_pump_buy_cost(
+                session, "https://rpc.invalid", signed,
+                public_key=public_key, mint=MINT, amount=0.002,
+                max_slippage_bps=300,
             )
         session.post.assert_called_once()
 
