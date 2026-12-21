@@ -205,21 +205,23 @@ async def process_live_entry_candidates(
                 errors += 1
                 continue
             if route != "pump":
+                # First RugCheck decision. A PENDING result gets exactly one
+                # immediate second read; Boost/Listing may proceed only when
+                # that second read is still PENDING. Explicit UNLOCKED and
+                # UNKNOWN results remain hard blocks. This is an intentional,
+                # narrowly-scoped Boost policy, not proof that LP is locked.
                 lp_status = LP_GUARD.check(mint)
-                # RugCheck is deliberately asynchronous and rate-limited. Do not
-                # discard a still-fresh DEX/Boost/Social candidate on the first
-                # PENDING result: give its already-queued verification a short,
-                # bounded chance to finish inside the signal freshness budget.
                 if lp_status == LP_PENDING:
-                    max_wait = 3.0
-                    if not is_boost_listing:
-                        age_seconds = max(0.0, (now - entry_at).total_seconds())
-                        freshness_remaining = max(0.0, LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS - age_seconds - 0.5)
-                        max_wait = min(max_wait, freshness_remaining)
-                    wait_deadline = time.monotonic() + max_wait
-                    while lp_status == LP_PENDING and time.monotonic() < wait_deadline:
-                        await asyncio.sleep(min(0.10, max(0.0, wait_deadline - time.monotonic())))
-                        lp_status = LP_GUARD.check(mint, enqueue=False)
+                    lp_status = LP_GUARD.check(mint, enqueue=False)
+                    if is_boost_listing and lp_status == LP_PENDING:
+                        log.warning(
+                            "[Sniper][LPGuard] boost_pending_second_check_bypass mint=%s "
+                            "telegram_id=%s signal_age_ms=%s; continuing BUY without verified LP lock",
+                            mint, telegram_id,
+                            round(max(0.0, (now - entry_at).total_seconds()) * 1000),
+                        )
+                        LP_GUARD.record_entry_skip("boost_pending_second_check_bypass")
+                        lp_status = LP_LOCKED
                 if lp_status != LP_LOCKED:
                     LP_GUARD.record_entry_skip(lp_status)
                     if lp_status == LP_UNLOCKED:
