@@ -188,6 +188,11 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
     except RuntimeError as exc:
         if str(exc) == "live_sell_no_safe_chunk":
             return
+        message = str(exc)
+        if message.startswith("live_sell_route_check_inconclusive:"):
+            detail = message.split(":", 1)[1]
+            safe_detail = re.sub(r"[^a-z0-9_,:.-]", "", detail.lower())[:240]
+            raise BurnError("sell_route_check_inconclusive:" + safe_detail) from exc
         raise BurnError("sell_route_check_inconclusive") from exc
     except Exception as exc:
         raise BurnError("sell_route_check_inconclusive") from exc
