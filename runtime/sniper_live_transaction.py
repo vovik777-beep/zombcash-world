@@ -348,7 +348,7 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
         trade_delta_lamports = 0
 
     filled_sol = Decimal(max(0, abs(trade_delta_lamports))) / LAMPORTS_PER_SOL
-    price_sol = filled_sol / filled_tokens
+    price_sol = filled_sol / filled_tokens if filled_sol > 0 else Decimal("0")
     if (
         not filled_sol.is_finite() or not price_sol.is_finite()
         or (side == "buy" and (filled_sol <= 0 or price_sol <= 0))
