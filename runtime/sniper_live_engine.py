@@ -1770,11 +1770,15 @@ async def parked_position_recovery_worker(supabase_request, state, wake_event=No
     while True:
         try:
             if wake_event is not None:
-                wake_event.clear()
-                try:
-                    await asyncio.wait_for(wake_event.wait(), timeout=interval)
-                except asyncio.TimeoutError:
-                    pass
+                if wake_event.is_set():
+                    wake_event.clear()
+                else:
+                    try:
+                        await asyncio.wait_for(wake_event.wait(), timeout=interval)
+                    except asyncio.TimeoutError:
+                        pass
+                    finally:
+                        wake_event.clear()
             else:
                 await asyncio.sleep(interval)
             if not live_execution_ready() or not live_execution_enabled():
