@@ -151,6 +151,46 @@ AS $function$
     AND op.mode = 'live';
 $function$;
 
+
+CREATE OR REPLACE FUNCTION public.sniper_live_parked_recovery_candidates()
+RETURNS TABLE(position_id uuid, telegram_id bigint, mint text, quantity numeric)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+  SELECT p.id, p.telegram_id, p.mint, p.quantity
+    FROM sniper.positions p
+    JOIN sniper.user_settings s ON s.telegram_id = p.telegram_id
+    JOIN sniper.wallets w
+      ON w.id = p.wallet_id
+     AND w.status = 'active'
+     AND w.custody_mode = 'managed'
+     AND w.vault_secret_id IS NOT NULL
+   WHERE p.status = 'parked'
+     AND p.quantity > 0
+     AND s.mode = 'live'
+     AND s.live_armed IS TRUE
+     AND NOT EXISTS (
+       SELECT 1
+         FROM sniper.live_orders o
+        WHERE o.telegram_id = p.telegram_id
+          AND o.wallet_id = p.wallet_id
+          AND o.mint = p.mint
+          AND o.side = 'sell'
+          AND (
+            o.status IN ('prepared', 'broadcasting', 'submitted', 'unknown')
+            OR (
+              o.status = 'confirmed'
+              AND NOT EXISTS (
+                SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id = o.id
+              )
+            )
+          )
+     )
+   ORDER BY p.parked_at ASC NULLS LAST, p.opened_at ASC
+   LIMIT 100;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.sniper_live_finalize_drained_users()
 RETURNS jsonb
 LANGUAGE plpgsql
