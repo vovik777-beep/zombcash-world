@@ -7,8 +7,9 @@ from sniper_lp_guard import (
     QUEUE_LIMIT, is_pumpfun_mint,
 )
 
-MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
-QUOTE = "So11111111111111111111111111111111111111112"
+MINT = "So11111111111111111111111111111111111111112"
+PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+QUOTE = "EPjFWdd5AufqSSqeM2q8gkF5F5dVQJ7bKX4u3M3Q6h7"
 POOL = "11111111111111111111111111111111"
 POOL2 = "22222222222222222222222222222222"
 
@@ -30,8 +31,8 @@ def route(pool=POOL):
 
 class Reports(unittest.TestCase):
     def test_pumpfun_mint_detection_is_narrow_and_case_sensitive(self):
-        self.assertTrue(is_pumpfun_mint(MINT))
-        self.assertFalse(is_pumpfun_mint(MINT[:-4] + "PUMP"))
+        self.assertTrue(is_pumpfun_mint(PUMPFUN_MINT))
+        self.assertFalse(is_pumpfun_mint(PUMPFUN_MINT[:-4] + "PUMP"))
         self.assertFalse(is_pumpfun_mint("So11111111111111111111111111111111111111112"))
         self.assertFalse(is_pumpfun_mint(None))
 
@@ -97,6 +98,23 @@ class Background(unittest.IsolatedAsyncioTestCase):
             route()["routePlan"][0], route(POOL2)["routePlan"][0],
         ]}), UNKNOWN)
         fetch.assert_awaited_once()
+
+    async def test_pumpfun_mints_never_enter_rugcheck_or_count_as_no_data(self):
+        fetch = AsyncMock(return_value=None)
+        guard = LPGuard(fetch=fetch, interval=0)
+
+        self.assertFalse(guard.prewarm(PUMPFUN_MINT, "pumpswap", POOL))
+        self.assertEqual(guard.check(PUMPFUN_MINT), LOCKED)
+        self.assertEqual(guard.route_status(PUMPFUN_MINT, route()), LOCKED)
+        self.assertEqual(await guard.wait_for_pending(PUMPFUN_MINT), LOCKED)
+        await asyncio.sleep(0)
+
+        fetch.assert_not_awaited()
+        stats = guard.snapshot()
+        self.assertEqual(stats["requests"], 0)
+        self.assertEqual(stats.get("unverified", 0), 0)
+        self.assertEqual(stats.get("unknown_reason_curve_only_markets", 0), 0)
+        self.assertEqual(stats["queued"], 0)
 
     async def test_expiry_and_provider_backoff(self):
         clock = [100.]
