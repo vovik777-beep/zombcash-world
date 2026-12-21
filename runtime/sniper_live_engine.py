@@ -444,6 +444,7 @@ async def _prepare_safe_live_sell_chunk(
     # was actually checked. A timeout, provider cooldown or malformed response
     # is not evidence that the token is unsellable.
     route_check_inconclusive = False
+    route_check_inconclusive_reasons: list[str] = []
     route_attempts = [("auto", 8)]
     # If PumpPortal's automatic route cannot be built or simulated, probe
     # explicit venues and independent providers. A non-6024 build error must
@@ -468,6 +469,7 @@ async def _prepare_safe_live_sell_chunk(
                     log.info("Live SELL provider cooldown active pool=%s mint=%s", pool, mint)
                     if require_conclusive_routes:
                         route_check_inconclusive = True
+                        route_check_inconclusive_reasons.append(f"{pool}:provider_cooldown")
                     break
                 route_simulator = (
                     simulate_jupiter_sell if pool == "jupiter" and simulator is simulate_pumpportal_sell
@@ -493,6 +495,17 @@ async def _prepare_safe_live_sell_chunk(
                 ))
                 if require_conclusive_routes and not definitive_no_route:
                     route_check_inconclusive = True
+                    if "429" in error_text or "rate_limited" in error_text:
+                        route_detail = "rate_limited"
+                    elif "timeout" in error_text or "timed out" in error_text:
+                        route_detail = "timeout"
+                    elif "http 400" in error_text or "status=400" in error_text:
+                        route_detail = "http_400"
+                    elif "http 5" in error_text or "status=5" in error_text:
+                        route_detail = "http_5xx"
+                    else:
+                        route_detail = type(exc).__name__.lower()
+                    route_check_inconclusive_reasons.append(f"{pool}:{route_detail}")
                 if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:
                     if require_conclusive_routes:
                         route_check_inconclusive = True
@@ -517,6 +530,7 @@ async def _prepare_safe_live_sell_chunk(
             if not isinstance(simulation, dict) or not isinstance(simulation.get("ok"), bool):
                 if require_conclusive_routes:
                     route_check_inconclusive = True
+                    route_check_inconclusive_reasons.append(f"{pool}:malformed_response")
                 log.warning("Live SELL preflight returned an inconclusive response mint=%s pool=%s",
                             mint, pool)
                 break
@@ -525,6 +539,7 @@ async def _prepare_safe_live_sell_chunk(
                     and not simulation.get("logs")):
                 if require_conclusive_routes:
                     route_check_inconclusive = True
+                    route_check_inconclusive_reasons.append(f"{pool}:empty_rejection")
             simulation_error = simulation.get("error")
             simulation_logs = simulation.get("logs", [])
             overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
@@ -618,7 +633,10 @@ async def _prepare_safe_live_sell_chunk(
             candidate = next_candidate
 
     if require_conclusive_routes and route_check_inconclusive:
-        raise RuntimeError("live_sell_route_check_inconclusive")
+        # Preserve provider-level categories for diagnostics without exposing raw
+        # provider payloads, URLs, credentials, or arbitrary exception text.
+        detail = ",".join(dict.fromkeys(route_check_inconclusive_reasons))[:240]
+        raise RuntimeError("live_sell_route_check_inconclusive" + (":" + detail if detail else ""))
 
     _record_live_sell_preflight_failure(telegram_id, mint)
     if (
