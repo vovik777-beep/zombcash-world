@@ -128,4 +128,4 @@ def test_burn_requires_conclusive_sell_route_checks():
     assert "require_conclusive_routes=True" in preflight
     assert "route_check_inconclusive = True" in engine
     assert 'raise RuntimeError("live_sell_route_check_inconclusive")' in engine
-    assert "live_sell_route_check_inconclusive" in preflight
+    assert 'raise BurnError("sell_route_check_inconclusive")' in preflight
