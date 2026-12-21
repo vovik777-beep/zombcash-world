@@ -65,7 +65,7 @@ def make_tx(*, side="buy", token_amount="1000", fee=5000):
 def make_pump_amm_token_quote_tx(
     *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
     gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
-    transfer_kind="checked_with_fee",
+    transfer_kind="checked",
 ):
     tx = make_tx(side="sell")
     tx["transaction"]["message"]["accountKeys"] = [
@@ -88,7 +88,10 @@ def make_pump_amm_token_quote_tx(
         "accountIndex": 2, "mint": quote_mint, "owner": WALLET,
         "uiTokenAmount": {"amount": str(net_amount), "decimals": quote_decimals, "uiAmountString": net_ui},
     }]
-    if transfer_kind == "checked_with_fee":
+    if transfer_kind == "checked":
+        raw_data = bytes([12]) + int(gross_amount).to_bytes(8, "little") + bytes([quote_decimals])
+        accounts = [3, 4, 2, 0]
+    elif transfer_kind == "checked_with_fee":
         raw_data = bytes([26, 1]) + int(gross_amount).to_bytes(8, "little") + bytes([quote_decimals]) + int(transfer_fee).to_bytes(8, "little")
         accounts = [3, 4, 2, 0]
     elif transfer_kind == "transfer":
@@ -227,7 +230,7 @@ class LiveTransactionFillTests(unittest.TestCase):
     def test_sell_rejects_nonstable_quote_if_gross_swap_transfer_does_not_cover_wallet_delta(self):
         tx = make_pump_amm_token_quote_tx()
         # The transaction only transfers 0.000010000 OPENAI, but the wallet
-        # balance delta claims 0.000028871; extra unrelated inflows are not attributed.
+        # balance delta claims 0.000028871; an incomplete pool transfer is rejected.
         transfer_data = base58_encode(bytes([26, 1]) + (10000).to_bytes(8, "little") + bytes([9]) + (0).to_bytes(8, "little"))
         tx["meta"]["innerInstructions"][0]["instructions"][0]["data"] = transfer_data
         self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
