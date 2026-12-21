@@ -22,6 +22,7 @@ from shrine_trade_feed import (
     SHRINE_TRADE_BATCH_SIZE,
     shrine_trade_lane_index,
     observe_shrine_timing,
+    shrine_ingress_freshness_key,
     SHRINE_TRADE_LANES,
     shrine_socket_shard_index,
     shrine_market_stream_stale,
@@ -37,6 +38,11 @@ SOL = "So11111111111111111111111111111111111111112"
 
 
 class ShrineMarketWatchdogTests(unittest.TestCase):
+    def test_ingress_freshness_keeps_missing_and_future_separate(self):
+        for value, key in [(None, "TimestampMissing"), (float("nan"), "TimestampMissing"),
+                           (-5001, "FutureTimestamp"), (15000, "Fresh15"), (15001, "Late15")]:
+            self.assertEqual(shrine_ingress_freshness_key(value), "shrineTrade" + key)
+
     def test_stale_stream_with_active_subscriptions(self):
         self.assertTrue(shrine_market_stream_stale(160, 100, 4, 0))
         self.assertTrue(shrine_market_stream_stale(161, 100, 1, 8))
@@ -598,6 +604,10 @@ class ShrineTradeLaneTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(shrine_trade_lane(queue, handler, {}, batch_handler=batch_handler))
         try:
             await queue.put(("first", time.monotonic()))
+            # The first event must reach the handler on the next turn, not
+            # wait for another packet or a fixed batch timer.
+            await asyncio.sleep(0)
+            self.assertEqual(singles, ["first"])
             await asyncio.wait_for(queue.join(), 1)
             self.assertEqual(singles, ["first"])
             for i in range(SHRINE_TRADE_BATCH_SIZE + 2):
