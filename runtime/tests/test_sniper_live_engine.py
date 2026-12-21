@@ -31,7 +31,7 @@ from sniper_live_engine import (
 )
 
 
-MINT = "So11111111111111111111111111111111111111112"
+MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
