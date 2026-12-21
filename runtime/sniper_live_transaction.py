@@ -12,6 +12,131 @@ USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 STABLECOIN_MINTS = {USDC_MINT, USDT_MINT}
 
 
+PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+TOKEN_PROGRAM_IDS = {
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+}
+_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _base58_decode(value: Any) -> bytes | None:
+    if not isinstance(value, str) or not value:
+        return None
+    number = 0
+    try:
+        for char in value:
+            number = number * 58 + _BASE58_ALPHABET.index(char)
+    except ValueError:
+        return None
+    raw = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+    leading_zeroes = len(value) - len(value.lstrip("1"))
+    return (b"\\x00" * leading_zeroes) + raw
+
+
+def _pump_amm_quote_transfer_proven(
+    transaction: dict,
+    *,
+    wallet_public_key: str,
+    quote_mint: str,
+    quote_account_indexes: set[int],
+    quote_amount: Decimal,
+    quote_decimals: int,
+) -> bool:
+    """Require the wallet's incoming token delta to be a Pump AMM swap output.
+
+    The destination must be a wallet-owned account for the positive quote mint;
+    the source must be a pool account passed to the same top-level Pump AMM
+    instruction. Transfer-fee tokens may credit less than the gross transfer,
+    so the gross transfer must cover the exact net wallet balance increase.
+    """
+    meta = transaction.get("meta")
+    tx = transaction.get("transaction")
+    message = tx.get("message") if isinstance(tx, dict) else None
+    if not isinstance(meta, dict) or not isinstance(message, dict):
+        return False
+    account_keys = [_account_key(item) for item in (message.get("accountKeys") or [])]
+    if any(not key for key in account_keys):
+        return False
+    loaded = meta.get("loadedAddresses") or {}
+    if isinstance(loaded, dict):
+        account_keys.extend(
+            key for group in ("writable", "readonly")
+            for key in (loaded.get(group) or []) if isinstance(key, str)
+        )
+    instructions = message.get("instructions")
+    inner_groups = meta.get("innerInstructions")
+    if not isinstance(instructions, list) or not isinstance(inner_groups, list):
+        return False
+    quote_raw = quote_amount * (Decimal(10) ** quote_decimals)
+    if quote_raw != quote_raw.to_integral_value() or quote_raw <= 0:
+        return False
+    required_raw = int(quote_raw)
+    gross_transfer_raw = 0
+
+    def indexed_key(index):
+        return account_keys[index] if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(account_keys) else None
+
+    for group in inner_groups:
+        if not isinstance(group, dict):
+            continue
+        outer_index = group.get("index")
+        if not isinstance(outer_index, int) or isinstance(outer_index, bool) or not 0 <= outer_index < len(instructions):
+            continue
+        outer = instructions[outer_index]
+        if not isinstance(outer, dict) or indexed_key(outer.get("programIdIndex")) != PUMP_AMM_PROGRAM_ID:
+            continue
+        outer_accounts = {
+            item for item in (outer.get("accounts") or [])
+            if isinstance(item, int) and not isinstance(item, bool)
+        }
+        if not outer_accounts:
+            continue
+        for inner in group.get("instructions") or []:
+            if not isinstance(inner, dict) or indexed_key(inner.get("programIdIndex")) not in TOKEN_PROGRAM_IDS:
+                continue
+            accounts = inner.get("accounts")
+            data = _base58_decode(inner.get("data"))
+            if not isinstance(accounts, list) or data is None or not data:
+                continue
+            opcode = data[0]
+            source_index = destination_index = None
+            instruction_mint = None
+            amount_offset = 1
+            decimals_offset = None
+            if opcode == 3 and len(data) >= 9 and len(accounts) >= 3:
+                source_index, destination_index = accounts[0], accounts[1]
+            elif opcode == 12 and len(data) >= 10 and len(accounts) >= 4:
+                source_index, mint_index, destination_index = accounts[0], accounts[1], accounts[2]
+                instruction_mint = indexed_key(mint_index)
+                amount_offset, decimals_offset = 1, 9
+            elif opcode == 26 and len(data) >= 19 and data[1] == 1 and len(accounts) >= 4:
+                source_index, mint_index, destination_index = accounts[0], accounts[1], accounts[2]
+                instruction_mint = indexed_key(mint_index)
+                amount_offset, decimals_offset = 2, 10
+            else:
+                continue
+            if (
+                not isinstance(source_index, int) or isinstance(source_index, bool)
+                or not isinstance(destination_index, int) or isinstance(destination_index, bool)
+                or source_index not in outer_accounts or destination_index not in outer_accounts
+                or destination_index not in quote_account_indexes
+                or source_index in quote_account_indexes
+                or (instruction_mint is not None and instruction_mint != quote_mint)
+            ):
+                continue
+            amount_end = amount_offset + 8
+            if len(data) < amount_end:
+                continue
+            transfer_amount = int.from_bytes(data[amount_offset:amount_end], "little")
+            if transfer_amount <= 0:
+                continue
+            if decimals_offset is not None and (len(data) <= decimals_offset or data[decimals_offset] != quote_decimals):
+                continue
+            gross_transfer_raw += transfer_amount
+    return gross_transfer_raw >= required_raw
+
+
 def _account_key(value: Any) -> str | None:
     if isinstance(value, str):
         return value
@@ -184,8 +309,6 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
             if before is None or after is None:
                 return None
             if after > before:
-                if other_mint not in STABLECOIN_MINTS:
-                    return None
                 decimals = {
                     entry.get("uiTokenAmount", {}).get("decimals")
                     for entry in pre_entries + post_entries
@@ -200,7 +323,18 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
                 quote_decimals_value = next(iter(decimals))
                 if not isinstance(quote_decimals_value, int) or isinstance(quote_decimals_value, bool) or not 0 <= quote_decimals_value <= 18:
                     return None
-                positive_quotes.append((other_mint, after - before, quote_decimals_value))
+                quote_delta = after - before
+                _, quote_account_indexes, _ = owned_amounts(post_entries, other_mint)
+                if other_mint not in STABLECOIN_MINTS and not _pump_amm_quote_transfer_proven(
+                    transaction,
+                    wallet_public_key=wallet_public_key,
+                    quote_mint=other_mint,
+                    quote_account_indexes=quote_account_indexes,
+                    quote_amount=quote_delta,
+                    quote_decimals=quote_decimals_value,
+                ):
+                    return None
+                positive_quotes.append((other_mint, quote_delta, quote_decimals_value))
         if len(positive_quotes) > 1:
             return None
         if positive_quotes:
