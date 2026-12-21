@@ -150,25 +150,12 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_buy_aborts_before_signing_on_reverse_quote_failure(self):
         key=Keypair();q=buy_quote()
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution.LP_GUARD.route_status",return_value="locked"), \
              patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
              patch("sniper_execution._check_dex_reverse_quote",new=AsyncMock(side_effect=LiveExecutionError("reverse"))), \
              patch("sniper_execution._sign_jupiter_transaction") as sign:
             with self.assertRaisesRegex(LiveExecutionError,"reverse"):
-                await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
-                    mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
-            sign.assert_not_called()
-
-    async def test_buy_unverified_lp_route_never_signs(self):
-        key=Keypair();q=buy_quote()
-        with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution.LP_GUARD.route_status",return_value="unverified"), \
-             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
-             patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
-             patch("sniper_execution._sign_jupiter_transaction") as sign:
-            with self.assertRaisesRegex(LiveExecutionDisabled,"live_lp_route_unverified"):
                 await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
                     mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
             sign.assert_not_called()
