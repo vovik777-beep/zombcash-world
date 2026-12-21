@@ -75,7 +75,7 @@ def make_pump_amm_token_quote_tx(
     tx["transaction"]["message"]["instructions"] = [{
         "programIdIndex": 5,
         "accounts": [3, 0, 1, 2, 4, 6],
-        "data": "1",
+        "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
     }]
     tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0]
     tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0]
@@ -221,6 +221,11 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["quoteMint"], OPENAI_MINT)
         self.assertEqual(fill["quoteAmount"], "0.000028871")
         self.assertEqual(fill["quoteDecimals"], 9)
+
+    def test_sell_rejects_token_transfer_under_non_sell_pump_amm_instruction(self):
+        tx = make_pump_amm_token_quote_tx()
+        tx["transaction"]["message"]["instructions"][0]["data"] = "1"
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
     def test_sell_rejects_nonstable_quote_if_transfer_source_is_not_in_swap_accounts(self):
         tx = make_pump_amm_token_quote_tx()
