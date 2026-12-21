@@ -98,7 +98,7 @@ def test_burn_capability_fails_closed_on_malformed_status_rpc_response():
 def test_burn_rejects_tracked_quantity_beyond_mint_precision():
     module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
     migration = (ROOT / "supabase" / "migrations" / "20261220210000_sniper_wallet_parked_burn.sql").read_text(encoding="utf-8")
-    assert module.count('raise BurnError("parked_position_quantity_exceeds_token_precision")') == 2
+    assert module.count('raise BurnError("parked_position_quantity_exceeds_token_precision")') == 3
     assert "scaled_quantity != scaled_quantity.to_integral_value()" in module
     assert "p_amount_raw <> v_position.quantity * power(10::numeric, p_decimals)" in migration
     assert "v_expected_raw := v_position.quantity * power(10::numeric, v_row.decimals);" in migration
@@ -165,3 +165,26 @@ def test_burn_diagnostics_preserve_only_allowlisted_provider_error_codes():
     assert 're.fullmatch(r"(?:pumpportal|jupiter|shrine|solana)_[a-z0-9_]{1,72}", error_text)' in route_check
     assert "route_detail = error_text" in route_check
     assert "type(exc).__name__.lower()" in route_check
+
+
+def test_read_only_burn_preflight_never_claims_or_broadcasts():
+    module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    preflight = module.split("async def handle_parked_burn_preflight(", 1)[1]
+    assert "sniper_wallet_burn_claim" not in preflight
+    assert "sniper_wallet_burn_update" not in preflight
+    assert '"sendTransaction"' not in preflight
+    assert '"broadcasted": False' in preflight
+    assert '"status": "burn_ready"' in preflight
+    assert '"status": "sell_available"' in preflight
+    assert '"status": "check_inconclusive"' in preflight
+
+
+def test_burn_preflight_endpoint_is_separate_and_authenticated():
+    api = (ROOT / "api_server.py").read_text(encoding="utf-8")
+    route = api.split("async def sniper_wallet_parked_burn_preflight(request):", 1)[1].split(
+        "async def ", 1
+    )[0]
+    assert 'request.headers.get("Origin", "") != ALLOWED_ORIGIN' in route
+    assert "_read_survivor_session(request)" in route
+    assert '"broadcasted": False' in route
+    assert 'app.router.add_post("/api/sniper/wallet/parked-burn-preflight", sniper_wallet_parked_burn_preflight)' in api
