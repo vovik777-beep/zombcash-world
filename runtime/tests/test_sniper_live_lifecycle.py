@@ -426,17 +426,18 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
                     "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
                     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                    MINT,
                 ],
                 "instructions": [{
                     "programIdIndex": 5,
-                    "accounts": [3, 0, 1, 2, 4, 6],
+                    "accounts": [3, 0, 1, 2, 4, 6, 7],
                     "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
                 }],
             }},
             "meta": {
                 "err": None, "fee": 5000,
-                "preBalances": [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0],
-                "postBalances": [8_997_948_774, 0, 0, 0, 0, 0, 0],
+                "preBalances": [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0, 0],
+                "postBalances": [8_997_948_774, 0, 0, 0, 0, 0, 0, 0],
                 "preTokenBalances": [{
                     "accountIndex": 1, "mint": MINT, "owner": WALLET,
                     "uiTokenAmount": {"amount": "1000", "decimals": 0, "uiAmountString": "1000"},
