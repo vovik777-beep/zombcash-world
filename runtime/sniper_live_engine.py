@@ -205,13 +205,13 @@ async def process_live_entry_candidates(
                 errors += 1
                 continue
             if route != "pump":
-                # First RugCheck decision. A PENDING result gets exactly one
-                # immediate second read; Boost/Listing may proceed only when
-                # that second read is still PENDING. Explicit UNLOCKED and
-                # UNKNOWN results remain hard blocks. This is an intentional,
-                # narrowly-scoped Boost policy, not proof that LP is locked.
+                # First decision may enqueue one background RugCheck request.
+                # Wait for that real report before making the one permitted second
+                # decision. Only a still-pending request after the bounded wait may
+                # use the explicit PENDING bypass; UNLOCKED/UNKNOWN remain blocked.
                 lp_status = LP_GUARD.check(mint)
                 if lp_status == LP_PENDING:
+                    await LP_GUARD.wait_for_pending(mint, timeout=3.2)
                     lp_status = LP_GUARD.check(mint, enqueue=False)
                     if lp_status == LP_PENDING:
                         log.warning(
@@ -1983,31 +1983,21 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
-                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") != "jupiter"]
-                            # Scan multiple fresh mints independently without
-                            # waiting on their quotes or confirmations in Pump.
+                            boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
+                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
+                            # Scan Jupiter and Boost/Listing independently without
+                            # waiting on their quotes or confirmations in the Pump lane.
                             # The DB serializes preparation per account and will
                             # reject excess slots; never start duplicate mint tasks.
-                            lp_dex_unlocked = lp_dex_unverified = lp_dex_pending = 0
                             eligible_dex = []
-                            for candidate in dex_rows + [r for r in pump_rows if r.get("execution_route") == "boost_listing"]:
+                            for candidate in dex_rows + boost_rows:
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
                                 now = datetime.now(timezone.utc)
                                 max_age = 180 if candidate.get("execution_route") == "boost_listing" else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
                                 if entry_at is not None and now - timedelta(seconds=max_age) <= entry_at <= now + timedelta(seconds=5):
-                                    status = LP_GUARD.check(str(candidate.get("mint") or ""))
-                                    if candidate.get("execution_route") == "jupiter":
-                                        if status == LP_LOCKED:
-                                            eligible_dex.append(candidate)
-                                        else:
-                                            LP_GUARD.record_entry_skip(status)
-                                            if status == LP_UNLOCKED:
-                                                lp_dex_unlocked += 1
-                                            elif status == LP_PENDING:
-                                                lp_dex_pending += 1
-                                            else:
-                                                lp_dex_unverified += 1
-                            state["lpDexSkipped"] = {"unlocked": lp_dex_unlocked, "unverified": lp_dex_unverified, "pending": lp_dex_pending}
+                                    # Do not discard PENDING candidates here; the async
+                                    # entry processor performs the bounded wait + second check.
+                                    eligible_dex.append(candidate)
                             for candidate in eligible_dex:
                                 if len(dex_tasks) >= LIVE_DEX_MAX_IN_FLIGHT:
                                     break

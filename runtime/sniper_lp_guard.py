@@ -232,6 +232,24 @@ class LPGuard:
         self._start(loop)
         return PENDING
 
+    async def wait_for_pending(self, mint, *, timeout=3.2):
+        """Wait for the queued RugCheck report; never turn a completed failure into PENDING.
+
+        The caller may perform its one permitted second decision after this wait.
+        PENDING is retained only while the same mint is genuinely queued/in flight.
+        """
+        deadline = self.clock() + max(0.0, float(timeout))
+        while True:
+            result = self._cached(mint)
+            if result is not None:
+                return result.status
+            if mint not in self.queue and mint not in self.warm_queue and mint != self.in_flight:
+                return UNKNOWN
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return PENDING
+            await asyncio.sleep(min(0.05, remaining))
+
     def route_status(self, mint, order):
         """The final Jupiter quote must use a verified pool involving the mint.
 
