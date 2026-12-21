@@ -1642,6 +1642,7 @@ def _shrine_headers() -> dict[str, str]:
 async def _shrine_get_sell_order(
     *, public_key: str, mint: str, amount: float,
     max_slippage_bps: int, priority_fee_sol: float | None = None,
+    pool_address: str | None = None,
 ) -> dict:
     """Build an unsigned Shrine Local Trade SELL transaction."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -1668,6 +1669,10 @@ async def _shrine_get_sell_order(
         "slippage": int(max_slippage_bps) / 100.0,
         "priorityFee": fee,
     }
+    if pool_address:
+        if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(pool_address)):
+            raise LiveExecutionError("invalid_shrine_pool_address")
+        payload["poolAddress"] = str(pool_address)
     await _wait_for_shrine_request_slot()
     timeout = ClientTimeout(total=18, connect=5)
     async with ClientSession(timeout=timeout) as session:
@@ -1685,7 +1690,8 @@ async def _shrine_get_sell_order(
                     provider_error = str(data.get("error") or data.get("message") or "transaction_unavailable")
                 provider_error = re.sub(r"[^A-Za-z0-9_.:-]+", "_", provider_error)[:80]
                 log.warning("Shrine SELL order rejected http=%s provider_error=%s", response.status, provider_error)
-                raise LiveExecutionError("shrine_order_" + provider_error.lower())
+                # Preserve base58 case: pool addresses are case-sensitive.
+                raise LiveExecutionError("shrine_order_" + provider_error)
     try:
         raw = base64.b64decode(data["tx"], validate=True)
         if not raw or len(raw) > 1_000_000:
@@ -1864,6 +1870,7 @@ def _is_pump_6024_simulation(simulation: dict) -> bool:
 async def _get_preflighted_shrine_sell_order(
     *, public_key: str, mint: str, amount: float,
     max_slippage_bps: int, priority_fee_sol: float | None = None,
+    pool_address: str | None = None,
 ) -> tuple[dict, dict, bool]:
     """Prefer Shrine's original SellV3; add cashback-upgrade PDA only after 6024."""
     original = await _shrine_get_sell_order(
@@ -1872,6 +1879,7 @@ async def _get_preflighted_shrine_sell_order(
         amount=amount,
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
+        pool_address=pool_address,
     )
     original_simulation = await _simulate_shrine_order(original)
     if original_simulation.get("ok") is True:
@@ -1951,9 +1959,11 @@ async def simulate_shrine_sell(
     max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "shrine",
 ) -> dict:
     """Get and simulate an unsigned Shrine SELL transaction; never accesses wallet secrets."""
+    pool_address = pool if pool not in {"", "shrine"} else None
     _order, result, _modified = await _get_preflighted_shrine_sell_order(
         public_key=public_key, mint=mint, amount=amount,
         max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+        pool_address=pool_address,
     )
     result.setdefault("router", "shrine")
     return result
