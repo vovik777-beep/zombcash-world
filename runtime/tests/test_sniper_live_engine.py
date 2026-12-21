@@ -603,7 +603,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["submitted"], 0)
         self.assertEqual(calls, [])
 
-    async def test_lp_filter_all_non_curve_routes_no_additional_await(self):
+    async def test_lp_filter_all_non_curve_routes_second_pending_bypasses_with_log(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
         for route in ("pump", "jupiter", "boost_listing"):
             for status in ("locked", "unlocked", "pending", "unverified"):
@@ -612,15 +612,22 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                          "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
                          "max_trade_sol": 0.002, "execution_route": route}]
                 with patch("sniper_live_engine.LP_GUARD.check", return_value=status) as check:
-                    result = await process_live_entry_candidates(
-                        request, submit_order=submit, include_dex=True, prefetched_rows=rows)
-                allowed = route == "pump" or status == "locked"
+                    if route != "pump" and status == "pending":
+                        with self.assertLogs("zombcash.sniper.live_engine", level="WARNING") as captured:
+                            result = await process_live_entry_candidates(
+                                request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+                        self.assertTrue(any("pending_second_check_bypass" in line for line in captured.output))
+                    else:
+                        result = await process_live_entry_candidates(
+                            request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+                allowed = route == "pump" or status in {"locked", "pending"}
                 self.assertEqual(result["confirmed"], int(allowed), (route, status))
                 self.assertEqual(submit.await_count, int(allowed))
-                self.assertEqual(check.call_count, int(route != "pump"))
+                expected_checks = 0 if route == "pump" else (2 if status == "pending" else 1)
+                self.assertEqual(check.call_count, expected_checks)
                 self.assertEqual(result["lp_unlocked"], int(not allowed and status == "unlocked"))
                 self.assertEqual(result["lp_unverified"], int(not allowed and status == "unverified"))
-                self.assertEqual(result["lp_pending"], int(not allowed and status == "pending"))
+                self.assertEqual(result["lp_pending"], 0 if allowed else int(status == "pending"))
         request.assert_not_awaited()
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):

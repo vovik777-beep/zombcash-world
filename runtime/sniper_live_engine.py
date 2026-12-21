@@ -205,7 +205,23 @@ async def process_live_entry_candidates(
                 errors += 1
                 continue
             if route != "pump":
+                # First RugCheck decision. A PENDING result gets exactly one
+                # immediate second read; Boost/Listing may proceed only when
+                # that second read is still PENDING. Explicit UNLOCKED and
+                # UNKNOWN results remain hard blocks. This is an intentional,
+                # narrowly-scoped Boost policy, not proof that LP is locked.
                 lp_status = LP_GUARD.check(mint)
+                if lp_status == LP_PENDING:
+                    lp_status = LP_GUARD.check(mint, enqueue=False)
+                    if lp_status == LP_PENDING:
+                        log.warning(
+                            "[Sniper][LPGuard] pending_second_check_bypass route=%s mint=%s "
+                            "telegram_id=%s signal_age_ms=%s; continuing BUY without verified LP lock",
+                            route, mint, telegram_id,
+                            round(max(0.0, (now - entry_at).total_seconds()) * 1000),
+                        )
+                        LP_GUARD.record_entry_skip("pending_second_check_bypass")
+                        lp_status = LP_LOCKED
                 if lp_status != LP_LOCKED:
                     LP_GUARD.record_entry_skip(lp_status)
                     if lp_status == LP_UNLOCKED:
