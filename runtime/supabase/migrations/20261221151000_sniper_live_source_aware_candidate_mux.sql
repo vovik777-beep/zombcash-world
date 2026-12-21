@@ -20,32 +20,49 @@ SECURITY DEFINER
 SET search_path TO ''
 AS $function$
 WITH dex AS MATERIALIZED (
-  SELECT * FROM public.sniper_live_dex_entry_candidates() WITH ORDINALITY
+  SELECT d.*,
+         row_number() OVER (ORDER BY d.entry_at DESC, d.mint) AS ordinality
+  FROM public.sniper_live_dex_entry_candidates() d
 ),
 pump AS MATERIALIZED (
-  SELECT * FROM public.sniper_live_entry_candidates() WITH ORDINALITY
+  SELECT p.*,
+         row_number() OVER (ORDER BY p.entry_at DESC, p.mint) AS ordinality
+  FROM public.sniper_live_entry_candidates() p
 ),
 boost_listing AS MATERIALIZED (
-  SELECT * FROM public.sniper_live_boost_listing_entry_candidates() WITH ORDINALITY
+  SELECT b.*,
+         row_number() OVER (ORDER BY b.entry_at DESC, b.mint) AS ordinality
+  FROM public.sniper_live_boost_listing_entry_candidates() b
 ),
 merged AS (
-  -- Preserve the existing mux precedence exactly: DEX wins over Pump on
-  -- overlap. Boost/Listing is additive only for candidates absent from both
-  -- established lanes, so it cannot silently reroute an existing DEX/Pump BUY.
-  SELECT p.telegram_id,p.mint,p.launch_at,p.entry_at,p.entry_price_sol,p.entry_trader,
-         p.max_trade_sol,p.max_slippage_bps,'pump'::text AS execution_route,p.ordinality
-  FROM pump p
-  WHERE NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint)
+  -- Match the deployed Production mux exactly: Boost/Listing first, then
+  -- DEX/Jupiter, then Pump. First matching lane owns the mint per user.
+  SELECT b.telegram_id,b.mint,b.launch_at,b.entry_at,b.entry_price_sol,b.entry_trader,
+         b.max_trade_sol,b.max_slippage_bps,'boost_listing'::text AS execution_route,
+         b.ordinality, 3 AS route_priority
+  FROM boost_listing b
   UNION ALL
   SELECT d.telegram_id,d.mint,d.launch_at,d.entry_at,d.entry_price_sol,d.entry_trader,
-         d.max_trade_sol,d.max_slippage_bps,'jupiter'::text,d.ordinality
+         d.max_trade_sol,d.max_slippage_bps,'jupiter'::text AS execution_route,
+         d.ordinality, 2 AS route_priority
   FROM dex d
+  WHERE NOT EXISTS (
+    SELECT 1 FROM boost_listing b
+    WHERE b.telegram_id=d.telegram_id AND b.mint=d.mint
+  )
   UNION ALL
-  SELECT b.telegram_id,b.mint,b.launch_at,b.entry_at,b.entry_price_sol,b.entry_trader,
-         b.max_trade_sol,b.max_slippage_bps,'boost_listing'::text,b.ordinality
-  FROM boost_listing b
-  WHERE NOT EXISTS (SELECT 1 FROM pump p WHERE p.telegram_id=b.telegram_id AND p.mint=b.mint)
-    AND NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=b.telegram_id AND d.mint=b.mint)
+  SELECT p.telegram_id,p.mint,p.launch_at,p.entry_at,p.entry_price_sol,p.entry_trader,
+         p.max_trade_sol,p.max_slippage_bps,'pump'::text AS execution_route,
+         p.ordinality, 1 AS route_priority
+  FROM pump p
+  WHERE NOT EXISTS (
+    SELECT 1 FROM boost_listing b
+    WHERE b.telegram_id=p.telegram_id AND b.mint=p.mint
+  )
+    AND NOT EXISTS (
+      SELECT 1 FROM dex d
+      WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint
+    )
 )
 SELECT m.telegram_id,m.mint,m.launch_at,m.entry_at,m.entry_price_sol,m.entry_trader,
        m.max_trade_sol,m.max_slippage_bps,m.execution_route,
@@ -131,7 +148,7 @@ LEFT JOIN LATERAL (
   ORDER BY dcc.last_seen_at DESC
   LIMIT 1
 ) dc ON true
-ORDER BY m.ordinality,m.execution_route DESC
+ORDER BY m.route_priority DESC,m.ordinality,m.mint
 LIMIT 100;
 $function$;
 
