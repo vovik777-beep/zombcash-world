@@ -1253,8 +1253,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     # Warm only a handful of already-qualified conventional DEX
                     # pairs while live buys are armed; never queue Pump curves.
                     if launch_enabled.is_set() and live_execution_enabled() and live_buy_enabled():
-                        for lp_item in [r for r in ranked if r["dexId"] in {"raydium", "orca", "meteora", "pumpswap", "pump-amm"}][:4]:
-                            LP_GUARD.check(lp_item["mint"])
+                        for lp_item in ranked:
+                            LP_GUARD.prewarm(lp_item["mint"], lp_item["dexId"], lp_item.get("pair"))
                     # Promote the strongest DEX pairs into Helius' independent
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
                     dex_helius_queued = 0
@@ -1646,6 +1646,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "shrineTradeQueueDelayEwmaMs": FEED_STATE.get("shrineTradeQueueDelayEwmaMs"),
                     "shrineTradePersistLastMs": FEED_STATE.get("shrineTradePersistLastMs"),
                     "shrineTradePersistEwmaMs": FEED_STATE.get("shrineTradePersistEwmaMs"),
+                    "shrineTradeFresh15": FEED_STATE.get("shrineTradeFresh15"),
+                    "shrineTradeLate15": FEED_STATE.get("shrineTradeLate15"),
+                    "shrineTradeTimestampMissing": FEED_STATE.get("shrineTradeTimestampMissing"),
+                    "shrineTradeFutureTimestamp": FEED_STATE.get("shrineTradeFutureTimestamp"),
+                    "shrineTradeQuoteWaitEwmaMs": FEED_STATE.get("shrineTradeQuoteWaitEwmaMs"),
+                    "shrineTradeBackpressureEwmaMs": FEED_STATE.get("shrineTradeBackpressureEwmaMs"),
                     "shrineTradeLaneDepth": FEED_STATE.get("shrineTradeLaneDepth"),
                     "shrineTradeLaneBackpressure": FEED_STATE.get("shrineTradeLaneBackpressure"),
                     "shrineTradeLaneErrors": FEED_STATE.get("shrineTradeLaneErrors"),
