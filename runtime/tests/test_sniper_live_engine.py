@@ -655,6 +655,32 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["lp_unlocked"], int(not allowed))
         request.assert_not_awaited()
 
+    async def test_lp_second_check_wait_budget_is_shared_across_candidate_sweep(self):
+        rows = [
+            {"telegram_id": 7, "mint": MINT, "launch_at": NOW.isoformat(),
+             "entry_at": datetime.now(timezone.utc).isoformat(),
+             "max_trade_sol": 0.002, "execution_route": "boost_listing"},
+            {"telegram_id": 8, "mint": MINT + "2", "launch_at": NOW.isoformat(),
+             "entry_at": datetime.now(timezone.utc).isoformat(),
+             "max_trade_sol": 0.002, "execution_route": "boost_listing"},
+        ]
+        submit = AsyncMock(return_value={"status": "confirmed"})
+        waits = []
+        async def wait_for_pending(mint, *, timeout):
+            waits.append((mint, timeout))
+            await asyncio.sleep(0.01)  # Simulate provider time passing within the shared budget.
+            return "pending"
+        with patch("sniper_live_engine.LP_GUARD.check", side_effect=["pending", "unknown", "pending", "unknown"]), \
+             patch("sniper_live_engine.LP_GUARD.wait_for_pending", side_effect=wait_for_pending):
+            result = await process_live_entry_candidates(
+                AsyncMock(), submit_order=submit, include_dex=True, prefetched_rows=rows)
+        self.assertEqual(result["confirmed"], 2)
+        self.assertEqual(result["lp_second_checked"], 2)
+        self.assertEqual(len(waits), 2)
+        self.assertGreater(waits[0][1], 3.0)
+        self.assertLess(waits[1][1], waits[0][1])
+        self.assertLessEqual(waits[1][1], 3.2)
+
     async def test_pumpfun_mint_bypasses_both_lp_checks(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
         submit = AsyncMock(return_value={"status": "confirmed"})
