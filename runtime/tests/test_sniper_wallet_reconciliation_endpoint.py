@@ -73,6 +73,9 @@ class SniperWalletReconciliationEndpointTests(unittest.TestCase):
         self.assertIn('"tokens": tokens', source)
         self.assertIn('"rawAmount": raw', source)
         self.assertIn('"commitment": "confirmed"', source)
+        self.assertIn('"usdcBalance": usdc_balance', source)
+        self.assertIn('"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"', source)
+        self.assertIn('"decimals": usdc_token["decimals"] if usdc_token else 6', source)
         self.assertNotIn("secret", source.lower())
 
 

@@ -4443,6 +4443,18 @@ async def sniper_wallet_balance(request):
                 "accounts": item["accounts"],
             })
         tokens.sort(key=lambda item: (item["mint"]))
+        # USDC is a wallet cash asset, not a parked token position or SOL proceeds.
+        # Derive it only from the same confirmed on-chain token-account snapshot.
+        usdc_mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        usdc_token = next((item for item in tokens if item.get("mint") == usdc_mint), None)
+        usdc_balance = {
+            "mint": usdc_mint,
+            "amount": usdc_token["amount"] if usdc_token else "0",
+            "rawAmount": usdc_token["rawAmount"] if usdc_token else "0",
+            "decimals": usdc_token["decimals"] if usdc_token else 6,
+            "accounts": usdc_token["accounts"] if usdc_token else 0,
+            "commitment": "confirmed",
+        }
         burn_rows = []
         burn_available = False
         burn_unavailable_reason = None
@@ -4481,6 +4493,7 @@ async def sniper_wallet_balance(request):
             "ok": True, "publicKey": public_key,
             "lamports": lamports, "sol": lamports / 1_000_000_000,
             "tokens": tokens, "tokenCount": len(tokens),
+            "usdcBalance": usdc_balance,
             "tokenAccounts": sum(item["accounts"] for item in tokens),
             "parkedPositions": parked_positions,
             "parkedActionsPreview": True,
