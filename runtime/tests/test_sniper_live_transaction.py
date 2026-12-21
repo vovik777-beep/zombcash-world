@@ -65,7 +65,7 @@ def make_tx(*, side="buy", token_amount="1000", fee=5000):
 def make_pump_amm_token_quote_tx(
     *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
     gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
-    transfer_kind="checked",
+    transfer_kind="checked", sold_amount_raw=1000, sold_decimals=0,
 ):
     tx = make_tx(side="sell")
     tx["transaction"]["message"]["accountKeys"] = [
@@ -79,9 +79,10 @@ def make_pump_amm_token_quote_tx(
     }]
     tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0]
     tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0]
+    sold_ui = str(Decimal(sold_amount_raw) / (Decimal(10) ** sold_decimals))
     tx["meta"]["preTokenBalances"] = [{
         "accountIndex": 1, "mint": MINT, "owner": WALLET,
-        "uiTokenAmount": {"amount": "1000", "decimals": 0, "uiAmountString": "1000"},
+        "uiTokenAmount": {"amount": str(sold_amount_raw), "decimals": sold_decimals, "uiAmountString": sold_ui},
     }]
     net_ui = str(Decimal(net_amount) / (Decimal(10) ** quote_decimals))
     tx["meta"]["postTokenBalances"] = [{
@@ -202,10 +203,11 @@ class LiveTransactionFillTests(unittest.TestCase):
             quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
             quote_decimals=6, net_amount=121571, gross_amount=121877,
             token_program=TOKEN_CLASSIC, transfer_kind="transfer",
+            sold_amount_raw=24555125, sold_decimals=6,
         )
         fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
         self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "1000")
+        self.assertEqual(fill["tokenAmount"], "24.555125")
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
         self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
@@ -213,10 +215,10 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["quoteDecimals"], 6)
 
     def test_sell_accepts_nonstable_quote_only_when_pump_amm_transfers_it_to_wallet(self):
-        tx = make_pump_amm_token_quote_tx()
+        tx = make_pump_amm_token_quote_tx(sold_amount_raw=932161902, sold_decimals=6)
         fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
         self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "1000")
+        self.assertEqual(fill["tokenAmount"], "932.161902")
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["quoteMint"], OPENAI_MINT)
         self.assertEqual(fill["quoteAmount"], "0.000028871")
