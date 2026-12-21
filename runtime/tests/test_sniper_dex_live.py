@@ -19,7 +19,7 @@ from sniper_live_engine import process_live_entry_candidates
 from sniper_live_lifecycle import submit_live_order
 from sniper_launch_feed import _dexscreener_pair_activity
 
-MINT="So11111111111111111111111111111111111111112"
+MINT="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 def buy_quote():
     return {"inputMint":SOL_MINT,"outputMint":MINT,"inAmount":"20000000","outAmount":"2000000000",
             "otherAmountThreshold":"1940000000","swapMode":"ExactIn","slippageBps":300,
