@@ -10,7 +10,6 @@ import zlib
 
 from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, WSMsgType
 from smart_money_neon_ingest import enqueue_smart_money_trade
-from sniper_rug_guard import RUG_GUARD
 
 log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -474,8 +473,6 @@ async def persist_shrine_trade_batch(events, supabase_request, feed_state):
     """Same idempotent per-event DB function in one bounded RPC transaction."""
     if not 2 <= len(events) <= SHRINE_TRADE_BATCH_SIZE:
         return False
-    for event in events:
-        RUG_GUARD.observe_trade(event)
     feed_state["shrineTradeBatchRequests"] = int(feed_state.get("shrineTradeBatchRequests", 0)) + 1
     started = time.monotonic()
     try:
@@ -1276,7 +1273,6 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 mint = discovered["mint"]
                                 if shrine_socket_shard_index(mint, shard_count) != int(shard_index):
                                     continue
-                                RUG_GUARD.observe_launch(discovered["launch"])
                                 remember_shrine_value(launch_metadata, mint, discovered)
                                 remember_shrine_value(quote_mints, mint, discovered["quote"])
                                 remember_shrine_value(supply_by_mint, mint, discovered["supply"])

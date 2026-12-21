@@ -13,8 +13,6 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from sniper_rug_guard import RUG_GUARD
-
 log = logging.getLogger("zombcash.sniper.smart_money_ingest")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 QUEUE_LIMIT = 5000
@@ -79,7 +77,6 @@ def normalize_observation(event: dict, source: str | None = None) -> dict | None
 def enqueue_smart_money_trade(event: dict, source: str | None = None) -> bool:
     """Queue an observation without awaiting network or database work."""
     global _queue, _dropped
-    RUG_GUARD.observe_trade(event, source=source)
     normalized = normalize_observation(event, source)
     if normalized is None:
         return False

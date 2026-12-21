@@ -12,7 +12,6 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from sniper_rug_guard import RUG_GUARD
 
 from sniper_execution import (
     _solana_rpc_call, classify_signature_status, fetch_signature_status,
@@ -144,7 +143,7 @@ async def process_live_entry_candidates(
             "failed": 0, "errors": 1,
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
-    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = rug_blocked = rug_unknown = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = 0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -204,11 +203,6 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
-            if RUG_GUARD.reason(mint):
-                rug_blocked += 1
-                continue
-            # No fresh adverse evidence is not a safety certificate.
-            rug_unknown += 1
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -220,10 +214,6 @@ async def process_live_entry_candidates(
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
-            if isinstance(result, dict) and result.get("errorCode") == "live_rug_risk":
-                rug_blocked += 1
-                rug_unknown -= 1
-                continue
             if status in {"prepared", "broadcasting", "submitted"}:
                 submitted += 1
             elif status == "confirmed":
@@ -234,10 +224,6 @@ async def process_live_entry_candidates(
                 unknown += 1
         except Exception as exc:
             detail = str(exc).lower()
-            if "live_rug_risk" in detail:
-                rug_blocked += 1
-                rug_unknown = max(0, rug_unknown - 1)
-                continue
             if "live_entry_signal_stale_or_reversed" in detail or "live_entry_sell_pressure" in detail:
                 signal_skips += 1
                 continue
@@ -270,7 +256,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips, "rug_blocked": rug_blocked, "rug_no_alert": rug_unknown,
+        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
@@ -1316,7 +1302,7 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
     """Risk exits then fresh opportunities, then round-robin stale recovery."""
     if not isinstance(row, dict):
         return (5, 0.0)
-    if RUG_GUARD.reason(str(row.get("mint") or "")) or (row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints):
+    if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
         return (0, 0.0)
     if _live_mark_is_fresh(row, current):
         try:
@@ -1436,10 +1422,7 @@ async def process_live_exit_positions(
             reason = None
             # A flash-dump signal is an explicit exit trigger and does not depend
             # on a current valuation mark.
-            rug_reason = RUG_GUARD.reason(mint_for_recovery)
-            if rug_reason:
-                reason = "rug_" + rug_reason
-            elif row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
+            if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
                 reason = "flash_dump"
             elif mark_is_fresh:
                 reason = _live_price_exit_reason(
@@ -1539,7 +1522,7 @@ async def process_live_exit_positions(
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
                 continue
-            if not mark_is_fresh and reason != "flash_dump" and not reason.startswith("rug_"):
+            if not mark_is_fresh and reason != "flash_dump":
                 if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
                     stale_deferred += 1
                     continue
@@ -1619,12 +1602,6 @@ async def process_live_exit_positions(
                             mint, idle_seconds,
                         )
                         continue
-                elif reason.startswith("rug_"):
-                    fresh_rug_reason = RUG_GUARD.reason(mint)
-                    if not fresh_rug_reason:
-                        changed_signal += 1
-                        continue
-                    reason = "rug_" + fresh_rug_reason
                 elif reason == "flash_dump":
                     # Flash-dump is computed by a DB RPC and may reverse while
                     # this worker waits for the position lock. Re-read it under
@@ -1723,7 +1700,7 @@ async def process_live_exit_positions(
                     initial_quantity=fresh_quantity,
                     submit_order=submit_order,
                     simulator=simulate_sell,
-                    expected_exit_sol=expected_exit_sol if mark_is_fresh and not reason.startswith("rug_") else Decimal("0"),
+                    expected_exit_sol=expected_exit_sol if mark_is_fresh else Decimal("0"),
                     target_quantity=target_quantity,
                     **({"prefer_jupiter": True} if fresh_row.get("execution_route") == "jupiter" else {}),
                 )
@@ -1988,7 +1965,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                         state["liveEntryLastSweep"] = result
                         now_monotonic = time.monotonic()
                         if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
-                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s rug_blocked=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("rug_blocked", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
                             last_sweep_log_at = now_monotonic
             except asyncio.CancelledError:
                 raise
