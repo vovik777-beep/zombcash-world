@@ -1333,8 +1333,6 @@ async def execute_jupiter_local_trade(
             signed_bytes, public_key=public_key, mint=mint, amount=amount,
             max_slippage_bps=max_slippage_bps,
         )
-    if side == "buy":
-
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
     signature = None
     if signed_transaction.signatures:
