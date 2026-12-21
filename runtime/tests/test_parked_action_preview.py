@@ -40,7 +40,7 @@ def test_transfer_preview_checks_exact_amount_and_never_claims_or_sends():
         assert method=="getTokenAccountsByOwner"
         return {}
     def parse(*args): return ([{}],chain_raw,6,"test-program")
-    async def build(*args): return (b"simulation only","signature",chain_raw,5000)
+    async def build(*args, **kwargs): return (b"simulation only","signature",chain_raw,5000)
     ns={"uuid":uuid,"Decimal":Decimal,"InvalidOperation":InvalidOperation,"WithdrawalError":WithdrawalError,
         "PUBKEY_RE":re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$"),"_rpc":rpc,"_token_accounts_result":parse,
         "_build_signed_withdrawal":build}
@@ -102,9 +102,9 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
         return {}
     async def check(*args):
         raise BurnError(state["reason"])
-    async def build(*args):
+    async def build(*args, **kwargs):
         calls.append("simulated")
-        return b"mock","sig",1000000,6,5000
+        return b"mock","sig",1000000,6,5000,({"rentReclaimSupported":True,"rentQuoteId":"quote","rentLamports":2039280,"closeAccounts":1,"netRentLamports":2034280} if kwargs.get("reclaim_rent") else {}),[]
     ns={"uuid":uuid,"Decimal":Decimal,"InvalidOperation":InvalidOperation,
         "BurnError":BurnError,"WithdrawalError":WithdrawalError,"PUBKEY_RE":re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$"),
         "_rpc":rpc,"_token_accounts_result":lambda *a:([{}],1000000,6,"spl"),
@@ -117,6 +117,8 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
     reviewed=asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))
     assert reviewed["status"]=="burn_ready" and reviewed["routeUnverified"] is True
     assert reviewed["feeLamports"]==5000 and reviewed["broadcasted"] is False
+    combined=asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True,"reclaimRent":True},db))
+    assert combined["rentReclaimSupported"] is True and combined["rentLamports"]==2039280
     state["reason"]="safe_sell_route_available"
     assert asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))["status"]=="sell_available"
     assert all("claim" not in c and "send" not in c for c in calls)

@@ -1312,7 +1312,7 @@ async def soi_public_report(request):
 
 
 async def health(request):
-    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None})
+    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True})
 
 
 async def radar(request):
@@ -4699,6 +4699,8 @@ async def sniper_wallet_parked_burn(request):
             "confirmed_balance_below_tracked_parked_quantity",
             "confirmed_balance_changed_repeat_preflight",
             "burn_fee_changed_repeat_preview",
+            "burn_refund_changed_repeat_preview",
+            "burn_and_close_simulation_failed",
             "parked_position_has_no_confirmed_burnable_balance",
             "parked_position_quantity_exceeds_token_precision",
             "token_account_not_initialized_or_frozen",

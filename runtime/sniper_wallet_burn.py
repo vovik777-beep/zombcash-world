@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import json
 import re
 import uuid
 import time
@@ -49,12 +51,101 @@ def _token_amount(raw: int, decimals: int) -> str:
     return format(value, "f")
 
 
+def _burn_plan(accounts, token_result, owner: str, mint: str, program_id: str,
+               amount_raw: int, reclaim_rent: bool) -> list[dict]:
+    """Build a deterministic exact-quantity manifest; never close a nonempty source."""
+    values = token_result.get("value", []) if isinstance(token_result, dict) else []
+    details = {}
+    for row in values if isinstance(values, list) else []:
+        try:
+            account = row["account"]
+            info = account["data"]["parsed"]["info"]
+            address = str(row["pubkey"])
+            if address in details:
+                raise BurnError("duplicate_token_account_in_burn_snapshot")
+            details[address] = (account, info)
+        except (KeyError, TypeError):
+            continue
+    plan = []
+    remaining = amount_raw
+    for account in sorted(accounts, key=lambda item: str(item["address"])):
+        if remaining <= 0:
+            break
+        address = str(account["address"])
+        chain_account, info = details.get(address, ({}, {}))
+        if (info.get("state") != "initialized" or info.get("owner") != owner
+                or info.get("mint") != mint or chain_account.get("owner") != program_id):
+            raise BurnError("token_account_not_initialized_or_frozen")
+        raw = int(account["amount"])
+        part = min(raw, remaining)
+        if part <= 0:
+            continue
+        lamports = chain_account.get("lamports")
+        # Native wrapped SOL and other close authorities are never closed.
+        # Token-2022 accounts may have additional close restrictions; the full
+        # atomic instruction list must pass simulation, with no burn-only fallback.
+        close = (reclaim_rent and part == raw and info.get("isNative") is False
+                 and info.get("closeAuthority") in (None, owner)
+                 and type(lamports) is int and lamports > 0)
+        plan.append({"address": address, "amount": part, "close": close,
+                     "rent": lamports if close else 0})
+        remaining -= part
+        if len(plan) > 8:
+            raise BurnError("too_many_token_accounts_for_safe_burn")
+    if remaining != 0 or not plan:
+        raise BurnError("confirmed_token_balance_changed_during_burn_preparation")
+    return plan
+
+
+def _rent_quote(owner: str, mint: str, program_id: str, decimals: int, plan: list[dict], fee: int) -> dict:
+    gross = sum(item["rent"] for item in plan)
+    closes = sum(1 for item in plan if item["close"])
+    identity = {"owner": owner, "mint": mint, "program": program_id,
+                "decimals": decimals, "plan": plan, "fee": fee}
+    return {"rentReclaimSupported": True, "rentQuoteId": hashlib.sha256(
+                json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(), "rentLamports": gross, "closeAccounts": closes,
+            "netRentLamports": gross - fee}
+
+
+async def _verified_rent_receipt(signature: str, owner: str, plan: list[dict], quote: dict) -> dict:
+    """Do not call a quoted return received until transaction metadata proves it."""
+    base = {"quotedRentLamports": quote["rentLamports"],
+            "closedAccounts": quote["closeAccounts"], "rentRefundVerified": False}
+    try:
+        tx = await asyncio.wait_for(_rpc("getTransaction", [signature, {
+            "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0
+        }]), timeout=4)
+        meta, wire = tx["meta"], tx["transaction"]
+        if meta.get("err") is not None or signature not in wire["signatures"]:
+            return base
+        keys = wire["message"]["accountKeys"]
+        pre, post, fee = meta["preBalances"], meta["postBalances"], meta["fee"]
+        if (not isinstance(keys, list) or len(keys) != len(pre) or len(pre) != len(post)
+                or type(fee) is not int or fee < 0 or keys[0] != owner):
+            return base
+        gross = 0
+        for item in plan:
+            if item["close"]:
+                index = keys.index(item["address"])
+                if type(pre[index]) is not int or pre[index] < 0 or post[index] != 0:
+                    return base
+                gross += pre[index]
+        if type(pre[0]) is not int or type(post[0]) is not int or post[0] - pre[0] != gross - fee:
+            return base
+        return {**base, "rentRefundVerified": True, "rentRefundLamports": gross,
+                "netRefundLamports": gross - fee, "feeLamports": fee}
+    except Exception:
+        return base
+
+
 async def _build_signed_burn(
     public_key: str,
     secret: str,
     mint: str,
     position_quantity: Decimal,
-) -> tuple[bytes, str, int, int, int]:
+    reclaim_rent: bool = False,
+) -> tuple[bytes, str, int, int, int, dict, list[dict]]:
     try:
         keypair = Keypair.from_base58_string(secret)
         owner = Pubkey.from_string(public_key)
@@ -90,45 +181,28 @@ async def _build_signed_burn(
     # never any untracked surplus in the wallet.
     amount_raw = ledger_raw
 
-    # Reject frozen accounts before constructing a transaction. The on-chain
-    # simulation below remains the final authority for Token-2022 extensions.
-    values = token_result.get("value", []) if isinstance(token_result, dict) else []
-    state_by_address = {}
-    for row in values if isinstance(values, list) else []:
-        try:
-            info = row["account"]["data"]["parsed"]["info"]
-            state_by_address[str(row["pubkey"])] = str(info.get("state") or "")
-        except (KeyError, TypeError):
-            continue
-
+    plan = _burn_plan(accounts, token_result, public_key, mint, program_id, amount_raw, reclaim_rent)
     token_program = Pubkey.from_string(program_id)
     instructions: list[Instruction] = []
-    remaining = amount_raw
-    for account in accounts:
-        if remaining <= 0:
-            break
-        address = str(account["address"])
-        if state_by_address.get(address) != "initialized":
-            raise BurnError("token_account_not_initialized_or_frozen")
-        part = min(int(account["amount"]), remaining)
-        if part <= 0:
-            continue
-        # SPL Token / Token-2022 BurnChecked instruction: tag 15, amount u64,
-        # decimals u8. Source account and mint are writable; owner signs.
+    for item in plan:
+        address = Pubkey.from_string(item["address"])
+        part = item["amount"]
+        # BurnChecked (15) burns only the tracked portion of the source.
         instructions.append(Instruction(
             token_program,
             bytes([15]) + int(part).to_bytes(8, "little") + bytes([decimals]),
-            [
-                _account_meta(Pubkey.from_string(address), False, True),
-                _account_meta(mint_key, False, True),
-                _account_meta(owner, True, False),
-            ],
+            [_account_meta(address, False, True), _account_meta(mint_key, False, True),
+             _account_meta(owner, True, False)],
         ))
-        remaining -= part
-        if len(instructions) > 8:
-            raise BurnError("too_many_token_accounts_for_safe_burn")
-    if remaining != 0 or not instructions:
-        raise BurnError("confirmed_token_balance_changed_during_burn_preparation")
+        if item["close"]:
+            # CloseAccount (9) follows BurnChecked in the SAME transaction.
+            # The token program enforces zero balance and close authority.
+            # The only refund destination is the managed wallet itself.
+            instructions.append(Instruction(
+                token_program, bytes([9]),
+                [_account_meta(address, False, True), _account_meta(owner, False, True),
+                 _account_meta(owner, True, False)],
+            ))
 
     latest = await _rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
     blockhash_text = (((latest or {}).get("value") or {}).get("blockhash"))
@@ -162,9 +236,10 @@ async def _build_signed_burn(
     ])
     sim_value = simulation.get("value") if isinstance(simulation, dict) else None
     if not isinstance(sim_value, dict) or sim_value.get("err") is not None:
-        raise BurnError("burn_simulation_failed")
+        raise BurnError("burn_and_close_simulation_failed" if reclaim_rent else "burn_simulation_failed")
 
-    return raw, signature, amount_raw, decimals, fee_lamports
+    quote = _rent_quote(public_key, mint, program_id, decimals, plan, fee_lamports) if reclaim_rent else {}
+    return raw, signature, amount_raw, decimals, fee_lamports, quote, plan
 
 
 async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, supabase_request) -> None:
@@ -361,8 +436,11 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN PARKED TOKEN - VALUE MAY REMAIN"}:
         raise BurnError("explicit_parked_burn_confirmation_required")
     allow_unknown = body.get("confirmation") == "BURN PARKED TOKEN - VALUE MAY REMAIN" and body.get("allowUnverifiedRoute") is True
-    if allow_unknown and (body.get("expectedQuantity") is None or body.get("expectedFeeLamports") is None):
+    reclaim_rent = body.get("reclaimRent") is True
+    if (allow_unknown or reclaim_rent) and (body.get("expectedQuantity") is None or body.get("expectedFeeLamports") is None):
         raise BurnError("explicit_burn_quantity_and_fee_required")
+    if reclaim_rent and (body.get("confirmRentReclaim") is not True or not isinstance(body.get("expectedRentQuote"), str)):
+        raise BurnError("explicit_burn_refund_quote_required")
     try:
         request_id = str(uuid.UUID(str(body.get("requestId") or "")))
         position_id = str(uuid.UUID(str(body.get("positionId") or "")))
@@ -442,13 +520,15 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     if not isinstance(secret, str) or not secret:
         raise BurnError("managed_wallet_secret_unavailable")
 
-    raw, signature, amount_raw, decimals, fee_lamports = await _build_signed_burn(
-        str(wallet["publicKey"]), secret, mint, quantity
+    raw, signature, amount_raw, decimals, fee_lamports, rent_quote, plan = await _build_signed_burn(
+        str(wallet["publicKey"]), secret, mint, quantity, reclaim_rent=reclaim_rent
     )
     if amount_raw != preflight_raw:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
     if body.get("expectedFeeLamports") is not None and str(body["expectedFeeLamports"]) != str(fee_lamports):
         raise BurnError("burn_fee_changed_repeat_preview")
+    if reclaim_rent and body["expectedRentQuote"] != rent_quote["rentQuoteId"]:
+        raise BurnError("burn_refund_changed_repeat_preview")
     claim = await supabase_request(
         "POST", "rpc/sniper_wallet_burn_claim",
         payload={
@@ -528,7 +608,9 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
                         "POST", "rpc/sniper_wallet_burn_finalize",
                         payload={"p_request_id": request_id, "p_signature": signature},
                     )
+                    receipt = await _verified_rent_receipt(signature, str(wallet["publicKey"]), plan, rent_quote) if reclaim_rent else {}
                     return {
+                        **receipt,
                         "ok": True, "status": "confirmed", "requestId": request_id,
                         "positionId": position_id, "mint": mint,
                         "burnedAmount": _token_amount(amount_raw, decimals),
@@ -614,12 +696,12 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
     secret = await supabase_request("POST", "rpc/sniper_wallet_secret", payload={"p_telegram_id": int(telegram_id)})
     if not isinstance(secret, str) or not secret:
         raise BurnError("managed_wallet_secret_unavailable")
-    _raw, _signature, amount_raw, checked_decimals, fee_lamports = await _build_signed_burn(
-        str(wallet["publicKey"]), secret, mint, quantity
+    _raw, _signature, amount_raw, checked_decimals, fee_lamports, rent_quote, _plan = await _build_signed_burn(
+        str(wallet["publicKey"]), secret, mint, quantity, reclaim_rent=body.get("reclaimRent") is True
     )
     if amount_raw != ledger_raw or checked_decimals != decimals:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
-    return {"ok": True, "status": "burn_ready", "mint": mint,
+    return {**rent_quote, "ok": True, "status": "burn_ready", "mint": mint,
             "routeUnverified": route_warning is not None, "routeWarning": route_warning,
             "trackedAmount": _token_amount(ledger_raw, decimals),
             "onChainAmount": _token_amount(chain_raw, decimals),
