@@ -603,67 +603,18 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["submitted"], 0)
         self.assertEqual(calls, [])
 
-    async def test_rug_buy_guard_all_routes_without_additional_requests(self):
+    async def test_entry_routes_do_not_wait_for_external_rug_check(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
         submit = AsyncMock(return_value={"status": "confirmed"})
         for route in ("pump", "jupiter", "boost_listing"):
             rows = [{"telegram_id": 7, "mint": MINT,
                      "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
                      "max_trade_sol": 0.002, "execution_route": route}]
-            with patch("sniper_live_engine.RUG_GUARD.reason", return_value="creator_dump"):
-                result = await process_live_entry_candidates(
-                    request, submit_order=submit, include_dex=True, prefetched_rows=rows)
-                self.assertEqual(result["rug_blocked"], 1, route)
-            with patch("sniper_live_engine.RUG_GUARD.reason", return_value=None):
-                result = await process_live_entry_candidates(
-                    request, submit_order=submit, include_dex=True, prefetched_rows=rows)
-                self.assertEqual(result["confirmed"], 1, route)
+            result = await process_live_entry_candidates(
+                request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+            self.assertEqual(result["confirmed"], 1, route)
         self.assertEqual(submit.await_count, 3)
         request.assert_not_awaited()
-
-    async def test_rug_exit_all_routes_stale_mark_and_no_extra_rpc(self):
-        for route in ("pump", "jupiter", "boost_listing"):
-            row = {"telegram_id": 7, "mint": MINT,
-                   "position_id": "11111111-1111-4111-8111-111111111111",
-                   "quantity": "1000", "execution_route": route,
-                   "last_mark_at": (NOW - timedelta(minutes=5)).isoformat(),
-                   "expected_exit_sol": "0.001", "last_exit_order_id": None}
-            paths = []
-            async def request(method, path, payload=None):
-                paths.append(path)
-                if path == "rpc/sniper_live_open_positions_v3":
-                    return [row]
-                if path in {"rpc/sniper_live_sell_blocked_mints", "rpc/sniper_live_position_exit_stages",
-                            "rpc/sniper_live_flash_dump_mints"}:
-                    return []
-                if path == "rpc/sniper_live_position_clear_exit_unavailable":
-                    return True
-                raise AssertionError(path)
-            with patch("sniper_live_engine.RUG_GUARD.reason", return_value="liquidity_drain"), \
-                 patch("sniper_live_engine._submit_live_sell_in_chunks", new=AsyncMock(
-                     return_value={"status": "confirmed"})) as sell:
-                result = await process_live_exit_positions(request, now=NOW)
-                self.assertEqual(result["triggered"], 1, route)
-                sell.assert_awaited_once()
-                self.assertEqual(sell.call_args.kwargs["expected_exit_sol"], Decimal("0"))
-                self.assertEqual(sell.call_args.kwargs["target_quantity"], Decimal("1000"))
-                self.assertEqual(bool(sell.call_args.kwargs.get("prefer_jupiter")), route == "jupiter")
-                self.assertEqual(paths.count("rpc/sniper_live_flash_dump_mints"), 1)
-
-    async def test_rug_exit_does_not_bypass_pending_sell_guard(self):
-        row = {"telegram_id": 7, "mint": MINT, "position_id": "rug-pending-test",
-               "quantity": "1000", "execution_route": "jupiter"}
-        async def request(method, path, payload=None):
-            if path == "rpc/sniper_live_open_positions_v3":
-                return [row]
-            if path == "rpc/sniper_live_sell_blocked_mints":
-                return [{"telegram_id": 7, "mint": MINT}]
-            return []
-        with patch("sniper_live_engine.RUG_GUARD.reason", return_value="market_dump"), \
-             patch("sniper_live_engine._submit_live_sell_in_chunks", new=AsyncMock()) as sell:
-            result = await process_live_exit_positions(request, now=NOW)
-            self.assertEqual(result["triggered"], 0)
-            sell.assert_not_awaited()
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
         calls = []

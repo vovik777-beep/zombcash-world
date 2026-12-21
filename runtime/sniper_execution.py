@@ -19,7 +19,6 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout
-from sniper_rug_guard import RUG_GUARD
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader, to_bytes_versioned
@@ -1348,8 +1347,6 @@ async def execute_jupiter_local_trade(
     if order.get("lastValidBlockHeight") is not None:
         execute_payload["lastValidBlockHeight"] = order["lastValidBlockHeight"]
 
-    if side == "buy" and RUG_GUARD.reason(mint):
-        raise LiveExecutionDisabled("live_rug_risk")
     timeout = ClientTimeout(total=35, connect=6)
     try:
         async with ClientSession(timeout=timeout) as session:
@@ -2540,9 +2537,6 @@ async def execute_pumpportal_local_trade(
                 },
             ],
         }
-        # Last check after the existing signed cost simulation, before the first send.
-        if side == "buy" and RUG_GUARD.reason(mint):
-            raise LiveExecutionDisabled("live_rug_risk")
         try:
             broadcast_started = time.perf_counter()
             async with session.post(rpc_url, json=rpc_payload) as response:
