@@ -732,18 +732,12 @@ async def submit_live_order(
         if alternate_route_mayhem_status:
             raise LiveExecutionDisabled("mayhem_token_excluded")
 
-    if (dex_buy or boost_listing_buy) and not is_pumpfun_mint(mint):
-        # The candidate engine already performed the first check. A verified
-        # LOCKED result is final; every other first result gets one fresh cached
-        # read here. Only a positively verified UNLOCKED result blocks the order.
-        if lp_first_status != LP_LOCKED:
-            lp_status = LP_GUARD.check(mint, enqueue=False)
-            if lp_status == LP_UNLOCKED:
-                raise LiveExecutionDisabled("live_lp_unlocked")
-            log.info(
-                "[Sniper][LPGuard] second_check_pass mint=%s first=%s second=%s",
-                mint, lp_first_status or "not_provided", lp_status,
-            )
+    if (dex_buy or boost_listing_buy) and not is_pumpfun_mint(mint) and lp_first_status is None:
+        # Safety for direct lifecycle callers outside the candidate engine:
+        # one check, rejecting only a positively verified UNLOCKED result.
+        lp_status = LP_GUARD.check(mint, enqueue=False)
+        if lp_status == LP_UNLOCKED:
+            raise LiveExecutionDisabled("live_lp_unlocked")
 
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
