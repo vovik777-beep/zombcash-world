@@ -49,7 +49,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             }))
 
     async def balance_ok(self, public_key):
-        return 100_000_000
+        return 200_000_000
 
     def make_supabase(self, prepared_status="prepared", settings=None):
         calls = []
@@ -712,6 +712,25 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def executor(**kwargs):
             raise AssertionError("executor must not be called")
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=request, executor=executor,
+                balance_checker=balance_checker,
+                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
+        self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
+
+    async def test_live_buy_preserves_hard_minimum_point_one_sol_reserve(self):
+        request, calls = self.make_supabase()
+        async def balance_checker(public_key):
+            # 0.11 SOL would leave exactly 0.1 before fees, so the BUY
+            # must be rejected even if the old env setting asks for 0.01.
+            return 110_000_000
+        async def executor(**kwargs):
+            raise AssertionError("BUY must not broadcast below the 0.1 SOL reserve")
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch.dict("os.environ", {"SNIPER_LIVE_RESERVE_SOL": "0.01"}):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor,
