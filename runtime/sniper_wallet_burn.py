@@ -237,6 +237,15 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
                 result = await _rpc("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
                 values = result.get("value") if isinstance(result, dict) else None
                 entry = values[0] if isinstance(values, list) and values else None
+                # A provider may omit historical signature status even when a confirmed
+                # transaction is available. Verify that exact signature through getTransaction.
+                if entry is None:
+                    tx = await _rpc("getTransaction", [signature, {"encoding":"json","commitment":"confirmed","maxSupportedTransactionVersion":0}])
+                    if isinstance(tx,dict) and isinstance(tx.get("meta"),dict) and "err" in tx["meta"] and signature in (tx.get("transaction") or {}).get("signatures",[]):
+                        entry={"err":tx["meta"]["err"],"confirmationStatus":"confirmed"}
+                    else:
+                        row=dict(row)
+                        row["reconciliation_error"]="burn_signature_not_found_in_history"
                 if isinstance(entry, dict) and entry.get("err") is not None:
                     await supabase_request(
                         "POST", "rpc/sniper_wallet_burn_update",
@@ -250,9 +259,11 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
                         payload={"p_request_id": request_id, "p_signature": signature},
                     )
                     continue
-            except Exception:
-                # A status lookup failure is not proof of failure; keep the lock.
-                pass
+            except Exception as exc:
+                # A status lookup/finalization failure is not proof of failure; keep the lock.
+                # Preserve an actionable diagnostic without exposing secrets or provider payloads.
+                row = dict(row)
+                row["reconciliation_error"] = "burn_reconciliation_" + type(exc).__name__.lower()
         now_rows.append(row)
 
     refreshed = await supabase_request(
@@ -261,6 +272,10 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
     )
     if not isinstance(refreshed, list):
         raise BurnError("burn_status_response_invalid")
+    diagnostics = {str(row.get("request_id")): row.get("reconciliation_error") for row in now_rows if row.get("reconciliation_error")}
+    for row in refreshed:
+        if isinstance(row,dict) and str(row.get("request_id")) in diagnostics:
+            row["reconciliation_error"] = diagnostics[str(row.get("request_id"))]
     return refreshed
 
 
@@ -331,6 +346,8 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     if chain_raw < ledger_raw:
         raise BurnError("confirmed_balance_below_tracked_parked_quantity")
     preflight_raw = ledger_raw
+    if body.get("expectedQuantity") is not None and Decimal(str(body["expectedQuantity"])) != quantity:
+        raise BurnError("confirmed_balance_changed_repeat_preflight")
     await _preflight_no_safe_sell(
         int(telegram_id), mint,
         Decimal(preflight_raw) / (Decimal(10) ** decimals),
@@ -347,8 +364,10 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     raw, signature, amount_raw, decimals, fee_lamports = await _build_signed_burn(
         str(wallet["publicKey"]), secret, mint, quantity
     )
-    if amount_raw > preflight_raw:
+    if amount_raw != preflight_raw:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
+    if body.get("expectedFeeLamports") is not None and str(body["expectedFeeLamports"]) != str(fee_lamports):
+        raise BurnError("burn_fee_changed_repeat_preview")
     claim = await supabase_request(
         "POST", "rpc/sniper_wallet_burn_claim",
         payload={

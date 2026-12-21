@@ -398,6 +398,7 @@ async def _prepare_safe_live_sell_chunk(
     prefer_jupiter: bool = False,
     require_conclusive_routes: bool = False,
     bypass_preflight_cooldown: bool = False,
+    preview_details: dict | None = None,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -579,6 +580,8 @@ async def _prepare_safe_live_sell_chunk(
                     "Live SELL preflight accepted mint=%s pool=%s amount=%s expected_out_lamports=%s",
                     mint, pool, str(candidate), str(estimated_out) if estimated_out is not None else "unknown",
                 )
+                if preview_details is not None:
+                    preview_details["estimatedOutLamports"] = estimated_out
                 return candidate, unit, pool
             log.warning(
                 "Live SELL preflight rejected mint=%s pool=%s amount=%s overflow_6024=%s too_little_sol_6003=%s error=%s logs=%s",
