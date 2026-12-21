@@ -261,17 +261,29 @@ async def _apply_confirmed_fill(
             "p_accounting_status": "confirmed",
         },
     )
-    applied = await supabase_request(
-        'POST', 'rpc/sniper_live_position_apply_fill',
-        payload={
-            'p_order_id': order_id,
-            'p_token_amount': fill['tokenAmount'],
-            'p_sol_amount': fill['solAmount'],
-            'p_fee_sol': fill['feeSol'],
-            'p_chain_slot': fill.get('slot') or chain_slot,
-            'p_block_time': block_time_iso,
-        },
-    )
+    fill_payload = {
+        'p_order_id': order_id,
+        'p_token_amount': fill['tokenAmount'],
+        'p_sol_amount': fill['solAmount'],
+        'p_fee_sol': fill['feeSol'],
+        'p_chain_slot': fill.get('slot') or chain_slot,
+        'p_block_time': block_time_iso,
+    }
+    if fill.get('quoteMint') and fill.get('quoteAmount') is not None:
+        fill_payload.update({
+            'p_quote_mint': fill['quoteMint'],
+            'p_quote_amount': fill['quoteAmount'],
+            'p_quote_decimals': fill['quoteDecimals'],
+        })
+        applied = await supabase_request(
+            'POST', 'rpc/sniper_live_position_apply_fill_with_quote',
+            payload=fill_payload,
+        )
+    else:
+        applied = await supabase_request(
+            'POST', 'rpc/sniper_live_position_apply_fill',
+            payload=fill_payload,
+        )
     if isinstance(applied, dict) and side == "buy":
         drift_bps = _entry_fill_price_drift_bps(entry_reference_price_sol, fill)
         if drift_bps is not None:
