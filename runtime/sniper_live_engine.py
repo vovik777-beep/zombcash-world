@@ -399,6 +399,7 @@ async def _prepare_safe_live_sell_chunk(
     require_conclusive_routes: bool = False,
     bypass_preflight_cooldown: bool = False,
     preview_details: dict | None = None,
+    manual_probe: bool = False,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -458,6 +459,10 @@ async def _prepare_safe_live_sell_chunk(
     route_attempts.append(("jupiter", 5))
     if prefer_jupiter:
         route_attempts.insert(0, route_attempts.pop())
+    if manual_probe:
+        # Manual preview/execution must visit all venues before the HTTP
+        # deadline. A smaller probe is not proof that a venue is illiquid.
+        route_attempts = [(pool, min(attempts, 2)) for pool, attempts in route_attempts]
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         overflow_upper_bound: Decimal | None = None
@@ -477,13 +482,14 @@ async def _prepare_safe_live_sell_chunk(
                     else simulate_shrine_sell if pool == "shrine" and simulator is simulate_pumpportal_sell
                     else simulator
                 )
-                simulation = await route_simulator(
+                call = route_simulator(
                     public_key=str(wallet["publicKey"]),
                     mint=mint,
                     amount=float(candidate),
                     max_slippage_bps=slippage_bps,
                     pool=pool,
                 )
+                simulation = await asyncio.wait_for(call, timeout=4) if manual_probe else await call
             except Exception as exc:
                 # Jupiter can have no route for a large lot but quote a smaller
                 # one. Retry with a fresh order after halving only that unsigned
@@ -498,7 +504,7 @@ async def _prepare_safe_live_sell_chunk(
                     route_check_inconclusive = True
                     if "429" in error_text or "rate_limited" in error_text:
                         route_detail = "rate_limited"
-                    elif "timeout" in error_text or "timed out" in error_text:
+                    elif isinstance(exc, asyncio.TimeoutError) or "timeout" in error_text or "timed out" in error_text:
                         route_detail = "timeout"
                     elif "http 400" in error_text or "http=400" in error_text or "status=400" in error_text:
                         route_detail = "http_400"
@@ -522,7 +528,7 @@ async def _prepare_safe_live_sell_chunk(
                         pool, LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS,
                     )
                     break
-                if pool in {"jupiter", "shrine"} and candidate > unit:
+                if pool in {"jupiter", "shrine"} and candidate > unit and (not manual_probe or definitive_no_route):
                     log.warning(
                         "%s SELL quote unavailable; retrying smaller unsigned lot mint=%s amount=%s error=%s",
                         pool, mint, str(candidate), str(exc)[:100],
@@ -641,6 +647,10 @@ async def _prepare_safe_live_sell_chunk(
                 break
             candidate = next_candidate
 
+    if manual_probe and require_conclusive_routes:
+        # Bounded checks cannot prove that every possible smaller lot fails.
+        route_check_inconclusive = True
+        route_check_inconclusive_reasons.append("manual:bounded_probe_no_safe_route")
     if require_conclusive_routes and route_check_inconclusive:
         # Preserve provider-level categories for diagnostics without exposing raw
         # provider payloads, URLs, credentials, or arbitrary exception text.

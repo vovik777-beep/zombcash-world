@@ -2,8 +2,8 @@
 
 A burn is deliberately fail-closed: it is possible only for a current parked
 position with a confirmed non-zero chain balance, after the live SELL preflight
-proves that no safe sell chunk exists. Unknown RPC/preflight outcomes never
-authorize burning.
+proves that no safe sell chunk exists. Unknown market-route outcomes require a separate explicit user acknowledgement.
+Unknown chain-state or simulation outcomes never authorize burning.
 """
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ import asyncio
 import base64
 import re
 import uuid
+import time
+from datetime import datetime, timezone
+from aiohttp import ClientSession, ClientTimeout
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -174,7 +177,7 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
     try:
         if not await check_execution_rpc():
             raise BurnError("sell_route_check_rpc_unavailable")
-        await _prepare_safe_live_sell_chunk(
+        await asyncio.wait_for(_prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=int(telegram_id),
             mint=mint,
@@ -182,9 +185,12 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
             simulator=simulate_pumpportal_sell,
             require_conclusive_routes=True,
             bypass_preflight_cooldown=True,
-        )
+            prefer_jupiter=True, manual_probe=True,
+        ), timeout=23)
     except BurnError:
         raise
+    except asyncio.TimeoutError as exc:
+        raise BurnError("sell_route_check_inconclusive:manual:timeout") from exc
     except RuntimeError as exc:
         if str(exc) == "live_sell_no_safe_chunk":
             return
@@ -199,6 +205,74 @@ async def _preflight_no_safe_sell(telegram_id: int, mint: str, amount: Decimal, 
 
     # A safe sell chunk was returned. Burning is forbidden.
     raise BurnError("safe_sell_route_available")
+
+
+_BURN_HISTORY_RECHECK = {}
+
+
+async def _old_burn_expiry_proven(row: dict, telegram_id: int, supabase_request) -> bool:
+    """Recent-blockhash burn: never unlock on age or a null RPC response alone."""
+    try:
+        created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            return False
+        if (datetime.now(timezone.utc) - created).total_seconds() < 900:
+            return False
+        sig, mint = str(row["signature"]), str(row["mint"])
+        raw = int(row["amount_raw"])
+        if not SIGNATURE_RE.fullmatch(sig) or not PUBKEY_RE.fullmatch(mint) or raw <= 0:
+            return False
+        request_id = str(row["request_id"])
+        now = time.monotonic()
+        if now - _BURN_HISTORY_RECHECK.get(request_id, -1000) < 300:
+            return False
+        if len(_BURN_HISTORY_RECHECK) > 500:
+            _BURN_HISTORY_RECHECK.clear()
+        _BURN_HISTORY_RECHECK[request_id] = now
+        wallet = await supabase_request("POST","rpc/sniper_wallet_get",payload={"p_telegram_id":telegram_id})
+        owner = str(wallet["publicKey"])
+        if not PUBKEY_RE.fullmatch(owner):
+            return False
+        cutoff = int(created.timestamp()) - 180
+        async with ClientSession(timeout=ClientTimeout(total=6,connect=2)) as session:
+            async def public_rpc(method, params):
+                async with session.post("https://api.mainnet-beta.solana.com",json={
+                    "jsonrpc":"2.0","id":1,"method":method,"params":params
+                }) as response:
+                    body = await response.json(content_type=None)
+                    if response.status != 200 or not isinstance(body,dict) or body.get("error") or "result" not in body:
+                        raise BurnError("burn_history_rpc_unavailable")
+                    return body["result"]
+            async def verify(rpc):
+                status = await rpc("getSignatureStatuses",[[sig],{"searchTransactionHistory":True}])
+                if not isinstance(status,dict) or status.get("value") != [None]:
+                    return False
+                tx = await rpc("getTransaction",[sig,{"encoding":"json","commitment":"finalized","maxSupportedTransactionVersion":0}])
+                if tx is not None:
+                    return False
+                result = await rpc("getTokenAccountsByOwner",[owner,{"mint":mint},{"encoding":"jsonParsed","commitment":"finalized"}])
+                _, balance, decimals, _ = _token_accounts_result(result,owner,mint)
+                if balance != raw or decimals != int(row["decimals"]):
+                    return False
+                before = None
+                for _ in range(4):
+                    opts={"limit":1000,"commitment":"finalized"}
+                    if before: opts["before"]=before
+                    history=await rpc("getSignaturesForAddress",[owner,opts])
+                    if not isinstance(history,list) or not history:
+                        return False
+                    if any(not isinstance(item,dict) or not item.get("signature") or item["signature"]==sig for item in history):
+                        return False
+                    if any(isinstance(item.get("blockTime"),int) and item["blockTime"]<cutoff for item in history):
+                        return True
+                    before=history[-1]["signature"]
+                return False
+            # Helius and public Solana are separate providers. Both must
+            # positively cover the historical interval and agree on balance.
+            results = await asyncio.wait_for(asyncio.gather(verify(_rpc),verify(public_rpc),return_exceptions=True),timeout=13)
+            return all(result is True for result in results)
+    except Exception:
+        return False
 
 
 async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict[str, Any]]:
@@ -234,15 +308,19 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
                 continue
         elif signature and status in {"broadcasting", "submitted", "unknown"}:
             try:
-                result = await _rpc("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
-                values = result.get("value") if isinstance(result, dict) else None
-                entry = values[0] if isinstance(values, list) and values else None
+                from sniper_execution import fetch_signature_status, fetch_confirmed_transaction
+                entry = await fetch_signature_status(signature)
                 # A provider may omit historical signature status even when a confirmed
                 # transaction is available. Verify that exact signature through getTransaction.
                 if entry is None:
-                    tx = await _rpc("getTransaction", [signature, {"encoding":"json","commitment":"confirmed","maxSupportedTransactionVersion":0}])
+                    tx = await fetch_confirmed_transaction(signature, attempts=1)
                     if isinstance(tx,dict) and isinstance(tx.get("meta"),dict) and "err" in tx["meta"] and signature in (tx.get("transaction") or {}).get("signatures",[]):
                         entry={"err":tx["meta"]["err"],"confirmationStatus":"confirmed"}
+                    elif await _old_burn_expiry_proven(row,telegram_id,supabase_request):
+                        await supabase_request("POST","rpc/sniper_wallet_burn_update",
+                            payload={"p_request_id":request_id,"p_status":"failed","p_signature":signature,
+                                     "p_error_code":"expired_verified_two_rpc_history_balance_unchanged"})
+                        continue
                     else:
                         row=dict(row)
                         row["reconciliation_error"]="burn_signature_not_found_in_history"
@@ -280,8 +358,11 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
 
 
 async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
-    if not isinstance(body, dict) or body.get("confirmation") != "BURN PARKED TOKEN":
+    if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN PARKED TOKEN - VALUE MAY REMAIN"}:
         raise BurnError("explicit_parked_burn_confirmation_required")
+    allow_unknown = body.get("confirmation") == "BURN PARKED TOKEN - VALUE MAY REMAIN" and body.get("allowUnverifiedRoute") is True
+    if allow_unknown and (body.get("expectedQuantity") is None or body.get("expectedFeeLamports") is None):
+        raise BurnError("explicit_burn_quantity_and_fee_required")
     try:
         request_id = str(uuid.UUID(str(body.get("requestId") or "")))
         position_id = str(uuid.UUID(str(body.get("positionId") or "")))
@@ -348,11 +429,11 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     preflight_raw = ledger_raw
     if body.get("expectedQuantity") is not None and Decimal(str(body["expectedQuantity"])) != quantity:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
-    await _preflight_no_safe_sell(
-        int(telegram_id), mint,
-        Decimal(preflight_raw) / (Decimal(10) ** decimals),
-        supabase_request,
-    )
+    try:
+        await _preflight_no_safe_sell(int(telegram_id), mint, Decimal(preflight_raw) / (Decimal(10) ** decimals), supabase_request)
+    except BurnError as exc:
+        if not allow_unknown or not exc.code.startswith("sell_route_check_inconclusive"):
+            raise
 
     secret = await supabase_request(
         "POST", "rpc/sniper_wallet_secret",
@@ -514,6 +595,7 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
     if chain_raw < ledger_raw:
         raise BurnError("confirmed_balance_below_tracked_parked_quantity")
 
+    route_warning = None
     try:
         await _preflight_no_safe_sell(int(telegram_id), mint, quantity, supabase_request)
     except BurnError as exc:
@@ -522,9 +604,12 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
                     "trackedAmount": _token_amount(ledger_raw, decimals),
                     "onChainAmount": _token_amount(chain_raw, decimals), "broadcasted": False}
         if exc.code.startswith("sell_route_check_inconclusive"):
-            return {"ok": False, "status": "check_inconclusive", "reason": exc.code,
-                    "mint": mint, "broadcasted": False}
-        raise
+            route_warning = exc.code
+            if body.get("allowUnverifiedRoute") is not True:
+                return {"ok": False, "status": "check_inconclusive", "reason": exc.code,
+                        "mint": mint, "broadcasted": False}
+        else:
+            raise
 
     secret = await supabase_request("POST", "rpc/sniper_wallet_secret", payload={"p_telegram_id": int(telegram_id)})
     if not isinstance(secret, str) or not secret:
@@ -535,6 +620,7 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
     if amount_raw != ledger_raw or checked_decimals != decimals:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
     return {"ok": True, "status": "burn_ready", "mint": mint,
+            "routeUnverified": route_warning is not None, "routeWarning": route_warning,
             "trackedAmount": _token_amount(ledger_raw, decimals),
             "onChainAmount": _token_amount(chain_raw, decimals),
             "decimals": decimals, "tokenProgram": program_id,
