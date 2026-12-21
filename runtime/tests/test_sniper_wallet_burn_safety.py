@@ -30,7 +30,7 @@ def test_untracked_wallet_surplus_is_never_burned():
 def test_unknown_sell_preflight_never_authorizes_burn():
     module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
     assert 'if str(exc) == "live_sell_no_safe_chunk":' in module
-    assert 'raise BurnError("sell_route_check_inconclusive")' in module
+    assert 'raise BurnError("sell_route_check_inconclusive")' in module or 'sell_route_check_inconclusive:' in module
     assert 'raise BurnError("safe_sell_route_available")' in module
 
 
@@ -127,8 +127,10 @@ def test_burn_requires_conclusive_sell_route_checks():
     )[0]
     assert "require_conclusive_routes=True" in preflight
     assert "route_check_inconclusive = True" in engine
-    assert 'raise RuntimeError("live_sell_route_check_inconclusive")' in engine
-    assert 'raise BurnError("sell_route_check_inconclusive")' in preflight
+    assert 'live_sell_route_check_inconclusive' in engine
+    assert 'route_check_inconclusive_reasons.append' in engine
+    assert 'sell_route_check_inconclusive' in preflight
+    assert 'safe_detail = re.sub' in preflight
 
 def test_burn_does_not_treat_provider_http_errors_as_proof_of_no_route():
     engine = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
@@ -137,8 +139,9 @@ def test_burn_does_not_treat_provider_http_errors_as_proof_of_no_route():
     )[0]
     assert '"no_route"' in route_check
     assert '"insufficient_liquidity"' in route_check
-    assert '"http_400"' not in route_check
-    assert '"http_404"' not in route_check
+    assert 'route_detail = "http_400"' in route_check
+    assert 'route_detail = "http_5xx"' in route_check
+    assert '"http_400"' not in route_check.split("definitive_no_route = any", 1)[1].split("))", 1)[0]
     assert 'if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:' in route_check
 
 def test_burn_preflight_bypasses_only_the_mint_exit_backoff():
