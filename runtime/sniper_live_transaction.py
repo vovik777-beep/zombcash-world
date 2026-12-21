@@ -48,7 +48,7 @@ def _swap_quote_transfer_proven(
 
     The outer instruction must be a recognized Pump AMM V2 SELL or Raydium CPMM
     swap_base_input. The destination must be a wallet-owned account for the positive quote mint;
-    the source must be a pool account passed to the same top-level Pump AMM
+    the source must be a pool account passed to the same top-level swap
     instruction. Transfer-fee tokens may credit less than the gross transfer,
     so the gross transfer must cover the exact net wallet balance increase.
     """
