@@ -71,3 +71,14 @@ def test_parked_sell_never_reports_no_broadcast_after_chunk_submission():
     assert "if orders:" in sell and '"status":"partial"' in sell
     assert "expectedQuantity" in sell
     assert "confirmed_balance_below_tracked_parked_quantity" in sell
+
+def test_transfer_claim_and_confirmation_are_atomic_and_private():
+    migration=(ROOT/"supabase"/"migrations"/"20261221120429_sniper_parked_transfer_exact_finalize.sql").read_text()
+    assert "parked_position_id=p_position_id" in migration
+    assert "v_position.quantity*power(10::numeric,p_decimals)<>p_amount_raw" in migration
+    assert "new.signature is distinct from old.signature" in migration
+    assert "p.quantity*power(10::numeric,new.parked_token_decimals)=new.amount_raw" in migration
+    assert "manual_token_transfer_confirmed" in migration
+    assert "parked_transfer_in_progress_for_mint" in migration
+    assert "from public,anon,authenticated" in migration
+    assert "to service_role" in migration

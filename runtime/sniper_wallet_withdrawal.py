@@ -321,11 +321,17 @@ async def handle_withdrawal(telegram_id: int, body: dict, supabase_request, *, p
         return {"ok":True,"status":"transfer_ready","mint":mint,"trackedAmount":str(quantity),
                 "onChainAmount":str(quantity),"amountRaw":str(amount_raw),"destination":destination,
                 "feeLamports":fee_lamports,"destinationAccountRentPossible":True,"simulated":True,"broadcasted":False}
-    claim = await supabase_request("POST", "rpc/sniper_wallet_withdrawal_claim", payload={
+    claim_payload = {
         "p_request_id": request_id, "p_telegram_id": int(telegram_id),
-        "p_wallet_id": wallet.get("walletId"), "p_kind": kind, "p_mint": mint,
+        "p_wallet_id": wallet.get("walletId"), "p_mint": mint,
         "p_destination": destination, "p_amount_raw": str(amount_raw),
-    })
+    }
+    if tracked_raw is not None:
+        claim_payload.update({"p_position_id":position_id,"p_decimals":decimals})
+        claim = await supabase_request("POST","rpc/sniper_wallet_parked_transfer_claim",payload=claim_payload)
+    else:
+        claim_payload["p_kind"]=kind
+        claim = await supabase_request("POST","rpc/sniper_wallet_withdrawal_claim",payload=claim_payload)
     if not isinstance(claim, dict):
         raise WithdrawalError("withdrawal_claim_invalid")
     expected = (str(request_id), str(telegram_id), str(wallet.get("walletId")), kind, mint, destination, str(amount_raw))
