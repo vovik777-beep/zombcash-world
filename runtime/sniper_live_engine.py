@@ -19,6 +19,7 @@ from sniper_execution import (
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
+from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
@@ -143,7 +144,7 @@ async def process_live_entry_candidates(
             "failed": 0, "errors": 1,
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
-    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_unlocked = lp_unverified = 0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -203,6 +204,14 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
+            if route != "pump":
+                lp_status = LP_GUARD.check(mint)
+                if lp_status != LP_LOCKED:
+                    if lp_status == LP_UNLOCKED:
+                        lp_unlocked += 1
+                    else:
+                        lp_unverified += 1
+                    continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -214,6 +223,12 @@ async def process_live_entry_candidates(
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            if isinstance(result, dict) and result.get("errorCode") in {"live_lp_unlocked", "live_lp_unverified", "live_lp_route_unverified"}:
+                if result["errorCode"] == "live_lp_unlocked":
+                    lp_unlocked += 1
+                else:
+                    lp_unverified += 1
+                continue
             if status in {"prepared", "broadcasting", "submitted"}:
                 submitted += 1
             elif status == "confirmed":
@@ -224,6 +239,12 @@ async def process_live_entry_candidates(
                 unknown += 1
         except Exception as exc:
             detail = str(exc).lower()
+            if detail == "live_lp_unlocked":
+                lp_unlocked += 1
+                continue
+            if detail in {"live_lp_unverified", "live_lp_route_unverified"}:
+                lp_unverified += 1
+                continue
             if "live_entry_signal_stale_or_reversed" in detail or "live_entry_sell_pressure" in detail:
                 signal_skips += 1
                 continue
@@ -257,6 +278,7 @@ async def process_live_entry_candidates(
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
         "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
+        "lp_unlocked": lp_unlocked, "lp_unverified": lp_unverified,
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
@@ -1936,7 +1958,23 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             # waiting on their quotes or confirmations in Pump.
                             # The DB serializes preparation per account and will
                             # reject excess slots; never start duplicate mint tasks.
-                            for candidate in dex_rows:
+                            lp_dex_unlocked = lp_dex_unverified = 0
+                            eligible_dex = []
+                            for candidate in dex_rows + [r for r in pump_rows if r.get("execution_route") == "boost_listing"]:
+                                entry_at = _parse_datetime(candidate.get("entry_at"))
+                                now = datetime.now(timezone.utc)
+                                max_age = 180 if candidate.get("execution_route") == "boost_listing" else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+                                if entry_at is not None and now - timedelta(seconds=max_age) <= entry_at <= now + timedelta(seconds=5):
+                                    status = LP_GUARD.check(str(candidate.get("mint") or ""))
+                                    if candidate.get("execution_route") == "jupiter":
+                                        if status == LP_LOCKED:
+                                            eligible_dex.append(candidate)
+                                        elif status == LP_UNLOCKED:
+                                            lp_dex_unlocked += 1
+                                        else:
+                                            lp_dex_unverified += 1
+                            state["lpDexSkipped"] = {"unlocked": lp_dex_unlocked, "unverified": lp_dex_unverified}
+                            for candidate in eligible_dex:
                                 if len(dex_tasks) >= LIVE_DEX_MAX_IN_FLIGHT:
                                     break
                                 key = (str(candidate.get("telegram_id") or ""), str(candidate.get("mint") or ""))
@@ -1963,6 +2001,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                         state["liveEntryStatus"] = "active"
                         state["liveEntryLastAt"] = int(time.time() * 1000)
                         state["liveEntryLastSweep"] = result
+                        state["lpGuard"] = LP_GUARD.snapshot()
                         now_monotonic = time.monotonic()
                         if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
                             log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))

@@ -15,6 +15,8 @@ from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
+from sniper_lp_guard import LP_GUARD
+from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
 from sniper_smart_money_neon import smart_money_neon_shadow_worker
@@ -1248,6 +1250,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         reverse=True,
                     )[:50]
                     now_ms = int(time.time() * 1000)
+                    # Warm only a handful of already-qualified conventional DEX
+                    # pairs while live buys are armed; never queue Pump curves.
+                    if launch_enabled.is_set() and live_execution_enabled() and live_buy_enabled():
+                        for lp_item in [r for r in ranked if r["dexId"] in {"raydium", "orca", "meteora", "pumpswap", "pump-amm"}][:4]:
+                            LP_GUARD.check(lp_item["mint"])
                     # Promote the strongest DEX pairs into Helius' independent
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
                     dex_helius_queued = 0
@@ -1559,6 +1566,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "liveEntryStatus": FEED_STATE.get("liveEntryStatus"),
                     "liveEntryLastAt": FEED_STATE.get("liveEntryLastAt"),
                     "liveEntryLastSweep": FEED_STATE.get("liveEntryLastSweep"),
+                    "lpGuard": LP_GUARD.snapshot(),
+                    "lpDexSkipped": FEED_STATE.get("lpDexSkipped"),
                     "liveEntryLastError": FEED_STATE.get("liveEntryLastError"),
                     "liveExitStatus": FEED_STATE.get("liveExitStatus"),
                     "liveExitLastAt": FEED_STATE.get("liveExitLastAt"),
