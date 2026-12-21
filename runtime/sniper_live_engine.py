@@ -12,6 +12,8 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
+from aiohttp import ClientSession, ClientTimeout
+
 from sniper_execution import (
     _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
@@ -124,6 +126,95 @@ async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool
     return rows
 
 
+# Boost-only LP rug check. Unknown reports never block; only a confirmed creator/
+# insider-held, unlocked LP position is rejected. Pump.fun bonding-curve launches
+# without a conventional LP simply have no RugCheck market LP data and pass.
+_BOOST_LP_CHECK_CACHE: dict[str, tuple[float, bool]] = {}
+_BOOST_LP_CHECK_CACHE_TTL_SECONDS = 60.0
+_BOOST_LP_CHECK_UNKNOWN_TTL_SECONDS = 15.0
+
+
+def _boost_lp_creator_controls_unlocked_lp(report: Any) -> bool:
+    """Return true only when report proves creator-linked ownership of unlocked LP."""
+    if not isinstance(report, dict):
+        return False
+    creator = str(report.get("creator") or "").strip()
+    markets = report.get("markets")
+    if not creator or not isinstance(markets, list):
+        return False
+    for market in markets:
+        if not isinstance(market, dict):
+            continue
+        lp = market.get("lp")
+        if not isinstance(lp, dict):
+            continue
+        locked_pct = lp.get("lpLockedPct", lp.get("lp_locked_pct"))
+        try:
+            locked_pct = float(locked_pct)
+        except (TypeError, ValueError):
+            locked_pct = None
+        if locked_pct is None:
+            try:
+                total = float(lp.get("lpTotalSupply", lp.get("lp_total_supply")))
+                unlocked = float(lp.get("lpUnlocked", lp.get("lp_unlocked")))
+                locked_pct = (1.0 - unlocked / total) * 100.0 if total > 0 else None
+            except (TypeError, ValueError, ZeroDivisionError):
+                locked_pct = None
+        if locked_pct is None or not 0.0 <= locked_pct < 99.999999:
+            continue
+        holders = lp.get("holders")
+        if not isinstance(holders, list):
+            continue
+        for holder in holders:
+            if not isinstance(holder, dict):
+                continue
+            try:
+                amount = float(holder.get("amount") or holder.get("uiAmount") or 0)
+            except (TypeError, ValueError):
+                amount = 0
+            if amount <= 0:
+                continue
+            addresses = {
+                str(holder.get("address") or "").strip(),
+                str(holder.get("owner") or "").strip(),
+            }
+            if creator in addresses or holder.get("insider") is True:
+                return True
+    return False
+
+
+async def _boost_lp_creator_control_check(mint: str) -> bool:
+    """Check RugCheck once per mint/TTL; API errors and unknown data are pass-through."""
+    mint = str(mint or "").strip()
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint):
+        return False
+    now = time.monotonic()
+    cached = _BOOST_LP_CHECK_CACHE.get(mint)
+    if cached and now < cached[0]:
+        return cached[1]
+    blocked = False
+    cache_ttl = _BOOST_LP_CHECK_UNKNOWN_TTL_SECONDS
+    try:
+        timeout = ClientTimeout(total=2.5, connect=1.0)
+        async with ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f"https://api.rugcheck.xyz/v1/tokens/{mint}/report",
+                headers={"Accept": "application/json"},
+            ) as response:
+                if response.status == 200:
+                    report = await response.json(content_type=None)
+                    blocked = _boost_lp_creator_controls_unlocked_lp(report)
+                    cache_ttl = _BOOST_LP_CHECK_CACHE_TTL_SECONDS
+    except Exception as exc:
+        log.debug("[Sniper] Boost LP check unavailable (%s); candidate left unchanged", type(exc).__name__)
+    _BOOST_LP_CHECK_CACHE[mint] = (time.monotonic() + cache_ttl, blocked)
+    if len(_BOOST_LP_CHECK_CACHE) > 512:
+        oldest = sorted(_BOOST_LP_CHECK_CACHE.items(), key=lambda item: item[1][0])[:128]
+        for old_mint, _ in oldest:
+            _BOOST_LP_CHECK_CACHE.pop(old_mint, None)
+    return blocked
+
+
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -142,7 +233,7 @@ async def process_live_entry_candidates(
             "failed": 0, "errors": 1,
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
-    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = 0
+    checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = boost_lp_blocked = 0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -202,6 +293,11 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
+            # This guard is deliberately limited to Boost/Listing BUYs.
+            if is_boost_listing and await _boost_lp_creator_control_check(mint):
+                boost_lp_blocked += 1
+                log.info("[Sniper] Boost BUY skipped: creator-linked wallet controls unlocked LP")
+                continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -255,7 +351,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
+        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips, "boost_lp_blocked": boost_lp_blocked,
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
