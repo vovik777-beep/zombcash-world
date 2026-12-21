@@ -1,7 +1,6 @@
--- Boost / Listing (DexScreener boosts/ads and GeckoTerminal new pools) must have
--- at least $100 of reported pool liquidity before it can enter the live lane.
--- Telegram-only Social signals remain exempt from this Boost/Listing-specific rule.
--- Missing liquidity is rejected for Boost/Listing because NULL does not satisfy it.
+-- Boost / Listing and Telegram-only Social signals in this live lane must have
+-- at least $100 of reported pool liquidity before they can enter the live lane.
+-- Missing liquidity is rejected because NULL does not satisfy the threshold.
 --
 -- The candidate RPC is rechecked by the order-prepare wrapper, enforcing the
 -- same threshold again immediately before BUY.
@@ -9,7 +8,7 @@ DO $migration$
 DECLARE
   definition text;
   needle text := 'WHERE c.last_seen_at BETWEEN';
-  replacement text := E'WHERE (NOT (c.source_keys && ARRAY[''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'',''geckoterminal_new_pools'']::text[]) OR c.liquidity_usd >= 100)\n    AND c.last_seen_at BETWEEN';
+  replacement text := E'WHERE c.liquidity_usd >= 100\n    AND c.last_seen_at BETWEEN';
   start_at integer;
 BEGIN
   SELECT pg_catalog.pg_get_functiondef(
