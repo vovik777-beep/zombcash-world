@@ -30,6 +30,32 @@ DECLARE
   v_result jsonb;
   v_live_armed boolean := false;
 BEGIN
+  IF p_mode <> 'live' AND (
+    EXISTS (
+      SELECT 1
+        FROM sniper.positions p
+       WHERE p.telegram_id = p_telegram_id
+         AND p.status IN ('buy_pending', 'open', 'sell_pending', 'parked')
+         AND (p.quantity > 0 OR p.status IN ('buy_pending', 'sell_pending'))
+    )
+    OR EXISTS (
+      SELECT 1
+        FROM sniper.live_orders o
+       WHERE o.telegram_id = p_telegram_id
+         AND (
+           o.status IN ('prepared', 'broadcasting', 'submitted', 'unknown')
+           OR (
+             o.status = 'confirmed'
+             AND NOT EXISTS (
+               SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id = o.id
+             )
+           )
+         )
+    )
+  ) THEN
+    RAISE EXCEPTION 'live_positions_must_be_closed_before_mode_change';
+  END IF;
+
   v_result := public.sniper_user_settings_set_v5(
     p_telegram_id, p_enabled, p_mode, p_live_confirmation,
     p_paper_capital_sol, p_max_trade_sol, p_take_profit_pct, p_stop_loss_pct,
