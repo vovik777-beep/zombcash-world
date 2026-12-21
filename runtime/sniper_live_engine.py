@@ -499,7 +499,7 @@ async def _prepare_safe_live_sell_chunk(
                         route_detail = "rate_limited"
                     elif "timeout" in error_text or "timed out" in error_text:
                         route_detail = "timeout"
-                    elif "http 400" in error_text or "status=400" in error_text:
+                    elif "http 400" in error_text or "http=400" in error_text or "status=400" in error_text:
                         route_detail = "http_400"
                     elif "http 5" in error_text or "status=5" in error_text:
                         route_detail = "http_5xx"
