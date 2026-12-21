@@ -93,6 +93,45 @@ class Background(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guard.check(POOL2), UNKNOWN)
         self.assertEqual(guard.fetch.await_count, 2)
 
+    async def test_discovery_warm_queue_priority_promotion_and_exemption(self):
+        calls = []
+        async def fetch(mint):
+            calls.append(mint)
+            return None
+        guard = LPGuard(fetch=fetch, interval=0)
+        self.assertFalse(guard.prewarm(MINT, "pumpfun", POOL))
+        self.assertFalse(guard.prewarm(MINT, "raydium", ""))
+        self.assertTrue(guard.prewarm(MINT, "raydium", POOL))
+        self.assertFalse(guard.prewarm(MINT, "raydium", POOL))
+        self.assertTrue(guard.prewarm(POOL2, "pumpswap", POOL))
+        self.assertEqual(guard.check(POOL2), PENDING)
+        self.assertEqual(guard.check(QUOTE), PENDING)
+        await guard.task
+        self.assertEqual(calls, [POOL2, QUOTE, MINT])
+        stats = guard.snapshot()
+        self.assertEqual(stats["prewarm_queued"], 2)
+        self.assertEqual(stats["prewarm_promoted"], 1)
+        self.assertEqual(stats["prewarm_requests"], 1)
+
+    async def test_real_entry_displaces_speculative_when_queue_full(self):
+        guard = LPGuard(fetch=AsyncMock(return_value=None), interval=0)
+        self.assertTrue(guard.prewarm(MINT, "raydium", POOL))
+        alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        for i in range(QUEUE_LIMIT):
+            self.assertEqual(guard.check("3" * 30 + alphabet[i // 58] + alphabet[i % 58]), PENDING)
+        self.assertEqual(len(guard.queue), QUEUE_LIMIT)
+        self.assertEqual(len(guard.warm_queue), 0)
+        self.assertEqual(guard.snapshot()["prewarm_evicted"], 1)
+        await guard.task
+
+    async def test_entry_decisions_are_separate_from_provider_reports(self):
+        guard = LPGuard(fetch=AsyncMock(return_value=None), interval=0)
+        for status in (UNLOCKED, UNKNOWN, PENDING, "route_unverified", LOCKED):
+            guard.record_entry_skip(status)
+        for status in (UNLOCKED, UNKNOWN, PENDING, "route_unverified"):
+            self.assertEqual(guard.snapshot()["entry_skipped_" + status], 1)
+        self.assertEqual(guard.snapshot().get(UNLOCKED, 0), 0)
+
     async def test_queue_bounded_no_duplicate_tasks(self):
         guard = LPGuard(fetch=AsyncMock(return_value=None), interval=0)
         self.assertEqual(guard.check(MINT), PENDING)
