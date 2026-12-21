@@ -91,7 +91,7 @@ def _pump_amm_quote_transfer_proven(
             item for item in (outer.get("accounts") or [])
             if isinstance(item, int) and not isinstance(item, bool)
         }
-        if not outer_accounts:
+        if not outer_accounts or quote_mint not in {indexed_key(index) for index in outer_accounts}:
             continue
         for inner in group.get("instructions") or []:
             if not isinstance(inner, dict) or indexed_key(inner.get("programIdIndex")) not in TOKEN_PROGRAM_IDS:
