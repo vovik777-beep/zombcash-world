@@ -1,0 +1,271 @@
+"""Non-blocking, bounded LP ownership checks for non-curve Live BUYs.
+
+RugCheck reports are indexed/cached, not proof of future lock status.
+UNKNOWN is never considered locked. Ordinary Pump curve buys and all SELLs
+are outside this filter. No HTTP request is awaited by the execution path.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+import re
+import time
+from collections import Counter, OrderedDict
+from dataclasses import dataclass
+
+from aiohttp import ClientSession, ClientTimeout
+
+MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+URL = "https://api.rugcheck.xyz/v1/tokens/{}/report"
+# Public API is documented at 1 request/s. Keep a margin, even on retries.
+REQUEST_INTERVAL = 1.1
+QUEUE_LIMIT = 24
+CACHE_LIMIT = 2048
+QUEUE_MAX_AGE = 20.0
+LOCKED_TTL = 45.0
+UNLOCKED_TTL = 60.0
+UNKNOWN_TTL = 15.0
+MAX_RESPONSE_BYTES = 2_000_000
+_CURVE_TYPES = {"pump", "pumpfun", "pumpfunbondingcurve", "pumpbondingcurve"}
+CURVE = "curve"
+LOCKED = "locked"
+UNLOCKED = "unlocked"
+UNKNOWN = "unverified"
+PENDING = "pending"
+
+
+def _address(value):
+    return value if isinstance(value, str) and MINT_RE.fullmatch(value) else None
+
+
+def _number(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _market_type(value):
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+@dataclass(frozen=True)
+class Report:
+    status: str
+    locked_pools: frozenset[str] = frozenset()
+
+
+def parse_report(payload, mint):
+    """Check each reported conventional pool for the exact mint.
+
+    No missing fields, zero-supply placeholders or incomplete report qualify
+    as locked. Even a small known unlocked portion is rejected by the filter.
+    """
+    if not isinstance(payload, dict) or payload.get("mint") != mint:
+        return Report(UNKNOWN)
+    markets = payload.get("markets")
+    if not isinstance(markets, list) or not markets:
+        return Report(UNKNOWN)
+    statuses = {}
+    incomplete = False
+    for market in markets:
+        if not isinstance(market, dict):
+            incomplete = True
+            continue
+        if _market_type(market.get("marketType")) in _CURVE_TYPES:
+            continue
+        lp = market.get("lp")
+        address = _address(market.get("pubkey"))
+        if not address or not isinstance(lp, dict):
+            incomplete = True
+            continue
+        base = _address(lp.get("baseMint"))
+        quote = _address(lp.get("quoteMint"))
+        if not base or not quote or base == quote or mint not in (base, quote):
+            incomplete = True
+            continue
+        pct = _number(lp.get("lpLockedPct"))
+        unlocked = _number(lp.get("lpUnlocked"))
+        supply = _number(lp.get("lpTotalSupply"))
+        # Some reports use a zero-supply placeholder for unsupported markets.
+        # Do not turn it into a verified result, even if percentage says 100.
+        if supply is not None and supply <= 0:
+            incomplete = True
+            continue
+        if pct is None or not 0 <= pct <= 100 or (unlocked is not None and unlocked < 0):
+            incomplete = True
+            continue
+        status = UNLOCKED if pct < 100 or (unlocked is not None and unlocked > 0) else LOCKED
+        previous = statuses.get(address)
+        if previous == UNLOCKED or status == UNLOCKED:
+            statuses[address] = UNLOCKED
+        else:
+            statuses[address] = LOCKED
+    if UNLOCKED in statuses.values():
+        return Report(UNLOCKED)
+    if incomplete or not statuses:
+        return Report(UNKNOWN)
+    return Report(LOCKED, frozenset(statuses))
+
+
+class RateLimited(Exception):
+    pass
+
+
+async def _fetch_report(mint):
+    # Optional existing API key; no wallet signature, no paid request refresh.
+    headers = {"Accept": "application/json"}
+    api_key = os.getenv("RUGCHECK_API_KEY", "").strip()
+    if api_key:
+        headers["X-API-KEY"] = api_key
+    async with ClientSession(timeout=ClientTimeout(total=2.5, connect=1.0)) as session:
+        async with session.get(URL.format(mint), headers=headers, allow_redirects=False) as response:
+            if response.status == 429:
+                raise RateLimited()
+            if response.status in (401, 403, 503):
+                # Avoid a repeated burst on upstream denial/maintenance.
+                raise RateLimited()
+            if response.status != 200:
+                return None
+            body = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    return None
+            return json.loads(body)
+
+
+class LPGuard:
+    def __init__(self, fetch=_fetch_report, clock=time.monotonic, interval=REQUEST_INTERVAL):
+        self.fetch = fetch
+        self.clock = clock
+        self.interval = interval
+        self.cache = OrderedDict()
+        self.queue = OrderedDict()
+        self.in_flight = None
+        self.task = None
+        self.next_request_at = 0.0
+        self.backoff_until = 0.0
+        self.counts = Counter()
+
+    def _cached(self, mint):
+        row = self.cache.get(mint)
+        if row is None:
+            return None
+        expires, result = row
+        if expires <= self.clock():
+            self.cache.pop(mint, None)
+            return None
+        self.cache.move_to_end(mint)
+        return result
+
+    def _save(self, mint, result):
+        ttl = {LOCKED: LOCKED_TTL, UNLOCKED: UNLOCKED_TTL}.get(result.status, UNKNOWN_TTL)
+        self.cache[mint] = (self.clock() + ttl, result)
+        self.cache.move_to_end(mint)
+        while len(self.cache) > CACHE_LIMIT:
+            self.cache.popitem(last=False)
+        self.counts[result.status] += 1
+
+    def check(self, mint, *, enqueue=True):
+        """O(1) cached decision. A miss queues background work and returns."""
+        if not _address(mint):
+            return UNKNOWN
+        result = self._cached(mint)
+        if result is not None:
+            return result.status
+        if mint == self.in_flight or mint in self.queue:
+            return PENDING
+        if not enqueue or self.clock() < self.backoff_until:
+            return UNKNOWN
+        if len(self.queue) >= QUEUE_LIMIT:
+            self.counts["queue_full"] += 1
+            return UNKNOWN
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return UNKNOWN
+        self.queue[mint] = self.clock()
+        if self.task is None or self.task.done():
+            self.task = loop.create_task(self._drain(), name="sniper-lp-background")
+        return PENDING
+
+    def route_status(self, mint, order):
+        """The final Jupiter quote must use a verified pool involving the mint.
+
+        Reports may omit small/unsupported venues, so an unknown ammKey must
+        never inherit the status of an unrelated verified pool.
+        """
+        result = self._cached(mint)
+        if result is None:
+            return self.check(mint)
+        if result.status != LOCKED:
+            return result.status
+        route = order.get("routePlan") if isinstance(order, dict) else None
+        if not isinstance(route, list) or not route:
+            return UNKNOWN
+        legs = []
+        for step in route:
+            info = step.get("swapInfo") if isinstance(step, dict) else None
+            if not isinstance(info, dict):
+                return UNKNOWN
+            source, target = _address(info.get("inputMint")), _address(info.get("outputMint"))
+            if not source or not target:
+                return UNKNOWN
+            if mint in (source, target):
+                legs.append(_address(info.get("ammKey")))
+        if not legs or any(pool not in result.locked_pools for pool in legs):
+            return UNKNOWN
+        return LOCKED
+
+    async def _drain(self):
+        try:
+            while self.queue:
+                mint, queued_at = self.queue.popitem(last=False)
+                self.in_flight = mint
+                wait = max(0.0, self.next_request_at - self.clock(), self.backoff_until - self.clock())
+                if self.clock() + wait - queued_at > QUEUE_MAX_AGE:
+                    self.counts["expired"] += 1
+                    self.in_flight = None
+                    continue
+                if wait:
+                    await asyncio.sleep(wait)
+                if self.clock() - queued_at > QUEUE_MAX_AGE:
+                    self.counts["expired"] += 1
+                    self.in_flight = None
+                    continue
+                self.next_request_at = self.clock() + self.interval
+                self.counts["requests"] += 1
+                try:
+                    payload = await self.fetch(mint)
+                    result = parse_report(payload, mint)
+                except RateLimited:
+                    self.backoff_until = self.clock() + 60.0
+                    self.counts["provider_backoff"] += 1
+                    result = Report(UNKNOWN)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self.counts["provider_errors"] += 1
+                    result = Report(UNKNOWN)
+                self._save(mint, result)
+                self.in_flight = None
+        finally:
+            self.in_flight = None
+            self.task = None
+
+    def snapshot(self):
+        return {
+            "cache": len(self.cache), "queued": len(self.queue),
+            "active": int(self.in_flight is not None),
+            "backoff_seconds": max(0, round(self.backoff_until - self.clock())),
+            **dict(self.counts),
+        }
+
+
+LP_GUARD = LPGuard()

@@ -603,17 +603,23 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["submitted"], 0)
         self.assertEqual(calls, [])
 
-    async def test_entry_routes_do_not_wait_for_external_rug_check(self):
+    async def test_lp_filter_all_non_curve_routes_no_additional_await(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
-        submit = AsyncMock(return_value={"status": "confirmed"})
         for route in ("pump", "jupiter", "boost_listing"):
-            rows = [{"telegram_id": 7, "mint": MINT,
-                     "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
-                     "max_trade_sol": 0.002, "execution_route": route}]
-            result = await process_live_entry_candidates(
-                request, submit_order=submit, include_dex=True, prefetched_rows=rows)
-            self.assertEqual(result["confirmed"], 1, route)
-        self.assertEqual(submit.await_count, 3)
+            for status in ("locked", "unlocked", "pending", "unverified"):
+                submit = AsyncMock(return_value={"status": "confirmed"})
+                rows = [{"telegram_id": 7, "mint": MINT,
+                         "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
+                         "max_trade_sol": 0.002, "execution_route": route}]
+                with patch("sniper_live_engine.LP_GUARD.check", return_value=status) as check:
+                    result = await process_live_entry_candidates(
+                        request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+                allowed = route == "pump" or status == "locked"
+                self.assertEqual(result["confirmed"], int(allowed), (route, status))
+                self.assertEqual(submit.await_count, int(allowed))
+                self.assertEqual(check.call_count, int(route != "pump"))
+                self.assertEqual(result["lp_unlocked"], int(not allowed and status == "unlocked"))
+                self.assertEqual(result["lp_unverified"], int(not allowed and status != "unlocked"))
         request.assert_not_awaited()
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
@@ -630,9 +636,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def submit_order(**kwargs):
             calls.append(kwargs)
             return {"status": "confirmed"}
-        result = await process_live_entry_candidates(
-            request, submit_order=submit_order, include_dex=True,
-        )
+        with patch("sniper_live_engine.LP_GUARD.check", return_value="locked"):
+            result = await process_live_entry_candidates(
+                request, submit_order=submit_order, include_dex=True,
+            )
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(calls[0]["pool"], "boost_listing")
         self.assertIsNone(calls[0]["entry_reference_price_sol"])

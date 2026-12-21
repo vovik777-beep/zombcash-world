@@ -1,0 +1,110 @@
+import asyncio
+import unittest
+from unittest.mock import AsyncMock
+
+from sniper_lp_guard import (
+    LPGuard, Report, RateLimited, parse_report, LOCKED, UNLOCKED, UNKNOWN, PENDING,
+    QUEUE_LIMIT,
+)
+
+MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+QUOTE = "So11111111111111111111111111111111111111112"
+POOL = "11111111111111111111111111111111"
+POOL2 = "22222222222222222222222222222222"
+
+
+def market(pct=100, pool=POOL, **lp):
+    return {"pubkey": pool, "marketType": "raydium",
+            "lp": {"baseMint": MINT, "quoteMint": QUOTE, "lpLockedPct": pct, **lp}}
+
+
+def report(*markets):
+    return {"mint": MINT, "markets": list(markets)}
+
+
+def route(pool=POOL):
+    return {"routePlan": [{"swapInfo": {
+        "ammKey": pool, "inputMint": QUOTE, "outputMint": MINT,
+    }}]}
+
+
+class Reports(unittest.TestCase):
+    def test_all_reported_pools_must_be_locked(self):
+        self.assertEqual(parse_report(report(market()), MINT), Report(LOCKED, frozenset({POOL})))
+        self.assertEqual(parse_report(report(market(), market(99.99, pool=POOL2)), MINT).status, UNLOCKED)
+        self.assertEqual(parse_report(report(market(0)), MINT).status, UNLOCKED)
+        self.assertEqual(parse_report(report(market(100, lpUnlocked=1)), MINT).status, UNLOCKED)
+
+    def test_missing_or_invalid_pool_data_never_passes(self):
+        cases = [None, {}, report(), report(market(None)), report(market(float("nan"))),
+                 report(market(True)), report(market(110)), report(market(100, lpTotalSupply=0)),
+                 report(market(), {"pubkey": POOL2}), {"mint": QUOTE, "markets": [market()]}]
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertEqual(parse_report(case, MINT).status, UNKNOWN)
+
+    def test_old_pump_curve_is_not_a_migrated_pool(self):
+        curve = {"pubkey": POOL2, "marketType": "pumpfun"}
+        self.assertEqual(parse_report(report(curve), MINT).status, UNKNOWN)
+        result = parse_report(report(curve, market()), MINT)
+        self.assertEqual(result, Report(LOCKED, frozenset({POOL})))
+        self.assertEqual(parse_report(report(curve, market(0)), MINT).status, UNLOCKED)
+
+
+class Background(unittest.IsolatedAsyncioTestCase):
+    async def test_single_flight_and_final_quote_pool_binding(self):
+        hold = asyncio.Event()
+        async def fetch(mint):
+            self.assertEqual(mint, MINT)
+            await hold.wait()
+            return report(market())
+        fetch = AsyncMock(side_effect=fetch)
+        guard = LPGuard(fetch=fetch, interval=0)
+        for _ in range(20):
+            self.assertEqual(guard.check(MINT), PENDING)
+        await asyncio.sleep(0)
+        fetch.assert_awaited_once()
+        self.assertEqual(guard.route_status(MINT, route()), PENDING)
+        hold.set()
+        await guard.task
+        self.assertEqual(guard.check(MINT), LOCKED)
+        self.assertEqual(guard.route_status(MINT, route()), LOCKED)
+        self.assertEqual(guard.route_status(MINT, route(POOL2)), UNKNOWN)
+        self.assertEqual(guard.route_status(MINT, {"routePlan": []}), UNKNOWN)
+        self.assertEqual(guard.route_status(MINT, {"routePlan": [
+            route()["routePlan"][0], route(POOL2)["routePlan"][0],
+        ]}), UNKNOWN)
+        fetch.assert_awaited_once()
+
+    async def test_expiry_and_provider_backoff(self):
+        clock = [100.]
+        guard = LPGuard(fetch=AsyncMock(side_effect=[report(market()), RateLimited()]),
+                        interval=0, clock=lambda: clock[0])
+        self.assertEqual(guard.check(MINT), PENDING)
+        await guard.task
+        self.assertEqual(guard.check(MINT), LOCKED)
+        clock[0] += 46
+        self.assertEqual(guard.route_status(MINT, route()), PENDING)
+        await guard.task
+        self.assertEqual(guard.check(MINT), UNKNOWN)
+        self.assertEqual(guard.check(POOL2), UNKNOWN)
+        self.assertEqual(guard.snapshot()["provider_backoff"], 1)
+        clock[0] += 16
+        self.assertEqual(guard.check(POOL2), UNKNOWN)
+        self.assertEqual(guard.fetch.await_count, 2)
+
+    async def test_queue_bounded_no_duplicate_tasks(self):
+        guard = LPGuard(fetch=AsyncMock(return_value=None), interval=0)
+        self.assertEqual(guard.check(MINT), PENDING)
+        for i in range(QUEUE_LIMIT + 10):
+            # Valid base58 mints; vary a two-character suffix.
+            alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+            mint = "3" * 30 + alphabet[i // 58] + alphabet[i % 58]
+            guard.check(mint)
+        self.assertEqual(len(guard.queue), QUEUE_LIMIT)
+        self.assertGreater(guard.snapshot()["queue_full"], 0)
+        await guard.task
+        self.assertEqual(guard.fetch.await_count, QUEUE_LIMIT)
+
+if __name__ == "__main__":
+    unittest.main()
