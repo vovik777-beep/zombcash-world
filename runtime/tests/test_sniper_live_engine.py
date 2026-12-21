@@ -612,7 +612,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                          "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
                          "max_trade_sol": 0.002, "execution_route": route}]
                 with patch("sniper_live_engine.LP_GUARD.check", return_value=status) as check:
-                    with self.assertLogs("zombcash.sniper.live_engine", level="WARNING") as captured:
+                    if route != "pump" and status == "pending":
+                        with self.assertLogs("zombcash.sniper.live_engine", level="WARNING") as captured:
+                            result = await process_live_entry_candidates(
+                                request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+                        self.assertTrue(any("pending_second_check_bypass" in line for line in captured.output))
+                    else:
                         result = await process_live_entry_candidates(
                             request, submit_order=submit, include_dex=True, prefetched_rows=rows)
                 allowed = route == "pump" or status in {"locked", "pending"}
@@ -623,8 +628,6 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["lp_unlocked"], int(not allowed and status == "unlocked"))
                 self.assertEqual(result["lp_unverified"], int(not allowed and status == "unverified"))
                 self.assertEqual(result["lp_pending"], 0 if allowed else int(status == "pending"))
-                if route != "pump" and status == "pending":
-                    self.assertTrue(any("pending_second_check_bypass" in line for line in captured.output))
         request.assert_not_awaited()
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
