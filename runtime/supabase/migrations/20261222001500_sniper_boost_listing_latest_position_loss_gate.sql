@@ -1,6 +1,6 @@
 -- Re-entry policy for Boost / Listing:
 -- * Block mints with an active/parked position.
--- * Block mints when the latest completed position realized a net loss.
+-- * Block re-entry for five minutes after the latest completed position realized a net loss.
 -- * Allow re-entry after the latest completed position is non-loss.
 -- Keep same-mint in-flight BUY protection; historical terminal orders alone
 -- must not permanently suppress profitable mints or keep them in the queue.
@@ -65,12 +65,14 @@ WHERE opt.enabled IS TRUE
     WHERE p.telegram_id=s.telegram_id AND p.mint=c.mint
       AND p.status IN ('buy_pending','open','sell_pending','parked')
   )
-  -- Only the latest position outcome controls the loss block. This lets a mint
-  -- re-enter after a later profitable close even if an older attempt lost.
+  -- Only the latest position outcome controls the loss block. A latest loss
+  -- blocks re-entry for five minutes from close; after that, re-entry is allowed.
   AND NOT EXISTS (
     SELECT 1 FROM sniper.positions p
     WHERE p.telegram_id=s.telegram_id AND p.mint=c.mint
       AND p.status='closed' AND p.net_pnl_sol < 0
+      AND coalesce(p.closed_at,p.updated_at,p.opened_at,p.created_at)
+          >= pg_catalog.now() - interval '5 minutes'
       AND NOT EXISTS (
         SELECT 1 FROM sniper.positions newer
         WHERE newer.telegram_id=p.telegram_id AND newer.mint=p.mint
