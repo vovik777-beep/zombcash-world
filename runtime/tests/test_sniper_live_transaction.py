@@ -131,7 +131,7 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
 
-    def test_sell_with_non_sol_quote_token_increase_stays_unreconciled(self):
+    def test_sell_fill_records_usdc_quote_proceeds_without_fabricating_sol_value(self):
         tx = make_tx(side="sell")
         tx["meta"]["preBalances"][0] = 8_997_955_000
         tx["meta"]["postBalances"][0] = 8_997_948_774
@@ -143,6 +143,30 @@ class LiveTransactionFillTests(unittest.TestCase):
         tx["meta"]["postTokenBalances"].append({
             "accountIndex": 2,
             "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "owner": WALLET,
+            "uiTokenAmount": {"amount": "121571", "decimals": 6, "uiAmountString": "0.121571"},
+        })
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "1000")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["priceSol"], "0")
+        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        self.assertEqual(fill["quoteAmount"], "0.121571")
+        self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_sell_with_unrecognized_quote_token_increase_stays_unreconciled(self):
+        tx = make_tx(side="sell")
+        tx["meta"]["preBalances"][0] = 8_997_955_000
+        tx["meta"]["postBalances"][0] = 8_997_948_774
+        tx["meta"]["preBalances"][1] = 0
+        tx["meta"]["postBalances"][1] = 0
+        tx["transaction"]["message"]["accountKeys"].append("44444444444444444444444444444444")
+        tx["meta"]["preBalances"].append(0)
+        tx["meta"]["postBalances"].append(0)
+        tx["meta"]["postTokenBalances"].append({
+            "accountIndex": 2,
+            "mint": "So11111111111111111111111111111111111111113",
             "owner": WALLET,
             "uiTokenAmount": {"amount": "1000000", "decimals": 6, "uiAmountString": "1"},
         })
