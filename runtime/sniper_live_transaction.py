@@ -11,6 +11,7 @@ WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 PUMP_AMM_SELL_V2_DISCRIMINATOR = bytes.fromhex("5df6823ce7e940b2")
+PUMP_AMM_SELL_V3_DISCRIMINATOR = bytes.fromhex("1c92de7726c469d5")
 RAYDIUM_CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
 RAYDIUM_CPMM_SWAP_BASE_INPUT_DISCRIMINATOR = bytes.fromhex("8fbe5adac41e33de")
 TOKEN_PROGRAM_IDS = {
@@ -93,7 +94,10 @@ def _swap_quote_transfer_proven(
         supported_swap = (
             outer_program == PUMP_AMM_PROGRAM_ID
             and outer_data is not None
-            and outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
+            and (
+                outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
+                or outer_data.startswith(PUMP_AMM_SELL_V3_DISCRIMINATOR)
+            )
         ) or (
             outer_program == RAYDIUM_CPMM_PROGRAM_ID
             and outer_data is not None
