@@ -140,3 +140,16 @@ def test_burn_does_not_treat_provider_http_errors_as_proof_of_no_route():
     assert '"http_400"' not in route_check
     assert '"http_404"' not in route_check
     assert 'if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:' in route_check
+
+def test_burn_preflight_bypasses_only_the_mint_exit_backoff():
+    burn = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
+    engine = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
+    preflight = burn.split("async def _preflight_no_safe_sell(", 1)[1].split(
+        "async def reconcile_burn_status(", 1
+    )[0]
+    prepare = engine.split("async def _prepare_safe_live_sell_chunk(", 1)[1].split(
+        "async def _submit_live_sell_in_chunks(", 1
+    )[0]
+    assert "bypass_preflight_cooldown=True" in preflight
+    assert "if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active" in prepare
+    assert "require_conclusive_routes=True" in preflight
