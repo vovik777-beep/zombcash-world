@@ -446,3 +446,77 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
         "feeLamports": fee_lamports, "signature": signature,
         "note": "Transaction submitted but not yet confirmed. Do not retry; refresh the wallet for reconciliation.",
     }
+
+
+async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_request) -> dict:
+    """Read-only readiness check. Never claims a burn row or broadcasts a transaction."""
+    if not isinstance(body, dict):
+        raise BurnError("parked_burn_preflight_request_invalid")
+    try:
+        position_id = str(uuid.UUID(str(body.get("positionId") or "")))
+    except Exception as exc:
+        raise BurnError("parked_burn_preflight_position_id_invalid") from exc
+
+    wallet = await supabase_request("POST", "rpc/sniper_wallet_get", payload={"p_telegram_id": int(telegram_id)})
+    if (not isinstance(wallet, dict) or wallet.get("status") != "active"
+            or wallet.get("custodyMode") != "managed" or not wallet.get("publicKey") or not wallet.get("walletId")):
+        raise BurnError("active_managed_wallet_required")
+
+    positions = await supabase_request("POST", "rpc/sniper_live_parked_positions", payload={"p_telegram_id": int(telegram_id)})
+    if not isinstance(positions, list):
+        raise BurnError("parked_position_state_unavailable")
+    position = next((item for item in positions if isinstance(item, dict)
+        and str(item.get("position_id") or "") == position_id
+        and int(item.get("telegram_id") or 0) == int(telegram_id)
+        and str(item.get("position_status") or "") == "parked"), None)
+    if not position:
+        raise BurnError("current_parked_position_not_found")
+    mint = str(position.get("mint") or "")
+    try:
+        quantity = Decimal(str(position.get("quantity") or "0"))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise BurnError("parked_position_quantity_invalid") from exc
+    if not PUBKEY_RE.fullmatch(mint) or not quantity.is_finite() or quantity <= 0:
+        raise BurnError("parked_position_has_no_burnable_quantity")
+
+    try:
+        token_result = await _rpc("getTokenAccountsByOwner", [str(wallet["publicKey"]), {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        accounts, chain_raw, decimals, program_id = _token_accounts_result(token_result, str(wallet["publicKey"]), mint)
+    except WithdrawalError as exc:
+        raise BurnError(exc.code) from exc
+    if chain_raw <= 0 or not accounts:
+        raise BurnError("confirmed_token_balance_empty")
+    scaled = quantity * (Decimal(10) ** decimals)
+    if scaled != scaled.to_integral_value():
+        raise BurnError("parked_position_quantity_exceeds_token_precision")
+    ledger_raw = int(scaled)
+    if ledger_raw <= 0:
+        raise BurnError("parked_position_has_no_confirmed_burnable_balance")
+    if chain_raw < ledger_raw:
+        raise BurnError("confirmed_balance_below_tracked_parked_quantity")
+
+    try:
+        await _preflight_no_safe_sell(int(telegram_id), mint, quantity, supabase_request)
+    except BurnError as exc:
+        if exc.code == "safe_sell_route_available":
+            return {"ok": True, "status": "sell_available", "mint": mint,
+                    "trackedAmount": _token_amount(ledger_raw, decimals),
+                    "onChainAmount": _token_amount(chain_raw, decimals), "broadcasted": False}
+        if exc.code.startswith("sell_route_check_inconclusive"):
+            return {"ok": False, "status": "check_inconclusive", "reason": exc.code,
+                    "mint": mint, "broadcasted": False}
+        raise
+
+    secret = await supabase_request("POST", "rpc/sniper_wallet_secret", payload={"p_telegram_id": int(telegram_id)})
+    if not isinstance(secret, str) or not secret:
+        raise BurnError("managed_wallet_secret_unavailable")
+    _raw, _signature, amount_raw, checked_decimals, fee_lamports = await _build_signed_burn(
+        str(wallet["publicKey"]), secret, mint, quantity
+    )
+    if amount_raw != ledger_raw or checked_decimals != decimals:
+        raise BurnError("confirmed_balance_changed_repeat_preflight")
+    return {"ok": True, "status": "burn_ready", "mint": mint,
+            "trackedAmount": _token_amount(ledger_raw, decimals),
+            "onChainAmount": _token_amount(chain_raw, decimals),
+            "decimals": decimals, "tokenProgram": program_id,
+            "feeLamports": fee_lamports, "simulated": True, "broadcasted": False}
