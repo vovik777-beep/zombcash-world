@@ -95,6 +95,19 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("AND s.max_trade_sol > 0 AND s.max_trade_sol <= opt.max_lot_sol", migration)
         self.assertIn("AND (NOT s.exclude_mayhem OR c.is_mayhem IS NOT TRUE)", migration)
 
+    def test_boost_reentry_requires_latest_closed_profit_and_no_newer_buy_attempt(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase/migrations/20261221223000_sniper_boost_listing_profitable_reentry.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn("last_position.status = 'closed'", migration)
+        self.assertIn("last_position.net_pnl_sol > 0", migration)
+        self.assertIn("last_position.quote_valuation_pending IS FALSE", migration)
+        self.assertIn("o.created_at > last_position.closed_at", migration)
+        self.assertIn("a.created_at > last_position.closed_at", migration)
+        self.assertIn("'reentry_after_position_id'", migration)
+        self.assertIn("p.status IN ('buy_pending','open','sell_pending','parked')", migration)
+
     def test_attribution_rpc_only_updates_prepared_buy_orders(self):
         migration = (
             Path(__file__).resolve().parents[1]
