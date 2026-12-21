@@ -69,7 +69,7 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("o.telegram_id=s.telegram_id AND o.mint=c.mint AND o.side='buy'", migration)
         self.assertIn("SELECT 1 FROM sniper.live_orders_archive a", migration)
         self.assertIn("a.telegram_id=s.telegram_id AND a.mint=c.mint AND a.side='buy'", migration)
-        self.assertIn("AND c.last_seen_at BETWEEN pg_catalog.now() - interval '180 seconds'", migration)
+        self.assertIn("c.last_seen_at BETWEEN pg_catalog.now() - interval '180 seconds'", migration)
         self.assertIn("AND s.max_trade_sol > 0 AND s.max_trade_sol <= opt.max_lot_sol", migration)
         self.assertIn("AND (NOT s.exclude_mayhem OR c.is_mayhem IS NOT TRUE)", migration)
 
