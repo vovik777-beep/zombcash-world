@@ -204,40 +204,32 @@ async def process_live_entry_candidates(
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
-            if route != "pump" and not is_pumpfun_mint(mint):
-                # First decision may enqueue one background RugCheck request.
-                # Wait for that real report before making the one permitted second
-                # decision. Only a still-pending request after the bounded wait may
-                # use the explicit PENDING bypass; UNLOCKED/UNKNOWN remain blocked.
-                lp_status = LP_GUARD.check(mint)
-                if lp_status == LP_PENDING:
-                    await LP_GUARD.wait_for_pending(mint, timeout=3.2)
-                    lp_status = LP_GUARD.check(mint, enqueue=False)
-                    if lp_status == LP_PENDING:
-                        log.warning(
-                            "[Sniper][LPGuard] pending_second_check_bypass route=%s mint=%s "
-                            "telegram_id=%s signal_age_ms=%s; continuing BUY without verified LP lock",
-                            route, mint, telegram_id,
-                            round(max(0.0, (now - entry_at).total_seconds()) * 1000),
-                        )
-                        LP_GUARD.record_entry_skip("pending_second_check_bypass")
-                        lp_status = LP_LOCKED
-                if lp_status != LP_LOCKED:
-                    if lp_status == LP_UNKNOWN:
-                        log.warning(
-                            "[Sniper][LPGuard] entry_block route=%s mint=%s status=%s reason=%s",
-                            route, mint, lp_status, LP_GUARD.cached_reason(mint),
-                        )
-                    LP_GUARD.record_entry_skip(lp_status)
-                    if lp_status == LP_UNLOCKED:
-                        lp_unlocked += 1
-                    elif lp_status == LP_PENDING:
-                        lp_pending += 1
-                    else:
-                        lp_unverified += 1
+            # Pump.fun candidates bypass LPGuard entirely. Other candidates get
+            # a first check: LOCKED proceeds without a second check; UNLOCKED is
+            # rejected; every other result is rechecked once in the lifecycle gate.
+            if route == "pump" or is_pumpfun_mint(mint):
+                lp_first_status = "pumpfun_bypass"
+                log.info("[Sniper][LPGuard] pumpfun_lp_check_skipped route=%s mint=%s", route, mint)
+            else:
+                lp_first_status = LP_GUARD.check(mint)
+                if lp_first_status == LP_UNLOCKED:
+                    log.warning(
+                        "[Sniper][LPGuard] entry_block route=%s mint=%s check=first status=unlocked reason=%s",
+                        route, mint, LP_GUARD.cached_reason(mint),
+                    )
+                    LP_GUARD.record_entry_skip(LP_UNLOCKED)
+                    lp_unlocked += 1
                     continue
-            elif route != "pump" and is_pumpfun_mint(mint):
-                log.info("[Sniper][LPGuard] pumpfun_rugcheck_skipped route=%s mint=%s", route, mint)
+                if lp_first_status != LP_LOCKED:
+                    lp_second_status = LP_GUARD.check(mint, enqueue=False)
+                    if lp_second_status == LP_UNLOCKED:
+                        log.warning(
+                            "[Sniper][LPGuard] entry_block route=%s mint=%s check=second status=unlocked reason=%s",
+                            route, mint, LP_GUARD.cached_reason(mint),
+                        )
+                        LP_GUARD.record_entry_skip(LP_UNLOCKED)
+                        lp_unlocked += 1
+                        continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -246,6 +238,7 @@ async def process_live_entry_candidates(
                 amount=amount,
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
+                lp_first_status=lp_first_status,
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"

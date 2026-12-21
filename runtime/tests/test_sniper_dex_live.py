@@ -150,7 +150,6 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_buy_aborts_before_signing_on_reverse_quote_failure(self):
         key=Keypair();q=buy_quote()
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution.LP_GUARD.route_status",return_value="locked"), \
              patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
@@ -161,23 +160,10 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                     mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
             sign.assert_not_called()
 
-    async def test_buy_unverified_lp_route_never_signs(self):
-        key=Keypair();q=buy_quote()
-        with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution.LP_GUARD.route_status",return_value="unverified"), \
-             patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
-             patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)), \
-             patch("sniper_execution._sign_jupiter_transaction") as sign:
-            with self.assertRaisesRegex(LiveExecutionDisabled,"live_lp_route_unverified"):
-                await execute_jupiter_local_trade(public_key=str(key.pubkey()),secret_key_base58=str(key),
-                    mint=MINT,side="buy",amount=.02,max_slippage_bps=300,entry_reference_price_sol="0.00001")
-            sign.assert_not_called()
-
     async def test_buy_success_uses_verified_quote_and_no_requote(self):
         key=Keypair();q=buy_quote();msg=MessageV0.try_compile(key.pubkey(),[],[],Hash.default())
         tx=VersionedTransaction(msg,[key]);q.update(transaction=base64.b64encode(bytes(tx)).decode(),requestId="test-request")
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
-             patch("sniper_execution.LP_GUARD.route_status",return_value="locked"), \
              patch("sniper_execution._get_dex_mint_decimals",new=AsyncMock(return_value=6)), \
              patch("sniper_execution._jupiter_get_order",new=AsyncMock(return_value=q)) as get_order, \
              patch("sniper_execution._simulate_jupiter_order",new=AsyncMock(return_value={"ok":True})), \
@@ -216,7 +202,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_curve_lp_check_blocks_before_order_preparation(self):
         import uuid
         for pool in ("jupiter", "boost_listing"):
-            for status in ("unlocked", "pending", "unverified"):
+            for status in ("unlocked",):
                 paths = []
                 async def req(method, path, payload=None):
                     paths.append(path)
@@ -229,7 +215,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                 with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
                      patch("sniper_live_lifecycle._get_pump_curve_mayhem_status",new=AsyncMock(return_value=False)), \
                      patch("sniper_live_lifecycle.LP_GUARD.check",return_value=status):
-                    expected = "live_lp_unlocked" if status == "unlocked" else "live_lp_unverified"
+                    expected = "live_lp_unlocked"
                     with self.assertRaisesRegex(LiveExecutionDisabled, expected):
                         await submit_live_order(telegram_id=1,client_order_id=str(uuid.uuid4()),
                             mint=MINT,side="buy",amount=.002,supabase_request=req,pool=pool,executor=ex)
