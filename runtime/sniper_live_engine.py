@@ -1983,20 +1983,20 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
-                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") != "jupiter"]
-                            # Scan multiple fresh mints independently without
-                            # waiting on their quotes or confirmations in Pump.
+                            boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
+                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
+                            # Scan Jupiter and Boost/Listing independently without
+                            # waiting on their quotes or confirmations in the Pump lane.
                             # The DB serializes preparation per account and will
                             # reject excess slots; never start duplicate mint tasks.
                             eligible_dex = []
-                            for candidate in dex_rows:
+                            for candidate in dex_rows + boost_rows:
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
                                 now = datetime.now(timezone.utc)
-                                if entry_at is not None and now - timedelta(seconds=LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
-                                    # LPGuard's first check can be PENDING while its
-                                    # background report is still being fetched. Do not
-                                    # discard Jupiter candidates here; the async entry
-                                    # processor performs the bounded wait + second check.
+                                max_age = 180 if candidate.get("execution_route") == "boost_listing" else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+                                if entry_at is not None and now - timedelta(seconds=max_age) <= entry_at <= now + timedelta(seconds=5):
+                                    # Do not discard PENDING candidates here; the async
+                                    # entry processor performs the bounded wait + second check.
                                     eligible_dex.append(candidate)
                             for candidate in eligible_dex:
                                 if len(dex_tasks) >= LIVE_DEX_MAX_IN_FLIGHT:
