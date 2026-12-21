@@ -60,6 +60,19 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("pg_catalog.pg_input_is_valid", migration)
         self.assertIn("t.source <> 'legacy_unattributed'", migration)
 
+    def test_boost_listing_candidate_lane_skips_any_prior_buy_order(self):
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase/migrations/20261221211000_sniper_boost_listing_skip_previously_ordered_mints.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn("SELECT 1 FROM sniper.live_orders o", migration)
+        self.assertIn("o.telegram_id=s.telegram_id AND o.mint=c.mint AND o.side='buy'", migration)
+        self.assertIn("SELECT 1 FROM sniper.live_orders_archive a", migration)
+        self.assertIn("a.telegram_id=s.telegram_id AND a.mint=c.mint AND a.side='buy'", migration)
+        self.assertIn("c.last_seen_at BETWEEN pg_catalog.now() - interval '180 seconds'", migration)
+        self.assertIn("AND s.max_trade_sol > 0 AND s.max_trade_sol <= opt.max_lot_sol", migration)
+        self.assertIn("AND (NOT s.exclude_mayhem OR c.is_mayhem IS NOT TRUE)", migration)
+
     def test_attribution_rpc_only_updates_prepared_buy_orders(self):
         migration = (
             Path(__file__).resolve().parents[1]
