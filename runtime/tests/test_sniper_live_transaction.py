@@ -122,6 +122,7 @@ def make_pump_amm_token_quote_tx(
 
 
 def make_pump_bonding_curve_sell_v3_token_quote_tx(**kwargs):
+    kwargs.pop("pump_sell_version", None)
     tx = make_pump_amm_token_quote_tx(pump_sell_version="v3", **kwargs)
     tx["transaction"]["message"]["accountKeys"][5] = PUMP_BONDING_CURVE
     return tx
