@@ -37,21 +37,21 @@ class SourceAwareMuxSqlTests(unittest.TestCase):
         self.assertIn("AND o.wallet_id = NEW.wallet_id", migration)
         self.assertIn("AND o.side = 'buy'", migration)
 
-    def test_dex_wins_overlap_and_boost_listing_only_adds_new_candidates(self):
+    def test_boost_listing_wins_overlap_then_dex_then_pump(self):
         migration = (
             Path(__file__).resolve().parents[1]
             / "supabase/migrations/20261221151000_sniper_live_source_aware_candidate_mux.sql"
         ).read_text(encoding="utf-8")
-        pump_lane, dex_lane, boost_lane = migration.split("  UNION ALL")
-        self.assertIn(
-            "WHERE NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint)",
-            pump_lane,
-        )
-        self.assertIn("FROM dex d", dex_lane)
-        self.assertNotIn("NOT EXISTS", dex_lane)
-        self.assertIn("FROM boost_listing b", boost_lane)
-        self.assertIn("FROM pump p", boost_lane)
-        self.assertIn("FROM dex d", boost_lane)
+
+        self.assertIn("FROM boost_listing b", migration)
+        self.assertIn("FROM dex d", migration)
+        self.assertIn("FROM pump p", migration)
+        self.assertIn("WHERE NOT EXISTS (\n    SELECT 1 FROM boost_listing b\n    WHERE b.telegram_id=d.telegram_id AND b.mint=d.mint\n  )", migration)
+        self.assertIn("SELECT 1 FROM dex d\n      WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint", migration)
+        self.assertIn("3 AS route_priority", migration)
+        self.assertIn("2 AS route_priority", migration)
+        self.assertIn("1 AS route_priority", migration)
+        self.assertIn("ORDER BY m.route_priority DESC,m.ordinality,m.mint", migration)
         self.assertIn("AND ll.event_at=m.launch_at", migration)
         self.assertIn("raw.detail ->> 'source_message_at'", migration)
         self.assertIn("raw.detail ->> 'observed_at'", migration)
