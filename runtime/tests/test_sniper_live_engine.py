@@ -618,9 +618,13 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 rows = [{"telegram_id": 7, "mint": MINT,
                          "launch_at": NOW.isoformat(), "entry_at": datetime.now(timezone.utc).isoformat(),
                          "max_trade_sol": 0.002, "execution_route": route}]
-                with patch("sniper_live_engine.LP_GUARD.check", side_effect=[first_status, second_status]) as check:
+                with patch("sniper_live_engine.LP_GUARD.check", side_effect=[first_status, second_status]) as check, \
+                     patch("sniper_live_engine.LP_GUARD.wait_for_pending", new=AsyncMock()) as wait:
                     result = await process_live_entry_candidates(
                         request, submit_order=submit, include_dex=True, prefetched_rows=rows)
+                self.assertEqual(wait.await_count, int(first_status not in {"locked", "unlocked"}))
+                self.assertEqual(result["lp_checked"], 1)
+                self.assertEqual(result["lp_second_checked"], int(first_status not in {"locked", "unlocked"}))
                 self.assertEqual(result["confirmed"], int(allowed), (route, first_status, second_status))
                 self.assertEqual(submit.await_count, int(allowed))
                 self.assertEqual(check.call_count, expected_calls)

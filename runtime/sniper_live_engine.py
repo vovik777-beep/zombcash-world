@@ -145,6 +145,8 @@ async def process_live_entry_candidates(
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
     checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_unlocked = lp_unverified = lp_pending = lp_route_unverified = 0
+    lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = 0
+    lp_first_ms_total = lp_first_ms_max = lp_second_ms_total = lp_second_ms_max = 0.0
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
@@ -205,30 +207,48 @@ async def process_live_entry_candidates(
                 errors += 1
                 continue
             # Pump.fun candidates bypass LPGuard entirely. Other candidates get
-            # a first check: LOCKED proceeds without a second check; UNLOCKED is
-            # rejected; every other result is rechecked once in the lifecycle gate.
+            # one initial decision; LOCKED passes immediately, UNLOCKED blocks,
+            # and every other result waits for the in-flight report before one
+            # final decision. Only a verified UNLOCKED result blocks entry.
             if route == "pump" or is_pumpfun_mint(mint):
                 lp_first_status = "pumpfun_bypass"
                 log.info("[Sniper][LPGuard] pumpfun_lp_check_skipped route=%s mint=%s", route, mint)
             else:
+                lp_checked += 1
+                lp_first_started = time.perf_counter()
                 lp_first_status = LP_GUARD.check(mint)
+                lp_first_elapsed = (time.perf_counter() - lp_first_started) * 1000
+                lp_first_ms_total += lp_first_elapsed
+                lp_first_ms_max = max(lp_first_ms_max, lp_first_elapsed)
                 if lp_first_status == LP_UNLOCKED:
+                    lp_unlocked += 1
+                    lp_unlocked_first += 1
                     log.warning(
-                        "[Sniper][LPGuard] entry_block route=%s mint=%s check=first status=unlocked reason=%s",
-                        route, mint, LP_GUARD.cached_reason(mint),
+                        "[Sniper][LPGuard] entry_block route=%s mint=%s check=first status=unlocked elapsed_ms=%.2f reason=%s",
+                        route, mint, lp_first_elapsed, LP_GUARD.cached_reason(mint),
                     )
                     LP_GUARD.record_entry_skip(LP_UNLOCKED)
-                    lp_unlocked += 1
                     continue
                 if lp_first_status != LP_LOCKED:
+                    lp_second_checked += 1
+                    lp_second_started = time.perf_counter()
+                    await LP_GUARD.wait_for_pending(mint, timeout=3.2)
                     lp_second_status = LP_GUARD.check(mint, enqueue=False)
+                    lp_second_elapsed = (time.perf_counter() - lp_second_started) * 1000
+                    lp_second_ms_total += lp_second_elapsed
+                    lp_second_ms_max = max(lp_second_ms_max, lp_second_elapsed)
+                    log.info(
+                        "[Sniper][LPGuard] second_check route=%s mint=%s first=%s second=%s elapsed_ms=%.2f",
+                        route, mint, lp_first_status, lp_second_status, lp_second_elapsed,
+                    )
                     if lp_second_status == LP_UNLOCKED:
+                        lp_unlocked += 1
+                        lp_unlocked_second += 1
                         log.warning(
                             "[Sniper][LPGuard] entry_block route=%s mint=%s check=second status=unlocked reason=%s",
                             route, mint, LP_GUARD.cached_reason(mint),
                         )
                         LP_GUARD.record_entry_skip(LP_UNLOCKED)
-                        lp_unlocked += 1
                         continue
             result = await submit_order(
                 telegram_id=telegram_id,
@@ -309,6 +329,12 @@ async def process_live_entry_candidates(
         "unknown": unknown, "failed": failed, "errors": errors,
         "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
         "lp_unlocked": lp_unlocked, "lp_unverified": lp_unverified, "lp_pending": lp_pending, "lp_route_unverified": lp_route_unverified,
+        "lp_checked": lp_checked, "lp_second_checked": lp_second_checked,
+        "lp_unlocked_first": lp_unlocked_first, "lp_unlocked_second": lp_unlocked_second,
+        "lp_first_ms_avg": round(lp_first_ms_total / lp_checked, 2) if lp_checked else 0,
+        "lp_first_ms_max": round(lp_first_ms_max, 2),
+        "lp_second_ms_avg": round(lp_second_ms_total / lp_second_checked, 2) if lp_second_checked else 0,
+        "lp_second_ms_max": round(lp_second_ms_max, 2),
         "candidate_age_max_ms": round(max(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "candidate_age_avg_ms": round(sum(candidate_ages_ms) / len(candidate_ages_ms), 1) if candidate_ages_ms else 0,
         "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
@@ -2028,7 +2054,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                         state["lpGuard"] = LP_GUARD.snapshot()
                         now_monotonic = time.monotonic()
                         if result["checked"] or now_monotonic - last_sweep_log_at >= 30.0:
-                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s capacity_skips=%s risk_skips=%s signal_skips=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("capacity_skips", 0), result.get("risk_skips", 0), result.get("signal_skips", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
+                            log.info("[Sniper] Live entry sweep checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s stale=%s lp_checked=%s lp_second_checked=%s lp_unlocked=%s lp_unlocked_first=%s lp_unlocked_second=%s lp_first_ms_avg=%s lp_first_ms_max=%s lp_second_ms_avg=%s lp_second_ms_max=%s candidate_age_max_ms=%s sweep_ms=%s", result["checked"], result.get("submitted", 0), result["confirmed"], result.get("unknown", 0), result["failed"], result["errors"], result.get("stale", 0), result.get("lp_checked", 0), result.get("lp_second_checked", 0), result.get("lp_unlocked", 0), result.get("lp_unlocked_first", 0), result.get("lp_unlocked_second", 0), result.get("lp_first_ms_avg", 0), result.get("lp_first_ms_max", 0), result.get("lp_second_ms_avg", 0), result.get("lp_second_ms_max", 0), result.get("candidate_age_max_ms", 0), result.get("sweep_ms", 0))
                             last_sweep_log_at = now_monotonic
             except asyncio.CancelledError:
                 raise
