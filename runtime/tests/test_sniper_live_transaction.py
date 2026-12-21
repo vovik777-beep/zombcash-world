@@ -70,15 +70,15 @@ def make_pump_amm_token_quote_tx(
     tx = make_tx(side="sell")
     tx["transaction"]["message"]["accountKeys"] = [
         WALLET, TOKEN_ACCOUNT, "33333333333333333333333333333333",
-        "44444444444444444444444444444444", quote_mint, PUMP_AMM, token_program,
+        "44444444444444444444444444444444", quote_mint, PUMP_AMM, token_program, MINT,
     ]
     tx["transaction"]["message"]["instructions"] = [{
         "programIdIndex": 5,
-        "accounts": [3, 0, 1, 2, 4, 6],
+        "accounts": [3, 0, 1, 2, 4, 6, 7],
         "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
     }]
-    tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0]
-    tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0]
+    tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0, 0]
+    tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0, 0]
     sold_ui = str(Decimal(sold_amount_raw) / (Decimal(10) ** sold_decimals))
     tx["meta"]["preTokenBalances"] = [{
         "accountIndex": 1, "mint": MINT, "owner": WALLET,
@@ -227,6 +227,11 @@ class LiveTransactionFillTests(unittest.TestCase):
     def test_sell_rejects_token_transfer_under_non_sell_pump_amm_instruction(self):
         tx = make_pump_amm_token_quote_tx()
         tx["transaction"]["message"]["instructions"][0]["data"] = "1"
+        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_sell_rejects_quote_transfer_from_pump_sell_of_another_mint(self):
+        tx = make_pump_amm_token_quote_tx()
+        tx["transaction"]["message"]["instructions"][0]["accounts"].remove(7)
         self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
     def test_sell_rejects_nonstable_quote_if_transfer_source_is_not_in_swap_accounts(self):
