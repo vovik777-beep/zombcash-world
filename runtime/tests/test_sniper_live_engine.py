@@ -23,6 +23,7 @@ from sniper_live_engine import (
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
     _live_database_missing_checks,
+    _boost_lp_creator_controls_unlocked_lp,
     live_entry_worker,
     live_exit_worker,
     manual_close_live_position,
@@ -36,6 +37,33 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def test_boost_lp_filter_blocks_creator_owned_unlocked_lp_only(self):
+        report = {"creator": "CreatorWallet", "markets": [{"lp": {
+            "lpLockedPct": 25,
+            "holders": [{"address": "CreatorWallet", "amount": 100, "insider": False}],
+        }}]}
+        self.assertTrue(_boost_lp_creator_controls_unlocked_lp(report))
+
+    def test_boost_lp_filter_blocks_creator_linked_insider_wallet(self):
+        report = {"creator": "CreatorWallet", "markets": [{"lp": {
+            "lpLockedPct": 0,
+            "holders": [{"address": "LinkedWallet", "amount": 100, "insider": True}],
+        }}]}
+        self.assertTrue(_boost_lp_creator_controls_unlocked_lp(report))
+
+    def test_boost_lp_filter_allows_locked_or_unknown_lp(self):
+        locked = {"creator": "CreatorWallet", "markets": [{"lp": {
+            "lpLockedPct": 100,
+            "holders": [{"address": "CreatorWallet", "amount": 100}],
+        }}]}
+        unknown = {"creator": "CreatorWallet", "markets": [{"lp": {
+            "holders": [{"address": "CreatorWallet", "amount": 100}],
+        }}]}
+        self.assertFalse(_boost_lp_creator_controls_unlocked_lp(locked))
+        self.assertFalse(_boost_lp_creator_controls_unlocked_lp(unknown))
+        self.assertFalse(_boost_lp_creator_controls_unlocked_lp({"creator": "CreatorWallet", "markets": []}))
+
+
     def test_live_entry_worker_logs_empty_sweeps_periodically(self):
         source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
         self.assertIn("last_sweep_log_at = 0.0", source)
