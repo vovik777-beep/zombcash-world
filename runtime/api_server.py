@@ -3981,7 +3981,7 @@ async def sniper_settings_update(request):
                 return web.json_response({"error": "Invalid setting: " + request_key}, status=400)
 
         result = await _supabase_request(
-            "POST", "rpc/sniper_user_settings_set_v5",
+            "POST", "rpc/sniper_user_settings_set_v6",
             payload={
                 "p_telegram_id": int(telegram_id),
                 "p_enabled": payload["enabled"],
@@ -4004,6 +4004,7 @@ async def sniper_settings_update(request):
                 "enabled": bool(result.get("enabled", payload["enabled"])),
                 "mode": str(result.get("mode") or mode),
                 "liveArmed": bool(result.get("liveArmed", False)),
+                "draining": bool(result.get("draining", mode == "live" and not payload["enabled"] and result.get("liveArmed", False))),
                 "paperCapitalSol": float(result.get("paperCapitalSol", 10) or 10),
                 "maxTradeSol": float(result.get("maxTradeSol", 10) or 10),
                 "maxOpenPositions": int(result.get("maxOpenPositions", 4) or 4),
