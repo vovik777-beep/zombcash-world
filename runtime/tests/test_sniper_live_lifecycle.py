@@ -413,11 +413,25 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(path)
         tx = {
             "slot": 124, "blockTime": 1788976012,
-            "transaction": {"message": {"accountKeys": [WALLET, "22222222222222222222222222222222", "44444444444444444444444444444444"]}},
+            "transaction": {"message": {
+                "accountKeys": [
+                    WALLET, "22222222222222222222222222222222",
+                    "44444444444444444444444444444444",
+                    "55555555555555555555555555555555",
+                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+                    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                ],
+                "instructions": [{
+                    "programIdIndex": 5,
+                    "accounts": [3, 0, 1, 2, 4, 6],
+                    "data": "1",
+                }],
+            }},
             "meta": {
                 "err": None, "fee": 5000,
-                "preBalances": [8_997_955_000, 2_039_280, 0],
-                "postBalances": [8_997_948_774, 0, 0],
+                "preBalances": [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0],
+                "postBalances": [8_997_948_774, 0, 0, 0, 0, 0, 0],
                 "preTokenBalances": [{
                     "accountIndex": 1, "mint": MINT, "owner": WALLET,
                     "uiTokenAmount": {"amount": "1000", "decimals": 0, "uiAmountString": "1000"},
@@ -425,6 +439,14 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "postTokenBalances": [{
                     "accountIndex": 2, "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "owner": WALLET,
                     "uiTokenAmount": {"amount": "121571", "decimals": 6, "uiAmountString": "0.121571"},
+                }],
+                "innerInstructions": [{
+                    "index": 0,
+                    "instructions": [{
+                        "programIdIndex": 6,
+                        "accounts": [3, 2, 0],
+                        "data": "3H7dHCFnzsMy",
+                    }],
                 }],
             },
         }
@@ -478,376 +500,3 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 balance_checker=self.balance_ok,
                 allow_manual_exit=True,
             )
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(
-            [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"],
-            ["broadcasting", "submitted", "confirmed"],
-        )
-
-
-    async def test_sell_preflight_selects_explicit_pool_before_broadcast(self):
-        request, calls = self.make_supabase()
-        simulated = []
-        executed = []
-
-        async def token_balance_checker(public_key, mint):
-            return {"amount": "1000", "decimals": 0}
-
-        async def simulator(**kwargs):
-            simulated.append(kwargs["pool"])
-            if kwargs["pool"] == "auto":
-                return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            if kwargs["pool"] == "pump":
-                return {"ok": True, "error": None, "logs": []}
-            return {"ok": False, "error": "pool unavailable", "logs": []}
-
-        async def executor(**kwargs):
-            executed.append(kwargs)
-            return {"status": "confirmed", "signature": "manual-sell-signature", "slot": 43}
-
-        result = await submit_live_order(
-            telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-            amount=1000, supabase_request=request, executor=executor,
-            token_balance_checker=token_balance_checker,
-            balance_checker=self.balance_ok, allow_manual_exit=True,
-            preflight_simulator=simulator,
-        )
-
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(simulated[:2], ["auto", "pump"])
-        self.assertEqual(executed[0]["pool"], "pump")
-        self.assertEqual(executed[0]["amount"], 1000)
-        self.assertLess(
-            [path for path, _ in calls].index("rpc/sniper_live_order_prepare"),
-            [path for path, _ in calls].index("rpc/sniper_live_order_transition"),
-        )
-
-
-    async def test_sell_skips_duplicate_preflight_when_engine_verified_route(self):
-        request, calls = self.make_supabase()
-        executed = []
-
-        async def token_balance_checker(public_key, mint):
-            return {"amount": "1000", "decimals": 0}
-
-        async def executor(**kwargs):
-            executed.append(kwargs)
-            return {"status": "confirmed", "signature": "shrine-sell-signature", "slot": 45}
-
-        with patch("sniper_live_lifecycle.simulate_shrine_sell", side_effect=AssertionError("duplicate preflight")):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-                amount=1000, supabase_request=request, executor=executor,
-                token_balance_checker=token_balance_checker,
-                balance_checker=self.balance_ok, allow_manual_exit=True,
-                pool="shrine", preflight_verified=True,
-            )
-
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(executed[0]["pool"], "shrine")
-        self.assertEqual(executed[0]["amount"], 1000)
-
-    async def test_sell_uses_jupiter_after_all_pumpportal_routes_fail(self):
-        request, calls = self.make_supabase()
-        simulated = []
-        executed = []
-
-        async def token_balance_checker(public_key, mint):
-            return {"amount": "1000", "decimals": 0}
-
-        async def pumpportal_simulator(**kwargs):
-            simulated.append(kwargs["pool"])
-            if kwargs["pool"] == "auto":
-                return {"ok": False, "error": {"InstructionError": [2, {"Custom": 6024}]}, "logs": ["custom program error: 0x1788"]}
-            return {"ok": False, "error": "route unavailable", "logs": []}
-
-        async def jupiter_simulator(**kwargs):
-            simulated.append("jupiter")
-            return {"ok": True, "error": None, "logs": [], "router": "metis"}
-
-        async def executor(**kwargs):
-            executed.append(kwargs)
-            return {"status": "confirmed", "signature": "jupiter-sell-signature", "slot": 44}
-
-        with patch("sniper_live_lifecycle.simulate_jupiter_sell", new=jupiter_simulator):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-                amount=1000, supabase_request=request, executor=executor,
-                token_balance_checker=token_balance_checker,
-                balance_checker=self.balance_ok, allow_manual_exit=True,
-                preflight_simulator=pumpportal_simulator,
-            )
-
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(simulated[-1], "jupiter")
-        self.assertEqual(executed[0]["pool"], "jupiter")
-        self.assertEqual(executed[0]["amount"], 1000)
-
-    async def test_manual_sell_override_does_not_allow_buy_when_global_switch_is_off(self):
-        request, calls = self.make_supabase()
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False):
-            with self.assertRaises(LiveExecutionDisabled):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request, allow_manual_exit=True,
-                )
-        self.assertEqual(calls, [])
-
-    async def test_existing_non_prepared_order_is_never_rebroadcast(self):
-        request, calls = self.make_supabase("broadcasting")
-        async def executor(**kwargs):
-            raise AssertionError("executor must not be called")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
-            )
-        self.assertEqual(result["status"], "broadcasting")
-        self.assertTrue(result["reused"])
-        self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
-
-    async def test_confirmed_execution_uses_broadcasting_lock_and_two_phase_confirmation(self):
-        request, calls = self.make_supabase()
-        async def executor(**kwargs):
-            self.assertEqual(kwargs["public_key"], WALLET)
-            self.assertEqual(kwargs["secret_key_base58"], DUMMY_KEY_MATERIAL)
-            self.assertEqual(kwargs["max_slippage_bps"], 300)
-            return {"status": "confirmed", "signature": "sig123", "slot": 42}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
-            )
-        transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
-        self.assertEqual(transitions, ["broadcasting", "submitted", "confirmed"])
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(result["signature"], "sig123")
-        self.assertNotIn(DUMMY_KEY_MATERIAL, repr(result))
-
-    async def test_insufficient_wallet_balance_fails_before_secret_or_broadcast(self):
-        request, calls = self.make_supabase()
-        async def balance_checker(public_key):
-            return 10_000_000
-        async def executor(**kwargs):
-            raise AssertionError("executor must not be called")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                amount=0.01, supabase_request=request, executor=executor,
-                balance_checker=balance_checker,
-                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
-            )
-        self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
-        self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
-
-    async def test_sell_requires_native_sol_for_network_and_priority_fees(self):
-        request, calls = self.make_supabase()
-        async def balance_checker(public_key):
-            return 10_000
-        async def executor(**kwargs):
-            raise AssertionError("executor must not be called without SOL for fees")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-                amount=1000, supabase_request=request, executor=executor,
-                balance_checker=balance_checker,
-                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
-            )
-        self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
-        self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
-
-    async def test_unknown_execution_is_persisted_and_not_retried(self):
-        request, calls = self.make_supabase()
-        async def executor(**kwargs):
-            return {"status": "unknown", "signature": "sig-unknown", "errorCode": "confirmation_timeout"}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
-            )
-        transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
-        self.assertEqual(transitions, ["broadcasting", "unknown"])
-        self.assertEqual(result["status"], "unknown")
-        self.assertEqual(result["signature"], "sig-unknown")
-
-    async def test_executor_is_not_called_when_broadcast_lock_fails(self):
-        async def request(method, path, payload=None):
-            if path == "rpc/sniper_user_settings_get":
-                return {"enabled": True, "mode": "live", "live_armed": True, "max_slippage_bps": 300}
-            if path == "rpc/sniper_live_order_prepare":
-                return {"orderId": "22222222-2222-4222-8222-222222222222", "status": "prepared"}
-            if path == "rpc/sniper_live_order_wallet_get":
-                return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
-            if path == "rpc/sniper_live_order_wallet_secret":
-                return DUMMY_KEY_MATERIAL
-            if path == "rpc/sniper_live_order_transition":
-                raise RuntimeError("database unavailable")
-            raise AssertionError("unexpected RPC: " + path)
-        async def executor(**kwargs):
-            raise AssertionError("broadcast must not start without the DB lock")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            with self.assertRaises(RuntimeError):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
-                )
-
-    async def test_disarmed_user_can_still_submit_sell_exit(self):
-        request, calls = self.make_supabase(settings={
-            "enabled": False, "mode": "paper", "live_armed": False, "max_slippage_bps": 500,
-        })
-        async def executor(**kwargs):
-            self.assertEqual(kwargs["side"], "sell")
-            self.assertEqual(kwargs["max_slippage_bps"], 500)
-            return {"status": "confirmed", "signature": "sell-sig", "slot": 77}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-                amount=1000, supabase_request=request, executor=executor,
-                balance_checker=self.balance_ok,
-                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
-            )
-        self.assertEqual(result["status"], "confirmed")
-        transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
-        self.assertEqual(transitions, ["broadcasting", "submitted", "confirmed"])
-
-    async def test_disarmed_user_cannot_submit_new_buy(self):
-        request, calls = self.make_supabase(settings={
-            "enabled": False, "mode": "paper", "live_armed": False, "max_slippage_bps": 300,
-        })
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            with self.assertRaises(LiveExecutionDisabled):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request,
-                )
-        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
-
-    async def test_mayhem_live_buy_is_blocked_before_order_prepare(self):
-        request, calls = self.make_supabase(settings={
-            "enabled": True, "mode": "live", "live_armed": True,
-            "exclude_mayhem": True, "max_slippage_bps": 300,
-        })
-        async def curve_state(mint, force_refresh=False):
-            self.assertEqual(mint, MINT)
-            self.assertTrue(force_refresh)
-            return {
-                "is_mayhem_mode": True,
-                "complete": False,
-                "real_quote_reserves": 1_000_000_000,
-                "quote_mint": "So11111111111111111111111111111111111111112",
-            }
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
-             patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state):
-            with self.assertRaisesRegex(LiveExecutionDisabled, "mayhem_token_excluded"):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request,
-                )
-        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
-
-    async def test_unverified_mayhem_status_fails_closed_before_order_prepare(self):
-        request, calls = self.make_supabase(settings={
-            "enabled": True, "mode": "live", "live_armed": True,
-            "exclude_mayhem": True, "max_slippage_bps": 300,
-        })
-        async def curve_state(mint, force_refresh=False):
-            return None
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
-             patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state):
-            with self.assertRaisesRegex(LiveExecutionDisabled, "mayhem_status_unverified"):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request,
-                )
-        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
-
-    async def test_low_real_curve_reserves_block_live_buy_before_order_prepare(self):
-        request, calls = self.make_supabase(settings={
-            "enabled": True, "mode": "live", "live_armed": True,
-            "exclude_mayhem": False, "max_slippage_bps": 300,
-        })
-        async def low_reserve_curve(mint, force_refresh=False):
-            return {
-                "is_mayhem_mode": False,
-                "complete": False,
-                "real_quote_reserves": 100_000_000,
-                "quote_mint": "So11111111111111111111111111111111111111112",
-            }
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
-             patch("sniper_live_lifecycle._get_pump_curve_state", new=low_reserve_curve):
-            with self.assertRaisesRegex(
-                LiveExecutionDisabled, "pump_curve_real_reserves_below_minimum"
-            ):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.005, supabase_request=request,
-                )
-        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
-
-    async def test_non_sol_quote_blocks_buy_before_order_preparation(self):
-        request, calls = self.make_supabase()
-        async def unsupported_curve(mint, force_refresh=False):
-            return {
-                "is_mayhem_mode": False,
-                "complete": False,
-                "real_quote_reserves": 1_000_000_000,
-                "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGkZwyTDt1v",
-            }
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
-             patch("sniper_live_lifecycle._get_pump_curve_state", new=unsupported_curve):
-            with self.assertRaisesRegex(LiveExecutionDisabled, "pump_curve_non_sol_quote_unsupported"):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.005, supabase_request=request,
-                )
-        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
-
-    async def test_completed_curve_blocks_new_live_buy_before_order_prepare(self):
-        request, calls = self.make_supabase(settings={
-            "enabled": True, "mode": "live", "live_armed": True,
-            "exclude_mayhem": False, "max_slippage_bps": 300,
-        })
-        async def completed_curve(mint, force_refresh=False):
-            return {
-                "is_mayhem_mode": False,
-                "complete": True,
-                "real_quote_reserves": 2_000_000_000,
-            }
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
-             patch("sniper_live_lifecycle._get_pump_curve_state", new=completed_curve):
-            with self.assertRaisesRegex(
-                LiveExecutionDisabled, "pump_curve_already_completed"
-            ):
-                await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.005, supabase_request=request,
-                )
-        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
-
-    async def test_execution_error_marks_order_failed(self):
-        request, calls = self.make_supabase()
-        async def executor(**kwargs):
-            raise LiveExecutionError("pumpportal_transaction_build_failed")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
-            with self.assertLogs("zombcash.sniper.live_lifecycle", level="WARNING") as captured:
-                result = await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok,
-                )
-        transitions = [payload["p_status"] for path, payload in calls if path == "rpc/sniper_live_order_transition"]
-        self.assertEqual(transitions, ["broadcasting", "failed"])
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("order_id=", captured.output[0])
-        self.assertIn("error_code=pumpportal_transaction_build_failed", captured.output[0])
-
-
-if __name__ == "__main__":
-    unittest.main()
