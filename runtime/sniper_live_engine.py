@@ -220,6 +220,16 @@ async def process_live_entry_candidates(
                     LP_GUARD.record_entry_skip(LP_UNLOCKED)
                     lp_unlocked += 1
                     continue
+                if lp_first_status != LP_LOCKED:
+                    lp_second_status = LP_GUARD.check(mint, enqueue=False)
+                    if lp_second_status == LP_UNLOCKED:
+                        log.warning(
+                            "[Sniper][LPGuard] entry_block route=%s mint=%s check=second status=unlocked reason=%s",
+                            route, mint, LP_GUARD.cached_reason(mint),
+                        )
+                        LP_GUARD.record_entry_skip(LP_UNLOCKED)
+                        lp_unlocked += 1
+                        continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
