@@ -397,9 +397,10 @@ async def _prepare_safe_live_sell_chunk(
     expected_exit_sol: Decimal | None = None,
     prefer_jupiter: bool = False,
     require_conclusive_routes: bool = False,
+    bypass_preflight_cooldown: bool = False,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
-    if _live_sell_preflight_cooldown_active(telegram_id, mint):
+    if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active(telegram_id, mint):
         raise RuntimeError("live_sell_preflight_cooldown")
     settings = await supabase_request(
         "POST", "rpc/sniper_user_settings_get",
