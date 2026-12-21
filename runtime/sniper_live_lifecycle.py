@@ -35,7 +35,7 @@ from sniper_execution import (
     _get_pump_curve_mayhem_status,
 )
 from sniper_live_transaction import extract_live_fill
-from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED
+from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
@@ -645,6 +645,7 @@ async def submit_live_order(
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
     entry_reference_price_sol=None,
+    lp_first_status: str | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -731,11 +732,18 @@ async def submit_live_order(
         if alternate_route_mayhem_status:
             raise LiveExecutionDisabled("mayhem_token_excluded")
 
-    if dex_buy or boost_listing_buy:
-        # Cache only: direct entry callers cannot bypass the common LP filter.
-        lp_status = LP_GUARD.check(mint)
-        if lp_status != LP_LOCKED:
-            raise LiveExecutionDisabled("live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_unverified")
+    if (dex_buy or boost_listing_buy) and not is_pumpfun_mint(mint):
+        # The candidate engine already performed the first check. A verified
+        # LOCKED result is final; every other first result gets one fresh cached
+        # read here. Only a positively verified UNLOCKED result blocks the order.
+        if lp_first_status != LP_LOCKED:
+            lp_status = LP_GUARD.check(mint, enqueue=False)
+            if lp_status == LP_UNLOCKED:
+                raise LiveExecutionDisabled("live_lp_unlocked")
+            log.info(
+                "[Sniper][LPGuard] second_check_pass mint=%s first=%s second=%s",
+                mint, lp_first_status or "not_provided", lp_status,
+            )
 
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
@@ -940,14 +948,6 @@ async def submit_live_order(
                 return await _fail_prepared_order_result(supabase_request, order_id, code)
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
-
-    if dex_buy or boost_listing_buy:
-        lp_status = LP_GUARD.check(mint)
-        if lp_status != LP_LOCKED:
-            return await _fail_prepared_order_result(
-                supabase_request, order_id,
-                "live_lp_unlocked" if lp_status == LP_UNLOCKED else "live_lp_unverified",
-            )
 
     # Retrieve the Vault secret only after all balance and (for SELL) route
     # preflight checks pass. Never fetch signing material for a rejected order.
