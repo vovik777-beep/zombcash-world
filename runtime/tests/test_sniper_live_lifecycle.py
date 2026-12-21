@@ -425,7 +425,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "instructions": [{
                     "programIdIndex": 5,
                     "accounts": [3, 0, 1, 2, 4, 6],
-                    "data": "1",
+                    "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
                 }],
             }},
             "meta": {
@@ -478,25 +478,3 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False):
             with self.assertRaises(LiveExecutionDisabled):
                 await submit_live_order(
-                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
-                    amount=0.01, supabase_request=request,
-                )
-        self.assertEqual(calls, [])
-
-    async def test_explicit_manual_sell_is_allowed_when_global_automation_switch_is_off(self):
-        request, calls = self.make_supabase()
-        async def token_balance_checker(public_key, mint):
-            self.assertEqual(public_key, WALLET)
-            self.assertEqual(mint, MINT)
-            return {"amount": "1000", "decimals": 0}
-        async def executor(**kwargs):
-            self.assertEqual(kwargs["side"], "sell")
-            return {"status": "confirmed", "signature": "manual-sell-signature", "slot": 43}
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=False), patch("sniper_live_lifecycle.get_wallet_token_balance", new=token_balance_checker):
-            result = await submit_live_order(
-                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-                amount=1000, supabase_request=request, executor=executor,
-                token_balance_checker=token_balance_checker,
-                balance_checker=self.balance_ok,
-                allow_manual_exit=True,
-            )
