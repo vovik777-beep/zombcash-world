@@ -77,6 +77,53 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         return request, calls
 
 
+    async def test_signatureless_broadcast_ignores_same_mint_activity_before_broadcast(self):
+        calls = []
+        broadcast = (datetime.now(timezone.utc) - timedelta(minutes=5)).replace(microsecond=0)
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{
+                    "order_id": ORDER_ID, "telegram_id": 123456789,
+                    "mint": MINT, "side": "sell", "signature": None,
+                    "status": "broadcasting",
+                    "created_at": broadcast.isoformat(),
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {"walletId": "33333333-3333-4333-8333-333333333333",
+                        "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": payload["p_status"]}
+            if path == "rpc/sniper_live_order_unknown_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        async def history_fetcher(public_key, since):
+            self.assertEqual(public_key, WALLET)
+            self.assertGreaterEqual(since, int(broadcast.timestamp()) - 5)
+            # The RPC may return a prior same-mint SELL in its lookback.
+            # Its block time is before this order's broadcast and must be ignored.
+            return {"signatures": [{
+                "signature": "prior-sell-signature", "slot": 100,
+                "blockTime": int(broadcast.timestamp()) - 10, "err": None,
+            }], "complete": True}
+
+        async def transaction_fetcher(signature):
+            raise AssertionError("pre-broadcast transaction must not be inspected")
+
+        with patch("sniper_live_lifecycle.fetch_wallet_signatures_since_with_status", new=history_fetcher):
+            result = await reconcile_unknown_live_orders(
+                request, transaction_fetcher=transaction_fetcher,
+            )
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["pending"], 0)
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_status"], "failed")
+        self.assertEqual(
+            transition["p_error_code"],
+            "signatureless_order_absent_from_complete_wallet_history",
+        )
+
     async def test_signatureless_buy_reconciler_recovers_unique_confirmed_wallet_transaction(self):
         calls = []
         created = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
