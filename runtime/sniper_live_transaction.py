@@ -7,9 +7,6 @@ from typing import Any
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
 WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
-USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
-STABLECOIN_MINTS = {USDC_MINT, USDT_MINT}
 
 
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
@@ -290,9 +287,9 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if side == "buy" and trade_delta_lamports >= 0:
         return None
     if side == "sell" and trade_delta_lamports <= 0:
-        # Stablecoin proceeds are recorded separately from SOL-denominated PnL.
-        # Only accept one recognized stablecoin increase; arbitrary token
-        # increases remain ambiguous and must not be mistaken for SELL proceeds.
+        # A non-SOL quote is accepted only when the exact incoming wallet token
+        # account is funded by a transfer nested under the same Pump AMM swap.
+        # This applies to stablecoins and other token quotes alike.
         other_mints = {
             entry.get("mint")
             for entry in pre_entries + post_entries
@@ -325,7 +322,7 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
                     return None
                 quote_delta = after - before
                 _, quote_account_indexes, _ = owned_amounts(post_entries, other_mint)
-                if other_mint not in STABLECOIN_MINTS and not _pump_amm_quote_transfer_proven(
+                if not _pump_amm_quote_transfer_proven(
                     transaction,
                     wallet_public_key=wallet_public_key,
                     quote_mint=other_mint,
