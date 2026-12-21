@@ -14,6 +14,8 @@ from aiohttp import ClientSession, ClientTimeout
 
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
 from smart_money_neon_ingest import enqueue_smart_money_candidate
+from sniper_lp_guard import LP_GUARD, CONVENTIONAL_DEX
+from sniper_execution import live_execution_enabled, live_buy_enabled
 from smart_money_shadow_policy import evaluate_shadow_exit
 
 log = logging.getLogger("zombcash.sniper.discovery")
@@ -336,6 +338,19 @@ def _best_sol_pair(rows, mint):
     return max(matches, key=lambda x: x[0])[1] if matches else None
 
 
+def prewarm_discovered_lp(rows):
+    """Use existing enriched pair data, before the DB publishes entry candidates."""
+    if not (live_execution_enabled() and live_buy_enabled()):
+        return
+    eligible = [row for row in rows if str(row.get("dex_id", "")).lower() in CONVENTIONAL_DEX and row.get("pair_address")]
+    # GMGN/boost alerts first, then active pairs. A full warm queue never
+    # displaces actual entries or adds to the existing request-rate budget.
+    for row in sorted(eligible, key=lambda r: (
+        any(k.startswith("gmgn_") for k in r.get("source_keys", ())),
+        r.get("buys_m5", 0), r.get("liquidity_usd", 0)), reverse=True):
+        LP_GUARD.prewarm(row["mint"], row["dex_id"], row["pair_address"])
+
+
 async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
     global DEX_SOURCE_BACKOFF_UNTIL
     # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
@@ -366,6 +381,7 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
                 break
             log.info("[Discovery] DexScreener enrichment batch unavailable (%s)", type(exc).__name__)
             break
+        batch_start = len(enriched)
         for mint in batch:
             pair = _best_pair(rows, mint)
             if not pair:
@@ -399,6 +415,7 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
                 "source_details": details,
                 "source_mentions": len(source_row["sources"]),
             })
+        prewarm_discovered_lp(enriched[batch_start:])
     # Always persist fresh GMGN alerts even when DexScreener is rate-limited or has no pair yet.
     existing_mints = {row.get('mint') for row in enriched}
     for mint in mints:
@@ -623,6 +640,7 @@ async def _discovery_pair_prices(session, mints):
         except Exception as exc:
             log.info("[Discovery Paper] price batch unavailable (%s)", type(exc).__name__)
             continue
+        batch_start = len(enriched)
         for mint in batch:
             pair = _best_pair(rows, mint)
             if not pair:
