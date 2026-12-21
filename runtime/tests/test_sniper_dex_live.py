@@ -16,7 +16,7 @@ from sniper_execution import (
     _dex_exact_sol_lamports, _validate_dex_exact_in_quote, _validate_dex_buy_economics,
     _get_dex_mint_decimals, _validate_dex_buy_quote_with_retry, execute_jupiter_local_trade,
 )
-from sniper_live_engine import process_live_entry_candidates
+from sniper_live_engine import process_live_entry_candidates, _live_entry_client_order_id
 from sniper_live_lifecycle import submit_live_order
 from sniper_launch_feed import _dexscreener_pair_activity
 
@@ -26,6 +26,28 @@ def buy_quote():
             "otherAmountThreshold":"1940000000","swapMode":"ExactIn","slippageBps":300,
             "priceImpact":-0.4,"routePlan":[{"swapInfo":{"label":"Raydium"}}],
             "signatureFeeLamports":5000,"prioritizationFeeLamports":1000,"rentFeeLamports":2039280}
+
+class LiveEntryIdempotencyTests(unittest.TestCase):
+    def test_boost_reentry_gets_a_new_but_stable_idempotency_key(self):
+        base = dict(telegram_id=7, mint=MINT, launch_at="2026-12-21T12:00:00+00:00", route="boost_listing")
+        initial = _live_entry_client_order_id(**base, source_details={})
+        reentry = _live_entry_client_order_id(
+            **base, source_details={"reentry_after_position_id": "11111111-1111-4111-8111-111111111111"}
+        )
+        repeated = _live_entry_client_order_id(
+            **base, source_details={"reentry_after_position_id": "11111111-1111-4111-8111-111111111111"}
+        )
+        self.assertNotEqual(initial, reentry)
+        self.assertEqual(reentry, repeated)
+
+    def test_non_boost_routes_keep_the_original_idempotency_key(self):
+        base = dict(telegram_id=7, mint=MINT, launch_at="2026-12-21T12:00:00+00:00")
+        plain = _live_entry_client_order_id(**base, route="pump", source_details={})
+        with_extra = _live_entry_client_order_id(
+            **base, route="pump", source_details={"reentry_after_position_id": "11111111-1111-4111-8111-111111111111"}
+        )
+        self.assertEqual(plain, with_extra)
+
 
 class SourceAwareMuxSqlTests(unittest.TestCase):
     def test_position_trigger_copies_attribution_only_from_same_wallet_buy(self):
