@@ -508,13 +508,6 @@ class PumpPortalReconnectTests(unittest.TestCase):
             self.assertEqual(_pumpportal_reconnect_delay(5, 45, status), (120, 240))
         self.assertEqual(_pumpportal_reconnect_delay(600, 0, 429), (600, 600))
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-
-
 class FirstLaunchEventWakeTests(unittest.TestCase):
     def test_paired_persistence_wakes_live_entry_only_after_both_rows(self):
         wake = asyncio.Event()
@@ -533,3 +526,6 @@ class FirstLaunchEventWakeTests(unittest.TestCase):
         self.assertFalse(state["_liveEntryWakeEvent"].is_set())
         self.assertTrue(_mark_first_launch_persisted(state, MINT, "sig-a", "trade"))
         self.assertTrue(state["_liveEntryWakeEvent"].is_set())
+
+if __name__ == "__main__":
+    unittest.main()
