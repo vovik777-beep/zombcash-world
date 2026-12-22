@@ -83,6 +83,13 @@ SURVIVAL_POINTS_ENABLED = os.getenv("SURVIVAL_POINTS_ENABLED", "false").strip().
 async def cors_middleware(request, handler):
     if request.method == "OPTIONS":
         response = web.Response(status=204)
+    elif (request.path in {"/api/sniper/paper", "/api/sniper/paper/clear",
+                           "/api/sniper/boost-paper", "/api/sniper/boost-paper/settings"}
+          and os.getenv("SNIPER_PAPER_RUNTIME_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}):
+        # Live-only deployment: even stale browser pollers must not touch DB.
+        # Preserve all Paper records and settings; do not fabricate an empty history.
+        response = web.json_response({"ok": False, "error": "paper_runtime_disabled", "paused": True},
+                                     status=503, headers={"Retry-After": "3600"})
     else:
         try:
             response = await handler(request)
