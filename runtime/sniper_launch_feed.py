@@ -298,14 +298,22 @@ PUMPDEV_TRADE_SILENCE_SECONDS = 60.0
 PUMPDEV_TRADE_SILENCE_MIN_ACKED = 5
 PUMPDEV_SILENT_PROBE_LIMIT = 2
 PUMPDEV_SILENT_PROBE_ROTATE_MS = 30_000
+PUMPDEV_SILENT_PROBE_PERIOD_SECONDS = 180.0
+PUMPDEV_SILENT_PROBE_WINDOW_SECONDS = 30.0
+# Verified on the account dashboard 2026-12-22: 50k/50k used, January 19 reset.
+# Do not switch keys to bypass the provider quota. A real trade may restore the
+# original capacity sooner (e.g. a user-authorized quota addition).
+PUMPDEV_CONFIRMED_QUOTA_RESET_UTC = 1800316800  # 2027-01-19 00:00 UTC
 
 
 class PumpDevTradeHealth:
     """Separate control-plane ACKs from actual market trades; keep launch discovery alive."""
-    def __init__(self):
+    def __init__(self, known_quota_exhausted=False):
         self.sample_started = None
         self.acknowledged = 0
-        self.degraded = False
+        self.degraded = bool(known_quota_exhausted)
+        self.probe_after = 0.0
+        self.probe_until = 0.0
 
     def acknowledge(self, now, count):
         if count <= 0:
@@ -320,11 +328,20 @@ class PumpDevTradeHealth:
             self.degraded = True
         return self.degraded
 
+    def subscription_capacity(self, now, normal_limit):
+        if not self.degraded:
+            return normal_limit
+        if now >= self.probe_after:
+            self.probe_until = now + PUMPDEV_SILENT_PROBE_WINDOW_SECONDS
+            self.probe_after = now + PUMPDEV_SILENT_PROBE_PERIOD_SECONDS
+        return min(normal_limit, PUMPDEV_SILENT_PROBE_LIMIT) if now < self.probe_until else 0
+
     def trade(self):
         recovered = self.degraded
         self.sample_started = None
         self.acknowledged = 0
         self.degraded = False
+        self.probe_after = self.probe_until = 0.0
         return recovered
 
 
@@ -791,7 +808,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 active = {}
                 active_last_trade_at = {}
                 pending = []
-                trade_health = PumpDevTradeHealth()
+                known_quota_exhausted = bool(api_key and time.time() < PUMPDEV_CONFIRMED_QUOTA_RESET_UTC)
+                trade_health = PumpDevTradeHealth(known_quota_exhausted)
                 subscribed_new_tokens = False
                 last_diagnostic_at = 0.0
                 authenticated = not bool(api_key)
@@ -801,7 +819,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         active_pumpdev_ws = ws
                         FEED_STATE.update({"pumpdevEnabled": True, "pumpdevConnected": True,
                             "pumpdevStatus": "connected_anonymous" if not api_key else "authenticating",
-                            "pumpdevLastError": None, "pumpdevSubscribedMints": 0, "pumpdevTradeStatus": "awaiting_trades"})
+                            "pumpdevLastError": None, "pumpdevSubscribedMints": 0, "pumpdevTradeStatus": "quota_exhausted_probe" if known_quota_exhausted else "awaiting_trades"})
+                        if known_quota_exhausted:
+                            log.info("[Sniper] PumpDev account quota confirmed exhausted; keep launch stream, trade probe every 180s until delivery resumes")
                         if api_key:
                             await ws.send_json({"method": "auth", "key": api_key})
                         else:
@@ -928,7 +948,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         log.warning("[Sniper] PumpDev trade stream silent despite acknowledged subscriptions; retaining free launches, probing %s mints (quota or provider delivery not verified)", PUMPDEV_SILENT_PROBE_LIMIT)
                                     max_subs = subscription_limit
                                     if degraded:
-                                        max_subs = min(max_subs, PUMPDEV_SILENT_PROBE_LIMIT)
+                                        max_subs = trade_health.subscription_capacity(time.monotonic(), max_subs)
                                     if MINT_RE.fullmatch(mint) and mint not in active:
                                         _pumpdev_pending_add(pending, mint, now_ms, now_ms)
                                     expired = [
