@@ -776,6 +776,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return True
         signal = capture.first_buy(event)
         if signal is not None:
+            trade = signal.get("trade") or {}
+            launch = signal.get("launch") or {}
+            if trade.get("orderVerified") is True and launch.get("orderVerified") is True:
+                FEED_STATE["firstBuyOrderVerified"] = int(FEED_STATE.get("firstBuyOrderVerified", 0)) + 1
+            else:
+                FEED_STATE["firstBuyOrderMetadataMissing"] = int(FEED_STATE.get("firstBuyOrderMetadataMissing", 0)) + 1
+            if not (trade.get("coverageComplete") is True and launch.get("coverageComplete") is True):
+                FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
             try:
                 first_buy_queue.put_nowait(signal)
             except asyncio.QueueFull:
