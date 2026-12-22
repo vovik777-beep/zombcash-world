@@ -3871,7 +3871,7 @@ async def sniper_smart_money_source_setting(request):
 
 def _sniper_discovery_source_defaults():
     return {
-        "new_launches": {"enabled": True, "sources": {"pumpdev": True}},
+        "new_launches": {"enabled": True, "sources": {"pumpdev": True, "pumpportal_launches": True}},
         "dex_selection": {"enabled": True, "sources": {
             "dexscreener_active": True, "geckoterminal_new_pools": True,
         }},
