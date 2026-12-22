@@ -159,7 +159,12 @@ class SignalCapturePolicy:
                     except (KeyError, TypeError, ValueError, OverflowError):
                         return None
                 old_order, new_order = order_key(existing_event), order_key(event)
-                if old_order is None or new_order is None or new_order >= old_order:
+                history_proven = (
+                    event.get("historyVerified") is True
+                    and event.get("coverageComplete") is True
+                    and new_order is not None
+                )
+                if new_order is None or new_order >= old_order and not (old_order is None and history_proven):
                     return None
         try:
             event_at = int(event["eventAt"])
