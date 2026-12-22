@@ -641,7 +641,7 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
                 feed_state["firstBuyEnrichmentRetryStatus"] = "rpc_missing"
                 feed_state["firstBuyEnrichmentRetryBackoffSeconds"] = rpc_backoff_seconds
                 log.warning(
-                    "[First Launch] enrichment claim RPC is absent; retry paused for %ss",
+                    "[First Launch] enrichment RPC unavailable; retry paused for %ss",
                     rpc_backoff_seconds,
                 )
             elif "429" in message or "rate_limited" in message:
