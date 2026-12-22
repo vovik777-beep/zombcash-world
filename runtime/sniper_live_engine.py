@@ -2275,6 +2275,12 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             raw_count = len(rows)
                             rows = [r for r in rows if isinstance(r, dict) and _entry_scheduler_eligible(r)]
                             state["liveEntrySchedulerFiltered"] = raw_count - len(rows)
+                            # Observational Bitquery metrics only; never used by the entry scheduler.
+                            state["bitqueryCandidateMints"] = list(dict.fromkeys(
+                                str(row.get("mint"))
+                                for row in rows
+                                if isinstance(row, dict) and row.get("mint")
+                            ))[:5]
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
                             boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
                             # Preserve Boost's existing lane-specific priority only.
