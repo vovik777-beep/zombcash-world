@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import inspect
 import re
 import math
 import os
@@ -1261,7 +1262,7 @@ async def manual_close_live_position(
             "[Sniper] Manual SELL requested position_id=%s mint=%s route=%s quantity=%s",
             normalized_position_id, mint, position.get("execution_route"), str(quantity),
         )
-        return await _submit_live_sell_in_chunks(
+        return await _run_priority_live_sell(
             supabase_request,
             telegram_id=telegram_id,
             position_id=normalized_position_id,
@@ -1632,6 +1633,15 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
             reason = None
         return (1 if reason == "stop" else 2 if reason or _dex_idle_exit_due(row, current) else 3, 0.0)
     return (4, stale_schedule.get(str(row.get("position_id") or ""), 0.0))
+
+
+async def _run_priority_live_sell(supabase_request, *, emergency=False, **kwargs):
+    """Promote confirmed flash-dump exits above ordinary SELL and BUY traffic."""
+    priority_context = getattr(supabase_request, "priority_context", None)
+    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
+        async with priority_context("emergency_sell" if emergency else "sell"):
+            return await _submit_live_sell_in_chunks(supabase_request, **kwargs)
+    return await _submit_live_sell_in_chunks(supabase_request, **kwargs)
 
 
 async def process_live_exit_positions(
@@ -2014,8 +2024,9 @@ async def process_live_exit_positions(
                             mint, str(partial_out_lamports), str(full_out_lamports), str(minimum_out),
                         )
                         target_quantity = fresh_quantity
-                result = await _submit_live_sell_in_chunks(
+                result = await _run_priority_live_sell(
                     supabase_request,
+                    emergency=(reason == "flash_dump"),
                     telegram_id=telegram_id,
                     position_id=position_id,
                     mint=mint,
@@ -2172,7 +2183,7 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                         if not current_quantity.is_finite() or current_quantity <= 0:
                             deferred += 1
                             continue
-                        result = await _submit_live_sell_in_chunks(
+                        result = await _run_priority_live_sell(
                             supabase_request,
                             telegram_id=telegram_id,
                             position_id=position_id,
@@ -2214,6 +2225,15 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
 
 
 LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared account slots.
+
+
+async def _run_priority_live_entry_candidates(supabase_request, **kwargs):
+    """Run BUY preparation below SELL while preserving inherited task priority."""
+    priority_context = getattr(supabase_request, "priority_context", None)
+    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
+        async with priority_context("buy"):
+            return await process_live_entry_candidates(supabase_request, **kwargs)
+    return await process_live_entry_candidates(supabase_request, **kwargs)
 
 
 async def live_entry_worker(supabase_request, state, launch_enabled=None) -> None:
@@ -2306,10 +2326,10 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 key = (str(candidate.get("telegram_id") or ""), str(candidate.get("mint") or ""))
                                 if key in dex_tasks:
                                     continue
-                                dex_tasks[key] = asyncio.create_task(process_live_entry_candidates(
+                                dex_tasks[key] = asyncio.create_task(_run_priority_live_entry_candidates(
                                     supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1, launch_enabled=launch_enabled),
                                     name="sniper-live-dex-entry")
-                            result = await process_live_entry_candidates(
+                            result = await _run_priority_live_entry_candidates(
                                 supabase_request, prefetched_rows=pump_rows,
                                 include_dex=any(
                                     isinstance(candidate, dict)
@@ -2357,8 +2377,49 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             await asyncio.gather(*dex_tasks.values(), return_exceptions=True)
 
 
+async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc, unknown_sell_orders=None):
+    """Run exit readiness and position processing ahead of ordinary DB work."""
+    priority_context = getattr(supabase_request, "priority_context", None)
+    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
+        async with priority_context("sell"):
+            missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+            if missing:
+                return missing, None
+            result = await process_live_exit_positions(
+                supabase_request,
+                unknown_sell_orders=unknown_sell_orders,
+                stale_probe_schedule=stale_probe_schedule,
+                position_snapshot_rpc=position_snapshot_rpc,
+            )
+            return [], result
+    missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+    if missing:
+        return missing, None
+    result = await process_live_exit_positions(
+        supabase_request,
+        unknown_sell_orders=unknown_sell_orders,
+        stale_probe_schedule=stale_probe_schedule,
+        position_snapshot_rpc=position_snapshot_rpc,
+    )
+    return [], result
+
+
+async def _wait_for_live_exit_wake(wake_event: asyncio.Event, timeout: float) -> bool:
+    """Wake an exit sweep early after a fresh Live mark; timeout preserves polling."""
+    try:
+        await asyncio.wait_for(wake_event.wait(), timeout=max(0.01, float(timeout)))
+    except asyncio.TimeoutError:
+        return False
+    wake_event.clear()
+    return True
+
+
 async def live_exit_worker(supabase_request, state) -> None:
     stale_probe_schedule: dict[str, float] = {}
+    wake_event = state.get("_liveExitWakeEvent")
+    if not isinstance(wake_event, asyncio.Event):
+        wake_event = asyncio.Event()
+        state["_liveExitWakeEvent"] = wake_event
     # The status-aware active-only RPC is installed in production. Default to
     # open positions only so parked ledger assets never enter automatic SELL
     # polling; manual SELL of parked assets uses its separate path.
@@ -2374,7 +2435,7 @@ async def live_exit_worker(supabase_request, state) -> None:
         try:
             if not getattr(supabase_request, "db_available", lambda: True)():
                 state["liveExitStatus"] = "paused_database_unavailable"
-                await asyncio.sleep(5)
+                await _wait_for_live_exit_wake(wake_event, 5.0)
                 continue
             if not live_execution_ready():
                 gate = "locked_execution_config"
@@ -2383,19 +2444,18 @@ async def live_exit_worker(supabase_request, state) -> None:
                 gate = "locked_global_switch"
                 state["liveExitStatus"] = gate
             else:
-                missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+                missing, result = await _run_priority_live_exit_sweep(
+                    supabase_request,
+                    stale_probe_schedule=stale_probe_schedule,
+                    position_snapshot_rpc=position_snapshot_rpc,
+                    unknown_sell_orders=state.get("liveUnknownSellOrders"),
+                )
                 state["liveExitMissingDatabaseChecks"] = missing
                 if missing:
                     database_blocked = True
                     gate = "locked_database_migrations"
                     state["liveExitStatus"] = gate
                 else:
-                    result = await process_live_exit_positions(
-                        supabase_request,
-                        unknown_sell_orders=state.get("liveUnknownSellOrders"),
-                        stale_probe_schedule=stale_probe_schedule,
-                        position_snapshot_rpc=position_snapshot_rpc,
-                    )
                     gate = "active"
                     state["liveExitStatus"] = gate
                     state["liveExitLastAt"] = int(time.time() * 1000)
@@ -2423,11 +2483,11 @@ async def live_exit_worker(supabase_request, state) -> None:
             state["liveExitLastError"] = type(exc).__name__
             log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
         if database_blocked:
-            await asyncio.sleep(30.0)
+            await _wait_for_live_exit_wake(wake_event, 30.0)
             continue
         try:
             interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
         except (TypeError, ValueError):
             interval = 5.0
-        await asyncio.sleep(min(10.0, max(5.0, interval)))
+        await _wait_for_live_exit_wake(wake_event, min(10.0, max(5.0, interval)))
 
