@@ -46,7 +46,10 @@ async def _rpc(session, url: str, method: str, params: list, request_id: int):
     return body["result"]
 
 
-async def verify_first_buy_history(launch: dict[str, Any], session, *, state=None, now_ms=None):
+async def verify_first_buy_history(
+    launch: dict[str, Any], session, *, through_signature: str,
+    target_trader: str, state=None, now_ms=None,
+):
     """Return canonical independent BUY events only when the full launch window is covered.
 
     RPC ceiling: one signatures request plus at most eight getBlock requests.
@@ -58,8 +61,10 @@ async def verify_first_buy_history(launch: dict[str, Any], session, *, state=Non
     mint = str(launch.get("mint") or "")
     launch_signature = str(launch.get("signature") or "")
     creator = str(launch.get("creator") or "")
-    if not mint or not launch_signature or not creator:
-        return {"complete": False, "events": [], "reason": "launch_identity_missing", "requests": 0}
+    if not mint or not launch_signature or not creator or not through_signature or not target_trader:
+        return {"complete": False, "events": [], "reason": "launch_or_target_identity_missing", "requests": 0}
+    if through_signature == launch_signature:
+        return {"complete": False, "events": [], "reason": "target_is_launch_transaction", "requests": 0}
     url, provider = _rpc_endpoint()
     if not url:
         return {"complete": False, "events": [], "reason": "rpc_not_configured", "requests": 0}
@@ -78,9 +83,18 @@ async def verify_first_buy_history(launch: dict[str, Any], session, *, state=Non
              if isinstance(row, dict) and row.get("signature") == launch_signature),
             None,
         )
+        target_index = next(
+            (i for i, row in enumerate(signatures)
+             if isinstance(row, dict) and row.get("signature") == through_signature),
+            None,
+        )
         if launch_index is None:
             raise RuntimeError("launch_signature_outside_history_window")
-        relevant = signatures[:launch_index + 1]
+        if target_index is None or target_index >= launch_index:
+            raise RuntimeError("target_signature_outside_launch_window")
+        if signatures[launch_index].get("err") is not None or signatures[target_index].get("err") is not None:
+            raise RuntimeError("launch_or_target_transaction_failed")
+        relevant = signatures[target_index:launch_index + 1]
         slots = sorted({
             int(row["slot"]) for row in relevant
             if isinstance(row, dict) and isinstance(row.get("slot"), int) and row["slot"] >= 0
@@ -96,6 +110,7 @@ async def verify_first_buy_history(launch: dict[str, Any], session, *, state=Non
         for slot in slots:
             if requests >= MAX_HISTORY_RPC_REQUESTS_PER_LAUNCH:
                 raise RuntimeError("history_rpc_budget_exceeded")
+            await asyncio.sleep(0.5)
             block = await _rpc(
                 session, url, "getBlock",
                 [slot, {
@@ -135,6 +150,12 @@ async def verify_first_buy_history(launch: dict[str, Any], session, *, state=Non
         # If the provider truncated the page before the launch event, the check above
         # fails; if any relevant transaction is absent from a block, it fails too.
         found = []
+        launch_block_time = blocks[launch_slot].get("blockTime")
+        try:
+            launch_event_at = int(launch_block_time) * 1000
+        except (TypeError, ValueError, OverflowError):
+            raise RuntimeError("launch_block_time_missing")
+        target_event_seen = False
         for row in relevant:
             signature = row["signature"]
             slot, tx_index, txrow = tx_by_signature[signature]
@@ -154,34 +175,44 @@ async def verify_first_buy_history(launch: dict[str, Any], session, *, state=Non
                 if event.get("is_buy") is not True:
                     continue
                 trader = str(event.get("user") or "")
-                if not trader or trader == creator:
+                if not trader or trader == creator or trader != target_trader:
                     continue
                 normalized = _normalize_pumpfun_log_trade(
                     event, mint, signature, event_index
                 )
                 if not normalized:
                     raise RuntimeError("history_trade_decode_failed")
+                block_time = blocks[slot].get("blockTime")
+                try:
+                    event_at = int(block_time) * 1000
+                except (TypeError, ValueError, OverflowError):
+                    raise RuntimeError("trade_block_time_missing")
                 normalized.update({
                     "slot": slot,
                     "transactionIndex": tx_index,
                     "orderVerified": True,
                     "coverageComplete": True,
-                    # Keep candidate freshness tied to capture time; on-chain order
-                    # comes exclusively from slot/transaction/event indices.
-                    "eventAt": now_ms,
+                    "eventAt": event_at,
                     "source": "helius_first_buy_history",
                 })
                 found.append(normalized)
+                if signature == through_signature and trader == target_trader:
+                    target_event_seen = True
 
+        if not target_event_seen:
+            raise RuntimeError("target_trade_not_decoded")
         found.sort(key=lambda event: (
             int(event["slot"]), int(event["transactionIndex"]), int(event["eventIndex"])
         ))
         state["firstBuyHistoryRpcRequests"] = int(state.get("firstBuyHistoryRpcRequests", 0)) + requests
         state["firstBuyHistoryLastProvider"] = provider
+        if not found:
+            raise RuntimeError("target_wallet_buy_not_found")
         return {"complete": True, "events": found, "reason": None, "requests": requests,
                 "launch_order": {
                     "slot": launch_slot, "transactionIndex": launch_tx_index,
                     "eventIndex": int(launch.get("eventIndex", 0) or 0),
+                    "eventAt": launch_event_at,
                 }}
     except asyncio.CancelledError:
         raise
