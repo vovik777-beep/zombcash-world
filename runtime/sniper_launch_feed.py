@@ -1103,14 +1103,17 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 raise
             except Exception as exc:
                 FEED_STATE["pumpdevConnected"] = False
-                FEED_STATE["pumpdevStatus"] = "reconnecting"
                 FEED_STATE["pumpdevLastError"] = type(exc).__name__
-                if launch_enabled.is_set():
-                    retry_delay = float(backoff)
-                    if getattr(exc, "status", None) == 429:
-                        retry_delay = provider_retry_after_seconds((getattr(exc, "headers", None) or {}).get("Retry-After"), max(30, backoff))
-                    log.warning("[Sniper] PumpDev disconnected (%s); retry in %.0fs", type(exc).__name__, retry_delay)
-                    backoff = min(backoff * 2, 300)
+                if launch_enabled.is_set() and not discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
+                    FEED_STATE["pumpdevStatus"] = "disabled_by_settings"
+                else:
+                    FEED_STATE["pumpdevStatus"] = "reconnecting"
+                    if launch_enabled.is_set():
+                        retry_delay = float(backoff)
+                        if getattr(exc, "status", None) == 429:
+                            retry_delay = provider_retry_after_seconds((getattr(exc, "headers", None) or {}).get("Retry-After"), max(30, backoff))
+                        log.warning("[Sniper] PumpDev disconnected (%s); retry in %.0fs", type(exc).__name__, retry_delay)
+                        backoff = min(backoff * 2, 300)
             finally:
                 if source_guard_task is not None:
                     source_guard_task.cancel()
