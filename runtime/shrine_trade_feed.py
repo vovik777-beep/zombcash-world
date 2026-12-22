@@ -666,7 +666,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     metadata_gate = metadata_gate if metadata_gate is not None else ShrineMetadataGate()
@@ -945,6 +945,12 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             _shrine_record_db_pause(feed_state)
                             return False
                         enqueue_smart_money_trade(normalized, source="shrine")
+                        # Queue the independent Live mark before the slower history write.
+                        if on_trade_event is not None:
+                            try:
+                                await on_trade_event(normalized, "shrine")
+                            except Exception:
+                                feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
                         try:
                             persist_started = time.monotonic()
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
@@ -966,6 +972,14 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             return False
 
                     async def persist_ready_batch(events):
+                        # Live marks use their own bounded lane and must not wait
+                        # behind the historical batch upsert.
+                        if on_trade_event is not None:
+                            for event in events:
+                                try:
+                                    await on_trade_event(event, "shrine")
+                                except Exception:
+                                    feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
                         if not await persist_shrine_trade_batch(events, supabase_request, feed_state):
                             return False
                         for event in events:
