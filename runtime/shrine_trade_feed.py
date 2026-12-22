@@ -666,7 +666,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     metadata_gate = metadata_gate if metadata_gate is not None else ShrineMetadataGate()
@@ -948,6 +948,11 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         try:
                             persist_started = time.monotonic()
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
+                            if on_trade_event is not None:
+                                try:
+                                    await on_trade_event(normalized, "shrine")
+                                except Exception:
+                                    feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
                             observe_shrine_timing(feed_state, "shrineTradePersist", (time.monotonic() - persist_started) * 1000)
                             feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
                             cap_key = "shrineTradeMarketCapPresent" if normalized.get("marketCapSol") is not None else "shrineTradeMarketCapMissing"
@@ -970,6 +975,11 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             return False
                         for event in events:
                             enqueue_smart_money_trade(event, source="shrine")
+                            if on_trade_event is not None:
+                                try:
+                                    await on_trade_event(event, "shrine")
+                                except Exception:
+                                    feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
                         return True
 
                     async def replay_pending(queued, mint, quote):
