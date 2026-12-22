@@ -14,6 +14,7 @@ import aiohttp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supabase_circuit import SupabaseCircuit, supabase_outage_reason
+from supabase_priority import PriorityRequestGate, priority_context, current_priority_name
 
 
 class Clock:
@@ -147,7 +148,8 @@ def transport_namespace(session, clock):
               ClientTimeout=aiohttp.ClientTimeout, log=logging.getLogger(__name__),
               supabase_outage_reason=supabase_outage_reason,
               _SUPABASE_CIRCUIT=SupabaseCircuit(clock=clock),
-              _SUPABASE_SESSION=session, _SUPABASE_REQUEST_LIMIT=asyncio.Semaphore(2))
+              _SUPABASE_SESSION=session, _SUPABASE_REQUEST_GATE=PriorityRequestGate(2),
+              priority_context=priority_context, current_priority_name=current_priority_name)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), ns)
     return ns
 
