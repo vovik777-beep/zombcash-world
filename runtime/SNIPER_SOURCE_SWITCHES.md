@@ -16,7 +16,7 @@ All switches are optional environment variables on the bot host. They default to
 
 The admin-only Live Terminal Settings panel persists four independent branches in
 `sniper_smart_money_source_settings.discovery_sources`. Changes are read by the
-running collectors every five seconds; they do not require a Worker restart.
+A background settings task refreshes the persisted config every five seconds; each collector applies it on its next loop/message check, without a Worker restart.
 
 - **New Launches** — PumpDev and PumpPortal launch-event ingestion (PumpPortal trade messages for already-subscribed mints remain available to position monitoring).
 - **DEX Selection** — active DexScreener profiles and GeckoTerminal new pools.
