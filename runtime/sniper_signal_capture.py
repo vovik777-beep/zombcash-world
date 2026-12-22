@@ -164,7 +164,12 @@ class SignalCapturePolicy:
                     and event.get("coverageComplete") is True
                     and new_order is not None
                 )
-                if new_order is None or new_order >= old_order and not (old_order is None and history_proven):
+                if new_order is None:
+                    return None
+                if old_order is None:
+                    if not history_proven:
+                        return None
+                elif new_order >= old_order:
                     return None
         try:
             event_at = int(event["eventAt"])
