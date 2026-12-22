@@ -96,3 +96,7 @@ async def priority_context(priority: str):
         yield
     finally:
         _current_priority.reset(token)
+
+
+def current_priority_name() -> str:
+    return _current_priority.get()
