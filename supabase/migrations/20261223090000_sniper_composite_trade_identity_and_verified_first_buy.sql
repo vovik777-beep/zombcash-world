@@ -62,6 +62,19 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid='sniper.first_launch_buys'::regclass
+      AND conname='first_launch_buys_slot_indexes_nonnegative'
+  ) THEN
+    ALTER TABLE sniper.first_launch_buys
+      ADD CONSTRAINT first_launch_buys_slot_indexes_nonnegative CHECK (
+        (event_slot IS NULL OR event_slot >= 0)
+        AND (transaction_index IS NULL OR transaction_index >= 0)
+        AND (launch_slot IS NULL OR launch_slot >= 0)
+        AND (launch_transaction_index IS NULL OR launch_transaction_index >= 0)
+      );
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='sniper.first_launch_buys'::regclass
       AND conname='first_launch_buys_order_metadata_consistent'
   ) THEN
     ALTER TABLE sniper.first_launch_buys
