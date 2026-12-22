@@ -10,6 +10,7 @@ MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 FIRST_BUY_MAX_AGE_MS = 25_000
 LAUNCH_MAX_AGE_MS = 60_000
 DEX_WINDOW_MS = 45_000
+DEX_MAX_TOTAL_WINDOW_MS = 180_000
 MAX_TRACKED = 4096
 
 
@@ -21,13 +22,16 @@ class SignalCapturePolicy:
     A small first purchase consumes the first-buy signal too, so a later
     purchase is never misrepresented as the first one.
     """
-    def __init__(self, state, source_enabled, *, now_ms=None):
+    def __init__(self, state, source_enabled, *, now_ms=None,
+                 dex_max_window_ms=DEX_MAX_TOTAL_WINDOW_MS):
         self.state = state
         self.source_enabled = source_enabled
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
+        self.dex_max_window_ms = max(DEX_WINDOW_MS, int(dex_max_window_ms))
         self.launches = OrderedDict()
         self.first = OrderedDict()
         self.dex = OrderedDict()
+        self.dex_started_at = OrderedDict()
 
     @property
     def enabled(self):
@@ -68,14 +72,33 @@ class SignalCapturePolicy:
             self._put(self.launches, mint, dict(launch))
         return mint not in self.first
 
+    def sync_dex_shortlist(self, mints):
+        """Keep raw subscriptions only for the current bounded DEX shortlist."""
+        keep = {str(mint) for mint in mints if MINT_RE.fullmatch(str(mint or ""))}
+        for mint in list(self.dex_started_at):
+            if mint not in keep:
+                self.dex_started_at.pop(mint, None)
+                self.dex.pop(mint, None)
+
     def add_dex(self, mint, source="dexscreener_active"):
         if not self.enabled:
             return True
+        mint = str(mint or "")
         if not (self.state.get("dexLiveCaptureEnabled") is True
                 and self.source_enabled(self.state, "dex_selection", source)
-                and MINT_RE.fullmatch(str(mint or ""))):
+                and MINT_RE.fullmatch(mint)):
             return False
-        self._put(self.dex, mint, (self.now_ms() + DEX_WINDOW_MS, source))
+        now = self.now_ms()
+        started_at = self.dex_started_at.get(mint)
+        if started_at is None:
+            self._put(self.dex_started_at, mint, now)
+            started_at = now
+        elif now - int(started_at) >= self.dex_max_window_ms:
+            # A continuously ranked mint cannot keep raw capture alive forever.
+            self.dex.pop(mint, None)
+            return False
+        deadline = min(now + DEX_WINDOW_MS, int(started_at) + self.dex_max_window_ms)
+        self._put(self.dex, mint, (deadline, source))
         return True
 
     def _position(self, mint):
@@ -84,7 +107,11 @@ class SignalCapturePolicy:
 
     def _dex_active(self, mint):
         deadline, source = self.dex.get(mint, (0, None))
-        return (deadline >= self.now_ms() and self.state.get("dexLiveCaptureEnabled") is True
+        now = self.now_ms()
+        if deadline < now:
+            self.dex.pop(mint, None)
+            return False
+        return (self.state.get("dexLiveCaptureEnabled") is True
                 and self.source_enabled(self.state, "dex_selection", source))
 
     def needs_subscription(self, mint):
