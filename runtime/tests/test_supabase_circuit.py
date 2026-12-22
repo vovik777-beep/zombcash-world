@@ -91,6 +91,13 @@ class CircuitTests(unittest.TestCase):
         self.clock.advance(30)
         self.assertEqual(c.dispatch_delay(token), 0)
 
+    def test_restart_requires_probe_before_database_work(self):
+        c = self.circuit
+        c.require_initial_probe()
+        self.assertFalse(c.available())
+        self.assertIsNotNone(c.claim_probe())
+        self.assertIsNone(c.claim_probe())
+
     def test_only_database_errors_trip(self):
         for status in (401, 408, 429, 500, 502, 503, 504):
             self.assertTrue(supabase_outage_reason(status, ""))
