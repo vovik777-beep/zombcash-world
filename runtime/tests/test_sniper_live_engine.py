@@ -645,7 +645,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(path)
         with patch("sniper_live_engine.live_execution_ready", return_value=True), \
              patch("sniper_live_engine.live_execution_enabled", return_value=True), \
-             patch("sniper_live_engine.asyncio.sleep", side_effect=asyncio.CancelledError):
+             patch("sniper_live_engine._wait_for_live_exit_wake", side_effect=asyncio.CancelledError):
             with self.assertRaises(asyncio.CancelledError):
                 await live_exit_worker(request, state)
         self.assertEqual(state["liveExitStatus"], "active")
