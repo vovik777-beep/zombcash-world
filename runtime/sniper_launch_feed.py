@@ -840,6 +840,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             signal = await first_buy_history_queue.get()
             try:
                 if not capture.enabled or not launch_enabled.is_set():
+                    release_first_buy_claim(signal)
                     continue
                 launch = dict(signal.get("launch") or {})
                 trade = dict(signal.get("trade") or {})
