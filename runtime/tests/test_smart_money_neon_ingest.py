@@ -116,7 +116,7 @@ class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["mint"], mint)
         self.assertIn("gmgn_smart_money", result[0]["source_keys"])
-        self.assertEqual(result[0]["liquidity_usd"], 0)
+        self.assertIsNone(result[0]["liquidity_usd"])
         self.assertFalse(hasattr(discovery, "enqueue_smart_money_candidate"))
 
 
