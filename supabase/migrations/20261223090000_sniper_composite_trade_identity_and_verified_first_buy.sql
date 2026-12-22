@@ -31,6 +31,15 @@ BEGIN
       ADD CONSTRAINT token_trades_transaction_index_nonnegative
       CHECK (transaction_index IS NULL OR transaction_index >= 0);
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='sniper.token_trades'::regclass
+      AND conname='token_trades_event_slot_nonnegative'
+  ) THEN
+    ALTER TABLE sniper.token_trades
+      ADD CONSTRAINT token_trades_event_slot_nonnegative
+      CHECK (event_slot IS NULL OR event_slot >= 0);
+  END IF;
 END $$;
 
 -- Existing rows are already unique by signature, so the composite key is
