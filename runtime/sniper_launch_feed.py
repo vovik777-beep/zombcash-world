@@ -809,12 +809,26 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             try:
                 first_buy_history_queue.put_nowait(signal)
             except asyncio.QueueFull:
-                # Never promote another purchase after history-verification queue loss.
+                # Release only this exact in-memory claim; a later trade can trigger
+                # another bounded history check, which still searches from launch.
+                release_first_buy_claim(signal)
                 FEED_STATE["firstBuyHistoryQueueDrops"] = int(FEED_STATE.get("firstBuyHistoryQueueDrops", 0)) + 1
         wanted = capture.raw_wanted(event.get("mint"))
         if not wanted:
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
         return wanted
+
+    def release_first_buy_claim(signal):
+        trade = signal.get("trade") if isinstance(signal, dict) else None
+        if not isinstance(trade, dict):
+            return
+        mint = str(trade.get("mint") or "")
+        trader = str(trade.get("trader") or "")
+        key = (mint, trader)
+        claim = capture.first.get(key)
+        event_key = (str(trade.get("signature") or ""), int(trade.get("eventIndex", 0) or 0))
+        if claim is not None and claim[0] == event_key:
+            capture.first.pop(key, None)
 
     first_buy_history_mint_windows = {}
 
@@ -849,12 +863,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         state=FEED_STATE,
                     )
                 if result.get("complete") is not True:
+                    release_first_buy_claim(signal)
                     FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
                     continue
                 FEED_STATE["firstBuyHistoryLastError"] = None
                 launch_order = result.get("launch_order") or {}
                 stored_launch = capture.launches.get(str(launch.get("mint") or ""))
                 if not isinstance(stored_launch, dict):
+                    release_first_buy_claim(signal)
                     continue
                 stored_launch.update({
                     "slot": launch_order.get("slot"),
@@ -883,6 +899,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             and claim[1].get("coverageComplete") is True):
                         final_signal = {"launch": dict(stored_launch), "trade": dict(claim[1])}
                 if final_signal is None:
+                    release_first_buy_claim(signal)
                     FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
                     continue
                 try:
