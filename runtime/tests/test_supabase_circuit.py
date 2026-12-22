@@ -38,7 +38,7 @@ class CircuitTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "backoff"):
                 c.admit()
         self.assertEqual(c.snapshot()["suppressedRequests"], 1000)
-        self.clock.advance(59)
+        self.clock.advance(2)
         self.assertIsNone(c.claim_probe())
         self.clock.advance(1)
         probe = c.claim_probe()
@@ -71,12 +71,12 @@ class CircuitTests(unittest.TestCase):
     def test_failed_second_probe_requires_two_new_successes(self):
         c = self.circuit
         c.fail("timeout", c.admit())
-        self.clock.advance(60)
+        self.clock.advance(3)
         c.finish_probe(c.claim_probe(), ok=True)
         self.clock.advance(15)
         c.finish_probe(c.claim_probe(), ok=False)
         self.assertEqual(c.snapshot()["successfulProbes"], 0)
-        self.clock.advance(120)
+        self.clock.advance(30)
         c.finish_probe(c.claim_probe(), ok=True)
         self.assertFalse(c.available())
 
@@ -198,7 +198,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         ns = transport_namespace(session, clock)
         c = ns["_SUPABASE_CIRCUIT"]
         c.fail("timeout", c.admit())
-        clock.advance(60)
+        clock.advance(3)
         # Drive the production probe loop with a virtual clock, no real sleeps.
         sleeps = 0
         async def advance(seconds):
