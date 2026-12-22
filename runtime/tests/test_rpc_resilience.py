@@ -1,0 +1,131 @@
+"""Offline regression tests for RPC failover; no real transaction is sent."""
+import ast
+import asyncio
+import base64
+import json
+import logging
+import os
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch, AsyncMock
+from aiohttp import web
+
+ROOT = Path(__file__).resolve().parents[1]
+NAMES = {"_rpc_providers", "_rpc_outage", "_cooldown_provider", "_rpc_response_once",
+         "_send_signed_rpc", "_simulate_signed_rpc", "LiveExecutionError"}
+
+
+class SyntheticTx:
+    @staticmethod
+    def from_bytes(raw):
+        if raw != b"synthetic-signed-transaction":
+            raise ValueError("unexpected bytes")
+        return SimpleNamespace(signatures=["synthetic-signature"])
+
+
+def load_functions():
+    tree = ast.parse((ROOT / "sniper_execution.py").read_text())
+    nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in NAMES]
+    ns = dict(os=os, time=time, asyncio=asyncio, base64=base64,
+              log=logging.getLogger(__name__), VersionedTransaction=SyntheticTx,
+              _QUICKNODE_COOLDOWN_UNTIL=0., _PROVIDER_COOLDOWN_UNTIL={},
+              _PUBLICNODE_RPC="https://solana-rpc.publicnode.com")
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ROOT/"sniper_execution.py"), "exec"), ns)
+    return ns
+
+
+class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.environment = patch.dict(os.environ, {"HELIUS_RPC_URL":"https://helius.invalid",
+            "QUICKNODE_RPC_URL":"https://quicknode.invalid", "QUICKNODE_AUTH_TOKEN":"test",
+            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid"}, clear=True)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        self.ns = load_functions()
+        self.payload = {"jsonrpc":"2.0","id":1,"method":"sendTransaction",
+                        "params":[base64.b64encode(b"synthetic-signed-transaction").decode(),
+                                  {"encoding":"base64","preflightCommitment":"confirmed"}]}
+        self.signature = "synthetic-signature"
+
+    async def test_exhausted_helius_and_quicknode_use_publicnode_with_same_bytes(self):
+        ns = self.ns
+        calls = []
+        async def call(session,url,headers,payload,**kwargs):
+            calls.append((url,payload))
+            if url.endswith("publicnode.invalid"):
+                return 200, {"result":self.signature}, None
+            return 429, {"error":{"message":"credit limit exceeded"}}, None
+        ns["_rpc_response_once"] = call
+        status, body, name = await ns["_send_signed_rpc"](None,self.payload,self.signature)
+        self.assertEqual((status,name), (200,"publicnode"))
+        self.assertEqual(body["result"],self.signature)
+        self.assertEqual(len(calls),3)
+        self.assertTrue(all(p is self.payload for _,p in calls))
+        self.assertEqual([p[2] for p in ns["_rpc_providers"](broadcast=True)],["publicnode"])
+        self.assertGreater(ns["_PROVIDER_COOLDOWN_UNTIL"]["helius"]-time.monotonic(), 3500)
+
+    async def test_timeout_then_preflight_rejection_remains_unknown(self):
+        ns = self.ns
+        ns["_rpc_response_once"] = AsyncMock(side_effect=[
+            asyncio.TimeoutError(), (200,{"error":{"code":-32002,"message":"simulation failed"}},None)])
+        status, body, _ = await ns["_send_signed_rpc"](None,self.payload,self.signature)
+        self.assertEqual(status,503)
+        self.assertIsNone(body)
+        self.assertEqual(ns["_rpc_response_once"].await_count,2)
+
+    async def test_definitive_rejection_not_retried_by_transport(self):
+        ns = self.ns
+        reject = {"error":{"code":-32002,"message":"simulation failed"}}
+        ns["_rpc_response_once"] = AsyncMock(return_value=(200,reject,None))
+        status, body, _ = await ns["_send_signed_rpc"](None,self.payload,self.signature)
+        self.assertEqual((status,body),(200,reject))
+        self.assertEqual(ns["_rpc_response_once"].await_count,1)
+
+    async def test_wrong_signature_blocked_before_network(self):
+        self.ns["_rpc_response_once"] = AsyncMock()
+        with self.assertRaisesRegex(RuntimeError,"signature_mismatch"):
+            await self.ns["_send_signed_rpc"](None,self.payload,"wrong")
+        self.ns["_rpc_response_once"].assert_not_awaited()
+
+    async def test_simulation_fallback_preserves_payload(self):
+        ns = self.ns
+        simulate = {"method":"simulateTransaction","params":["synthetic",{"sigVerify":True}]}
+        replies = [(429, {"error":{"message":"quota"}}, None),
+                   (429, {"error":{"message":"daily request limit"}}, None),
+                   (200, {"result":{"value":{"err":None}}}, None)]
+        ns["_rpc_response_once"] = AsyncMock(side_effect=replies)
+        result = await ns["_simulate_signed_rpc"](None,simulate,"https://helius.invalid")
+        self.assertIsNone(result["result"]["value"]["err"])
+        self.assertTrue(all(c.args[3] is simulate for c in ns["_rpc_response_once"].await_args_list))
+
+    def test_public_foundation_is_read_only(self):
+        send = self.ns["_rpc_providers"](broadcast=True)
+        read = self.ns["_rpc_providers"](reserve_first=True)
+        self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
+        self.assertEqual([x[2] for x in read],["publicnode","quicknode","helius","solana_public"])
+
+    async def test_disabled_paper_route_does_not_dispatch_handler(self):
+        tree = ast.parse((ROOT/"api_server.py").read_text())
+        node = next(x for x in tree.body if isinstance(x,ast.AsyncFunctionDef) and x.name=="cors_middleware")
+        node.decorator_list = []
+        ns = dict(web=web,os=os,ALLOWED_ORIGIN="https://example.invalid")
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(ROOT/"api_server.py"),"exec"),ns)
+        handler=AsyncMock()
+        request=SimpleNamespace(method="GET",path="/api/sniper/boost-paper",headers={})
+        response=await ns["cors_middleware"](request,handler)
+        self.assertEqual(response.status,503)
+        self.assertEqual(json.loads(response.text)["error"],"paper_runtime_disabled")
+        handler.assert_not_awaited()
+
+    def test_live_only_workers_and_credit_saving_defaults(self):
+        source=(ROOT/"sniper_launch_feed.py").read_text()
+        self.assertIn('paper_runtime_enabled = _source_enabled("SNIPER_PAPER_RUNTIME_ENABLED", False)',source)
+        self.assertIn('not _source_enabled("SNIPER_HELIUS_CREDIT_SAVING", True)',source)
+        self.assertIn('live_entry_worker(supabase_request, FEED_STATE, launch_enabled)',source)
+        self.assertIn('live_exit_worker(supabase_request, FEED_STATE)',source)
+
+
+if __name__ == "__main__":
+    unittest.main()

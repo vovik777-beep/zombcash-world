@@ -1407,18 +1407,21 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         else:
             FEED_STATE["discoveryStatus"] = "disabled_by_config"
             log.warning("[Sniper] Social discovery disabled by SNIPER_SOURCE_SOCIAL_DISCOVERY")
-        application["sniper_discovery_paper_task"] = asyncio.create_task(
-            discovery_paper_worker(supabase_request)
-        )
+        paper_runtime_enabled = _source_enabled("SNIPER_PAPER_RUNTIME_ENABLED", False)
+        if paper_runtime_enabled:
+            application["sniper_discovery_paper_task"] = asyncio.create_task(
+                discovery_paper_worker(supabase_request)
+            )
         application["sniper_smart_money_neon_ingestion_task"] = asyncio.create_task(
             smart_money_neon_ingestion_worker(FEED_STATE)
         )
         application["sniper_smart_money_neon_task"] = asyncio.create_task(
             smart_money_neon_shadow_worker(FEED_STATE)
         )
-        application["shrine_paper_subscription_task"] = asyncio.create_task(
-            paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
-        )
+        if paper_runtime_enabled:
+            application["shrine_paper_subscription_task"] = asyncio.create_task(
+                paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
+            )
         application["shrine_trade_feed_tasks"] = [
             asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index]), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
@@ -1434,7 +1437,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["publicnodeEnabled"] = False
             FEED_STATE["publicnodeStatus"] = "disabled_by_config"
             log.warning("[Sniper] PublicNode Yellowstone disabled by SNIPER_SOURCE_PUBLICNODE_YELLOWSTONE")
-        if _source_enabled("SNIPER_SOURCE_HELIUS", True):
+        if (not _source_enabled("SNIPER_HELIUS_CREDIT_SAVING", True)
+                and _source_enabled("SNIPER_SOURCE_HELIUS", True)):
             application["helius_trade_feed_task"] = asyncio.create_task(
                 helius_trade_worker(
                     launch_enabled, helius_active_mints, helius_mints_changed,
@@ -1446,11 +1450,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["heliusEnabled"] = False
             FEED_STATE["heliusConnected"] = False
             FEED_STATE["heliusError"] = "disabled_by_config"
-            log.warning("[Sniper] Helius trade source disabled by SNIPER_SOURCE_HELIUS")
-        application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
-        application["sniper_paper_price_feed_task"] = asyncio.create_task(
-            paper_price_mark_worker(supabase_request, FEED_STATE)
-        )
+            log.info("[Sniper] Optional Helius trade stream disabled (credit-saving mode); execution RPC remains enabled")
+        if paper_runtime_enabled:
+            application["sniper_paper_watchdog_task"] = asyncio.create_task(paper_position_watchdog())
+            application["sniper_paper_price_feed_task"] = asyncio.create_task(
+                paper_price_mark_worker(supabase_request, FEED_STATE)
+            )
+        else:
+            FEED_STATE["paperEngineStatus"] = "disabled_by_config"
+            log.info("[Sniper] Paper-only workers disabled; LIVE entry, exits and reconciliation remain independent")
         application["sniper_live_price_feed_task"] = asyncio.create_task(
             live_price_mark_worker(supabase_request, FEED_STATE)
         )
