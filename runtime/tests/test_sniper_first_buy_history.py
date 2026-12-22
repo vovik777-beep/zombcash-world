@@ -20,12 +20,14 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     def _block(self, signature, block_time, tx_index, logs=None):
         rows = [
-            {"transaction": {"signatures": [f"other-{index}"]},
+            {"transaction": {"signatures": [f"other-{index}"],
+                            "message": {"accountKeys": [f"other-key-{index}"]}},
              "meta": {"err": None, "logMessages": []}}
             for index in range(tx_index)
         ]
         rows.append({
-            "transaction": {"signatures": [signature]},
+            "transaction": {"signatures": [signature],
+                            "message": {"accountKeys": [MINT]}},
             "meta": {"err": None, "logMessages": logs or []},
         })
         return {"blockTime": block_time, "transactions": rows}
