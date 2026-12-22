@@ -413,8 +413,11 @@ def normalize_shrine_new_token(payload, now_ms=None):
             "slot": _nonnegative_event_index(payload.get("slot")),
             "transactionIndex": _nonnegative_event_index(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))),
             "eventIndex": _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) or 0,
-            "orderVerified": all(_nonnegative_event_index(payload.get(k)) is not None for k in ("slot", "transactionIndex"))
-                and _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) is not None,
+            "orderVerified": (
+                _nonnegative_event_index(payload.get("slot")) is not None
+                and _nonnegative_event_index(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))) is not None
+                and _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) is not None
+            ),
             "coverageComplete": payload.get("coverageComplete") is True,
             "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
         },
