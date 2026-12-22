@@ -3,7 +3,14 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events
+from sniper_discovery_feed import _is_missing_rpc_error, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events
+
+
+def test_first_launch_retry_detects_missing_rpc_without_misclassifying_other_errors():
+    assert _is_missing_rpc_error(RuntimeError("HTTP=404: function not found"))
+    assert _is_missing_rpc_error(RuntimeError("PGRST202: Could not find the function"))
+    assert not _is_missing_rpc_error(RuntimeError("HTTP=500: internal error"))
+    assert not _is_missing_rpc_error(RuntimeError("429 rate_limited"))
 
 
 def test_remember_stamps_each_source_observation_independently():
