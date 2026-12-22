@@ -763,37 +763,61 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         FEED_STATE["tradeBatchQueueSize"] = trade_event_queue.qsize()
 
     async def live_trade_mark_worker() -> None:
-        """Apply fresh feed prices only to the cached set of open Live mints."""
+        """Coalesce bursts and mark only the cached set of open Live mints."""
         while True:
-            event = await live_mark_event_queue.get()
-            started_ms = int(time.time() * 1000)
+            first = await live_mark_event_queue.get()
+            batch = [first]
+            deadline = asyncio.get_running_loop().time() + 0.025
+            while len(batch) < 64:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    batch.append(await asyncio.wait_for(live_mark_event_queue.get(), timeout=remaining))
+                except asyncio.TimeoutError:
+                    break
             try:
-                if not launch_enabled.is_set() or not isinstance(event, dict):
+                if not launch_enabled.is_set():
                     continue
-                protected = FEED_STATE.get("_shrineProtectedMints", ())
+                protected = set(FEED_STATE.get("_shrineProtectedMints", ()))
                 protected_at = float(FEED_STATE.get("_shrineProtectedMintsAt", 0) or 0)
                 if time.monotonic() - protected_at > 90.0:
-                    FEED_STATE["livePriceEventStaleCacheDrops"] = int(FEED_STATE.get("livePriceEventStaleCacheDrops", 0)) + 1
+                    FEED_STATE["livePriceEventStaleCacheDrops"] = int(FEED_STATE.get("livePriceEventStaleCacheDrops", 0)) + len(batch)
                     continue
-                mint = str(event.get("mint") or "")
-                if mint not in protected:
-                    continue
-                mark = normalize_trade_feed_paper_mark(event, mint, started_ms)
-                if mark is None:
-                    FEED_STATE["livePriceEventInvalid"] = int(FEED_STATE.get("livePriceEventInvalid", 0)) + 1
-                    continue
-                saved = await _save_live_price_mark(supabase_request, mark)
-                if saved:
-                    FEED_STATE["livePriceEventMarks"] = int(FEED_STATE.get("livePriceEventMarks", 0)) + saved
-                    FEED_STATE["livePriceEventLastLatencyMs"] = max(0, int(time.time() * 1000) - int(mark["observedAt"]))
-                    FEED_STATE["livePriceEventLastAt"] = int(time.time() * 1000)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                FEED_STATE["livePriceEventErrors"] = int(FEED_STATE.get("livePriceEventErrors", 0)) + 1
-                log.debug("[Sniper] Event-driven Live price mark deferred (%s)", type(exc).__name__)
+                # One latest event per open mint prevents a busy token from
+                # generating a DB write for every websocket trade.
+                latest_by_mint = {}
+                for event in batch:
+                    if not isinstance(event, dict):
+                        continue
+                    mint = str(event.get("mint") or "")
+                    if mint not in protected:
+                        continue
+                    stamp = int(_safe_number(event.get("eventAt")) or 0)
+                    previous = latest_by_mint.get(mint)
+                    if previous is None or stamp >= int(_safe_number(previous.get("eventAt")) or 0):
+                        latest_by_mint[mint] = event
+                for mint, event in latest_by_mint.items():
+                    try:
+                        now_ms = int(time.time() * 1000)
+                        mark = normalize_trade_feed_paper_mark(event, mint, now_ms)
+                        if mark is None:
+                            FEED_STATE["livePriceEventInvalid"] = int(FEED_STATE.get("livePriceEventInvalid", 0)) + 1
+                            continue
+                        saved = await _save_live_price_mark(supabase_request, mark)
+                        if saved:
+                            FEED_STATE["livePriceEventMarks"] = int(FEED_STATE.get("livePriceEventMarks", 0)) + saved
+                            FEED_STATE["livePriceEventLastLatencyMs"] = max(0, int(time.time() * 1000) - int(mark["observedAt"]))
+                            FEED_STATE["livePriceEventLastAt"] = int(time.time() * 1000)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        FEED_STATE["livePriceEventErrors"] = int(FEED_STATE.get("livePriceEventErrors", 0)) + 1
+                        log.debug("[Sniper] Event-driven Live price mark deferred (%s)", type(exc).__name__)
             finally:
-                live_mark_event_queue.task_done()
+                for _ in batch:
+                    live_mark_event_queue.task_done()
+
 
     async def persist_launch(event: dict) -> None:
         source = str(event.get("source") or event.get("eventSource") or "unknown")[:32]
