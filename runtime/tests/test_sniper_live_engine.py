@@ -5,6 +5,7 @@ from pathlib import Path
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
+from contextlib import asynccontextmanager
 
 from sniper_live_engine import (
     LIVE_ENTRY_DATABASE_CHECKS,
@@ -24,6 +25,8 @@ from sniper_live_engine import (
     _effective_stop_loss_trigger_pct,
     _select_live_entry_candidates,
     _live_database_missing_checks,
+    _run_priority_live_entry_candidates,
+    _run_priority_live_sell,
     live_entry_worker,
     live_exit_worker,
     manual_close_live_position,
@@ -38,6 +41,55 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_exit_wake_event_returns_early_and_clears_signal(self):
+        from sniper_live_engine import _wait_for_live_exit_wake
+
+        wake = asyncio.Event()
+        wake.set()
+        woke = await _wait_for_live_exit_wake(wake, 5.0)
+        self.assertTrue(woke)
+        self.assertFalse(wake.is_set())
+
+    async def test_live_exit_wake_event_keeps_timeout_polling_fallback(self):
+        from sniper_live_engine import _wait_for_live_exit_wake
+
+        wake = asyncio.Event()
+        woke = await _wait_for_live_exit_wake(wake, 0.01)
+        self.assertFalse(woke)
+
+    async def test_live_entry_and_emergency_sell_use_distinct_priorities(self):
+        priorities = []
+
+        @asynccontextmanager
+        async def priority_context(priority):
+            priorities.append(priority)
+            yield
+
+        async def fake_request(*args, **kwargs):
+            return None
+
+        fake_request.priority_context = priority_context
+        with patch("sniper_live_engine.process_live_entry_candidates", new=AsyncMock(return_value={"submitted": 0})) as entry:
+            await _run_priority_live_entry_candidates(fake_request, include_dex=True)
+            entry.assert_awaited_once_with(fake_request, include_dex=True)
+
+        with patch("sniper_live_engine._submit_live_sell_in_chunks", new=AsyncMock(return_value={"status": "confirmed"})) as sell:
+            result = await _run_priority_live_sell(
+                fake_request, emergency=True, telegram_id=1, position_id="p", mint=MINT,
+                initial_quantity=Decimal("1"),
+            )
+            self.assertEqual(result["status"], "confirmed")
+            sell.assert_awaited_once()
+
+        with patch("sniper_live_engine._submit_live_sell_in_chunks", new=AsyncMock(return_value={"status": "confirmed"})) as sell:
+            await _run_priority_live_sell(
+                fake_request, emergency=False, telegram_id=1, position_id="p", mint=MINT,
+                initial_quantity=Decimal("1"),
+            )
+            sell.assert_awaited_once()
+
+        self.assertEqual(priorities, ["buy", "emergency_sell", "sell"])
+
     def test_live_candidate_batch_preserves_sql_mux_order_before_limit(self):
         # The SQL MUX order is authoritative: a fresh lower-ranked source must
         # not be displaced by older candidates due to attribution profitability.
