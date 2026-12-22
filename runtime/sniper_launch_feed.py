@@ -21,6 +21,7 @@ from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
+from sniper_first_buy_history import verify_first_buy_history
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -249,6 +250,14 @@ FEED_STATE = {
     "discoveryCandidatesStored": 0,
     "discoverySubscriptionsQueued": 0,
     "discoveryMetricsUpdated": 0,
+    "firstBuyHistoryChecks": 0,
+    "firstBuyHistoryVerified": 0,
+    "firstBuyHistoryIncomplete": 0,
+    "firstBuyHistoryNoTargetBuy": 0,
+    "firstBuyHistoryQueueDrops": 0,
+    "firstBuyHistoryRpcRequests": 0,
+    "firstBuyHistoryLastError": None,
+    "firstBuyHistoryLastProvider": None,
 }
 
 
@@ -708,6 +717,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     live_mark_event_queue = asyncio.Queue(maxsize=1000)
     launch_event_queue = asyncio.Queue(maxsize=2000)
     first_buy_queue = asyncio.Queue(maxsize=256)
+    first_buy_history_queue = asyncio.Queue(maxsize=256)
     position_mint_queues = [asyncio.Queue(maxsize=40) for _ in shrine_mint_queues]
     capture = SignalCapturePolicy(FEED_STATE, discovery_source_enabled)
 
@@ -797,14 +807,77 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             if not (trade.get("coverageComplete") is True and launch.get("coverageComplete") is True):
                 FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
             try:
-                first_buy_queue.put_nowait(signal)
+                first_buy_history_queue.put_nowait(signal)
             except asyncio.QueueFull:
-                # Never promote another purchase after queue loss.
-                FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
+                # Never promote another purchase after history-verification queue loss.
+                FEED_STATE["firstBuyHistoryQueueDrops"] = int(FEED_STATE.get("firstBuyHistoryQueueDrops", 0)) + 1
         wanted = capture.raw_wanted(event.get("mint"))
         if not wanted:
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
         return wanted
+
+    async def first_buy_history_worker():
+        # One serial worker; the verifier caps each wallet check at 9 RPC calls
+        # and paces block requests. No history work is done in the trade hot path.
+        while True:
+            signal = await first_buy_history_queue.get()
+            try:
+                if not capture.enabled or not launch_enabled.is_set():
+                    continue
+                launch = dict(signal.get("launch") or {})
+                trade = dict(signal.get("trade") or {})
+                FEED_STATE["firstBuyHistoryChecks"] = int(FEED_STATE.get("firstBuyHistoryChecks", 0)) + 1
+                async with ClientSession(timeout=ClientTimeout(total=90, connect=5)) as session:
+                    result = await verify_first_buy_history(
+                        launch, session,
+                        through_signature=str(trade.get("signature") or ""),
+                        target_trader=str(trade.get("trader") or ""),
+                        state=FEED_STATE,
+                    )
+                if result.get("complete") is not True:
+                    FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
+                    continue
+                launch_order = result.get("launch_order") or {}
+                stored_launch = capture.launches.get(str(launch.get("mint") or ""))
+                if not isinstance(stored_launch, dict):
+                    continue
+                stored_launch.update({
+                    "slot": launch_order.get("slot"),
+                    "transactionIndex": launch_order.get("transactionIndex"),
+                    "eventIndex": launch_order.get("eventIndex", 0),
+                    "eventAt": launch_order.get("eventAt", stored_launch.get("eventAt")),
+                    "orderVerified": True,
+                    "coverageComplete": True,
+                })
+                events = result.get("events") or []
+                if not events:
+                    FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
+                    continue
+                # The verifier returns the wallet's chronologically earliest BUY
+                # from launch through the observed transaction, not merely the
+                # first event received by a websocket.
+                verified = events[0]
+                verified["coverageComplete"] = True
+                final_signal = capture.first_buy(verified)
+                if final_signal is None:
+                    FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
+                    continue
+                try:
+                    first_buy_queue.put_nowait(final_signal)
+                    FEED_STATE["firstBuyHistoryVerified"] = int(FEED_STATE.get("firstBuyHistoryVerified", 0)) + 1
+                    FEED_STATE["firstBuyCoverageIncomplete"] = max(
+                        0, int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) - 1
+                    )
+                except asyncio.QueueFull:
+                    FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
+                FEED_STATE["firstBuyHistoryLastError"] = type(exc).__name__
+                log.warning("[Sniper] First-buy history verification failed (%s)", type(exc).__name__)
+            finally:
+                first_buy_history_queue.task_done()
 
     async def live_position_subscription_worker():
         # Position prices/SELL protection are independent of entry-source switches.
@@ -1755,6 +1828,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_trade_mark_worker(), name="sniper-live-trade-price-marks"
         )
         application["sniper_first_buy_capture_task"] = asyncio.create_task(first_buy_capture_worker())
+        application["sniper_first_buy_history_task"] = asyncio.create_task(
+            first_buy_history_worker(), name="sniper-first-buy-history-verifier"
+        )
         application["sniper_live_position_subscription_task"] = asyncio.create_task(live_position_subscription_worker())
         application["sniper_trade_batch_persist_task"] = asyncio.create_task(
             _batch_persist_worker(trade_event_queue, "sniper_trade_upsert_batch", "trade"),
