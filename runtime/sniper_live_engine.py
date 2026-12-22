@@ -2351,6 +2351,33 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             await asyncio.gather(*dex_tasks.values(), return_exceptions=True)
 
 
+async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc):
+    """Run exit readiness and position processing ahead of ordinary DB work."""
+    priority_context = getattr(supabase_request, "priority_context", None)
+    if callable(priority_context):
+        async with priority_context("sell"):
+            missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+            if missing:
+                return missing, None
+            result = await process_live_exit_positions(
+                supabase_request,
+                unknown_sell_orders=None,
+                stale_probe_schedule=stale_probe_schedule,
+                position_snapshot_rpc=position_snapshot_rpc,
+            )
+            return [], result
+    missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+    if missing:
+        return missing, None
+    result = await process_live_exit_positions(
+        supabase_request,
+        unknown_sell_orders=None,
+        stale_probe_schedule=stale_probe_schedule,
+        position_snapshot_rpc=position_snapshot_rpc,
+    )
+    return [], result
+
+
 async def live_exit_worker(supabase_request, state) -> None:
     stale_probe_schedule: dict[str, float] = {}
     # The status-aware active-only RPC is installed in production. Default to
@@ -2377,19 +2404,17 @@ async def live_exit_worker(supabase_request, state) -> None:
                 gate = "locked_global_switch"
                 state["liveExitStatus"] = gate
             else:
-                missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
+                missing, result = await _run_priority_live_exit_sweep(
+                    supabase_request,
+                    stale_probe_schedule=stale_probe_schedule,
+                    position_snapshot_rpc=position_snapshot_rpc,
+                )
                 state["liveExitMissingDatabaseChecks"] = missing
                 if missing:
                     database_blocked = True
                     gate = "locked_database_migrations"
                     state["liveExitStatus"] = gate
                 else:
-                    result = await process_live_exit_positions(
-                        supabase_request,
-                        unknown_sell_orders=state.get("liveUnknownSellOrders"),
-                        stale_probe_schedule=stale_probe_schedule,
-                        position_snapshot_rpc=position_snapshot_rpc,
-                    )
                     gate = "active"
                     state["liveExitStatus"] = gate
                     state["liveExitLastAt"] = int(time.time() * 1000)
