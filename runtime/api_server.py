@@ -2718,6 +2718,9 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     if reason:
                         _record_supabase_outage(reason, generation)
                         raise RuntimeError("Supabase timeout backoff active")
+                    if path == "rpc/sniper_signal_capture_config" and response.status == 404:
+                        # The staged worker can run against a pre-migration schema.
+                        raise RuntimeError("signal_capture_rpc_missing")
                     log.warning("Supabase request rejected: method=%s path=%s HTTP=%s",
                                 method, path.split("?", 1)[0], response.status)
                     raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")

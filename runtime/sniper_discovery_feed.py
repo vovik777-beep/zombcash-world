@@ -145,12 +145,36 @@ def discovery_source_enabled(feed_state, branch: str, source=None) -> bool:
 async def discovery_source_settings_worker(supabase_request, feed_state, *, interval=5):
     """Refresh persisted Discovery switches for all collectors without restarting workers."""
     while True:
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            await asyncio.sleep(max(5, interval))
+            continue
         try:
-            rows = await supabase_request(
-                "GET", "sniper_smart_money_source_settings",
-                params={"select": "discovery_sources,updated_at", "singleton": "eq.true", "limit": "1"},
-            )
-            row = rows[0] if isinstance(rows, list) and rows else {}
+            if (feed_state.get("_signalCaptureRpcMissing") is True
+                    and time.monotonic() >= float(feed_state.get("_signalCaptureRpcRetryAt", 0))):
+                feed_state["_signalCaptureRpcMissing"] = False
+            if feed_state.get("_signalCaptureRpcMissing") is not True:
+                try:
+                    row = await supabase_request("POST", "rpc/sniper_signal_capture_config", payload={})
+                    if not isinstance(row, dict):
+                        raise RuntimeError("signal_capture_config_unavailable")
+                    feed_state["firstBuyOnlyEnabled"] = row.get("first_buy_only_enabled") is True
+                    feed_state["dexLiveCaptureEnabled"] = row.get("dex_live_enabled") is True
+                except Exception as rpc_error:
+                    # A pre-migration server uses the original read, probing at
+                    # most once/minute so deployment can finish without a restart.
+                    error = str(rpc_error).lower()
+                    if not any(marker in error for marker in ("pgrst202", "404", "could not find the function", "signal_capture_rpc_missing")):
+                        raise
+                    feed_state["_signalCaptureRpcMissing"] = True
+                    feed_state["_signalCaptureRpcRetryAt"] = time.monotonic() + 60
+            if feed_state.get("_signalCaptureRpcMissing") is True:
+                rows = await supabase_request(
+                    "GET", "sniper_smart_money_source_settings",
+                    params={"select": "discovery_sources,updated_at", "singleton": "eq.true", "limit": "1"},
+                )
+                row = rows[0] if isinstance(rows, list) and rows else {}
+                feed_state["firstBuyOnlyEnabled"] = False
+                feed_state["dexLiveCaptureEnabled"] = False
             feed_state["discoverySourceSettings"] = _discovery_settings_normalize(
                 row.get("discovery_sources") if isinstance(row, dict) else None
             )
@@ -547,6 +571,8 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
 
 def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False):
     """Preserve the old aggregate subscription budget; reserve capacity for each feed."""
+    if feed_state.get("firstBuyOnlyEnabled") is True:
+        return 0
     now_mono = time.monotonic()
     now_ms = int(time.time() * 1000)
     for mint, until in list(_DISCOVERY_SUBSCRIPTION_UNTIL.items()):
@@ -590,7 +616,7 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
     headers = {"User-Agent": "ZombieCash-SocialDiscovery/1.0", "accept": "application/json"}
     while True:
         started = time.monotonic()
-        if not launch_enabled.is_set():
+        if not launch_enabled.is_set() or not getattr(supabase_request, "db_available", lambda: True)():
             await asyncio.sleep(GMGN_FAST_POLL_SECONDS)
             continue
         if not _source_enabled("GMGN_TG_ENABLED", True) or not discovery_source_enabled(feed_state, "telegram_social", "gmgn_telegram"):
@@ -684,6 +710,10 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                 await asyncio.wait_for(launch_enabled.wait(), timeout=10)
             except asyncio.TimeoutError:
                 continue
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            feed_state["discoveryStatus"] = "paused_database_unavailable"
+            await asyncio.sleep(15)
+            continue
         try:
             bucket = {}
             stats = {}
@@ -698,7 +728,7 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                     source_tasks.append(_load_telegram_rss(session, bucket, stats, feed_state))
                 else:
                     stats["telegram_public"] = "disabled"
-                if _source_enabled("SNIPER_SOURCE_GECKOTERMINAL", True) and discovery_source_enabled(feed_state, "dex_selection", "geckoterminal_new_pools"):
+                if _source_enabled("SNIPER_SOURCE_GECKOTERMINAL", True) and discovery_source_enabled(feed_state, "dex_selection", "geckoterminal_new_pools") and (feed_state.get("firstBuyOnlyEnabled") is not True or feed_state.get("dexLiveCaptureEnabled") is True):
                     source_tasks.append(_load_gecko_new_pools(session, bucket, stats, feed_state))
                 else:
                     stats["geckoterminal_new_pools"] = "disabled"

@@ -45,3 +45,31 @@ kill switches and can still disable a source regardless of the database setting.
 - Disabling discovery does not delete historical candidate rows.
 - GMGN has a separate Telegram listener process, but at runtime it now follows the shared Auto Sniper pause event; the API rejects late GMGN events while paused.
 - Live execution and order reconciliation are intentionally not switched off by source controls. Auto Sniper PAUSE blocks new Live BUY candidate submissions while preserving SELL/TP/SL monitoring, fill/order reconciliation, parked-position recovery, and approved SOL rent-reclaim processing.
+
+## Bounded LIVE market capture (staged migration)
+
+Migration `20261222201000_sniper_first_launch_signal_capture.sql` adds disabled-by-default
+`first_buy_only_enabled` to the existing Discovery configuration singleton. Apply the
+migration, deploy the matching runtime, verify the config RPC and the worker health,
+then set the flag true. It is automatically ineffective if an enabled Paper-mode account
+exists. Rollback: set the flag false and wait for the five-second settings refresh;
+the original SQL New Launches candidate logic is retained. The DB schema may stay.
+
+- Actual New Launches creation and its first **observed independent buy** only.
+  A small first buy still consumes the one-per-mint claim; later buys are not
+  relabeled as first buys. Creator's initial purchase is not an independent buy.
+- Only first purchases of at least 0.2 SOL request a compact DexScreener snapshot.
+  Missing or delayed metrics produce no eligible entry. Aggregate transaction counts
+  are not unique-wallet counts. Existing 1,800 USD cap is kept; the high-cap
+  expansion is intentionally not used because the independent-wallet checks are
+  no longer present. The runtime's pre-existing 15s live entry age remains in force.
+- Boost / Listing and GMGN aggregate observations continue; no trade subscription
+  starts solely for these observations. DEX Selection uses a small top-four cohort
+  (45-second raw tick window) only while its branch and LIVE opt-in are enabled.
+- Live positions remain protected; price marks and SELL, reconciliation, execution
+  checks, account limits, TP/SL and wallet state are not changed.
+- If Supabase is unavailable, candidate collection pauses instead of repeatedly
+  queuing stale market writes. The existing circuit / SELL priority is retained.
+- Verify `firstBuyOnlyEnabled`, `firstBuySignalsCaptured`,
+  `firstBuyAggregatorSnapshots`, `marketTicksFiltered`, `firstBuyCaptureErrors`
+  and position-price updates in runtime status before leaving the flag enabled.
