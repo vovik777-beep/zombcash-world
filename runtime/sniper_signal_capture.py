@@ -14,12 +14,12 @@ MAX_TRACKED = 4096
 
 
 class SignalCapturePolicy:
-    """First external BUY for new launches; short raw window only for active DEX and positions.
+    """First independent BUY per wallet and mint; bounded capture for new launches.
 
-    The mode is enabled by a database-backed deployment flag. A restart may
-    rediscover a mint; the server uses a one-per-mint idempotency key.
-    A small first purchase consumes the first-buy signal too, so a later
-    purchase is never misrepresented as the first one.
+    Each wallet's earliest BUY is a separate signal. A small first purchase
+    consumes that wallet's claim; another wallet may still produce its own
+    first-entry signal for the same mint. Canonical ordering may replace a
+    later observation, but unknown ordering never promotes a later buy.
     """
     def __init__(self, state, source_enabled, *, now_ms=None):
         self.state = state
@@ -79,7 +79,8 @@ class SignalCapturePolicy:
                   and launch.get("coverageComplete") is True
                   and current.get("orderVerified") is True):
                 current["coverageComplete"] = True
-        return mint not in self.first
+        # Keep the launch subscription alive for other wallets' first buys.
+        return True
 
     def add_dex(self, mint, source="dexscreener_active"):
         if not self.enabled:
@@ -106,7 +107,7 @@ class SignalCapturePolicy:
         if self._position(mint) or self._dex_active(mint):
             return True
         launch = self.launches.get(mint)
-        return bool(launch and mint not in self.first and self._source_on(launch)
+        return bool(launch and self._source_on(launch)
                     and self.now_ms() - int(launch["eventAt"]) <= LAUNCH_MAX_AGE_MS)
 
     def raw_wanted(self, mint):
@@ -130,8 +131,10 @@ class SignalCapturePolicy:
                 return None
         except (TypeError, ValueError, OverflowError):
             return None
+        # The claim is scoped to the buyer wallet, not globally to the mint.
+        wallet_key = (mint, str(event["trader"]))
         event_key = (str(event["signature"]), event_index)
-        existing = self.first.get(mint)
+        existing = self.first.get(wallet_key)
         if existing is not None:
             existing_key, existing_event = existing
             if event_key == existing_key:
@@ -168,6 +171,6 @@ class SignalCapturePolicy:
                 or not now - FIRST_BUY_MAX_AGE_MS <= event_at <= now + 2_000
                 or not int(launch["eventAt"]) <= event_at <= int(launch["eventAt"]) + LAUNCH_MAX_AGE_MS):
             return None
-        self._put(self.first, mint, (event_key, dict(event)))
+        self._put(self.first, wallet_key, (event_key, dict(event)))
         return {"launch": dict(launch), "trade": dict(event)}
 
