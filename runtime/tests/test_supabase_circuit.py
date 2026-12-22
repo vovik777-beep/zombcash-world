@@ -28,7 +28,7 @@ class Clock:
 class CircuitTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
-        self.circuit = SupabaseCircuit(clock=self.clock)
+        self.circuit = SupabaseCircuit(clock=self.clock, jitter_ratio=0.0)
 
     def test_cooldown_single_probe_and_two_confirmations(self):
         c = self.circuit
@@ -99,6 +99,21 @@ class CircuitTests(unittest.TestCase):
         self.assertIsNotNone(c.claim_probe())
         self.assertIsNone(c.claim_probe())
 
+    def test_backoff_and_confirmation_delays_have_bounded_jitter(self):
+        low = SupabaseCircuit(clock=self.clock, jitter_ratio=0.1, random_fn=lambda: 0.0)
+        high = SupabaseCircuit(clock=self.clock, jitter_ratio=0.1, random_fn=lambda: 1.0)
+
+        low.fail("timeout", low.admit())
+        high.fail("timeout", high.admit())
+        self.assertEqual(low.snapshot()["retryInSeconds"], 54)
+        self.assertEqual(high.snapshot()["retryInSeconds"], 66)
+
+        self.clock.advance(54)
+        probe = low.claim_probe()
+        self.assertIsNotNone(probe)
+        low.finish_probe(probe, ok=True)
+        self.assertEqual(low.snapshot()["retryInSeconds"], 14)
+
     def test_only_database_errors_trip(self):
         for status in (401, 408, 429, 500, 502, 503, 504):
             self.assertTrue(supabase_outage_reason(status, ""))
@@ -147,7 +162,7 @@ def transport_namespace(session, clock):
     ns = dict(asyncio=asyncio, os=os, time=time, json=json, aiohttp=aiohttp,
               ClientTimeout=aiohttp.ClientTimeout, log=logging.getLogger(__name__),
               supabase_outage_reason=supabase_outage_reason,
-              _SUPABASE_CIRCUIT=SupabaseCircuit(clock=clock),
+              _SUPABASE_CIRCUIT=SupabaseCircuit(clock=clock, jitter_ratio=0.0),
               _SUPABASE_SESSION=session, _SUPABASE_REQUEST_GATE=PriorityRequestGate(2),
               priority_context=priority_context, current_priority_name=current_priority_name)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), ns)

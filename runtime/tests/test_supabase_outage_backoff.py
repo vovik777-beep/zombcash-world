@@ -11,7 +11,7 @@ class SupabaseOutageBackoffTests(unittest.TestCase):
 
     def test_timeout_backoff_is_exponential_and_longer_than_a_single_poll_cycle(self):
         now = [0.]
-        c = SupabaseCircuit(clock=lambda: now[0])
+        c = SupabaseCircuit(clock=lambda: now[0], jitter_ratio=0.0)
         self.assertTrue(c.fail("test", c.admit()))
         self.assertEqual(c.snapshot()["retryInSeconds"], 60)
         for previous, expected in ((60, 120), (120, 240), (240, 480), (480, 600), (600, 600)):

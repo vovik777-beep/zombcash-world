@@ -1,17 +1,23 @@
 """Single-process fail-closed Supabase circuit (no mutation replay)."""
 import json
 import math
+import random
 import time
 
 
 class SupabaseCircuit:
     def __init__(self, *, clock=time.monotonic, initial_delay=60.0,
-                 max_delay=600.0, confirmation_delay=15.0, ramp_seconds=30.0):
+                 max_delay=600.0, confirmation_delay=15.0, ramp_seconds=30.0,
+                 jitter_ratio=0.1, random_fn=random.random):
+        if not isinstance(jitter_ratio, (int, float)) or not 0 <= jitter_ratio <= 0.5:
+            raise ValueError("jitter_ratio must be between zero and 0.5")
         self.clock = clock
         self.initial_delay = initial_delay
         self.max_delay = max_delay
         self.confirmation_delay = confirmation_delay
         self.ramp_seconds = ramp_seconds
+        self.jitter_ratio = float(jitter_ratio)
+        self.random_fn = random_fn
         self.generation = 0
         self.state = "closed"
         self.due = 0.0
@@ -21,6 +27,17 @@ class SupabaseCircuit:
         self.suppressed = 0
         self.ramp_until = 0.0
         self.next_dispatch = 0.0
+
+    def _jittered_delay(self, seconds):
+        if self.jitter_ratio <= 0:
+            return float(seconds)
+        try:
+            sample = float(self.random_fn())
+        except (TypeError, ValueError, OverflowError):
+            sample = 0.5
+        sample = min(1.0, max(0.0, sample))
+        factor = 1.0 + self.jitter_ratio * (2.0 * sample - 1.0)
+        return max(1.0, float(seconds) * factor)
 
     def require_initial_probe(self):
         """After restart verify a DB round-trip before running any workload."""
@@ -44,7 +61,7 @@ class SupabaseCircuit:
         self.state = "open"
         self.reason = reason
         self.good_probes = 0
-        self.due = self.clock() + self.delay
+        self.due = self.clock() + self._jittered_delay(self.delay)
         self.next_dispatch = 0.0
         return True
 
@@ -61,14 +78,14 @@ class SupabaseCircuit:
         if not ok:
             self.good_probes = 0
             self.delay = min(self.max_delay, self.delay * 2)
-            self.due = now + self.delay
+            self.due = now + self._jittered_delay(self.delay)
             self.reason = reason or "probe_failed"
             self.state = "open"
             return False
         self.good_probes += 1
         if self.good_probes < 2:
             self.state = "open"
-            self.due = now + self.confirmation_delay
+            self.due = now + self._jittered_delay(self.confirmation_delay)
             return False
         self.state = "closed"
         self.generation += 1
