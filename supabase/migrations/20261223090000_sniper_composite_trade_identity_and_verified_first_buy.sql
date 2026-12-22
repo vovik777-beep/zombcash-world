@@ -44,7 +44,8 @@ END $$;
 
 -- Existing rows are already unique by signature, so the composite key is
 -- collision-free when introduced. New events use (signature,mint,event_index).
-DROP INDEX IF EXISTS sniper.token_trades_signature_key;
+ALTER TABLE sniper.token_trades
+  DROP CONSTRAINT IF EXISTS token_trades_signature_key;
 CREATE UNIQUE INDEX IF NOT EXISTS token_trades_event_identity_key
   ON sniper.token_trades(signature,mint,event_index);
 
