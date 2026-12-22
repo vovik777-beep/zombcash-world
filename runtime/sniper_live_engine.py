@@ -114,6 +114,52 @@ def _parse_datetime(value: Any) -> datetime | None:
 LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is capped at 15s in SQL.
 
 
+# Soft ordering weights from the latest attributed Live closed-position audit.
+# These weights only change scan order; they never make a candidate ineligible.
+# Duplicate GMGN event tags are collapsed into one family so one event cannot
+# gain or lose priority merely because it carries several synonymous tags.
+_LIVE_SOURCE_PRIORITY = {
+    "launch:pumpportal": ("pumpportal", 8.0),
+    "gmgn_kol_buy": ("gmgn_kol", 7.0),
+    "telegram:soltrenchtrending": ("soltrench", 7.0),
+    "dex_latest_boost": ("dex_boost", 6.0),
+    "dex_top_boost": ("dex_boost", 6.0),
+    "gmgn_cto": ("gmgn_cto", 5.0),
+    "launch:dexscreener": ("dexscreener", 4.0),
+    "telegram:pumpfunearlytrending": ("pumpfun_early", 3.0),
+    "gmgn_ath": ("gmgn_ath", 1.0),
+    "trade:helius_standard_ws": ("helius_ws", 0.0),
+    "telegram:solearlytrending": ("sol_early", -1.0),
+    "gmgn_dex_social_update": ("gmgn_social_update", -2.0),
+    "telegram:solanainsidecalls": ("sol_inside_calls", -3.0),
+    "telegram:solwhaletrending": ("sol_whale", -3.0),
+    "gmgn_smart_money_fomo": ("gmgn_smart_money_fomo", -4.0),
+    "trade:shrine": ("shrine_trade", -5.0),
+    "launch:pumpdev": ("pumpdev", -6.0),
+    "gmgn_dev_burn": ("gmgn_broad_signal", -7.0),
+    "gmgn_volume_burst": ("gmgn_broad_signal", -7.0),
+    "gmgn_signal": ("gmgn_broad_signal", -7.0),
+    "telegram:gmgn": ("gmgn_broad_signal", -7.0),
+    "geckoterminal_new_pools": ("geckoterminal", -8.0),
+    "launch:shrine": ("shrine_launch", -9.0),
+}
+
+
+def _source_profitability_priority(row: dict) -> float:
+    """Return a soft source-order score from attributed Live performance."""
+    keys = row.get("source_keys")
+    if not isinstance(keys, list):
+        attribution = row.get("source_attribution")
+        keys = attribution.get("source_keys") if isinstance(attribution, dict) else []
+    groups = {}
+    for key in keys if isinstance(keys, list) else []:
+        entry = _LIVE_SOURCE_PRIORITY.get(str(key))
+        if entry:
+            group, score = entry
+            groups[group] = score
+    return sum(groups.values()) / len(groups) if groups else 0.0
+
+
 def _boost_candidate_priority(row: dict, now: datetime) -> float:
     """Soft GMGN priority; old/cumulative tags must not masquerade as fresh signals.
 
@@ -258,7 +304,12 @@ async def process_live_entry_candidates(
     risk_blocked_users = set()
     # SQL prioritizes most recent first independent BUY, not the busiest token's
     # last tick. Preserve that order; sorting by the last tick can chase an impulse.
-    candidates = [row for row in rows if isinstance(row, dict)][:max(1, min(int(limit), 50))]
+    ranking_now = datetime.now(timezone.utc)
+    candidates = sorted(
+        (row for row in rows if isinstance(row, dict)),
+        key=lambda row: (_source_profitability_priority(row) * 10.0 + _boost_candidate_priority(row, ranking_now)),
+        reverse=True,
+    )[:max(1, min(int(limit), 50))]
     for row in candidates:
         # PAUSE blocks every not-yet-submitted candidate. An order already inside
         # submit_order is allowed to settle so its signature can be reconciled safely.
@@ -2199,13 +2250,21 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 log.warning("[Sniper] DEX entry lane failed mint=%s (%s)", key[1], type(exc).__name__)
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
-                            dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
-                            boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
-                            # Stable sort within Boost only; preserve independent
-                            # DEX/Pump ordering and every candidate's eligibility.
                             ranking_now = datetime.now(timezone.utc)
-                            boost_rows.sort(key=lambda row: _boost_candidate_priority(row, ranking_now), reverse=True)
-                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
+                            # Soft profitability ordering is shared across the Live
+                            # lanes. It only changes scan order, never eligibility.
+                            ordered_rows = sorted(
+                                (r for r in rows if isinstance(r, dict)),
+                                key=lambda row: (_source_profitability_priority(row) * 10.0 + _boost_candidate_priority(row, ranking_now)),
+                                reverse=True,
+                            )
+                            dex_rows = [r for r in ordered_rows if r.get("execution_route") == "jupiter"]
+                            boost_rows = [r for r in ordered_rows if r.get("execution_route") == "boost_listing"]
+                            boost_rows.sort(
+                                key=lambda row: (_source_profitability_priority(row) * 10.0 + _boost_candidate_priority(row, ranking_now)),
+                                reverse=True,
+                            )
+                            pump_rows = [r for r in ordered_rows if r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
                             # Scan Jupiter and Boost/Listing independently without
                             # waiting on their quotes or confirmations in the Pump lane.
                             # The DB serializes preparation per account and will
@@ -2219,6 +2278,10 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                     # Do not discard PENDING candidates here; the async
                                     # entry processor performs the bounded wait + second check.
                                     eligible_dex.append(candidate)
+                            eligible_dex.sort(
+                                key=lambda row: (_source_profitability_priority(row) * 10.0 + _boost_candidate_priority(row, ranking_now)),
+                                reverse=True,
+                            )
                             for candidate in eligible_dex:
                                 if len(dex_tasks) >= LIVE_DEX_MAX_IN_FLIGHT:
                                     break
