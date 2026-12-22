@@ -33,6 +33,8 @@ class Reports(unittest.TestCase):
         self.assertTrue(is_pumpfun_mint(MINT))
         self.assertFalse(is_pumpfun_mint(MINT[:-4] + "PUMP"))
         self.assertFalse(is_pumpfun_mint("So11111111111111111111111111111111111111112"))
+        self.assertFalse(is_pumpfun_mint("not-a-real-address-pump"))
+        self.assertFalse(is_pumpfun_mint(MINT + "extra"))
         self.assertFalse(is_pumpfun_mint(None))
 
     def test_all_reported_pools_must_be_locked(self):
