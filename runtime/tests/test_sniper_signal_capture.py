@@ -67,6 +67,17 @@ class SignalCaptureTests(unittest.TestCase):
             orderVerified=True, coverageComplete=True,
         )))
 
+    def test_complete_history_can_replace_unverified_first_observation(self):
+        self.policy.register_launch(self.launch())
+        self.assertIsNotNone(self.policy.first_buy(self.trade(signature="observed-later")))
+        verified = self.trade(
+            signature="history-earlier", slot=101, transactionIndex=2, eventIndex=0,
+            orderVerified=True, coverageComplete=True, historyVerified=True,
+        )
+        result = self.policy.first_buy(verified)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["trade"]["signature"], "history-earlier")
+
     def test_same_event_can_be_upgraded_with_coverage_metadata(self):
         self.policy.register_launch(self.launch(
             slot=100, transactionIndex=0, eventIndex=0,
