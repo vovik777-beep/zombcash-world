@@ -18,7 +18,7 @@ The admin-only Live Terminal Settings panel persists four independent branches i
 `sniper_smart_money_source_settings.discovery_sources`. Changes are read by the
 running collectors every five seconds; they do not require a Worker restart.
 
-- **New Launches** — PumpDev.
+- **New Launches** — PumpDev and PumpPortal launch-event ingestion (PumpPortal trade messages for already-subscribed mints remain available to position monitoring).
 - **DEX Selection** — active DexScreener profiles and GeckoTerminal new pools.
 - **Boost / Listing** — DexScreener latest boosts, top boosts, and latest ads.
 - **Telegram / Social** — public Telegram channels (including per-channel switches) and GMGN Telegram.
