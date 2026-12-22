@@ -584,6 +584,10 @@ async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetch
 async def live_fill_reconciliation_worker(supabase_request, state):
     while True:
         try:
+            if not getattr(supabase_request, "db_available", lambda: True)():
+                state["liveFillReconcilerStatus"] = "paused_database_unavailable"
+                await asyncio.sleep(5)
+                continue
             unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
             confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
             result = {
@@ -1005,6 +1009,13 @@ async def submit_live_order(
     except Exception:
         secret = None
         raise
+
+    # A different in-flight DB request may have tripped the circuit while
+    # the durable claim was being acknowledged. Leave the claim for the
+    # reconciler; never sign/broadcast while the database is unavailable.
+    if not getattr(supabase_request, "db_available", lambda: True)():
+        secret = None
+        return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
 
     try:
         result = await executor(
