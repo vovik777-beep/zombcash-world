@@ -368,6 +368,51 @@ $function$;
 REVOKE ALL ON FUNCTION public.sniper_first_launch_buy_capture_batch(jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_first_launch_buy_capture_batch(jsonb) TO service_role;
 
+CREATE OR REPLACE FUNCTION public.sniper_first_launch_buy_snapshot_batch(p_rows jsonb)
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $function$
+DECLARE
+  item jsonb; n integer; written integer:=0; v_event_index integer;
+BEGIN
+  IF NOT sniper.first_buy_only_active() THEN RETURN 0; END IF;
+  IF jsonb_typeof(p_rows) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'invalid_first_buy_snapshot'; END IF;
+  IF jsonb_array_length(p_rows) NOT BETWEEN 1 AND 16 THEN RAISE EXCEPTION 'invalid_first_buy_snapshot_size'; END IF;
+  FOR item IN SELECT value FROM jsonb_array_elements(p_rows)
+  LOOP
+    IF jsonb_typeof(item->'liquidity_usd') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(item->'market_cap_usd') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(item->'volume_m5_usd') IS DISTINCT FROM 'number'
+       OR NOT coalesce(pg_input_is_valid(item->>'buys_m5','integer'),false)
+       OR NOT coalesce(pg_input_is_valid(item->>'sells_m5','integer'),false)
+       OR NOT coalesce(pg_input_is_valid(coalesce(item->>'event_index','0'),'integer'),false)
+    THEN CONTINUE; END IF;
+    v_event_index:=coalesce(nullif(item->>'event_index','')::integer,0);
+    IF v_event_index<0
+       OR (item->>'liquidity_usd')::numeric<=0 OR (item->>'market_cap_usd')::numeric<=0
+       OR (item->>'volume_m5_usd')::numeric<=0 OR (item->>'buys_m5')::integer<1
+       OR (item->>'sells_m5')::integer<0
+    THEN CONTINUE; END IF;
+    UPDATE sniper.first_launch_buys f SET
+      aggregator_at=clock_timestamp(),
+      liquidity_usd=(item->>'liquidity_usd')::numeric,
+      market_cap_usd=(item->>'market_cap_usd')::numeric,
+      volume_m5_usd=(item->>'volume_m5_usd')::numeric,
+      buys_m5=(item->>'buys_m5')::integer,
+      sells_m5=(item->>'sells_m5')::integer
+    WHERE f.mint=item->>'mint'
+      AND f.signature=item->>'signature'
+      AND f.event_index=v_event_index
+      AND f.event_at>=clock_timestamp()-interval '25 seconds'
+      AND f.aggregator_at IS NULL;
+    GET DIAGNOSTICS n=ROW_COUNT;
+    written:=written+n;
+  END LOOP;
+  RETURN written;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.sniper_first_launch_buy_snapshot_batch(jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_first_launch_buy_snapshot_batch(jsonb) TO service_role;
+
 CREATE OR REPLACE FUNCTION sniper.first_launch_buy_candidates()
 RETURNS TABLE(telegram_id bigint,mint text,launch_at timestamptz,entry_at timestamptz,
   entry_price_sol numeric,entry_trader text,max_trade_sol numeric,max_slippage_bps integer)
