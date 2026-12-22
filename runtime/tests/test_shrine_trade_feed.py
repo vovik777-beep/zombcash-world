@@ -174,11 +174,16 @@ class ShrineLaunchDiscoveryTests(unittest.TestCase):
             "creator": "7ZbfkTHfyeMdXt98sdvJHT2kY9hrYntJm2A5aepK8ypn",
             "quote": SOL, "supply": 1_000_000_000,
             "timestamp": 1788976012, "name": "Example", "symbol": "EX",
+            "slot": 100, "transactionIndex": 0, "eventIndex": 0,
+            "coverageComplete": True,
         }
         observed = 1788976012000
         result = normalize_shrine_new_token(payload, now_ms=observed + 1000)
         self.assertEqual(result["launch"]["eventAt"], observed)
         self.assertEqual(result["launch"]["creator"], payload["creator"])
+        self.assertTrue(result["launch"]["orderVerified"])
+        self.assertTrue(result["launch"]["coverageComplete"])
+        self.assertEqual(result["launch"]["transactionIndex"], 0)
         self.assertEqual(result["launch"]["pool"], "pump")
         self.assertEqual(result["pool"], payload["pool"])
         self.assertEqual(result["supply"], 1_000_000_000)
@@ -257,6 +262,20 @@ class ShrineTradeNormalizationTests(unittest.TestCase):
         self.assertEqual(event["solAmount"], 0.0161)
         self.assertAlmostEqual(event["priceSol"], 0.0161 / 31952.74)
         self.assertEqual(event["eventAt"], 1788976012000)
+
+    def test_trade_keeps_signature_and_zero_based_event_order(self):
+        event = normalize_shrine_trade({
+            "mint": MINT, "signature": "same-signature", "is_buy": True,
+            "token_amount": 1000, "quote_amount": 0.01, "sol_amount": 0.01,
+            "price": 0.00001, "quote": SOL, "wallet": "TraderWallet",
+            "timestamp": 1788976012, "slot": 100, "transactionIndex": 0,
+            "eventIndex": 2, "coverageComplete": True,
+        })
+        self.assertEqual(event["signature"], "same-signature")
+        self.assertEqual(event["eventIndex"], 2)
+        self.assertEqual(event["transactionIndex"], 0)
+        self.assertTrue(event["orderVerified"])
+        self.assertTrue(event["coverageComplete"])
 
     def test_preserves_documented_marketcap_for_sol_quote(self):
         event = normalize_shrine_trade({
