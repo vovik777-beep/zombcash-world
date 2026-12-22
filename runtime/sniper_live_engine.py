@@ -2398,8 +2398,22 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
     return [], result
 
 
+async def _wait_for_live_exit_wake(wake_event: asyncio.Event, timeout: float) -> bool:
+    """Wake an exit sweep early after a fresh Live mark; timeout preserves polling."""
+    try:
+        await asyncio.wait_for(wake_event.wait(), timeout=max(0.01, float(timeout)))
+    except asyncio.TimeoutError:
+        return False
+    wake_event.clear()
+    return True
+
+
 async def live_exit_worker(supabase_request, state) -> None:
     stale_probe_schedule: dict[str, float] = {}
+    wake_event = state.get("_liveExitWakeEvent")
+    if not isinstance(wake_event, asyncio.Event):
+        wake_event = asyncio.Event()
+        state["_liveExitWakeEvent"] = wake_event
     # The status-aware active-only RPC is installed in production. Default to
     # open positions only so parked ledger assets never enter automatic SELL
     # polling; manual SELL of parked assets uses its separate path.
@@ -2415,7 +2429,7 @@ async def live_exit_worker(supabase_request, state) -> None:
         try:
             if not getattr(supabase_request, "db_available", lambda: True)():
                 state["liveExitStatus"] = "paused_database_unavailable"
-                await asyncio.sleep(5)
+                await _wait_for_live_exit_wake(wake_event, 5.0)
                 continue
             if not live_execution_ready():
                 gate = "locked_execution_config"
@@ -2463,11 +2477,11 @@ async def live_exit_worker(supabase_request, state) -> None:
             state["liveExitLastError"] = type(exc).__name__
             log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
         if database_blocked:
-            await asyncio.sleep(30.0)
+            await _wait_for_live_exit_wake(wake_event, 30.0)
             continue
         try:
             interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
         except (TypeError, ValueError):
             interval = 5.0
-        await asyncio.sleep(min(10.0, max(5.0, interval)))
+        await _wait_for_live_exit_wake(wake_event, min(10.0, max(5.0, interval)))
 
