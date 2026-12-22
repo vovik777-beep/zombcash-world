@@ -57,6 +57,17 @@ def _num(value, default=0.0):
         return default
 
 
+def _optional_nonnegative(value):
+    """Missing/invalid market data is not a measured zero."""
+    result = _num(value, None)
+    return result if result is not None and result >= 0 else None
+
+
+def _optional_count(value):
+    result = _optional_nonnegative(value)
+    return int(result) if result is not None else None
+
+
 def _csv_env(name, fallback):
     raw = os.getenv(name, "").strip()
     if not raw:
@@ -293,14 +304,20 @@ def _gmgn_fallback_candidate(mint, source_row):
     metrics = next((value.get("metrics") for value in gmgn_details if isinstance(value.get("metrics"), dict)), {})
     base = {
         "mint": mint, "token_name": None, "token_symbol": None, "pair_address": None,
-        "dex_id": None, "quote_mint": None, "price_usd": None, "liquidity_usd": 0,
-        "volume_m5_usd": _num(metrics.get("volume_5m_usd")),
-        "volume_h1_usd": 0, "buys_m5": 0, "sells_m5": 0,
-        "change_m5_pct": _num(metrics.get("price_change_5m_pct")),
+        "dex_id": None, "quote_mint": None, "price_usd": None, "liquidity_usd": None,
+        "volume_m5_usd": _optional_nonnegative(metrics.get("volume_5m_usd")),
+        "volume_h1_usd": None, "buys_m5": None, "sells_m5": None,
+        "change_m5_pct": _num(metrics.get("price_change_5m_pct"), None),
         "market_cap_usd": _num(metrics.get("market_cap_usd"), None),
         "source_keys": sorted(source_row.get("sources") or []),
         "source_details": details, "source_mentions": len(source_row.get("sources") or []),
     }
+    # A fallback can contain real GMGN five-minute metrics, but not pair
+    # liquidity. Explicit fields let SQL distinguish them from old clients'
+    # fabricated fallback zeroes during a rolling deployment.
+    base["market_observed_fields"] = [
+        key for key in ("volume_m5_usd", "change_m5_pct") if base[key] is not None
+    ]
     return base
 
 
@@ -349,7 +366,7 @@ def prewarm_discovered_lp(rows):
     # displaces actual entries or adds to the existing request-rate budget.
     for row in sorted(eligible, key=lambda r: (
         any(k.startswith("gmgn_") for k in r.get("source_keys", ())),
-        r.get("buys_m5", 0), r.get("liquidity_usd", 0)), reverse=True):
+        _num(r.get("buys_m5")), _num(r.get("liquidity_usd"))), reverse=True):
         LP_GUARD.prewarm(row["mint"], row["dex_id"], row["pair_address"])
 
 
@@ -396,6 +413,7 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
             changes = pair.get("priceChange") or {}
             source_row = bucket[mint]
             details = source_row["details"]
+            liquidity = _optional_nonnegative((pair.get("liquidity") or {}).get("usd"))
             enriched.append({
                 "mint": mint,
                 "token_name": str(base.get("name") or "")[:96],
@@ -404,12 +422,13 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
                 "dex_id": str(pair.get("dexId") or "")[:48],
                 "quote_mint": str(quote.get("address") or "")[:64],
                 "price_usd": _num(pair.get("priceUsd"), None),
-                "liquidity_usd": _num((pair.get("liquidity") or {}).get("usd")),
-                "volume_m5_usd": _num(volume.get("m5")),
-                "volume_h1_usd": _num(volume.get("h1")),
-                "buys_m5": int(_num(m5.get("buys"))),
-                "sells_m5": int(_num(m5.get("sells"))),
-                "change_m5_pct": _num(changes.get("m5")),
+                "liquidity_usd": liquidity,
+                "liquidity_observed_at": datetime.now(timezone.utc).isoformat() if liquidity is not None else None,
+                "volume_m5_usd": _optional_nonnegative(volume.get("m5")),
+                "volume_h1_usd": _optional_nonnegative(volume.get("h1")),
+                "buys_m5": _optional_count(m5.get("buys")),
+                "sells_m5": _optional_count(m5.get("sells")),
+                "change_m5_pct": _num(changes.get("m5"), None),
                 "market_cap_usd": _num(pair.get("marketCap"), None),
                 "source_keys": sorted(source_row["sources"]),
                 "source_details": details,
