@@ -27,6 +27,12 @@ class CompositeTradeIdentityMigrationTests(unittest.TestCase):
         self.assertIn("AND f.event_index=v_event_index", self.sql)
         self.assertNotIn("ON CONFLICT (signature) DO NOTHING", self.sql)
 
+    def test_first_buy_claim_is_per_wallet_and_mint(self):
+        self.assertIn("DROP CONSTRAINT IF EXISTS first_launch_buys_pkey", self.sql)
+        self.assertIn("ON sniper.first_launch_buys(mint,trader)", self.sql)
+        self.assertIn("ON CONFLICT(mint,trader) DO UPDATE SET", self.sql)
+        self.assertIn("expired.trader=f.trader", self.sql)
+
     def test_first_buy_requires_order_and_complete_coverage(self):
         self.assertIn("ADD COLUMN IF NOT EXISTS order_verified boolean NOT NULL DEFAULT false", self.sql)
         self.assertIn("ADD COLUMN IF NOT EXISTS coverage_complete boolean NOT NULL DEFAULT false", self.sql)
