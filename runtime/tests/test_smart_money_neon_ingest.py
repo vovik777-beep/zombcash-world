@@ -64,9 +64,8 @@ class SmartMoneyNeonIngestionTests(unittest.TestCase):
 
 
 class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
-    def test_gmgn_fallback_is_queued_during_dex_backoff(self):
+    def test_gmgn_fallback_remains_available_without_neon_enqueue(self):
         import asyncio
-        from unittest.mock import patch
         import sniper_discovery_feed as discovery
 
         mint = "So11111111111111111111111111111111111111112"
@@ -81,7 +80,6 @@ class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
                 },
             }
         }
-        queued = []
 
         class NoRequestSession:
             async def get(self, *args, **kwargs):
@@ -90,16 +88,15 @@ class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
         previous = discovery.DEX_SOURCE_BACKOFF_UNTIL
         try:
             discovery.DEX_SOURCE_BACKOFF_UNTIL = discovery.time.monotonic() + 60
-            with patch.object(discovery, "enqueue_smart_money_candidate", side_effect=queued.append):
-                result = asyncio.run(discovery._enrich_candidates(NoRequestSession(), bucket))
+            result = asyncio.run(discovery._enrich_candidates(NoRequestSession(), bucket))
         finally:
             discovery.DEX_SOURCE_BACKOFF_UNTIL = previous
 
         self.assertEqual(len(result), 1)
-        self.assertEqual(len(queued), 1)
-        self.assertEqual(queued[0]["mint"], mint)
-        self.assertIn("gmgn_smart_money", queued[0]["source_keys"])
-        self.assertEqual(queued[0]["liquidity_usd"], 0)
+        self.assertEqual(result[0]["mint"], mint)
+        self.assertIn("gmgn_smart_money", result[0]["source_keys"])
+        self.assertEqual(result[0]["liquidity_usd"], 0)
+        self.assertFalse(hasattr(discovery, "enqueue_smart_money_candidate"))
 
 
     def test_ingestion_worker_is_cancelled_during_app_cleanup(self):
