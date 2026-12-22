@@ -1,5 +1,7 @@
+import json
 import unittest
 from decimal import Decimal
+from pathlib import Path
 
 from sniper_live_transaction import extract_live_fill
 
@@ -405,6 +407,49 @@ class LiveTransactionFillTests(unittest.TestCase):
 
     def test_rejects_side_that_does_not_match_token_delta(self):
         self.assertIsNone(extract_live_fill(make_tx(side="buy"), wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+
+    def test_real_helius_nova_sell_v3_transaction_reconciles_usdc_proceeds(self):
+        fixture = Path(__file__).parent / "fixtures" / "pump_sellv3_nova.json"
+        payload = json.loads(fixture.read_text(encoding="utf-8-sig"))
+        tx = payload["result"]
+        fill = extract_live_fill(
+            tx,
+            wallet_public_key="2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA",
+            mint="6v2wCqSrgJi4PjqWAcanq9g1CfJLxreMTP3JbUthpump",
+            side="sell",
+        )
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "16040.886114")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+        self.assertEqual(fill["quoteAmount"], "0.105568")
+        self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_real_helius_purreto_sell_v3_transaction_reconciles_token_2022_net_quote(self):
+        fixture = Path(__file__).parent / "fixtures" / "pump_sellv3_purreto.json"
+        payload = json.loads(fixture.read_text(encoding="utf-8-sig"))
+        tx = payload["result"]
+        fill = extract_live_fill(
+            tx,
+            wallet_public_key="2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA",
+            mint="3JG11NJgxEzoaNx3bDiriNZctzSC6krGru6RCaDupump",
+            side="sell",
+        )
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "31424.807531")
+        self.assertEqual(fill["solAmount"], "0")
+        self.assertEqual(fill["quoteMint"], "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh")
+        # Wallet's pre-existing 1 raw unit is excluded: 71627 - 1 = 71626.
+        self.assertEqual(fill["quoteAmount"], "0.00071626")
+        self.assertEqual(fill["quoteDecimals"], 8)
+        # Token-2022 fee account receives 181 raw units; wallet receives net 71626.
+        fee_account = next(
+            entry for entry in tx["meta"]["postTokenBalances"]
+            if entry["accountIndex"] == 6
+            and entry["mint"] == fill["quoteMint"]
+        )
+        self.assertEqual(fee_account["uiTokenAmount"]["amount"], "181")
 
 
 if __name__ == "__main__":
