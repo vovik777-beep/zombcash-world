@@ -25,11 +25,13 @@ MAX_HISTORY_RPC_REQUESTS_PER_LAUNCH = 1 + MAX_BLOCKS_PER_LAUNCH
 RPC_TIMEOUT_SECONDS = 8
 
 
-def _rpc_endpoint():
+def _rpc_endpoint(*, prefer_quicknode=False):
+    quicknode, _ws, headers = _quicknode_rpc_config_from_env()
     helius = _helius_rpc_url_from_env()
+    if prefer_quicknode and quicknode:
+        return quicknode, "quicknode", headers
     if helius:
         return helius, "helius", {}
-    quicknode, _ws, headers = _quicknode_rpc_config_from_env()
     if quicknode:
         return quicknode, "quicknode", headers
     return None, None, {}
@@ -65,7 +67,9 @@ async def verify_first_buy_history(
         return {"complete": False, "events": [], "reason": "launch_or_target_identity_missing", "requests": 0}
     if through_signature == launch_signature:
         return {"complete": False, "events": [], "reason": "target_is_launch_transaction", "requests": 0}
-    url, provider, headers = _rpc_endpoint()
+    url, provider, headers = _rpc_endpoint(
+        prefer_quicknode=float(state.get("heliusBudgetBlockedUntil") or 0) > time.time()
+    )
     if not url:
         return {"complete": False, "events": [], "reason": "rpc_not_configured", "requests": 0}
 
