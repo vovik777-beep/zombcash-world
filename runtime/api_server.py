@@ -84,7 +84,14 @@ async def cors_middleware(request, handler):
     if request.method == "OPTIONS":
         response = web.Response(status=204)
     else:
-        response = await handler(request)
+        try:
+            response = await handler(request)
+        except RuntimeError as exc:
+            if str(exc) != "Supabase timeout backoff active":
+                raise
+            snapshot = _SUPABASE_CIRCUIT.snapshot()
+            response = web.json_response({"error": "database_temporarily_unavailable", "supabaseCircuit": snapshot},
+                                         status=503, headers={"Retry-After": str(max(5, snapshot["retryInSeconds"]))})
     origin = request.headers.get("Origin", "")
     if origin == ALLOWED_ORIGIN:
         response.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
@@ -2609,6 +2616,7 @@ async def _start_supabase_session(application):
             raise_for_status=False,
         )
     if application is not None and (_SUPABASE_PROBE_TASK is None or _SUPABASE_PROBE_TASK.done()):
+        _SUPABASE_CIRCUIT.require_initial_probe()
         _SUPABASE_PROBE_TASK = asyncio.create_task(_supabase_recovery_worker(), name="supabase-circuit-probe")
     log.info("Supabase pooled HTTP client ready")
 
@@ -3575,6 +3583,7 @@ async def sniper_live_manual_close(request):
 
 async def _sniper_realtime_dashboard_socket(telegram_id):
     """Open a server-side, user-filtered Supabase Realtime subscription."""
+    generation = _SUPABASE_CIRCUIT.admit()
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url.startswith("https://") or not service_key:
@@ -3587,6 +3596,7 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
             headers={"Authorization": "Bearer " + service_key},
             heartbeat=20, receive_timeout=65,
         )
+        _SUPABASE_CIRCUIT.admit(generation)
         topic = "realtime:sniper-dashboard:" + str(int(telegram_id))
         changes = [
             {"event": "*", "schema": "sniper", "table": table,
@@ -3614,6 +3624,7 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
             if payload.get("event") == "phx_reply" and payload.get("ref") == "1":
                 if payload.get("payload", {}).get("status") != "ok":
                     raise RuntimeError("supabase_realtime_join_rejected")
+                _SUPABASE_CIRCUIT.admit(generation)
                 return session, ws
         raise RuntimeError("supabase_realtime_join_timeout")
     except Exception:
@@ -3688,13 +3699,28 @@ async def sniper_live_dashboard_stream(request):
             last_digest = digest
         last_snapshot = time.monotonic()
 
-    try:
-        await send_snapshot()
+    degraded = False
+
+    async def subscribe():
+        nonlocal realtime_session, realtime_ws
         try:
             realtime_session, realtime_ws = await _sniper_realtime_dashboard_socket(telegram_id)
             log.info("Sniper Live dashboard Realtime subscribed telegram=%s", telegram_id)
         except Exception as exc:
-            log.warning("Sniper Live Realtime unavailable; 30s fallback enabled (%s)", type(exc).__name__)
+            if _SUPABASE_CIRCUIT.available():
+                log.warning("Sniper Live Realtime unavailable; 30s fallback enabled (%s)", type(exc).__name__)
+
+    try:
+        # Keep the SSE connection alive during an outage instead of raising
+        # errors that reconnect the browser and resubscribe every few seconds.
+        await response.write(b"retry: 30000\n\n")
+        if _SUPABASE_CIRCUIT.available():
+            try:
+                await send_snapshot()
+                await subscribe()
+            except RuntimeError as exc:
+                if str(exc) != "Supabase timeout backoff active":
+                    raise
 
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline and request.transport and not request.transport.is_closing():
@@ -3702,6 +3728,29 @@ async def sniper_live_dashboard_stream(request):
             if now - last_heartbeat >= 15:
                 await response.write(b": keep-alive\n\n")
                 last_heartbeat = now
+            if not _SUPABASE_CIRCUIT.available():
+                if not degraded:
+                    status = json.dumps(_SUPABASE_CIRCUIT.snapshot(), separators=(",", ":"))
+                    await response.write(("event: degraded\ndata: " + status + "\n\n").encode("utf-8"))
+                    degraded = True
+                if realtime_ws is not None:
+                    await realtime_ws.close()
+                    realtime_ws = None
+                if realtime_session is not None:
+                    await realtime_session.close()
+                    realtime_session = None
+                await asyncio.sleep(5)
+                continue
+            if degraded:
+                try:
+                    await send_snapshot()
+                    await subscribe()
+                    degraded = False
+                except RuntimeError as exc:
+                    if str(exc) != "Supabase timeout backoff active":
+                        raise
+                    await asyncio.sleep(5)
+                    continue
             changed = False
             if realtime_ws is not None and not realtime_ws.closed:
                 try:
@@ -3734,8 +3783,9 @@ async def sniper_live_dashboard_stream(request):
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
-                    await response.write(b"event: degraded\ndata: {}\n\n")
+                    if _SUPABASE_CIRCUIT.available():
+                        log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
+                        await response.write(b"event: degraded\ndata: {}\n\n")
                     last_snapshot = time.monotonic()
                     pending_change = False
                     if realtime_ws is not None:
