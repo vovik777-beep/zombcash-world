@@ -816,9 +816,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
         return wanted
 
+    first_buy_history_mint_windows = {}
+
     async def first_buy_history_worker():
         # One serial worker; the verifier caps each wallet check at 9 RPC calls
-        # and paces block requests. No history work is done in the trade hot path.
+        # and paces block requests. A mint gets at most 8 wallet checks per minute.
+        # No history work is done in the trade hot path.
         while True:
             signal = await first_buy_history_queue.get()
             try:
@@ -826,6 +829,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     continue
                 launch = dict(signal.get("launch") or {})
                 trade = dict(signal.get("trade") or {})
+                mint_key = str(launch.get("mint") or "")
+                now_mono = time.monotonic()
+                window = first_buy_history_mint_windows.setdefault(mint_key, [])
+                window[:] = [stamp for stamp in window if now_mono - stamp < 60.0]
+                if len(window) >= 8:
+                    FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
+                    FEED_STATE["firstBuyHistoryLastError"] = "mint_history_budget_exhausted"
+                    continue
+                window.append(now_mono)
                 FEED_STATE["firstBuyHistoryChecks"] = int(FEED_STATE.get("firstBuyHistoryChecks", 0)) + 1
                 async with ClientSession(timeout=ClientTimeout(total=90, connect=5)) as session:
                     result = await verify_first_buy_history(
@@ -837,6 +849,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 if result.get("complete") is not True:
                     FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
                     continue
+                FEED_STATE["firstBuyHistoryLastError"] = None
                 launch_order = result.get("launch_order") or {}
                 stored_launch = capture.launches.get(str(launch.get("mint") or ""))
                 if not isinstance(stored_launch, dict):
