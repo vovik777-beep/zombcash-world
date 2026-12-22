@@ -736,6 +736,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             original_items = items
             try:
                 if not capture.enabled:
+                    for item in original_items:
+                        release_first_buy_claim(item)
                     continue
                 now_ms = int(time.time() * 1000)
                 items = [item for item in items if now_ms - int(item["trade"]["eventAt"]) <= 25_000]
@@ -785,6 +787,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                for item in original_items:
+                    release_first_buy_claim(item)
                 FEED_STATE["firstBuyCaptureErrors"] = int(FEED_STATE.get("firstBuyCaptureErrors", 0)) + 1
                 log.warning("[Sniper] First-buy capture or enrichment unavailable (%s)", type(exc).__name__)
             finally:
@@ -911,10 +915,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         0, int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) - 1
                     )
                 except asyncio.QueueFull:
+                    release_first_buy_claim(signal)
                     FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                release_first_buy_claim(signal)
                 FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
                 FEED_STATE["firstBuyHistoryLastError"] = type(exc).__name__
                 log.warning("[Sniper] First-buy history verification failed (%s)", type(exc).__name__)
