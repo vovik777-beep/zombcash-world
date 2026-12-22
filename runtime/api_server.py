@@ -3665,15 +3665,24 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
 _SNIPER_DASHBOARD_CACHE = {}
 _SNIPER_DASHBOARD_INFLIGHT = {}
 _SNIPER_DASHBOARD_CACHE_TTL_SECONDS = 15.0
+_SNIPER_DASHBOARD_STALE_MAX_SECONDS = 180.0
 
 
 async def _sniper_dashboard_snapshot(telegram_id):
-    """Share a short per-user snapshot cache across dashboard and SSE requests."""
+    """Share fresh snapshots and serve a clearly marked stale copy during short DB outages."""
     key = int(telegram_id)
     now = time.monotonic()
     cached = _SNIPER_DASHBOARD_CACHE.get(key)
-    if cached is not None and now - cached[0] < _SNIPER_DASHBOARD_CACHE_TTL_SECONDS:
+    cached_age = max(0.0, now - cached[0]) if cached is not None else None
+    if cached is not None and cached_age < _SNIPER_DASHBOARD_CACHE_TTL_SECONDS:
         return cached[1]
+
+    # Do not add DB traffic while the circuit is open. The terminal may display
+    # the last confirmed snapshot for at most three minutes, clearly marked stale.
+    if not _SUPABASE_CIRCUIT.available():
+        if cached is not None and cached_age <= _SNIPER_DASHBOARD_STALE_MAX_SECONDS:
+            return {**cached[1], "dataFreshness": "stale", "staleAgeSeconds": int(cached_age)}
+        raise RuntimeError("Live dashboard snapshot unavailable while database circuit is open")
 
     task = _SNIPER_DASHBOARD_INFLIGHT.get(key)
     if task is None or task.done():
@@ -3685,19 +3694,24 @@ async def _sniper_dashboard_snapshot(telegram_id):
 
     try:
         snapshot = await asyncio.shield(task)
+    except Exception:
+        if cached is not None and cached_age <= _SNIPER_DASHBOARD_STALE_MAX_SECONDS:
+            return {**cached[1], "dataFreshness": "stale", "staleAgeSeconds": int(cached_age)}
+        raise
     finally:
         if _SNIPER_DASHBOARD_INFLIGHT.get(key) is task and task.done():
             _SNIPER_DASHBOARD_INFLIGHT.pop(key, None)
 
     if not isinstance(snapshot, dict):
         raise RuntimeError("Live dashboard snapshot is unavailable")
-    _SNIPER_DASHBOARD_CACHE[key] = (time.monotonic(), snapshot)
+    fresh_snapshot = {**snapshot, "dataFreshness": "fresh", "staleAgeSeconds": 0}
+    _SNIPER_DASHBOARD_CACHE[key] = (time.monotonic(), fresh_snapshot)
     if len(_SNIPER_DASHBOARD_CACHE) > 512:
-        cutoff = time.monotonic() - _SNIPER_DASHBOARD_CACHE_TTL_SECONDS
+        cutoff = time.monotonic() - _SNIPER_DASHBOARD_STALE_MAX_SECONDS
         for cached_key, (cached_at, _) in list(_SNIPER_DASHBOARD_CACHE.items()):
             if cached_at < cutoff:
                 _SNIPER_DASHBOARD_CACHE.pop(cached_key, None)
-    return snapshot
+    return fresh_snapshot
 
 
 async def sniper_live_dashboard_stream(request):
@@ -3718,26 +3732,21 @@ async def sniper_live_dashboard_stream(request):
     try:
         await response.write(b"retry: 30000\n\n")
         while request.transport and not request.transport.is_closing():
-            if not _SUPABASE_CIRCUIT.available():
+            try:
+                snapshot = await _sniper_dashboard_snapshot(telegram_id)
+                encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
+                digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+                if digest != last_digest or degraded:
+                    await response.write(("event: snapshot\\ndata: " + encoded + "\\n\\n").encode("utf-8"))
+                    last_digest = digest
+                degraded = snapshot.get("dataFreshness") == "stale"
+            except (ConnectionError, asyncio.CancelledError):
+                raise
+            except Exception as exc:
                 if not degraded:
-                    await response.write(b"event: degraded\ndata: {}\n\n")
+                    log.warning("Live dashboard snapshot unavailable (%s)", type(exc).__name__)
+                    await response.write(b"event: degraded\\ndata: {}\\n\\n")
                     degraded = True
-            else:
-                try:
-                    snapshot = await _sniper_dashboard_snapshot(telegram_id)
-                    encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
-                    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-                    if digest != last_digest or degraded:
-                        await response.write(("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8"))
-                        last_digest = digest
-                    degraded = False
-                except (ConnectionError, asyncio.CancelledError):
-                    raise
-                except Exception as exc:
-                    if not degraded:
-                        log.warning("Live dashboard snapshot unavailable (%s)", type(exc).__name__)
-                        await response.write(b"event: degraded\ndata: {}\n\n")
-                        degraded = True
             await response.write(b": keep-alive\n\n")
             # Reuse the same account cache as REST. No new Realtime subscription
             # per tab or reconnect, and at most one DB snapshot per 15 seconds.

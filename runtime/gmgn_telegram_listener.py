@@ -164,14 +164,14 @@ async def _batch_sender(http, queue):
                     pending = []
                     retry_delay = 2.0
                     continue
-                log.warning("GMGN batch API returned status=%s; retaining batch size=%s", response.status, len(pending))
+                log.warning("GMGN batch API returned status=%s; retaining batch size=%s retry_in=%.0fs", response.status, len(pending), retry_delay)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("GMGN batch delivery failed (%s); retaining batch size=%s", type(exc).__name__, len(pending))
 
         await asyncio.sleep(retry_delay)
-        retry_delay = min(30.0, retry_delay * 2.0)
+        retry_delay = min(120.0, retry_delay * 2.0)
 
 
 async def main():
