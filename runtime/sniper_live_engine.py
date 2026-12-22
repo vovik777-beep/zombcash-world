@@ -1634,6 +1634,15 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
     return (4, stale_schedule.get(str(row.get("position_id") or ""), 0.0))
 
 
+async def _run_priority_live_sell(supabase_request, *, emergency=False, **kwargs):
+    """Promote confirmed flash-dump exits above ordinary SELL and BUY traffic."""
+    priority_context = getattr(supabase_request, "priority_context", None)
+    if callable(priority_context):
+        async with priority_context("emergency_sell" if emergency else "sell"):
+            return await _submit_live_sell_in_chunks(supabase_request, **kwargs)
+    return await _submit_live_sell_in_chunks(supabase_request, **kwargs)
+
+
 async def process_live_exit_positions(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -2014,8 +2023,9 @@ async def process_live_exit_positions(
                             mint, str(partial_out_lamports), str(full_out_lamports), str(minimum_out),
                         )
                         target_quantity = fresh_quantity
-                result = await _submit_live_sell_in_chunks(
+                result = await _run_priority_live_sell(
                     supabase_request,
+                    emergency=(reason == "flash_dump"),
                     telegram_id=telegram_id,
                     position_id=position_id,
                     mint=mint,
