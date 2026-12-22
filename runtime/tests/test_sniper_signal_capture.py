@@ -28,12 +28,13 @@ class SignalCaptureTests(unittest.TestCase):
                 "signature": "first", "eventAt": NOW, "solAmount": 0.001,
                 "tokenAmount": 1000, "priceSol": 0.000001, **updates}
 
-    def test_weak_first_buy_consumes_signal_and_stops_raw_subscription(self):
+    def test_first_buy_is_scoped_per_wallet_and_subscription_stays_for_other_wallets(self):
         self.assertTrue(self.policy.register_launch(self.launch()))
         self.assertTrue(self.policy.needs_subscription(MINT))
         self.assertIsNotNone(self.policy.first_buy(self.trade()))
         self.assertIsNone(self.policy.first_buy(self.trade(signature="second", solAmount=10)))
-        self.assertFalse(self.policy.needs_subscription(MINT))
+        self.assertIsNotNone(self.policy.first_buy(self.trade(trader=OTHER, signature="other-wallet")))
+        self.assertTrue(self.policy.needs_subscription(MINT))
         self.assertFalse(self.policy.raw_wanted(MINT))
 
     def test_first_buy_without_canonical_order_is_recorded_but_unverified(self):
@@ -43,6 +44,7 @@ class SignalCaptureTests(unittest.TestCase):
         self.assertIsNot(captured["trade"].get("orderVerified"), True)
         self.assertIsNot(captured["trade"].get("coverageComplete"), True)
         self.assertIsNone(self.policy.first_buy(self.trade(signature="later", solAmount=10)))
+        self.assertIsNotNone(self.policy.first_buy(self.trade(trader=OTHER, signature="other-wallet")))
 
     def test_canonical_earlier_event_can_replace_later_observation(self):
         launch = self.launch(
@@ -87,8 +89,9 @@ class SignalCaptureTests(unittest.TestCase):
     def test_first_claim_deduplicated_between_sources(self):
         self.policy.register_launch(self.launch())
         self.assertIsNotNone(self.policy.first_buy(self.trade()))
-        self.assertFalse(self.policy.register_launch(self.launch(source="pumpdev")))
+        self.assertTrue(self.policy.register_launch(self.launch(source="pumpdev")))
         self.assertIsNone(self.policy.first_buy(self.trade(signature="different")))
+        self.assertIsNotNone(self.policy.first_buy(self.trade(trader=OTHER, signature="other-wallet")))
 
     def test_rejects_stale_trade_invalid_amount_unknown_launch(self):
         self.assertIsNone(self.policy.first_buy(self.trade()))
