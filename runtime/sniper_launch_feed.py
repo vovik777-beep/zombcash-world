@@ -17,7 +17,7 @@ from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
-from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
+from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
@@ -294,6 +294,38 @@ PUMPDEV_SUBSCRIPTION_IDLE_ROTATE_MS = 10_000
 PUMPDEV_SUBSCRIPTION_MAX_AGE_MS = 60_000
 PUMPDEV_PENDING_MINT_MAX_AGE_MS = 60_000
 PUMPDEV_PENDING_MINT_LIMIT = 25
+PUMPDEV_TRADE_SILENCE_SECONDS = 60.0
+PUMPDEV_TRADE_SILENCE_MIN_ACKED = 5
+PUMPDEV_SILENT_PROBE_LIMIT = 2
+PUMPDEV_SILENT_PROBE_ROTATE_MS = 30_000
+
+
+class PumpDevTradeHealth:
+    """Separate control-plane ACKs from actual market trades; keep launch discovery alive."""
+    def __init__(self):
+        self.sample_started = None
+        self.acknowledged = 0
+        self.degraded = False
+
+    def acknowledge(self, now, count):
+        if count <= 0:
+            return
+        if self.sample_started is None:
+            self.sample_started = now
+        self.acknowledged += count
+
+    def evaluate(self, now):
+        if (self.sample_started is not None and self.acknowledged >= PUMPDEV_TRADE_SILENCE_MIN_ACKED
+                and now - self.sample_started >= PUMPDEV_TRADE_SILENCE_SECONDS):
+            self.degraded = True
+        return self.degraded
+
+    def trade(self):
+        recovered = self.degraded
+        self.sample_started = None
+        self.acknowledged = 0
+        self.degraded = False
+        return recovered
 
 
 def _pumpdev_pending_add(pending, mint: str, queued_at_ms: int, now_ms: int) -> int:
@@ -599,6 +631,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     shrine_dex_mint_queues = [asyncio.Queue(maxsize=100) for _ in range(2)]
     shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(2)]
     shrine_feed_states = [{}, {}]
+    shrine_metadata_gate = ShrineMetadataGate()
     active_launch_ws = None
     active_pumpdev_ws = None
     helius_active_mints = {}
@@ -742,6 +775,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         backoff = 30
         while True:
             await launch_enabled.wait()
+            retry_delay = None
             configured_api_key = os.getenv("PUMPDEV_API_KEY", "").strip()
             api_key = _pumpdev_effective_api_key(configured_api_key)
             if configured_api_key and not api_key:
@@ -757,6 +791,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 active = {}
                 active_last_trade_at = {}
                 pending = []
+                trade_health = PumpDevTradeHealth()
                 subscribed_new_tokens = False
                 last_diagnostic_at = 0.0
                 authenticated = not bool(api_key)
@@ -766,7 +801,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         active_pumpdev_ws = ws
                         FEED_STATE.update({"pumpdevEnabled": True, "pumpdevConnected": True,
                             "pumpdevStatus": "connected_anonymous" if not api_key else "authenticating",
-                            "pumpdevLastError": None, "pumpdevSubscribedMints": 0})
+                            "pumpdevLastError": None, "pumpdevSubscribedMints": 0, "pumpdevTradeStatus": "awaiting_trades"})
                         if api_key:
                             await ws.send_json({"method": "auth", "key": api_key})
                         else:
@@ -830,6 +865,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         "at": int(time.time() * 1000),
                                     }
                                     FEED_STATE["pumpdevLastAck"] = ack
+                                    if ack["method"] == "subscribeTokenTrade":
+                                        count = len(ack_keys) if ack_keys is not None else (accepted if isinstance(accepted, int) and not isinstance(accepted, bool) else int(accepted is True))
+                                        trade_health.acknowledge(time.monotonic(), count)
                                     log.info("[Sniper] PumpDev subscription ack method=%s accepted=%s keys=%s dropped=%s",
                                              ack["method"], str(ack["accepted"])[:120], str(ack["keys"])[:240], str(ack["dropped"])[:120])
                                     continue
@@ -862,6 +900,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if event.get("txType") == "create":
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     mint = str(event.get("mint") or "").strip()
+                                    if event.get("quoteContextResolved") is not False:
+                                        shrine_metadata_gate.remember_launch_quote(mint, event.get("quoteMint"), time.monotonic())
                                     if enqueue_fresh_launch_mint(
                                         shrine_mint_queues[shrine_socket_shard_index(mint, len(shrine_mint_queues))], mint, int(time.time() * 1000), FEED_STATE
                                     ):
@@ -881,6 +921,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                             FEED_STATE["pumpdevLastError"] = type(exc).__name__
                                             log.warning("[Sniper] PumpDev launch persist failed (%s)", type(exc).__name__)
                                     now_ms = int(time.time() * 1000)
+                                    previously_degraded = trade_health.degraded
+                                    degraded = trade_health.evaluate(time.monotonic())
+                                    if degraded and not previously_degraded:
+                                        FEED_STATE["pumpdevTradeStatus"] = "silent_probe"
+                                        log.warning("[Sniper] PumpDev trade stream silent despite acknowledged subscriptions; retaining free launches, probing %s mints (quota or provider delivery not verified)", PUMPDEV_SILENT_PROBE_LIMIT)
+                                    max_subs = subscription_limit
+                                    if degraded:
+                                        max_subs = min(max_subs, PUMPDEV_SILENT_PROBE_LIMIT)
                                     if MINT_RE.fullmatch(mint) and mint not in active:
                                         _pumpdev_pending_add(pending, mint, now_ms, now_ms)
                                     expired = [
@@ -889,16 +937,20 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                             started_ms,
                                             active_last_trade_at.get(key, started_ms),
                                             now_ms,
-                                        )
+                                        ) and (not degraded or now_ms - started_ms >= PUMPDEV_SILENT_PROBE_ROTATE_MS)
                                     ]
+                                    # Limit only a verified-silent trade lane, not the launch stream.
+                                    retained = [key for key in active if key not in expired]
+                                    if len(retained) > max_subs:
+                                        expired.extend(sorted(retained, key=active.get)[:len(retained)-max_subs])
+                                    if expired:
+                                        await ws.send_json({"method": "unsubscribeTokenTrade", "keys": expired})
                                     for old_mint in expired:
-                                        await ws.send_json({"method": "unsubscribeTokenTrade", "keys": [old_mint]})
                                         active.pop(old_mint, None)
                                         active_last_trade_at.pop(old_mint, None)
                                         helius_active_mints.pop(old_mint, None)
                                         helius_priority_mints.discard(old_mint)
                                         helius_mints_changed.set()
-                                    max_subs = subscription_limit
                                     while pending and len(active) < max_subs:
                                         next_item = _pumpdev_pending_take(pending, now_ms)
                                         if next_item is None:
@@ -914,8 +966,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     continue
                                 tx_type = str(event.get("txType") or "").lower()
                                 trade_mint = str(event.get("mint") or "").strip()
-                                if tx_type in {"buy", "sell"} and trade_mint in active:
-                                    active_last_trade_at[trade_mint] = int(time.time() * 1000)
+                                if (tx_type in {"buy", "sell"} and MINT_RE.fullmatch(trade_mint)
+                                        and event.get("signature")):
+                                    if trade_mint in active:
+                                        active_last_trade_at[trade_mint] = int(time.time() * 1000)
+                                    if trade_health.trade():
+                                        log.info("[Sniper] PumpDev real trade delivery recovered; normal subscription capacity restored")
+                                    FEED_STATE["pumpdevTradeStatus"] = "receiving"
+                                    backoff = 30
                                 tx_counts = FEED_STATE.setdefault("pumpdevTxTypeCounts", {})
                                 tx_counts[tx_type or "missing"] = int(tx_counts.get(tx_type or "missing", 0)) + 1
                                 FEED_STATE["pumpdevLastMarketEvent"] = {
@@ -995,6 +1053,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 raise ws.exception() or RuntimeError("PumpDev websocket error")
                             elif message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE):
                                 raise RuntimeError("PumpDev websocket closed")
+                        if launch_enabled.is_set():
+                            raise ConnectionError("PumpDev stream closed")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1002,8 +1062,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 FEED_STATE["pumpdevStatus"] = "reconnecting"
                 FEED_STATE["pumpdevLastError"] = type(exc).__name__
                 if launch_enabled.is_set():
-                    log.warning("[Sniper] PumpDev disconnected (%s); retry in %ss", type(exc).__name__, backoff)
-                    await asyncio.sleep(backoff)
+                    retry_delay = float(backoff)
+                    if getattr(exc, "status", None) == 429:
+                        retry_delay = provider_retry_after_seconds((getattr(exc, "headers", None) or {}).get("Retry-After"), max(30, backoff))
+                    log.warning("[Sniper] PumpDev disconnected (%s); retry in %.0fs", type(exc).__name__, retry_delay)
                     backoff = min(backoff * 2, 300)
             finally:
                 active_pumpdev_ws = None
@@ -1013,6 +1075,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "pumpdevStatus": "stopped" if not launch_enabled.is_set() else FEED_STATE.get("pumpdevStatus", "reconnecting")})
                 if not launch_enabled.is_set():
                     FEED_STATE["pumpdevEnabled"] = False
+            if retry_delay is not None and launch_enabled.is_set():
+                await asyncio.sleep(retry_delay)
 
     async def worker() -> None:
         """Free PumpPortal launch discovery only; connect only while the website switch is enabled."""
@@ -1142,6 +1206,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if not launch:
                                     continue
                                 mint = launch["mint"]
+                                if payload.get("txType") == "create" and payload.get("quoteContextResolved") is not False:
+                                    shrine_metadata_gate.remember_launch_quote(mint, payload.get("quoteMint"), time.monotonic())
                                 if enqueue_fresh_launch_mint(
                                     shrine_mint_queues[shrine_socket_shard_index(mint, len(shrine_mint_queues))], mint, int(time.time() * 1000), FEED_STATE
                                 ):
@@ -1413,7 +1479,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
             )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index]), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
@@ -1572,6 +1638,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "pumpdevEnabled": bool(FEED_STATE.get("pumpdevEnabled", False)),
                     "pumpdevConnected": bool(FEED_STATE.get("pumpdevConnected", False)),
                     "pumpdevStatus": FEED_STATE.get("pumpdevStatus", "disabled"),
+                    "pumpdevTradeStatus": FEED_STATE.get("pumpdevTradeStatus", "unknown"),
                     "pumpdevSubscribedMints": int(FEED_STATE.get("pumpdevSubscribedMints", 0)),
                     "pumpdevLastError": FEED_STATE.get("pumpdevLastError"),
                     "pumpdevAckCount": int(FEED_STATE.get("pumpdevAckCount", 0)),

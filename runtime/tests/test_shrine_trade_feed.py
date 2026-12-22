@@ -5,6 +5,9 @@ import time
 from aiohttp import ClientConnectionError
 from shrine_trade_feed import (
     _safe_ws_send,
+    ShrineMetadataGate,
+    provider_retry_after_seconds,
+    shrine_metadata_needed,
     normalize_shrine_trade,
     select_paper_subscription_mints,
     SHRINE_MAX_PAPER_POSITION_SUBSCRIPTIONS,
@@ -105,6 +108,48 @@ class ShrineMetadataRetryTests(unittest.TestCase):
         self.assertEqual(shrine_metadata_cooldown_seconds("shrine_metadata_http_429_retries_exhausted", 5), 30.0)
         self.assertEqual(shrine_metadata_cooldown_seconds("shrine_metadata_http_429_retries_exhausted", 45), 45.0)
         self.assertEqual(shrine_metadata_cooldown_seconds("shrine_metadata_http_503", None), 10.0)
+
+
+class ShrineSharedMetadataGateTests(unittest.TestCase):
+    def test_shared_gate_admits_one_request_then_respects_long_retry_after(self):
+        gate = ShrineMetadataGate()
+        self.assertTrue(gate.try_acquire(100))
+        self.assertFalse(gate.try_acquire(101))  # other socket
+        self.assertEqual(gate.rate_limited(101, "120"), 120)
+        gate.release()
+        self.assertFalse(gate.try_acquire(220.9))
+        self.assertTrue(gate.try_acquire(221))
+        gate.release()
+        self.assertFalse(gate.try_acquire(226.9))
+        self.assertTrue(gate.try_acquire(227))
+
+    def test_provider_retry_after_has_minimum_but_never_truncates_long_wait(self):
+        self.assertEqual(provider_retry_after_seconds("1"), 30)
+        self.assertEqual(provider_retry_after_seconds("3600"), 3600)
+        self.assertEqual(provider_retry_after_seconds("invalid"), 30)
+
+    def test_explicit_launch_quote_is_bounded_and_expires(self):
+        gate = ShrineMetadataGate()
+        gate.remember_launch_quote(MINT, SOL, 100)
+        self.assertEqual(gate.launch_quote(MINT, 159), SOL)
+        self.assertIsNone(gate.launch_quote(MINT, 160))
+        gate.remember_launch_quote(MINT, "unknown", 160)
+        self.assertIsNone(gate.launch_quote(MINT, 161))
+        gate.remember_launch_quote(MINT, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 162)
+        raw = {"mint": MINT, "signature": "s", "is_buy": True, "timestamp": 1788976012,
+               "sol_amount": .1, "quote_amount": 10, "token_amount": 1000, "marketcap": 1000}
+        batch = ready_shrine_trade_batch([raw], {}, {}, {}, lambda m: gate.launch_quote(m, 163))
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(batch[0]["solAmount"], .1)
+        self.assertAlmostEqual(batch[0]["marketCapSol"], 10)
+
+    def test_no_metadata_request_if_trade_is_already_sol_valued(self):
+        trade = {"sol_amount": .1, "quote_amount": 10, "marketcap": 1000}
+        self.assertFalse(shrine_metadata_needed(trade, None, None))
+        self.assertFalse(shrine_metadata_needed({"sol_amount": .1}, None, 1000))
+        self.assertTrue(shrine_metadata_needed({"sol_amount": .1}, None, None))
+        self.assertTrue(shrine_metadata_needed({"quote_amount": 10}, None, None))
+        self.assertFalse(shrine_metadata_needed({"quote_amount": 10}, SOL, None))
 
 
 class ShrineTrustedEventQuoteTests(unittest.TestCase):

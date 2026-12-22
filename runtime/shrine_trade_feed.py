@@ -7,6 +7,8 @@ import math
 import re
 import time
 import zlib
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, WSMsgType
 from smart_money_neon_ingest import enqueue_smart_money_trade
@@ -67,7 +69,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradeDbPausedDrops", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
+    additive = ("shrineTradeEventsSeen", "shrineTradeDbPausedDrops", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMetadataRateLimited", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -221,6 +223,76 @@ def shrine_metadata_cooldown_seconds(error, retry_delay=None):
     if "429" in str(error):
         return max(SHRINE_METADATA_429_COOLDOWN_SECONDS, float(retry_delay or 0.0))
     return SHRINE_METADATA_ERROR_COOLDOWN_SECONDS
+
+
+def provider_retry_after_seconds(value, minimum=30.0):
+    """Honor the provider's actual Retry-After (seconds or HTTP date)."""
+    try:
+        delay = float(value)
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(str(value))
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            delay = (date - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            delay = minimum
+    return max(float(minimum), delay) if math.isfinite(delay) else float(minimum)
+
+
+class ShrineMetadataGate:
+    """One non-blocking REST admission gate for both sockets and reconnects."""
+    def __init__(self):
+        self.next_at = 0.0
+        self.inflight = False
+        self.launch_quotes = {}
+        self.sol_usd_cache = {"price": None, "fetched_at": 0.0, "retry_after": 0.0}
+        self.sol_usd_lock = asyncio.Lock()
+
+    def available(self, now):
+        return not self.inflight and now >= self.next_at
+
+    def try_acquire(self, now):
+        if not self.available(now):
+            return False
+        self.inflight = True
+        self.next_at = now + SHRINE_METADATA_MIN_INTERVAL_SECONDS
+        return True
+
+    def rate_limited(self, now, retry_after):
+        delay = provider_retry_after_seconds(retry_after, SHRINE_METADATA_429_COOLDOWN_SECONDS)
+        self.next_at = max(self.next_at, now + delay)
+        return delay
+
+    def release(self):
+        self.inflight = False
+
+    def remember_launch_quote(self, mint, quote, now):
+        # An explicit, known quote from a new-token event is trusted only in
+        # the first-minute launch window. Never infer SOL from a mint suffix.
+        quote = trusted_shrine_event_quote(quote)
+        if MINT_RE.fullmatch(str(mint or "")) and quote:
+            remember_shrine_value(self.launch_quotes, mint, (quote, now + 60.0))
+
+    def launch_quote(self, mint, now=None):
+        entry = self.launch_quotes.get(mint)
+        if entry:
+            if (time.monotonic() if now is None else now) < entry[1]:
+                return entry[0]
+            self.launch_quotes.pop(mint, None)
+        return None
+
+
+def shrine_metadata_needed(payload, quote, supply):
+    if quote:
+        return False
+    if not _positive_finite(payload.get("sol_amount")):
+        return True
+    # Same-trade SOL and quote amounts convert the provider's market cap
+    # without knowing the quote mint. Verified supply is another exact path.
+    return not (_positive_finite(supply) or (
+        _positive_finite(payload.get("marketcap")) and _positive_finite(payload.get("quote_amount"))
+    ))
 
 
 def shrine_subscription_error_context(payload):
@@ -447,7 +519,7 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_us
 
 
 
-def ready_shrine_trade_batch(payloads, quote_mints, supply_by_mint, pending_trades):
+def ready_shrine_trade_batch(payloads, quote_mints, supply_by_mint, pending_trades, quote_hint=None):
     """Normalize only network-free events. A slow/uncertain event keeps the prior FIFO path."""
     normalized = []
     for payload in payloads:
@@ -456,7 +528,7 @@ def ready_shrine_trade_batch(payloads, quote_mints, supply_by_mint, pending_trad
         mint = str(payload.get("mint") or "").strip()
         metadata_quote = quote_mints.get(mint)
         event_quote = trusted_shrine_event_quote(payload.get("quote") or payload.get("quoteMint"))
-        quote = metadata_quote or event_quote
+        quote = metadata_quote or event_quote or (quote_hint(mint) if quote_hint else None)
         if not quote or pending_trades.get(mint):
             return None
         # No external price conversion in the fast batch. Explicit SOL amounts
@@ -473,11 +545,11 @@ def ready_shrine_trade_batch(payloads, quote_mints, supply_by_mint, pending_trad
     return normalized
 
 
-def ready_shrine_trade_prefix(payloads, quote_mints, supply_by_mint, pending_trades):
+def ready_shrine_trade_prefix(payloads, quote_mints, supply_by_mint, pending_trades, quote_hint=None):
     """Return only the contiguous network-free prefix; preserve FIFO at slow events."""
     events = []
     for payload in payloads[:SHRINE_TRADE_BATCH_SIZE]:
-        ready = ready_shrine_trade_batch([payload], quote_mints, supply_by_mint, pending_trades)
+        ready = ready_shrine_trade_batch([payload], quote_mints, supply_by_mint, pending_trades, quote_hint)
         if ready is None:
             break
         events.extend(ready)
@@ -594,9 +666,10 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
+    metadata_gate = metadata_gate if metadata_gate is not None else ShrineMetadataGate()
     if paper_mint_queue is None:
         paper_mint_queue = asyncio.Queue(maxsize=SHRINE_MAX_ACTIVE_SUBSCRIPTIONS * 2)
     while True:
@@ -624,10 +697,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         pending_trades = {}
         metadata_pending = set()
         metadata_retry_after = {}
-        metadata_lock = asyncio.Lock()
         trade_queues = [asyncio.Queue(maxsize=SHRINE_TRADE_LANE_CAPACITY) for _ in range(SHRINE_TRADE_LANES)]
         lane_locks = [asyncio.Lock() for _ in trade_queues]
-        last_metadata_request = [0.0]
         try:
             url = "wss://sol.shrine.trade/socket.io/?EIO=4&transport=websocket"
             async with ClientSession(timeout=ClientTimeout(total=None)) as session:
@@ -680,8 +751,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineLaunchPersistErrors"] = int(feed_state.get("shrineLaunchPersistErrors", 0)) + 1
                             log.warning("[Sniper] Shrine launch persist failed (%s)", type(exc).__name__)
 
-                    sol_usd_cache = {"price": None, "fetched_at": 0.0, "retry_after": 0.0}
-                    sol_usd_lock = asyncio.Lock()
+                    sol_usd_cache = metadata_gate.sol_usd_cache
+                    sol_usd_lock = metadata_gate.sol_usd_lock
 
                     async def current_sol_usd_price():
                         now = time.monotonic()
@@ -945,10 +1016,14 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # Arbitrary SPL quote mints still require Shrine metadata so a
                             # stale/incorrect event field can never silently skew SOL value.
                             trusted_event_quote = trusted_shrine_event_quote(event_quote)
-                            quote_value = metadata_quote or trusted_event_quote
+                            quote_value = metadata_quote or trusted_event_quote or metadata_gate.launch_quote(mint_value)
                             # Resolve metadata only for genuinely unknown quote assets.
                             # Common protocol quotes are taken directly from the trade packet.
-                            if not metadata_quote and not trusted_event_quote and mint_value and mint_value not in metadata_pending and shrine_metadata_retry_allowed(mint_value, time.monotonic(), metadata_retry_after):
+                            if (isinstance(payload, dict) and MINT_RE.fullmatch(mint_value)
+                                    and shrine_metadata_needed(payload, quote_value, supply_by_mint.get(mint_value))
+                                    and mint_value not in metadata_pending
+                                    and shrine_metadata_retry_allowed(mint_value, time.monotonic(), metadata_retry_after)
+                                    and metadata_gate.available(time.monotonic())):
                                 metadata_pending.add(mint_value)
                                 task = asyncio.create_task(resolve_quote_mint(mint_value))
                                 metadata_tasks.add(task)
@@ -956,9 +1031,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # Retry earlier raw events for this mint whenever a fresh
                             # event arrives. This recovers transient DexScreener/SOL
                             # quote-price outages without dropping the original trades.
-                            if metadata_quote and pending_trades.get(mint_value):
+                            if quote_value and pending_trades.get(mint_value):
                                 queued = pending_trades.pop(mint_value, [])
-                                retry_queue = await replay_pending(queued, mint_value, metadata_quote)
+                                retry_queue = await replay_pending(queued, mint_value, quote_value)
                                 if retry_queue:
                                     pending_trades[mint_value] = retry_queue[-20:]
                             if (
@@ -1034,7 +1109,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 mint = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
                                 async with lane_locks[shrine_trade_lane_index(mint)]:
                                     events = ready_shrine_trade_prefix(
-                                        payloads[offset:], quote_mints, supply_by_mint, pending_trades,
+                                        payloads[offset:], quote_mints, supply_by_mint, pending_trades, metadata_gate.launch_quote,
                                     )
                                     if len(events) >= 2:
                                         if await persist_ready_batch(events):
@@ -1058,32 +1133,23 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     async def resolve_quote_mint(mint):
                         retry_delay = None
                         try:
-                            metadata = None
-                            for attempt in range(2):
-                                retry_delay = None
-                                async with metadata_lock:
-                                    wait = SHRINE_METADATA_MIN_INTERVAL_SECONDS - (time.monotonic() - last_metadata_request[0])
-                                    if wait > 0:
-                                        await asyncio.sleep(wait)
-                                    last_metadata_request[0] = time.monotonic()
-                                    async with session.get(
-                                        "https://sol.shrine.trade/metadata",
-                                        params={"mint": mint},
-                                        timeout=ClientTimeout(total=10),
-                                    ) as response:
-                                        if response.status == 429:
-                                            retry_delay = shrine_metadata_retry_delay(response.headers.get("Retry-After"))
-                                        elif response.status != 200:
-                                            raise RuntimeError(f"shrine_metadata_http_{response.status}")
-                                        else:
-                                            metadata = await response.json()
-                                if retry_delay is None:
-                                    break
-                                if attempt == 0:
-                                    log.info("[Sniper] Shrine metadata rate limited mint=%s retry_in=%ss", mint, retry_delay)
-                                    await asyncio.sleep(retry_delay)
-                                else:
-                                    raise RuntimeError("shrine_metadata_http_429_retries_exhausted")
+                            if not _shrine_database_available(supabase_request) or not metadata_gate.try_acquire(time.monotonic()):
+                                return
+                            try:
+                                async with session.get(
+                                    "https://sol.shrine.trade/metadata", params={"mint": mint},
+                                    timeout=ClientTimeout(total=10),
+                                ) as response:
+                                    if response.status == 429:
+                                        retry_delay = metadata_gate.rate_limited(time.monotonic(), response.headers.get("Retry-After"))
+                                        feed_state["shrineTradeMetadataRateLimited"] = int(feed_state.get("shrineTradeMetadataRateLimited", 0)) + 1
+                                        log.warning("[Sniper] Shrine shared metadata cooldown %.0fs (HTTP 429); live streams remain active", retry_delay)
+                                        raise RuntimeError("shrine_metadata_http_429")
+                                    if response.status != 200:
+                                        raise RuntimeError(f"shrine_metadata_http_{response.status}")
+                                    metadata = await response.json()
+                            finally:
+                                metadata_gate.release()
                             if not isinstance(metadata, dict):
                                 raise RuntimeError("shrine_metadata_empty_response")
                             quote = str(metadata.get("quote") or (metadata.get("pumpfun") or {}).get("quote_mint") or "").strip()
@@ -1111,12 +1177,13 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             raise
                         except Exception as exc:
                             error_detail = str(exc).strip()[:100] or type(exc).__name__
-                            metadata_retry_after[mint] = time.monotonic() + shrine_metadata_cooldown_seconds(error_detail, retry_delay)
+                            remember_shrine_value(metadata_retry_after, mint, time.monotonic() + shrine_metadata_cooldown_seconds(error_detail, retry_delay))
                             feed_state["shrineTradeQuoteLookupFailures"] = int(feed_state.get("shrineTradeQuoteLookupFailures", 0)) + 1
                             feed_state["shrineTradeLastQuoteLookupError"] = error_detail
                             feed_state["shrineTradeLastError"] = type(exc).__name__
                             feed_state["shrineTradeLastInvalidReason"] = "metadata_quote_lookup_failed"
-                            log.warning("[Sniper] Shrine quote lookup failed mint=%s error=%s pending_preserved=%s", mint, error_detail, len(pending_trades.get(mint, [])))
+                            if "429" not in error_detail:
+                                log.warning("[Sniper] Shrine quote lookup failed mint=%s error=%s pending_preserved=%s", mint, error_detail, len(pending_trades.get(mint, [])))
                         finally:
                             metadata_pending.discard(mint)
 
