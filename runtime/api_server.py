@@ -3732,26 +3732,21 @@ async def sniper_live_dashboard_stream(request):
     try:
         await response.write(b"retry: 30000\n\n")
         while request.transport and not request.transport.is_closing():
-            if not _SUPABASE_CIRCUIT.available():
+            try:
+                snapshot = await _sniper_dashboard_snapshot(telegram_id)
+                encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
+                digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+                if digest != last_digest or degraded:
+                    await response.write(("event: snapshot\\ndata: " + encoded + "\\n\\n").encode("utf-8"))
+                    last_digest = digest
+                degraded = snapshot.get("dataFreshness") == "stale"
+            except (ConnectionError, asyncio.CancelledError):
+                raise
+            except Exception as exc:
                 if not degraded:
-                    await response.write(b"event: degraded\ndata: {}\n\n")
+                    log.warning("Live dashboard snapshot unavailable (%s)", type(exc).__name__)
+                    await response.write(b"event: degraded\\ndata: {}\\n\\n")
                     degraded = True
-            else:
-                try:
-                    snapshot = await _sniper_dashboard_snapshot(telegram_id)
-                    encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
-                    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-                    if digest != last_digest or degraded:
-                        await response.write(("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8"))
-                        last_digest = digest
-                    degraded = False
-                except (ConnectionError, asyncio.CancelledError):
-                    raise
-                except Exception as exc:
-                    if not degraded:
-                        log.warning("Live dashboard snapshot unavailable (%s)", type(exc).__name__)
-                        await response.write(b"event: degraded\ndata: {}\n\n")
-                        degraded = True
             await response.write(b": keep-alive\n\n")
             # Reuse the same account cache as REST. No new Realtime subscription
             # per tab or reconnect, and at most one DB snapshot per 15 seconds.
