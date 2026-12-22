@@ -57,16 +57,16 @@ class CircuitTests(unittest.TestCase):
         c = self.circuit
         token = c.admit()
         c.fail("one", token)
-        self.clock.advance(30)
+        self.clock.advance(2)
         self.assertFalse(c.fail("late_old_failure", token))
-        self.assertEqual(c.snapshot()["retryInSeconds"], 30)
-        self.clock.advance(30)
+        self.assertEqual(c.snapshot()["retryInSeconds"], 1)
+        self.clock.advance(1)
         c.finish_probe(c.claim_probe(), ok=False, reason="still_down")
-        self.assertEqual(c.snapshot()["retryInSeconds"], 120)
-        for delay in (120, 240, 480, 600):
+        self.assertEqual(c.snapshot()["retryInSeconds"], 30)
+        for delay, expected in ((30, 60), (60, 120), (120, 240), (240, 300), (300, 300)):
             self.clock.advance(delay)
             c.finish_probe(c.claim_probe(), ok=False)
-        self.assertEqual(c.snapshot()["retryInSeconds"], 600)
+            self.assertEqual(c.snapshot()["retryInSeconds"], expected)
 
     def test_failed_second_probe_requires_two_new_successes(self):
         c = self.circuit
