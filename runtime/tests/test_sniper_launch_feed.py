@@ -21,6 +21,7 @@ from sniper_launch_feed import (
     _restore_launch_monitoring_opt_in,
     _safe_number,
     _dexscreener_pair_activity,
+    _mark_first_launch_persisted,
 )
 
 
@@ -512,23 +513,23 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+
 class FirstLaunchEventWakeTests(unittest.TestCase):
     def test_paired_persistence_wakes_live_entry_only_after_both_rows(self):
-        pending = {}
         wake = asyncio.Event()
-
-        def mark(mint, signature, kind):
-            key = (mint, signature)
-            flags = pending.setdefault(key, set())
-            flags.add(kind)
-            if flags == {"capture", "trade"}:
-                pending.pop(key, None)
-                wake.set()
-                return True
-            return False
-
-        self.assertFalse(mark(MINT, "sig-1", "capture"))
+        state = {"_liveEntryWakeEvent": wake}
+        self.assertFalse(_mark_first_launch_persisted(state, MINT, "sig-1", "capture"))
         self.assertFalse(wake.is_set())
-        self.assertTrue(mark(MINT, "sig-1", "trade"))
+        self.assertTrue(_mark_first_launch_persisted(state, MINT, "sig-1", "trade"))
         self.assertTrue(wake.is_set())
-        self.assertNotIn((MINT, "sig-1"), pending)
+        self.assertEqual(state["firstLaunchEntryWakeSignals"], 1)
+        self.assertNotIn((MINT, "sig-1"), state["_firstLaunchPersisted"])
+
+    def test_first_launch_persistence_pairs_are_isolated_by_signature(self):
+        state = {"_liveEntryWakeEvent": asyncio.Event()}
+        self.assertFalse(_mark_first_launch_persisted(state, MINT, "sig-a", "capture"))
+        self.assertFalse(_mark_first_launch_persisted(state, MINT, "sig-b", "trade"))
+        self.assertFalse(state["_liveEntryWakeEvent"].is_set())
+        self.assertTrue(_mark_first_launch_persisted(state, MINT, "sig-a", "trade"))
+        self.assertTrue(state["_liveEntryWakeEvent"].is_set())
