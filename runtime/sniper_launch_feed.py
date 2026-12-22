@@ -1293,11 +1293,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def dexscreener_active_worker() -> None:
         """Discover active Solana pairs from public DexScreener endpoints; no API key."""
-        endpoints = (
-            DEXSCREENER_PROFILES_URL,
-            DEXSCREENER_BOOSTS_LATEST_URL,
-            DEXSCREENER_BOOSTS_TOP_URL,
-        )
         while True:
             await launch_enabled.wait()
             if not discovery_source_enabled(FEED_STATE, "dex_selection", "dexscreener_active"):
@@ -1306,6 +1301,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 await asyncio.sleep(5)
                 continue
             try:
+                endpoints = [DEXSCREENER_PROFILES_URL]
+                if discovery_source_enabled(FEED_STATE, "boost_listing", "dex_latest_boost"):
+                    endpoints.append(DEXSCREENER_BOOSTS_LATEST_URL)
+                if discovery_source_enabled(FEED_STATE, "boost_listing", "dex_top_boost"):
+                    endpoints.append(DEXSCREENER_BOOSTS_TOP_URL)
                 async with ClientSession(timeout=ClientTimeout(total=20)) as session:
                     discovered = []
                     for endpoint in endpoints:
