@@ -151,7 +151,7 @@ async def fetch_candidate_metrics(
         return {"status": "invalid_response"}
 
     result = _aggregate_rows(rows)
-    if not partial:
+    if not result["partial"]:
         _cache[mint] = (time.monotonic(), result)
     return result
 
