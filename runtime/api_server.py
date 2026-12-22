@@ -20,7 +20,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 import aiohttp
 from sniper_boost_paper import boost_paper_worker
 from supabase_circuit import SupabaseCircuit, supabase_outage_reason
-from supabase_priority import PriorityRequestGate, priority_context
+from supabase_priority import PriorityRequestGate, priority_context, current_priority_name
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zombcash_api")
@@ -2685,7 +2685,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         # requests or trip a healthy circuit during the recovery ramp.
         raise RuntimeError("Supabase request queue saturated") from exc
     if queue_wait_ms >= 100.0:
-        log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", _SUPABASE_REQUEST_GATE.snapshot().get("active"), queue_wait_ms)
+        log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", current_priority_name(), queue_wait_ms)
     try:
         # Check both state and generation. A request queued BEFORE an outage
         # cannot run after recovery, even if the circuit has closed by then.
