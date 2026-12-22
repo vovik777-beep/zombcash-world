@@ -58,6 +58,52 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def _aggregate_rows(rows: list[dict[str, Any]], max_rows: int = MAX_ROWS) -> dict[str, Any]:
+    unique_swaps = {}
+    unique_fees = {}
+    for row in rows:
+        header = row.get("TransactionHeader") or {}
+        signature = header.get("Hash")
+        trade_index = row.get("TradeIndex")
+        if not signature:
+            continue
+        if trade_index is not None:
+            unique_swaps[(str(signature), str(trade_index))] = row
+        fee = header.get("Fee")
+        if fee is not None:
+            try:
+                fee_value = int(fee)
+                if fee_value >= 0:
+                    unique_fees[str(signature)] = fee_value
+            except (TypeError, ValueError, OverflowError):
+                pass
+    buy_volume = 0.0
+    sell_volume = 0.0
+    for row in unique_swaps.values():
+        amount = _as_float((row.get("AmountsInUsd") or {}).get("Quote"))
+        if amount is None:
+            continue
+        side = str(row.get("Side") or "").lower()
+        if side == "buy":
+            buy_volume += amount
+        elif side == "sell":
+            sell_volume += amount
+    partial = len(rows) >= max_rows
+    return {
+        "status": "partial" if partial else "ok",
+        "volume_1h_usd": round(buy_volume + sell_volume, 2),
+        "buy_volume_1h_usd": round(buy_volume, 2),
+        "sell_volume_1h_usd": round(sell_volume, 2),
+        "network_fees_1h_sol": round(sum(unique_fees.values()) / 1_000_000_000, 9),
+        "trades_1h": len(unique_swaps),
+        "transactions_1h": len(unique_fees),
+        "partial": partial,
+        "source": "bitquery",
+        "window_seconds": 3600,
+        "updated_at": int(time.time()),
+    }
+
+
 async def fetch_candidate_metrics(
     session: aiohttp.ClientSession,
     mint: str,
@@ -104,54 +150,7 @@ async def fetch_candidate_metrics(
     if not isinstance(rows, list):
         return {"status": "invalid_response"}
 
-    # TradeIndex identifies the swap leg within a transaction. It also removes
-    # exact duplicate rows returned by the Trading API.
-    unique_swaps: dict[tuple[str, str], dict[str, Any]] = {}
-    unique_fees: dict[str, int] = {}
-    for row in rows:
-        header = row.get("TransactionHeader") or {}
-        signature = header.get("Hash")
-        trade_index = row.get("TradeIndex")
-        if not signature:
-            continue
-        if trade_index is not None:
-            unique_swaps[(str(signature), str(trade_index))] = row
-        fee = header.get("Fee")
-        if fee is not None:
-            try:
-                fee_value = int(fee)
-                if fee_value >= 0:
-                    unique_fees[str(signature)] = fee_value
-            except (TypeError, ValueError, OverflowError):
-                pass
-
-    buy_volume = 0.0
-    sell_volume = 0.0
-    for row in unique_swaps.values():
-        amount = _as_float((row.get("AmountsInUsd") or {}).get("Quote"))
-        if amount is None:
-            continue
-        side = str(row.get("Side") or "").lower()
-        if side == "buy":
-            buy_volume += amount
-        elif side == "sell":
-            sell_volume += amount
-
-    # A full page may be truncated by the API limit; never label it complete.
-    partial = len(rows) >= MAX_ROWS
-    result = {
-        "status": "partial" if partial else "ok",
-        "volume_1h_usd": round(buy_volume + sell_volume, 2),
-        "buy_volume_1h_usd": round(buy_volume, 2),
-        "sell_volume_1h_usd": round(sell_volume, 2),
-        "network_fees_1h_sol": round(sum(unique_fees.values()) / 1_000_000_000, 9),
-        "trades_1h": len(unique_swaps),
-        "transactions_1h": len(unique_fees),
-        "partial": partial,
-        "source": "bitquery",
-        "window_seconds": 3600,
-        "updated_at": int(time.time()),
-    }
+    result = _aggregate_rows(rows)
     if not partial:
         _cache[mint] = (time.monotonic(), result)
     return result
