@@ -804,6 +804,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 await asyncio.sleep(5)
                 continue
             retry_delay = None
+            source_guard_task = None
             configured_api_key = os.getenv("PUMPDEV_API_KEY", "").strip()
             api_key = _pumpdev_effective_api_key(configured_api_key)
             if configured_api_key and not api_key:
@@ -846,7 +847,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     await ws.close()
                                     return
 
-                        asyncio.create_task(
+                        source_guard_task = asyncio.create_task(
                             pumpdev_source_switch_guard(),
                             name="pumpdev-source-switch-guard",
                         )
@@ -1111,6 +1112,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     log.warning("[Sniper] PumpDev disconnected (%s); retry in %.0fs", type(exc).__name__, retry_delay)
                     backoff = min(backoff * 2, 300)
             finally:
+                if source_guard_task is not None:
+                    source_guard_task.cancel()
+                    await asyncio.gather(source_guard_task, return_exceptions=True)
                 active_pumpdev_ws = None
                 if discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
                     helius_active_mints.clear()
