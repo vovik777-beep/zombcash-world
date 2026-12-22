@@ -149,9 +149,72 @@ async def verify_first_buy_history(
                     for signature in sigs:
                         if isinstance(signature, str):
                             tx_by_signature[signature] = (slot, tx_index, txrow)
+        relevant_signatures = {row["signature"] for row in relevant}
+        ordered_locations = []
         for row in relevant:
-            if row["signature"] not in tx_by_signature:
+            location = tx_by_signature.get(row["signature"])
+            if location is None:
                 raise RuntimeError("history_transaction_missing_from_block")
+            ordered_locations.append(location[:2])
+            txrow = location[2]
+            tx = txrow.get("transaction") if isinstance(txrow, dict) else None
+            message = tx.get("message") if isinstance(tx, dict) else None
+            account_keys = message.get("accountKeys") if isinstance(message, dict) else None
+            if not isinstance(account_keys, list):
+                raise RuntimeError("history_transaction_account_keys_missing")
+            keys = set()
+            for key in account_keys:
+                if isinstance(key, str):
+                    keys.add(key)
+                elif isinstance(key, dict) and isinstance(key.get("pubkey"), str):
+                    keys.add(key["pubkey"])
+            meta = txrow.get("meta") if isinstance(txrow, dict) else None
+            loaded = meta.get("loadedAddresses") if isinstance(meta, dict) else None
+            if isinstance(loaded, dict):
+                for key in (loaded.get("writable") or []) + (loaded.get("readonly") or []):
+                    if isinstance(key, str):
+                        keys.add(key)
+            if mint not in keys:
+                raise RuntimeError("history_signature_does_not_reference_mint")
+
+        # getSignaturesForAddress must be newest-to-oldest and match the block order.
+        if any(ordered_locations[index] < ordered_locations[index + 1]
+               for index in range(len(ordered_locations) - 1)):
+            raise RuntimeError("history_signature_order_mismatch")
+
+        # Independently scan every transaction in the covered blocks: if the mint
+        # appears in its static or loaded account keys, its signature must be in the
+        # address-history response. This catches an incomplete/truncated index.
+        lower_order = min(ordered_locations)
+        upper_order = max(ordered_locations)
+        for slot, block in blocks.items():
+            for tx_index, txrow in enumerate(block["transactions"]):
+                if not (lower_order <= (slot, tx_index) <= upper_order):
+                    continue
+                tx = txrow.get("transaction") if isinstance(txrow, dict) else None
+                message = tx.get("message") if isinstance(tx, dict) else None
+                account_keys = message.get("accountKeys") if isinstance(message, dict) else None
+                if not isinstance(account_keys, list):
+                    raise RuntimeError("history_block_account_keys_missing")
+                keys = set()
+                for key in account_keys:
+                    if isinstance(key, str):
+                        keys.add(key)
+                    elif isinstance(key, dict) and isinstance(key.get("pubkey"), str):
+                        keys.add(key["pubkey"])
+                meta = txrow.get("meta") if isinstance(txrow, dict) else None
+                loaded = meta.get("loadedAddresses") if isinstance(meta, dict) else None
+                if isinstance(loaded, dict):
+                    for key in (loaded.get("writable") or []) + (loaded.get("readonly") or []):
+                        if isinstance(key, str):
+                            keys.add(key)
+                if mint in keys:
+                    sigs = tx.get("signatures") if isinstance(tx, dict) else None
+                    if not isinstance(sigs, list) or not any(
+                        isinstance(signature, str) and signature in relevant_signatures
+                        for signature in sigs
+                    ):
+                        raise RuntimeError("history_address_index_incomplete")
 
         launch_loc = tx_by_signature.get(launch_signature)
         if launch_loc is None:
