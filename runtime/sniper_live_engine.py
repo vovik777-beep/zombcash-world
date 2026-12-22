@@ -196,6 +196,39 @@ async def _load_live_entry_candidate_rows(supabase_request, *, include_dex: bool
     return rows
 
 
+# Cache only definitive Mayhem policy refusals, per user and mint. No RPC
+# for the repeated candidate; transient or unknown checks remain retryable.
+_MAYHEM_REFUSALS: dict[tuple[int, str], float] = {}
+_MAYHEM_REFUSAL_TTL = 300.0
+_MAYHEM_REFUSAL_LIMIT = 4096
+
+
+def _mayhem_refused(user: int, mint: str) -> bool:
+    key = (user, mint)
+    until = _MAYHEM_REFUSALS.get(key, 0.0)
+    if until > time.monotonic():
+        return True
+    _MAYHEM_REFUSALS.pop(key, None)
+    return False
+
+
+def _remember_mayhem_refusal(user: int, mint: str) -> None:
+    now = time.monotonic()
+    if len(_MAYHEM_REFUSALS) >= _MAYHEM_REFUSAL_LIMIT:
+        for key, until in list(_MAYHEM_REFUSALS.items()):
+            if until <= now:
+                _MAYHEM_REFUSALS.pop(key, None)
+        if len(_MAYHEM_REFUSALS) >= _MAYHEM_REFUSAL_LIMIT:
+            _MAYHEM_REFUSALS.pop(next(iter(_MAYHEM_REFUSALS)), None)
+    _MAYHEM_REFUSALS[(user, mint)] = now + _MAYHEM_REFUSAL_TTL
+
+
+def clear_mayhem_refusals(user: int) -> None:
+    for key in list(_MAYHEM_REFUSALS):
+        if key[0] == user:
+            _MAYHEM_REFUSALS.pop(key, None)
+
+
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -215,7 +248,7 @@ async def process_live_entry_candidates(
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
     checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_unlocked = lp_unverified = lp_pending = lp_route_unverified = 0
-    lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = 0
+    lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = mayhem_skips = 0
     lp_first_ms_total = lp_first_ms_max = lp_second_ms_total = lp_second_ms_max = 0.0
     # One shared wait budget per sweep: never multiply the LP provider wait by
     # the number of sequential candidates in the batch.
@@ -247,6 +280,9 @@ async def process_live_entry_candidates(
                 continue
             if telegram_id <= 0 or not mint or not launch_at or amount <= 0:
                 errors += 1
+                continue
+            if _mayhem_refused(telegram_id, mint):
+                mayhem_skips += 1
                 continue
             route = row.get("execution_route", "pump")
             is_boost_listing = route == "boost_listing"
@@ -349,6 +385,10 @@ async def process_live_entry_candidates(
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            if isinstance(result, dict) and result.get("errorCode") == "mayhem_token_excluded":
+                _remember_mayhem_refusal(telegram_id, mint)
+                mayhem_skips += 1
+                continue
             if isinstance(result, dict) and result.get("errorCode") in {"live_lp_unlocked", "live_lp_unverified", "live_lp_route_unverified"}:
                 if result["errorCode"] == "live_lp_unlocked":
                     lp_unlocked += 1
@@ -370,6 +410,11 @@ async def process_live_entry_candidates(
                 unknown += 1
         except Exception as exc:
             detail = str(exc).lower()
+            if detail == "mayhem_token_excluded":
+                _remember_mayhem_refusal(telegram_id, mint)
+                mayhem_skips += 1
+                log.info("[Sniper] Mayhem policy refusal cached mint=%s", mint)
+                continue
             if detail == "live_lp_unlocked":
                 lp_unlocked += 1
                 LP_GUARD.record_entry_skip(LP_UNLOCKED)
@@ -426,7 +471,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
+        "mayhem_skips": mayhem_skips, "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
         "lp_unlocked": lp_unlocked, "lp_unverified": lp_unverified, "lp_pending": lp_pending, "lp_route_unverified": lp_route_unverified,
         "lp_checked": lp_checked, "lp_second_checked": lp_second_checked,
         "lp_unlocked_first": lp_unlocked_first, "lp_unlocked_second": lp_unlocked_second,

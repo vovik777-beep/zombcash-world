@@ -3678,7 +3678,7 @@ async def _sniper_dashboard_snapshot(telegram_id):
 
 
 async def sniper_live_dashboard_stream(request):
-    """Push ledger changes from Supabase Realtime with a 60s snapshot safety net."""
+    """SSE from the shared, single-flight account snapshot, no per-tab DB socket."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
     telegram_id = _read_survivor_session(request)
@@ -3691,124 +3691,40 @@ async def sniper_live_dashboard_stream(request):
     })
     await response.prepare(request)
     last_digest = None
-    last_heartbeat = 0.0
-    last_snapshot = 0.0
-    pending_change = False
-    realtime_session = realtime_ws = None
-
-    async def send_snapshot():
-        nonlocal last_digest, last_snapshot
-        snapshot = await _sniper_dashboard_snapshot(telegram_id)
-        encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
-        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        if digest != last_digest:
-            await response.write(("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8"))
-            last_digest = digest
-        last_snapshot = time.monotonic()
-
     degraded = False
-
-    async def subscribe():
-        nonlocal realtime_session, realtime_ws
-        try:
-            realtime_session, realtime_ws = await _sniper_realtime_dashboard_socket(telegram_id)
-            log.info("Sniper Live dashboard Realtime subscribed telegram=%s", telegram_id)
-        except Exception as exc:
-            if _SUPABASE_CIRCUIT.available():
-                log.warning("Sniper Live Realtime unavailable; 30s fallback enabled (%s)", type(exc).__name__)
-
     try:
-        # Keep the SSE connection alive during an outage instead of raising
-        # errors that reconnect the browser and resubscribe every few seconds.
         await response.write(b"retry: 30000\n\n")
-        if _SUPABASE_CIRCUIT.available():
-            try:
-                await send_snapshot()
-                await subscribe()
-            except RuntimeError as exc:
-                if str(exc) != "Supabase timeout backoff active":
-                    raise
-
-        deadline = time.monotonic() + 300
-        while time.monotonic() < deadline and request.transport and not request.transport.is_closing():
-            now = time.monotonic()
-            if now - last_heartbeat >= 15:
-                await response.write(b": keep-alive\n\n")
-                last_heartbeat = now
+        while request.transport and not request.transport.is_closing():
             if not _SUPABASE_CIRCUIT.available():
                 if not degraded:
-                    status = json.dumps(_SUPABASE_CIRCUIT.snapshot(), separators=(",", ":"))
-                    await response.write(("event: degraded\ndata: " + status + "\n\n").encode("utf-8"))
+                    await response.write(b"event: degraded\ndata: {}\n\n")
                     degraded = True
-                if realtime_ws is not None:
-                    await realtime_ws.close()
-                    realtime_ws = None
-                if realtime_session is not None:
-                    await realtime_session.close()
-                    realtime_session = None
-                await asyncio.sleep(5)
-                continue
-            if degraded:
+            else:
                 try:
-                    await send_snapshot()
-                    await subscribe()
+                    snapshot = await _sniper_dashboard_snapshot(telegram_id)
+                    encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
+                    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+                    if digest != last_digest or degraded:
+                        await response.write(("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8"))
+                        last_digest = digest
                     degraded = False
-                except RuntimeError as exc:
-                    if str(exc) != "Supabase timeout backoff active":
-                        raise
-                    await asyncio.sleep(5)
-                    continue
-            changed = False
-            if realtime_ws is not None and not realtime_ws.closed:
-                try:
-                    message = await asyncio.wait_for(realtime_ws.receive(), timeout=1.0)
-                    if message.type == aiohttp.WSMsgType.TEXT:
-                        event = json.loads(message.data)
-                        changed = event.get("event") in {"postgres_changes", "INSERT", "UPDATE", "DELETE"}
-                    elif message.type in {aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR}:
-                        await realtime_ws.close()
-                        realtime_ws = None
-                except asyncio.TimeoutError:
-                    pass
-                except asyncio.CancelledError:
+                except (ConnectionError, asyncio.CancelledError):
                     raise
                 except Exception as exc:
-                    log.warning("Sniper Live Realtime receive failed (%s)", type(exc).__name__)
-                    realtime_ws = None
-            elif now - last_snapshot >= 30:
-                changed = True
-            if changed:
-                pending_change = True
-
-            # Coalesce bursts across positions, orders, fills and wallet transactions.
-            # Dashboard snapshots aggregate fills and wallet history; enforce a
-            # 10s per-stream floor and retain the 60s safety refresh.
-            if (pending_change and now - last_snapshot >= 10) or now - last_snapshot >= 60:
-                try:
-                    await send_snapshot()
-                    pending_change = False
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    if _SUPABASE_CIRCUIT.available():
-                        log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
+                    if not degraded:
+                        log.warning("Live dashboard snapshot unavailable (%s)", type(exc).__name__)
                         await response.write(b"event: degraded\ndata: {}\n\n")
-                    last_snapshot = time.monotonic()
-                    pending_change = False
-                    if realtime_ws is not None:
-                        await realtime_ws.close()
-                        realtime_ws = None
-            await asyncio.sleep(0.1)
-    except (ConnectionResetError, asyncio.CancelledError):
+                        degraded = True
+            await response.write(b": keep-alive\n\n")
+            # Reuse the same account cache as REST. No new Realtime subscription
+            # per tab or reconnect, and at most one DB snapshot per 15 seconds.
+            await asyncio.sleep(15)
+    except (ConnectionError, asyncio.CancelledError):
         pass
     finally:
-        if realtime_ws is not None:
-            await realtime_ws.close()
-        if realtime_session is not None:
-            await realtime_session.close()
         try:
             await response.write_eof()
-        except (ConnectionResetError, RuntimeError):
+        except (ConnectionError, RuntimeError):
             pass
     return response
 
@@ -4101,6 +4017,9 @@ async def sniper_live_strategy_settings_update(request):
         )
         if not isinstance(result, dict):
             raise RuntimeError("strategy_settings_update_unavailable")
+        if "excludeMayhem" in settings:
+            from sniper_live_engine import clear_mayhem_refusals
+            clear_mayhem_refusals(int(telegram_id))
         return web.json_response(
             {"ok": True, "settings": result},
             headers={"Cache-Control": "no-store"},
@@ -4129,6 +4048,8 @@ async def sniper_mayhem_setting_update(request):
             payload={"p_telegram_id": int(telegram_id), "p_exclude_mayhem": exclude_mayhem},
         )
         result = result if isinstance(result, dict) else {}
+        from sniper_live_engine import clear_mayhem_refusals
+        clear_mayhem_refusals(int(telegram_id))
         return web.json_response({
             "ok": True, "excludeMayhem": bool(result.get("excludeMayhem", exclude_mayhem)),
         }, headers={"Cache-Control": "no-store"})
@@ -4658,6 +4579,28 @@ async def _sniper_enrich_wallet_activity(
     return [entry for entry in results if entry is not None]
 
 
+
+
+async def sniper_wallet_quote_conversion(request):
+    """Owner-confirmed non-SOL receipt conversion; independent of bot positions."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    owner = _read_survivor_session(request)
+    if not owner:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    headers = {"Cache-Control": "no-store"}
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("invalid_quote_conversion")
+        from sniper_quote_conversion import handle_quote_conversion
+        result = await handle_quote_conversion(int(owner), body, _supabase_request)
+        return web.json_response(result, status=202 if result.get("status")=="pending" else 200, headers=headers)
+    except ValueError as exc:
+        return web.json_response({"ok":False,"error":str(exc)[:100]},status=409,headers=headers)
+    except Exception as exc:
+        log.warning("Manual quote conversion unavailable (%s)",type(exc).__name__)
+        return web.json_response({"ok":False,"error":"conversion_unavailable_check_status"},status=503,headers=headers)
 
 
 async def sniper_wallet_parked_action_preview(request):
@@ -6408,6 +6351,7 @@ app.router.add_get("/api/sniper/wallet/rent-status", sniper_wallet_rent_status)
 app.router.add_post("/api/sniper/wallet/rent-execute", sniper_wallet_rent_execute)
 app.router.add_post("/api/sniper/wallet/withdraw", sniper_wallet_withdraw)
 app.router.add_get("/api/sniper/wallet/withdrawal-status", sniper_wallet_withdrawal_status)
+app.router.add_post("/api/sniper/wallet/quote-conversion", sniper_wallet_quote_conversion)
 app.router.add_post("/api/sniper/wallet/parked-action-preview", sniper_wallet_parked_action_preview)
 app.router.add_post("/api/sniper/wallet/parked-sell", sniper_wallet_parked_sell)
 app.router.add_post("/api/sniper/wallet/parked-burn", sniper_wallet_parked_burn)

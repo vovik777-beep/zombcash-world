@@ -1385,6 +1385,8 @@ async def execute_jupiter_local_trade(
     pool: str = "jupiter",
     entry_reference_price_sol=None,
     require_reference_price: bool = True,
+    manual_min_out_lamports: int | None = None,
+    before_broadcast=None,
 ) -> dict:
     """Freshly quote, simulate, locally sign and execute one Jupiter v2 swap."""
     if not live_execution_enabled():
@@ -1436,6 +1438,16 @@ async def execute_jupiter_local_trade(
                         mint, str(order.get("router") or "unknown"))
             raise LiveExecutionError("jupiter_sell_preflight_failed")
 
+    if manual_min_out_lamports is not None:
+        if side != "sell" or before_broadcast is None:
+            raise LiveExecutionError("manual_conversion_invalid")
+        try:
+            threshold = int(str(order.get("otherAmountThreshold") or "0"))
+        except (TypeError, ValueError):
+            threshold = 0
+        if threshold < manual_min_out_lamports or manual_min_out_lamports <= 0:
+            raise LiveExecutionError("manual_conversion_quote_changed")
+
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
     if side == "buy":
         await _guard_jupiter_buy_cost(
@@ -1450,6 +1462,12 @@ async def execute_jupiter_local_trade(
             signature = str(first_signature)
     if signature and not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         raise LiveExecutionError("jupiter_signed_signature_invalid")
+
+    if before_broadcast is not None:
+        if not signature:
+            raise LiveExecutionError("manual_conversion_signature_unavailable")
+        # Must durably reserve the exact signature before submitting to Jupiter.
+        await before_broadcast(signature, order.get("lastValidBlockHeight"))
 
     execute_payload = {
         "signedTransaction": base64.b64encode(signed_bytes).decode("ascii"),
