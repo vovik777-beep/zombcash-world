@@ -838,6 +838,18 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         else:
                             await ws.send_json({"method": "subscribeNewToken"})
                             subscribed_new_tokens = True
+
+                        async def pumpdev_source_switch_guard():
+                            while launch_enabled.is_set() and not ws.closed:
+                                await asyncio.sleep(2)
+                                if not discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
+                                    await ws.close()
+                                    return
+
+                        asyncio.create_task(
+                            pumpdev_source_switch_guard(),
+                            name="pumpdev-source-switch-guard",
+                        )
                         async for message in ws:
                             if not launch_enabled.is_set() or not discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
                                 await ws.close()
@@ -1100,8 +1112,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     backoff = min(backoff * 2, 300)
             finally:
                 active_pumpdev_ws = None
-                helius_active_mints.clear()
-                helius_mints_changed.set()
+                if discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
+                    helius_active_mints.clear()
+                    helius_mints_changed.set()
                 FEED_STATE.update({"pumpdevConnected": False, "pumpdevSubscribedMints": 0,
                     "pumpdevStatus": "stopped" if not launch_enabled.is_set() else FEED_STATE.get("pumpdevStatus", "reconnecting")})
                 if not launch_enabled.is_set():
