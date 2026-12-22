@@ -319,7 +319,9 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         dex_started = asyncio.Event()
         dex_hold = asyncio.Event()
         calls = 0
-        dex_row = {"execution_route":"jupiter", "mint":MINT, "entry_at":datetime.now(timezone.utc).isoformat()}
+        now = datetime.now(timezone.utc).isoformat()
+        dex_row = {"execution_route":"jupiter", "telegram_id":1, "mint":MINT, "launch_at":now, "entry_at":now, "max_trade_sol":.002}
+        pump_row = {"execution_route":"pump", "telegram_id":1, "mint":str(Keypair().pubkey()), "launch_at":now, "entry_at":now, "max_trade_sol":.002}
         async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None):
             nonlocal calls
             if include_dex:
@@ -328,7 +330,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                 dex_started.set()
                 await dex_hold.wait()
             else:
-                self.assertEqual(prefetched_rows, [{"execution_route":"pump"}])
+                self.assertEqual(prefetched_rows, [pump_row])
                 calls += 1
                 if calls == 2:
                     pump_seen.set()
@@ -339,10 +341,12 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
              patch("sniper_live_engine.live_buy_enabled", return_value=True), \
              patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])), \
              patch("sniper_live_engine._load_live_entry_candidate_rows", new=AsyncMock(return_value=[
-                 dex_row,{"execution_route":"pump"}])), \
+                 dex_row,pump_row])), \
              patch("sniper_live_engine.LP_GUARD.check", return_value="locked"), \
              patch("sniper_live_engine.process_live_entry_candidates", side_effect=process):
-            task = asyncio.create_task(live_entry_worker(AsyncMock(), state))
+            request = AsyncMock()
+            request.db_available = lambda: True
+            task = asyncio.create_task(live_entry_worker(request, state))
             try:
                 await asyncio.wait_for(dex_started.wait(), timeout=1)
                 await asyncio.wait_for(pump_seen.wait(), timeout=7)
@@ -377,7 +381,8 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         import asyncio
         from sniper_live_engine import live_entry_worker
         started=set(); held=asyncio.Event(); ready=asyncio.Event()
-        candidates=[{"execution_route":"jupiter","telegram_id":1,"mint":str(i),"entry_at":datetime.now(timezone.utc).isoformat()} for i in range(6)]
+        now = datetime.now(timezone.utc).isoformat()
+        candidates=[{"execution_route":"jupiter","telegram_id":1,"mint":str(Keypair().pubkey()),"launch_at":now,"entry_at":now,"max_trade_sol":.002} for i in range(6)]
         candidates.insert(1,candidates[0])
         async def process(_req,*,include_dex=False,prefetched_rows=None,limit=20,launch_enabled=None):
             if include_dex:
@@ -396,10 +401,12 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
              patch("sniper_live_engine._load_live_entry_candidate_rows",new=AsyncMock(return_value=candidates)), \
              patch("sniper_live_engine.LP_GUARD.check",return_value="locked"), \
              patch("sniper_live_engine.process_live_entry_candidates",side_effect=process):
-            task=asyncio.create_task(live_entry_worker(AsyncMock(),state))
+            request = AsyncMock()
+            request.db_available = lambda: True
+            task=asyncio.create_task(live_entry_worker(request,state))
             try:
                 await asyncio.wait_for(ready.wait(),1)
-                self.assertEqual(started,{"0","1","2"})
+                self.assertEqual(started,{row["mint"] for row in candidates[:4]})
                 self.assertEqual(state["dexLiveEntryInFlightCount"],3)
             finally:
                 task.cancel()

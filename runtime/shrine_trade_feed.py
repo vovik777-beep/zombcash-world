@@ -29,6 +29,18 @@ SHRINE_TRADE_LANES = 4
 SHRINE_TRADE_LANE_CAPACITY = 128
 # Drain only already-queued events; the first event never waits for a batch.
 SHRINE_TRADE_BATCH_SIZE = 16
+
+
+def _shrine_database_available(supabase_request):
+    return getattr(supabase_request, "db_available", lambda: True)()
+
+
+def _shrine_record_db_pause(feed_state, count=1):
+    # The circuit owns health probing. Explicitly count missed events, not
+    # thousands of misleading per-event RuntimeError log lines.
+    feed_state["shrineTradeDbPausedDrops"] = int(feed_state.get("shrineTradeDbPausedDrops", 0)) + count
+
+
 SHRINE_QUOTE_FAILURE_COOLDOWN = 5.0
 
 SHRINE_SOCKET_SHARDS = 2
@@ -55,7 +67,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
+    additive = ("shrineTradeEventsSeen", "shrineTradeDbPausedDrops", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -474,7 +486,7 @@ def ready_shrine_trade_prefix(payloads, quote_mints, supply_by_mint, pending_tra
 
 async def persist_shrine_trade_batch(events, supabase_request, feed_state):
     """Same idempotent per-event DB function in one bounded RPC transaction."""
-    if not 2 <= len(events) <= SHRINE_TRADE_BATCH_SIZE:
+    if not 2 <= len(events) <= SHRINE_TRADE_BATCH_SIZE or not _shrine_database_available(supabase_request):
         return False
     feed_state["shrineTradeBatchRequests"] = int(feed_state.get("shrineTradeBatchRequests", 0)) + 1
     started = time.monotonic()
@@ -485,6 +497,10 @@ async def persist_shrine_trade_batch(events, supabase_request, feed_state):
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        if not _shrine_database_available(supabase_request):
+            # No per-event fallback during circuit backoff.
+            feed_state["shrineTradeLastError"] = "database_paused"
+            return False
         feed_state["shrineTradeBatchFallbacks"] = int(feed_state.get("shrineTradeBatchFallbacks", 0)) + 1
         feed_state["shrineTradeLastError"] = type(exc).__name__
         # An ambiguous RPC response can safely fall back because the original
@@ -643,6 +659,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
 
                     async def persist_discovered_launch(event):
                         nonlocal last_launch_prune_at
+                        if not _shrine_database_available(supabase_request):
+                            registered_launches.pop(event["mint"], None)
+                            return
                         try:
                             await supabase_request("POST", "rpc/sniper_launch_upsert", payload={"p_event": event})
                             now = time.monotonic()
@@ -817,6 +836,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         return await current_quote_usd_price(PUMP_MINT)
 
                     async def persist_trade(payload, resolved_quote=None):
+                        if not _shrine_database_available(supabase_request):
+                            _shrine_record_db_pause(feed_state)
+                            return False
                         quote_asset = str(resolved_quote or payload.get("quote") or payload.get("quoteMint") or "").strip()
                         quote_started = time.monotonic()
                         sol_usd = None
@@ -848,6 +870,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         )
                         if not normalized:
                             return None
+                        if not _shrine_database_available(supabase_request):
+                            _shrine_record_db_pause(feed_state)
+                            return False
                         enqueue_smart_money_trade(normalized, source="shrine")
                         try:
                             persist_started = time.monotonic()
@@ -861,6 +886,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastInvalidReason"] = None
                             return True
                         except Exception as exc:
+                            if not _shrine_database_available(supabase_request):
+                                _shrine_record_db_pause(feed_state)
+                                return False
                             feed_state["shrineTradePersistErrors"] = int(feed_state.get("shrineTradePersistErrors", 0)) + 1
                             feed_state["shrineTradeLastError"] = type(exc).__name__
                             log.warning("[Sniper] Shrine trade persist failed (%s)", type(exc).__name__)
@@ -878,6 +906,11 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         retry_queue = []
                         offset = 0
                         while offset < len(queued):
+                            if not _shrine_database_available(supabase_request):
+                                # Existing bounded pending-quote buffer is retained;
+                                # no calls to DB or quote APIs during the pause.
+                                retry_queue.extend(queued[offset:])
+                                break
                             if time.monotonic() >= batch_retry_after:
                                 events = ready_shrine_trade_prefix(
                                     queued[offset:], {mint: quote}, supply_by_mint, {})
@@ -885,6 +918,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     if await persist_ready_batch(events):
                                         offset += len(events)
                                         continue
+                                    if not _shrine_database_available(supabase_request):
+                                        retry_queue.extend(queued[offset:])
+                                        break
                                     batch_retry_after = time.monotonic() + 60.0
                             result = await persist_trade(queued[offset], quote)
                             if result == "retry":
@@ -898,6 +934,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         return retry_queue
 
                     async def handle_trade(payload):
+                        if not _shrine_database_available(supabase_request):
+                            _shrine_record_db_pause(feed_state)
+                            return
                         mint_value = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
                         async with lane_locks[shrine_trade_lane_index(mint_value)]:
                             metadata_quote = quote_mints.get(mint_value) if isinstance(payload, dict) else None
@@ -987,6 +1026,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         # the existing path; never overtake an earlier event.
                         offset = 0
                         while offset < len(payloads):
+                            if not _shrine_database_available(supabase_request):
+                                _shrine_record_db_pause(feed_state, len(payloads) - offset)
+                                return
                             if time.monotonic() >= batch_retry_after:
                                 payload = payloads[offset]
                                 mint = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
@@ -1000,6 +1042,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                             continue
                                         # Idempotent fallback; throttle only genuine RPC failure,
                                         # not a packet requiring quote metadata.
+                                        if not _shrine_database_available(supabase_request):
+                                            _shrine_record_db_pause(feed_state, len(payloads) - offset)
+                                            return
                                         batch_retry_after = time.monotonic() + 60.0
                             try:
                                 await handle_trade(payloads[offset])
@@ -1352,6 +1397,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     pass
                             freshness_key = shrine_ingress_freshness_key(lag_ms)
                             feed_state[freshness_key] = int(feed_state.get(freshness_key, 0)) + 1
+                            if not _shrine_database_available(supabase_request):
+                                _shrine_record_db_pause(feed_state)
+                                continue
                             queue = trade_queues[shrine_trade_lane_index(mint_value)]
                             was_full = queue.full()
                             if was_full:
