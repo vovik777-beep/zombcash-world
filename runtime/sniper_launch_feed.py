@@ -820,7 +820,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def first_buy_history_worker():
         # One serial worker; the verifier caps each wallet check at 9 RPC calls
-        # and paces block requests. A mint gets at most 8 wallet checks per minute.
+        # and paces all RPC requests at 2 per second. A mint gets at most 8 wallet checks per minute.
         # No history work is done in the trade hot path.
         while True:
             signal = await first_buy_history_queue.get()
