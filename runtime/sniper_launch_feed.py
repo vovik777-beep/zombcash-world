@@ -15,6 +15,7 @@ from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
+from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
@@ -1554,6 +1555,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_live_entry_task"] = asyncio.create_task(
             live_entry_worker(supabase_request, FEED_STATE, launch_enabled)
         )
+        application["sniper_bitquery_metrics_task"] = asyncio.create_task(
+            bitquery_candidate_metrics_worker(FEED_STATE)
+        )
         application["sniper_live_exit_task"] = asyncio.create_task(
             live_exit_worker(supabase_request, FEED_STATE)
         )
@@ -1586,8 +1590,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_price_task = application.get("sniper_live_price_feed_task")
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
+        bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (retention_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (retention_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
