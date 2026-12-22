@@ -19,6 +19,7 @@ from email.utils import parsedate_to_datetime
 from aiohttp import ClientSession, ClientTimeout, web
 import aiohttp
 from sniper_boost_paper import boost_paper_worker
+from supabase_circuit import SupabaseCircuit, supabase_outage_reason
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zombcash_api")
@@ -83,7 +84,14 @@ async def cors_middleware(request, handler):
     if request.method == "OPTIONS":
         response = web.Response(status=204)
     else:
-        response = await handler(request)
+        try:
+            response = await handler(request)
+        except RuntimeError as exc:
+            if str(exc) != "Supabase timeout backoff active":
+                raise
+            snapshot = _SUPABASE_CIRCUIT.snapshot()
+            response = web.json_response({"error": "database_temporarily_unavailable", "supabaseCircuit": snapshot},
+                                         status=503, headers={"Retry-After": str(max(5, snapshot["retryInSeconds"]))})
     origin = request.headers.get("Origin", "")
     if origin == ALLOWED_ORIGIN:
         response.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
@@ -1312,7 +1320,7 @@ async def soi_public_report(request):
 
 
 async def health(request):
-    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True})
+    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot()})
 
 
 async def radar(request):
@@ -2536,37 +2544,60 @@ def _read_survivor_session(request):
         return None
 
 
-_SUPABASE_DNS_RETRY_AFTER = 0.0
-_SUPABASE_DNS_BACKOFF_SECONDS = 1.0
-_SUPABASE_DNS_FAILURE_LOCK = asyncio.Lock()
-_SUPABASE_TIMEOUT_RETRY_AFTER = 0.0
-_SUPABASE_TIMEOUT_BACKOFF_SECONDS = 15.0
-_SUPABASE_TIMEOUT_FAILURE_LOCK = asyncio.Lock()
+_SUPABASE_CIRCUIT = SupabaseCircuit()
 _SUPABASE_SESSION = None
-# Keep API concurrency below the small PostgREST pool and leave capacity for
-# the bot, news, radar, and boost-monitor processes sharing the same project.
+_SUPABASE_PROBE_TASK = None
+# All API routes and sniper workers share the same two-slot transport.
 _SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(2)
 
 
-async def _record_supabase_timeout_backoff(reason):
-    """Open a process-wide short circuit after DB/pool timeouts; never replay writes."""
-    global _SUPABASE_TIMEOUT_RETRY_AFTER, _SUPABASE_TIMEOUT_BACKOFF_SECONDS
-    async with _SUPABASE_TIMEOUT_FAILURE_LOCK:
-        now = time.monotonic()
-        if now < _SUPABASE_TIMEOUT_RETRY_AFTER:
-            return
-        delay = min(300.0, max(15.0, _SUPABASE_TIMEOUT_BACKOFF_SECONDS))
-        _SUPABASE_TIMEOUT_RETRY_AFTER = now + delay
-        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = min(300.0, delay * 2.0)
-        log.warning(
-            "Supabase timeout circuit opened reason=%s pause=%.0fs",
-            reason, delay,
-        )
+def _record_supabase_outage(reason, generation):
+    if _SUPABASE_CIRCUIT.fail(reason, generation):
+        log.warning("Supabase circuit OPEN reason=%s cooldown=%ss; DB requests paused",
+                    reason, _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
+
+
+async def _supabase_recovery_worker():
+    """Only this task may contact PostgREST while the circuit is open."""
+    while True:
+        await asyncio.sleep(2)
+        generation = _SUPABASE_CIRCUIT.claim_probe()
+        if generation is None:
+            continue
+        ok = False
+        reason = "probe_failed"
+        try:
+            base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+            key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+            # Read only one column of one row without count/order. No RPC, no
+            # mutation, no trading/ledger query; a real Postgres round-trip.
+            async with _SUPABASE_REQUEST_LIMIT:
+                started = time.monotonic()
+                async with _SUPABASE_SESSION.get(
+                    base_url + "/rest/v1/survivor_profiles",
+                    params={"select": "telegram_id", "limit": "1"},
+                    headers={"apikey": key, "Authorization": "Bearer " + key},
+                    timeout=ClientTimeout(total=4, connect=2, sock_read=3),
+                ) as response:
+                    raw = await response.text()
+                    ok = response.status == 200 and isinstance(json.loads(raw), list) and time.monotonic() - started <= 2.0
+                    reason = "probe_slow_or_invalid" if response.status == 200 else "probe_http_" + str(response.status)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            reason = "probe_" + type(exc).__name__
+        finally:
+            restored = _SUPABASE_CIRCUIT.finish_probe(generation, ok=ok, reason=reason)
+            if restored:
+                log.info("Supabase circuit RECOVERED; two successful probes, gradual dispatch resumes")
+            elif not ok:
+                log.warning("Supabase circuit remains OPEN reason=%s cooldown=%ss", reason,
+                            _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
 
 
 async def _start_supabase_session(application):
     """Create one pooled HTTP client for the lifetime of the API process."""
-    global _SUPABASE_SESSION
+    global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
     if _SUPABASE_SESSION is None or _SUPABASE_SESSION.closed:
         connector = aiohttp.TCPConnector(
             limit=12,
@@ -2584,11 +2615,18 @@ async def _start_supabase_session(application):
             timeout=timeout,
             raise_for_status=False,
         )
+    if application is not None and (_SUPABASE_PROBE_TASK is None or _SUPABASE_PROBE_TASK.done()):
+        _SUPABASE_CIRCUIT.require_initial_probe()
+        _SUPABASE_PROBE_TASK = asyncio.create_task(_supabase_recovery_worker(), name="supabase-circuit-probe")
     log.info("Supabase pooled HTTP client ready")
 
 
 async def _close_supabase_session(application):
-    global _SUPABASE_SESSION
+    global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
+    if _SUPABASE_PROBE_TASK is not None:
+        _SUPABASE_PROBE_TASK.cancel()
+        await asyncio.gather(_SUPABASE_PROBE_TASK, return_exceptions=True)
+        _SUPABASE_PROBE_TASK = None
     session = _SUPABASE_SESSION
     _SUPABASE_SESSION = None
     if session is not None and not session.closed:
@@ -2615,118 +2653,70 @@ def _supabase_live_prepare_gate_error(path, status, raw):
 
 
 async def _supabase_request(method, path, *, payload=None, params=None):
-    """Call Supabase through a bounded shared pool; never replay an ambiguous write."""
-    global _SUPABASE_DNS_RETRY_AFTER, _SUPABASE_DNS_BACKOFF_SECONDS
-    global _SUPABASE_TIMEOUT_RETRY_AFTER, _SUPABASE_TIMEOUT_BACKOFF_SECONDS
+    """One attempt only. An ambiguous write is never replayed, even after recovery."""
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url or not service_key:
         raise RuntimeError("Supabase is not configured")
 
-    if time.monotonic() < _SUPABASE_DNS_RETRY_AFTER:
-        raise RuntimeError("Supabase network backoff active")
-    if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:
-        raise RuntimeError("Supabase timeout backoff active")
-
+    generation = _SUPABASE_CIRCUIT.admit()
     session = _SUPABASE_SESSION
     if session is None or session.closed:
-        # Supports isolated tests and one-off calls outside the aiohttp app lifecycle.
         await _start_supabase_session(None)
         session = _SUPABASE_SESSION
-
     headers = {
         "apikey": service_key,
         "Authorization": "Bearer " + service_key,
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
-    started = time.monotonic()
     try:
+        await asyncio.wait_for(_SUPABASE_REQUEST_LIMIT.acquire(), timeout=3.0)
+    except asyncio.TimeoutError as exc:
+        # Local contention is not itself a database outage. Do not pile up
+        # requests or trip a healthy circuit during the recovery ramp.
+        raise RuntimeError("Supabase request queue saturated") from exc
+    try:
+        # Check both state and generation. A request queued BEFORE an outage
+        # cannot run after recovery, even if the circuit has closed by then.
+        delay = _SUPABASE_CIRCUIT.dispatch_delay(generation)
+        if delay:
+            await asyncio.sleep(delay)
+        _SUPABASE_CIRCUIT.admit(generation)
+        started = time.monotonic()
         try:
-            await asyncio.wait_for(_SUPABASE_REQUEST_LIMIT.acquire(), timeout=3.0)
-        except asyncio.TimeoutError as exc:
-            await _record_supabase_timeout_backoff("request_queue_saturated")
-            raise RuntimeError("Supabase request queue saturated") from exc
-        try:
-            # Recheck after acquiring the slot: requests that were already queued
-            # when another worker opened the circuit must not hit PostgREST.
-            if time.monotonic() < _SUPABASE_DNS_RETRY_AFTER:
-                raise RuntimeError("Supabase network backoff active")
-            if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:
-                raise RuntimeError("Supabase timeout backoff active")
             async with session.request(
                 method, base_url + "/rest/v1/" + path,
                 headers=headers, json=payload, params=params
             ) as response:
                 raw = await response.text()
                 if response.status >= 300:
-                    if response.status in (503, 504) or "PGRST003" in raw or '"57014"' in raw:
-                        await _record_supabase_timeout_backoff("postgrest_pool_or_statement_timeout")
-                    log.warning(
-                        "Supabase request failed: method=%s path=%s HTTP=%s body=%s",
-                        method, path.split("?", 1)[0], response.status, raw[:300],
-                    )
+                    reason = supabase_outage_reason(response.status, raw)
+                    if reason:
+                        _record_supabase_outage(reason, generation)
+                        raise RuntimeError("Supabase timeout backoff active")
+                    log.warning("Supabase request rejected: method=%s path=%s HTTP=%s",
+                                method, path.split("?", 1)[0], response.status)
                     raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
                 result = json.loads(raw) if raw else None
-        finally:
-            _SUPABASE_REQUEST_LIMIT.release()
+        except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
+            _record_supabase_outage("transport_" + type(exc).__name__, generation)
+            # Do not retry, even for connection failures. Caller reconciles
+            # any possible write using the durable order/signature records.
+            raise RuntimeError("Supabase timeout backoff active") from exc
         elapsed = time.monotonic() - started
-        if elapsed >= 2.0:
-            log.warning(
-                "Supabase slow request: method=%s path=%s elapsed=%.2fs",
-                method, path.split("?", 1)[0], elapsed,
-            )
-        _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
-        _SUPABASE_DNS_RETRY_AFTER = 0.0
-        _SUPABASE_TIMEOUT_BACKOFF_SECONDS = 15.0
-        _SUPABASE_TIMEOUT_RETRY_AFTER = 0.0
+        if elapsed >= 2.0 and _SUPABASE_CIRCUIT.available():
+            log.warning("Supabase slow request: method=%s path=%s elapsed=%.2fs",
+                        method, path.split("?", 1)[0], elapsed)
+        # Ordinary in-flight success NEVER closes the circuit.
         return result
-    except (asyncio.TimeoutError, aiohttp.ServerTimeoutError):
-        await _record_supabase_timeout_backoff("socket_timeout")
-        log.error(
-            "Supabase request timeout: method=%s path=%s elapsed=%.2fs; request not replayed",
-            method, path.split("?", 1)[0], time.monotonic() - started,
-        )
-        raise
-    except aiohttp.ClientConnectorError as first_error:
-        # Only connector failures are safe to retry: no TCP connection means
-        # the HTTP request (including POST/RPC mutations) was never transmitted.
-        # Serialize recovery probes so concurrent workers do not all retry DNS.
-        async with _SUPABASE_DNS_FAILURE_LOCK:
-            now = time.monotonic()
-            if now < _SUPABASE_DNS_RETRY_AFTER:
-                raise RuntimeError("Supabase network backoff active") from first_error
+    finally:
+        _SUPABASE_REQUEST_LIMIT.release()
 
-            last_error = first_error
-            for retry_attempt in range(2):
-                await asyncio.sleep(0.35 * (2 ** retry_attempt))
-                try:
-                    async with _SUPABASE_REQUEST_LIMIT:
-                        if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:
-                            raise RuntimeError("Supabase timeout backoff active")
-                        async with session.request(
-                            method, base_url + "/rest/v1/" + path,
-                            headers=headers, json=payload, params=params
-                        ) as response:
-                            raw = await response.text()
-                            if response.status >= 300:
-                                raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
-                            result = json.loads(raw) if raw else None
-                except aiohttp.ClientConnectorError as retry_error:
-                    last_error = retry_error
-                    continue
-                _SUPABASE_DNS_BACKOFF_SECONDS = 1.0
-                _SUPABASE_DNS_RETRY_AFTER = 0.0
-                return result
 
-            delay = min(30.0, max(2.0, _SUPABASE_DNS_BACKOFF_SECONDS))
-            _SUPABASE_DNS_RETRY_AFTER = time.monotonic() + delay
-            _SUPABASE_DNS_BACKOFF_SECONDS = min(30.0, delay * 2.0)
-            log.warning(
-                "Supabase temporarily unreachable (%s); shared retry pause %.0fs",
-                type(last_error).__name__, delay,
-            )
-            raise RuntimeError("Supabase temporarily unavailable") from last_error
+# Local health gate usable by the workers without any database request.
+_supabase_request.db_available = _SUPABASE_CIRCUIT.available
+_supabase_request.db_circuit_snapshot = _SUPABASE_CIRCUIT.snapshot
 
 
 def _sniper_parse_paper_position(payload):
@@ -3593,6 +3583,7 @@ async def sniper_live_manual_close(request):
 
 async def _sniper_realtime_dashboard_socket(telegram_id):
     """Open a server-side, user-filtered Supabase Realtime subscription."""
+    generation = _SUPABASE_CIRCUIT.admit()
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url.startswith("https://") or not service_key:
@@ -3605,6 +3596,7 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
             headers={"Authorization": "Bearer " + service_key},
             heartbeat=20, receive_timeout=65,
         )
+        _SUPABASE_CIRCUIT.admit(generation)
         topic = "realtime:sniper-dashboard:" + str(int(telegram_id))
         changes = [
             {"event": "*", "schema": "sniper", "table": table,
@@ -3632,6 +3624,7 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
             if payload.get("event") == "phx_reply" and payload.get("ref") == "1":
                 if payload.get("payload", {}).get("status") != "ok":
                     raise RuntimeError("supabase_realtime_join_rejected")
+                _SUPABASE_CIRCUIT.admit(generation)
                 return session, ws
         raise RuntimeError("supabase_realtime_join_timeout")
     except Exception:
@@ -3706,13 +3699,28 @@ async def sniper_live_dashboard_stream(request):
             last_digest = digest
         last_snapshot = time.monotonic()
 
-    try:
-        await send_snapshot()
+    degraded = False
+
+    async def subscribe():
+        nonlocal realtime_session, realtime_ws
         try:
             realtime_session, realtime_ws = await _sniper_realtime_dashboard_socket(telegram_id)
             log.info("Sniper Live dashboard Realtime subscribed telegram=%s", telegram_id)
         except Exception as exc:
-            log.warning("Sniper Live Realtime unavailable; 30s fallback enabled (%s)", type(exc).__name__)
+            if _SUPABASE_CIRCUIT.available():
+                log.warning("Sniper Live Realtime unavailable; 30s fallback enabled (%s)", type(exc).__name__)
+
+    try:
+        # Keep the SSE connection alive during an outage instead of raising
+        # errors that reconnect the browser and resubscribe every few seconds.
+        await response.write(b"retry: 30000\n\n")
+        if _SUPABASE_CIRCUIT.available():
+            try:
+                await send_snapshot()
+                await subscribe()
+            except RuntimeError as exc:
+                if str(exc) != "Supabase timeout backoff active":
+                    raise
 
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline and request.transport and not request.transport.is_closing():
@@ -3720,6 +3728,29 @@ async def sniper_live_dashboard_stream(request):
             if now - last_heartbeat >= 15:
                 await response.write(b": keep-alive\n\n")
                 last_heartbeat = now
+            if not _SUPABASE_CIRCUIT.available():
+                if not degraded:
+                    status = json.dumps(_SUPABASE_CIRCUIT.snapshot(), separators=(",", ":"))
+                    await response.write(("event: degraded\ndata: " + status + "\n\n").encode("utf-8"))
+                    degraded = True
+                if realtime_ws is not None:
+                    await realtime_ws.close()
+                    realtime_ws = None
+                if realtime_session is not None:
+                    await realtime_session.close()
+                    realtime_session = None
+                await asyncio.sleep(5)
+                continue
+            if degraded:
+                try:
+                    await send_snapshot()
+                    await subscribe()
+                    degraded = False
+                except RuntimeError as exc:
+                    if str(exc) != "Supabase timeout backoff active":
+                        raise
+                    await asyncio.sleep(5)
+                    continue
             changed = False
             if realtime_ws is not None and not realtime_ws.closed:
                 try:
@@ -3752,8 +3783,9 @@ async def sniper_live_dashboard_stream(request):
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
-                    await response.write(b"event: degraded\ndata: {}\n\n")
+                    if _SUPABASE_CIRCUIT.available():
+                        log.warning("Sniper Live dashboard sync failed (%s)", type(exc).__name__)
+                        await response.write(b"event: degraded\ndata: {}\n\n")
                     last_snapshot = time.monotonic()
                     pending_change = False
                     if realtime_ws is not None:
@@ -6253,31 +6285,55 @@ async def _stop_sniper_live_workers(application):
 
 
 async def _bootstrap_registered_sniper_wallets(application):
-    """Create empty Vault-backed wallets for existing registered profiles once."""
-    if os.getenv("SNIPER_WALLET_AUTO_CREATE", "true").strip().lower() not in {"1", "true", "yes", "on"}:
-        log.info("Sniper wallet bootstrap disabled by configuration")
+    """Optional maintenance only; login/wallet endpoints provision on demand."""
+    if os.getenv("SNIPER_WALLET_AUTO_CREATE", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        log.info("Sniper bulk wallet bootstrap disabled; wallets provisioned on demand")
         return
-    try:
-        rows = await _supabase_request(
-            "GET", "survivor_profiles",
-            params={"select": "telegram_id", "order": "created_at.asc", "limit": "10000"},
-        )
+
+    async def run():
         from sniper_wallets import ensure_managed_wallet
-        created = 0
-        skipped = 0
-        for row in rows if isinstance(rows, list) else []:
-            try:
-                wallet = await ensure_managed_wallet(int(row.get("telegram_id")), _supabase_request)
-                created += 1 if wallet.get("created") else 0
-                skipped += 0 if wallet.get("created") else 1
-            except Exception as exc:
-                log.error("Could not provision managed sniper wallet for registered profile (%s)",
-                          type(exc).__name__)
-        log.info("Sniper wallet bootstrap complete: created=%s already_present=%s",
-                 created, skipped)
-    except Exception as exc:
-        # Registration/login must remain available if Vault or Supabase is temporarily down.
-        log.error("Sniper wallet bootstrap unavailable (%s)", type(exc).__name__)
+        created = skipped = 0
+        try:
+            # Do not block API startup or compete with trading at boot.
+            await asyncio.sleep(60)
+            offset = 0
+            while _SUPABASE_CIRCUIT.available():
+                rows = await _supabase_request(
+                    "GET", "survivor_profiles",
+                    params={"select": "telegram_id", "order": "telegram_id.asc",
+                            "limit": "100", "offset": str(offset)},
+                )
+                if not isinstance(rows, list) or not rows:
+                    break
+                for row in rows:
+                    if not _SUPABASE_CIRCUIT.available():
+                        return
+                    try:
+                        wallet = await ensure_managed_wallet(int(row.get("telegram_id")), _supabase_request)
+                        created += int(bool(wallet.get("created")))
+                        skipped += int(not wallet.get("created"))
+                    except Exception as exc:
+                        if not _SUPABASE_CIRCUIT.available():
+                            return
+                        log.warning("Managed wallet bootstrap skipped profile (%s)", type(exc).__name__)
+                    await asyncio.sleep(0.5)
+                if len(rows) < 100:
+                    break
+                offset += len(rows)
+            log.info("Sniper wallet bootstrap complete: created=%s already_present=%s", created, skipped)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Sniper bulk wallet bootstrap stopped (%s)", type(exc).__name__)
+
+    application["sniper_wallet_bootstrap_task"] = asyncio.create_task(run(), name="sniper-wallet-bootstrap")
+
+
+async def _stop_registered_sniper_wallets(application):
+    task = application.get("sniper_wallet_bootstrap_task")
+    if task:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def _start_boost_paper_worker(application):
@@ -6309,6 +6365,7 @@ app.on_startup.append(_start_supabase_session)
 app.on_startup.append(_bootstrap_registered_sniper_wallets)
 app.on_startup.append(_start_boost_paper_worker)
 app.on_startup.append(_start_sniper_live_workers)
+app.on_cleanup.append(_stop_registered_sniper_wallets)
 app.on_cleanup.append(_stop_boost_paper_worker)
 app.on_cleanup.append(_stop_sniper_live_workers)
 app.on_cleanup.append(_close_supabase_session)

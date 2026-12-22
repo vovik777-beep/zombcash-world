@@ -2109,6 +2109,10 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             active_cycle = False
             database_blocked = False
             try:
+                if not getattr(supabase_request, "db_available", lambda: True)():
+                    state["liveEntryStatus"] = "paused_database_unavailable"
+                    await asyncio.sleep(5)
+                    continue
                 if launch_enabled is not None and not launch_enabled.is_set():
                     state["liveEntryStatus"] = "paused_auto_sniper"
                     await launch_enabled.wait()
@@ -2242,6 +2246,10 @@ async def live_exit_worker(supabase_request, state) -> None:
     while True:
         database_blocked = False
         try:
+            if not getattr(supabase_request, "db_available", lambda: True)():
+                state["liveExitStatus"] = "paused_database_unavailable"
+                await asyncio.sleep(5)
+                continue
             if not live_execution_ready():
                 gate = "locked_execution_config"
                 state["liveExitStatus"] = gate

@@ -718,6 +718,21 @@ async def discovery_paper_worker(supabase_request):
     )
     while True:
         try:
+            if not getattr(supabase_request, "db_available", lambda: True)():
+                await asyncio.sleep(15)
+                continue
+            snapshots = await supabase_request(
+                "POST", "rpc/sniper_discovery_paper_positions_snapshot", payload={}
+            )
+            snapshots = snapshots if isinstance(snapshots, list) else []
+            active = [x for x in snapshots if x.get("enabled") is True]
+            if not active:
+                # No enabled Discovery user: avoid expensive candidate RPC.
+                cached_candidates.clear()
+                cached_candidate_prices.clear()
+                next_candidate_refresh = 0.0
+                await asyncio.sleep(position_poll_seconds)
+                continue
             now_mono = time.monotonic()
             candidate_snapshot_refreshed = False
             if now_mono >= next_candidate_refresh:
@@ -756,11 +771,6 @@ async def discovery_paper_worker(supabase_request):
                     next_candidate_refresh = time.monotonic() + min(30, candidate_poll_seconds)
                     log.warning("[Discovery Paper] candidate snapshot failed (%s)", type(exc).__name__)
 
-            snapshots = await supabase_request(
-                "POST", "rpc/sniper_discovery_paper_positions_snapshot", payload={}
-            )
-            snapshots = snapshots if isinstance(snapshots, list) else []
-            active = [x for x in snapshots if x.get("enabled") is True]
             if active:
                 async with ClientSession(
                     timeout=timeout,
