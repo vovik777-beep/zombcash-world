@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import OrderedDict
 import logging
 import math
 import os
@@ -15,6 +16,46 @@ from smart_money_neon_ingest import enqueue_smart_money_trade
 
 log = logging.getLogger("zombcash.sniper.helius")
 MINT_RE = __import__("re").compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+
+class _BoundedTradeEventDeduper:
+    """TTL-bounded event identity cache keyed by signature, mint and optional index."""
+
+    def __init__(self, *, max_items=4096, ttl_seconds=120.0, clock=time.monotonic):
+        self.max_items = max(1, int(max_items))
+        self.ttl_seconds = max(1.0, float(ttl_seconds))
+        self.clock = clock
+        self._seen = OrderedDict()
+
+    @staticmethod
+    def _key(signature, mint, event_index=None):
+        index = None if event_index is None else int(event_index)
+        return (str(signature or ""), str(mint or ""), index)
+
+    def _purge(self):
+        cutoff = self.clock() - self.ttl_seconds
+        while self._seen:
+            _key, seen_at = next(iter(self._seen.items()))
+            if seen_at >= cutoff:
+                break
+            self._seen.popitem(last=False)
+
+    def is_seen(self, signature, mint, event_index=None):
+        self._purge()
+        return self._key(signature, mint, event_index) in self._seen
+
+    def mark_seen(self, signature, mint, event_index=None):
+        self._purge()
+        key = self._key(signature, mint, event_index)
+        if key in self._seen:
+            return
+        self._seen[key] = self.clock()
+        while len(self._seen) > self.max_items:
+            self._seen.popitem(last=False)
+
+    def __len__(self):
+        self._purge()
+        return len(self._seen)
 
 
 def _helius_rpc_url_from_env():
@@ -279,7 +320,7 @@ async def _consume_helius_frame_budget(supabase_request, frame_bytes: int, looku
 async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supabase_request, state, *, priority_mints=None, persist_trade_event=None):
     """Use only Standard logsSubscribe, four mint filters, and persistent hard budgets."""
     backoff = 15
-    seen_signatures = set()
+    seen_events = _BoundedTradeEventDeduper()
     while True:
         await launch_enabled.wait()
         helius_rpc_url = _helius_rpc_url_from_env()
@@ -430,7 +471,7 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                 # delta parser, scoped to this subscribed mint.
                                 lookup = bool(signature and mint_for_signature and value.get("err") is None
                                               and not pumpfun_events and looks_like_dex_trade
-                                              and signature not in seen_signatures)
+                                              and not seen_events.is_seen(signature, mint_for_signature))
                             try:
                                 if provider == "helius":
                                     budget = await _consume_helius_frame_budget(
@@ -479,33 +520,34 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                         str(rejected_mint or "")[:64],
                                     )
                                     raise RuntimeError(f"{provider}_logsSubscribe_rejected_{rpc_code}")
-                                if pumpfun_events and signature and signature not in seen_signatures:
-                                    seen_signatures.add(signature)
-                                    if len(seen_signatures) > 2000:
-                                        seen_signatures.clear()
+                                if pumpfun_events and signature and mint_for_signature:
                                     normalized_events = []
+                                    event_keys = []
                                     for event_index, event in enumerate(pumpfun_events):
+                                        if seen_events.is_seen(signature, mint_for_signature, event_index):
+                                            continue
                                         normalized = _normalize_pumpfun_log_trade(
                                             event, mint_for_signature, signature, event_index
                                         )
                                         if normalized:
                                             normalized_events.append(normalized)
+                                            event_keys.append((signature, mint_for_signature, event_index))
                                         else:
+                                            seen_events.mark_seen(signature, mint_for_signature, event_index)
                                             state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
                                     if normalized_events:
                                         for normalized_event in normalized_events:
                                             enqueue_smart_money_trade(normalized_event, source="helius")
                                         if persist_trade_event is not None:
-                                            queued_count = 0
-                                            for normalized_event in normalized_events:
+                                            for normalized_event, event_key in zip(normalized_events, event_keys):
                                                 try:
                                                     await persist_trade_event(normalized_event, "helius")
-                                                    queued_count += 1
+                                                    seen_events.mark_seen(*event_key)
                                                 except Exception as exc:
                                                     state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
                                                     state["heliusError"] = type(exc).__name__
                                             state["heliusLastSignature"] = normalized_events[-1]["signature"][:128]
-                                            if queued_count == len(normalized_events):
+                                            if all(seen_events.is_seen(*event_key) for event_key in event_keys):
                                                 state["heliusError"] = None
                                         else:
                                             try:
@@ -524,7 +566,11 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                                         "POST", "rpc/sniper_trade_upsert",
                                                         payload={"p_event": normalized_events[0]},
                                                     )
-                                                    saved_count = 0 if isinstance(persisted, dict) and persisted.get("duplicate") else 1
+                                                    if not isinstance(persisted, dict):
+                                                        raise RuntimeError("helius_trade_response_unavailable")
+                                                    saved_count = 0 if persisted.get("duplicate") else 1
+                                                for event_key in event_keys:
+                                                    seen_events.mark_seen(*event_key)
                                                 state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + saved_count
                                                 state["tradesReceived"] = int(state.get("tradesReceived", 0)) + saved_count
                                                 if saved_count:
@@ -536,12 +582,9 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                             except Exception as exc:
                                                 state["heliusError"] = type(exc).__name__
                                                 state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + len(normalized_events)
-                                                log.warning("[Sniper] Helius Pump.fun batch persistence failed (%s); events skipped without per-event retry",
+                                                log.warning("[Sniper] Helius Pump.fun batch persistence failed (%s); events remain retryable",
                                                             type(exc).__name__)
                                 if lookup:
-                                    seen_signatures.add(signature)
-                                    if len(seen_signatures) > 2000:
-                                        seen_signatures.clear()
                                     state["heliusTransactionsLookedUp"] = int(state.get("heliusTransactionsLookedUp", 0)) + 1
                                     rpc_payload = {
                                         "jsonrpc": "2.0", "id": request_id,
@@ -586,11 +629,13 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                             tx_response.get("result"), mint_for_signature, signature
                                         )
                                         if not normalized:
+                                            seen_events.mark_seen(signature, mint_for_signature)
                                             state["heliusTradesSkipped"] = int(state.get("heliusTradesSkipped", 0)) + 1
                                             continue
                                         enqueue_smart_money_trade(normalized, source="helius")
                                         if persist_trade_event is not None:
                                             await persist_trade_event(normalized, "helius")
+                                            seen_events.mark_seen(signature, mint_for_signature)
                                             state["heliusLastSignature"] = signature[:128]
                                             state["heliusError"] = None
                                         else:
@@ -598,7 +643,10 @@ async def helius_trade_worker(launch_enabled, active_mints, mints_changed, supab
                                                 "POST", "rpc/sniper_trade_upsert",
                                                 payload={"p_event": normalized},
                                             )
-                                            if not isinstance(persisted, dict) or not persisted.get("duplicate"):
+                                            if not isinstance(persisted, dict):
+                                                raise RuntimeError("helius_trade_response_unavailable")
+                                            seen_events.mark_seen(signature, mint_for_signature)
+                                            if not persisted.get("duplicate"):
                                                 state["heliusTradesPersisted"] = int(state.get("heliusTradesPersisted", 0)) + 1
                                                 state["tradesReceived"] = int(state.get("tradesReceived", 0)) + 1
                                                 state["lastTradeAt"] = int(time.time() * 1000)
