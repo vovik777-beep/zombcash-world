@@ -516,6 +516,15 @@ def _gmgn_launch_monitoring_enabled(request):
     return bool(event.is_set())
 
 
+def _gmgn_discovery_source_enabled(request):
+    """Read the current in-process GMGN source switch without another DB request."""
+    state = request.app.get("sniper_feed_state") or {}
+    config = state.get("discoverySourceSettings") or {}
+    branch = config.get("telegram_social") or {}
+    sources = branch.get("sources") or {}
+    return branch.get("enabled", True) is not False and sources.get("gmgn_telegram", True) is not False
+
+
 async def gmgn_listener_status(request):
     """Authenticated status endpoint used by the optional MTProto listener."""
     if not NEWS_PUBLISH_TOKEN:
@@ -525,12 +534,15 @@ async def gmgn_listener_status(request):
         supplied[7:].strip(), NEWS_PUBLISH_TOKEN
     ):
         return web.json_response({"error": "Unauthorized"}, status=401)
-    enabled = _gmgn_launch_monitoring_enabled(request)
-    if enabled is None:
+    monitoring_enabled = _gmgn_launch_monitoring_enabled(request)
+    if monitoring_enabled is None:
         return web.json_response({"available": False, "enabled": False}, status=503,
                                  headers={"Cache-Control": "no-store"})
-    return web.json_response({"available": True, "enabled": enabled},
-                             headers={"Cache-Control": "no-store"})
+    source_enabled = _gmgn_discovery_source_enabled(request)
+    return web.json_response({
+        "available": True, "enabled": bool(monitoring_enabled and source_enabled),
+        "monitoringEnabled": monitoring_enabled, "sourceEnabled": source_enabled,
+    }, headers={"Cache-Control": "no-store"})
 
 
 def _normalize_gmgn_event_row(body):
@@ -582,10 +594,11 @@ async def ingest_gmgn_signal_event(request):
     ):
         return web.json_response({"error": "Unauthorized"}, status=401)
     monitoring_enabled = _gmgn_launch_monitoring_enabled(request)
-    if monitoring_enabled is not True:
-        if monitoring_enabled is False:
-            log.info("GMGN event rejected: Auto Sniper monitoring is paused")
-            return web.json_response({"ok": False, "paused": True}, status=409)
+    source_enabled = _gmgn_discovery_source_enabled(request)
+    if monitoring_enabled is not True or not source_enabled:
+        if monitoring_enabled is False or not source_enabled:
+            log.info("GMGN event rejected: monitoring or Telegram/Social source is disabled")
+            return web.json_response({"ok": False, "paused": True, "sourceEnabled": source_enabled}, status=409)
         return web.json_response({"ok": False, "error": "monitoring_status_unavailable"}, status=503)
     try:
         body = await request.json()
