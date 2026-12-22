@@ -118,7 +118,7 @@ class SignalCapturePolicy:
             return None
         mint = str(event.get("mint") or "")
         launch = self.launches.get(mint)
-        if not launch or not self._source_on(launch) or mint in self.first:
+        if not launch or not self._source_on(launch):
             return None
         if event.get("side") != "buy" or not MINT_RE.fullmatch(str(event.get("trader") or "")):
             return None
