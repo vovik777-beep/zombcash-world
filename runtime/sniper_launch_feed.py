@@ -670,6 +670,26 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     position_mint_queues = [asyncio.Queue(maxsize=40) for _ in shrine_mint_queues]
     capture = SignalCapturePolicy(FEED_STATE, discovery_source_enabled)
 
+    def mark_first_launch_persisted(mint: str, signature: str, kind: str) -> bool:
+        """Wake Live Entry only after first-launch capture and raw trade rows are durable."""
+        if kind not in {"capture", "trade"} or not mint or not signature:
+            return False
+        pending = FEED_STATE.setdefault("_firstLaunchPersisted", {})
+        key = (str(mint), str(signature))
+        flags = pending.setdefault(key, set())
+        flags.add(kind)
+        while len(pending) > 4096:
+            pending.pop(next(iter(pending)), None)
+        if flags != {"capture", "trade"}:
+            return False
+        pending.pop(key, None)
+        wake = FEED_STATE.get("_liveEntryWakeEvent")
+        if isinstance(wake, asyncio.Event):
+            wake.set()
+            FEED_STATE["firstLaunchEntryWakeSignals"] = int(FEED_STATE.get("firstLaunchEntryWakeSignals", 0)) + 1
+            FEED_STATE["firstLaunchEntryWakeLastAt"] = int(time.time() * 1000)
+        return True
+
     async def first_buy_capture_worker():
         # All first-buy transactions are tiny, isolated from the broad market queue.
         # Enrich only substantial first buys, with bounded batches of aggregator requests.
@@ -696,6 +716,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 if not isinstance(response, dict) or response.get("ok") is not True:
                     raise RuntimeError("first_buy_capture_unavailable")
                 FEED_STATE["firstBuySignalsCaptured"] = int(FEED_STATE.get("firstBuySignalsCaptured", 0)) + int(response.get("inserted", 0))
+                for item in items:
+                    event = item.get("trade") if isinstance(item, dict) else None
+                    if isinstance(event, dict):
+                        mark_first_launch_persisted(event.get("mint"), event.get("signature"), "capture")
                 # A weak first purchase is recorded but never replaced by a later big one.
                 bucket = {}
                 for item in items:
@@ -794,6 +818,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     queue.task_done()
                 now_ms = int(time.time() * 1000)
                 if kind == "trade":
+                    for event, _source in pending:
+                        if isinstance(event, dict) and str(event.get("side") or "").lower() == "buy":
+                            mark_first_launch_persisted(event.get("mint"), event.get("signature"), "trade")
                     FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + accepted
                     FEED_STATE["lastTradeAt"] = now_ms
                     FEED_STATE["tradeBatchPersistErrors"] = 0
@@ -1683,6 +1710,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def startup(application: web.Application) -> None:
         FEED_STATE.setdefault("_liveExitWakeEvent", asyncio.Event())
+        FEED_STATE.setdefault("_liveEntryWakeEvent", asyncio.Event())
         application["sniper_feed_state"] = FEED_STATE
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
