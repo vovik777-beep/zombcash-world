@@ -254,7 +254,14 @@ def _remember_terminal_entry_cycle(row):
 
 def _entry_scheduler_eligible(row):
     key = _entry_cycle_key(row)
-    return key is not None and not _mayhem_refused(key[0], key[1]) and not _entry_cycle_cached(row)
+    if key is None or _mayhem_refused(key[0], key[1]) or _entry_cycle_cached(row):
+        return False
+    # Read only the existing LP cache, never queue a provider request here.
+    # An expired/unknown report stays eligible for the normal entry checks.
+    if not is_pumpfun_mint(key[1]) and LP_GUARD.check(key[1], enqueue=False) == LP_UNLOCKED:
+        LP_GUARD.record_entry_skip(LP_UNLOCKED)
+        return False
+    return True
 
 
 

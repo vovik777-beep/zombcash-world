@@ -49,6 +49,23 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.ns["_entry_scheduler_eligible"](dict(self.row, mint="anotherpump")))
         self.assertTrue(self.ns["_entry_scheduler_eligible"](dict(self.row, telegram_id=2)))
 
+    async def test_cached_unlocked_does_not_consume_task_slot(self):
+        checks, skips = [], []
+        class Guard:
+            def check(self, mint, *, enqueue):
+                checks.append((mint, enqueue))
+                return "unlocked" if mint == "unlocked" else "unknown"
+            def record_entry_skip(self, status):
+                skips.append(status)
+        self.ns.update({"LP_GUARD": Guard(), "LP_UNLOCKED": "unlocked",
+                        "is_pumpfun_mint": lambda mint: mint.endswith("pump")})
+        eligible = self.ns["_entry_scheduler_eligible"]
+        self.assertFalse(eligible(dict(self.row, mint="unlocked")))
+        self.assertTrue(eligible(dict(self.row, mint="unknown")))
+        self.assertTrue(eligible(self.row))
+        self.assertEqual(checks, [("unlocked", False), ("unknown", False)])
+        self.assertEqual(skips, ["unlocked"])
+
     async def test_reused_confirmed_is_not_new_fill(self):
         calls = []
         async def submit(**kw):
