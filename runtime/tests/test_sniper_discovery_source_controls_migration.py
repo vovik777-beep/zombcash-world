@@ -22,6 +22,7 @@ class DiscoverySourceControlsMigrationTests(unittest.TestCase):
     def test_default_configuration_keeps_existing_sources_enabled(self):
         self.assertGreaterEqual(MIGRATION.count(":true"), 10)
         self.assertIn('"pumpdev":true', MIGRATION)
+        self.assertIn('"pumpportal_launches":true', MIGRATION)
         self.assertIn('"gmgn_telegram":true', MIGRATION)
         self.assertIn('"geckoterminal_new_pools":true', MIGRATION)
 
