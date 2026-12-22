@@ -1498,6 +1498,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 continue
             if (not discovery_source_enabled(FEED_STATE, "dex_selection", "dexscreener_active")
                     or (capture.enabled and FEED_STATE.get("dexLiveCaptureEnabled") is not True)):
+                if capture.enabled:
+                    capture.sync_dex_shortlist(())
                 FEED_STATE.update({"dexScreenerEnabled": False, "dexScreenerConnected": False,
                                    "dexScreenerStatus": "disabled_by_settings"})
                 await asyncio.sleep(5)
@@ -1560,12 +1562,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     dex_helius_queued = 0
                     qualified_raw = [item for item in ranked if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}
                                      and item["liquidityUsd"] >= 5000 and item["volumeH1Usd"] >= 5000][:4] if capture.enabled else ranked[:4]
+                    dex_active_mints = set()
+                    if capture.enabled:
+                        capture.sync_dex_shortlist(item["mint"] for item in qualified_raw)
                     if capture.enabled and live_execution_enabled() and live_buy_enabled():
                         for lp_item in qualified_raw:
                             LP_GUARD.prewarm(lp_item["mint"], lp_item["dexId"], lp_item.get("pair"))
                     for dex_item in qualified_raw:
                         dex_mint = dex_item["mint"]
                         if MINT_RE.fullmatch(dex_mint) and capture.add_dex(dex_mint):
+                            dex_active_mints.add(dex_mint)
                             helius_active_mints[dex_mint] = now_ms
                             helius_priority_mints.add(dex_mint)
                             dex_helius_queued += 1
@@ -1599,7 +1605,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 })
                             # In signal-only mode a bounded top-four cohort provides the
                             # short window still required by the existing DEX last-mile gate.
-                            if capture.enabled and (item not in qualified_raw or not capture.add_dex(item["mint"])):
+                            if capture.enabled and item["mint"] not in dex_active_mints:
                                 continue
                             dex_queue = shrine_dex_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_dex_mint_queues))]
                             if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}:
