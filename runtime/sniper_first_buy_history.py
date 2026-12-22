@@ -196,6 +196,7 @@ async def verify_first_buy_history(
                     "transactionIndex": tx_index,
                     "orderVerified": True,
                     "coverageComplete": True,
+                    "historyVerified": True,
                     "eventAt": event_at,
                     "source": "helius_standard_ws",
                 })
