@@ -11,6 +11,8 @@ WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 PUMP_AMM_SELL_V2_DISCRIMINATOR = bytes.fromhex("5df6823ce7e940b2")
+PUMP_BONDING_CURVE_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+PUMP_BONDING_CURVE_SELL_V3_DISCRIMINATOR = bytes.fromhex("1c92de7726c469d5")
 RAYDIUM_CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
 RAYDIUM_CPMM_SWAP_BASE_INPUT_DISCRIMINATOR = bytes.fromhex("8fbe5adac41e33de")
 TOKEN_PROGRAM_IDS = {
@@ -46,8 +48,8 @@ def _swap_quote_transfer_proven(
 ) -> bool:
     """Require the wallet's incoming token delta to be an output of a supported swap.
 
-    The outer instruction must be a recognized Pump AMM V2 SELL or Raydium CPMM
-    swap_base_input. The destination must be a wallet-owned account for the positive quote mint;
+    The outer instruction must be a recognized Pump AMM V2 SELL, Pump Bonding Curve
+    V3 SELL, or Raydium CPMM swap_base_input. The destination must be a wallet-owned account for the positive quote mint;
     the source must be a pool account passed to the same top-level swap
     instruction. Transfer-fee tokens may credit less than the gross transfer,
     so the gross transfer must cover the exact net wallet balance increase.
@@ -93,7 +95,13 @@ def _swap_quote_transfer_proven(
         supported_swap = (
             outer_program == PUMP_AMM_PROGRAM_ID
             and outer_data is not None
-            and outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
+            and (
+                outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
+            )
+        ) or (
+            outer_program == PUMP_BONDING_CURVE_PROGRAM_ID
+            and outer_data is not None
+            and outer_data.startswith(PUMP_BONDING_CURVE_SELL_V3_DISCRIMINATOR)
         ) or (
             outer_program == RAYDIUM_CPMM_PROGRAM_ID
             and outer_data is not None
@@ -312,7 +320,7 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if side == "sell" and trade_delta_lamports <= 0:
         # A non-SOL quote is accepted only when the exact incoming wallet token
         # account is funded by a transfer nested under the same recognized swap
-        # instruction (currently Pump AMM V2 SELL or Raydium CPMM swap_base_input).
+        # instruction (currently Pump AMM V2 SELL, Pump Bonding Curve V3 SELL, or Raydium CPMM swap_base_input).
         other_mints = {
             entry.get("mint")
             for entry in pre_entries + post_entries
