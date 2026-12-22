@@ -1470,6 +1470,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         await _run_trade_history_pruner(supabase_request)
 
     async def startup(application: web.Application) -> None:
+        application["sniper_feed_state"] = FEED_STATE
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
