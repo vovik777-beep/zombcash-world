@@ -193,7 +193,7 @@ async def verify_first_buy_history(
                     "orderVerified": True,
                     "coverageComplete": True,
                     "eventAt": event_at,
-                    "source": "helius_first_buy_history",
+                    "source": "helius_standard_ws",
                 })
                 found.append(normalized)
                 if signature == through_signature and trader == target_trader:
