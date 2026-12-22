@@ -875,6 +875,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 verified["coverageComplete"] = True
                 final_signal = capture.first_buy(verified)
                 if final_signal is None:
+                    wallet_key = (mint_key, str(verified.get("trader") or ""))
+                    claim = capture.first.get(wallet_key)
+                    if (claim is not None
+                            and claim[0] == (str(verified.get("signature") or ""), int(verified.get("eventIndex", 0) or 0))
+                            and claim[1].get("orderVerified") is True
+                            and claim[1].get("coverageComplete") is True):
+                        final_signal = {"launch": dict(stored_launch), "trade": dict(claim[1])}
+                if final_signal is None:
                     FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
                     continue
                 try:
