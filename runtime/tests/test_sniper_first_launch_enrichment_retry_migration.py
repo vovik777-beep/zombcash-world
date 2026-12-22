@@ -33,6 +33,10 @@ class FirstLaunchBoundedEnrichmentRetryTests(unittest.TestCase):
         self.assertIn("prewarm_lp=False", self.runtime)
         self.assertIn("if prewarm_lp:", self.runtime)
         self.assertIn('feed_state.get("firstBuyOnlyEnabled") is not True', self.runtime)
+        self.assertIn("_is_missing_rpc_error", self.runtime)
+        self.assertIn("rpc_backoff_seconds = 0", self.runtime)
+        self.assertIn("rpc_retry_at", self.runtime)
+        self.assertIn('"firstBuyEnrichmentRetryStatus"', self.runtime)
 
     def test_retry_updates_only_first_buy_snapshot_and_never_persists_trade_stream(self):
         worker = self.runtime.split("async def _first_buy_enrichment_retry_worker", 1)[1]
