@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sniper_smart_money_neon import (
+    NEON_SMART_MONEY_RUNTIME_ENABLED,
     POSITION_INSERT_SQL,
     SIGNAL_INSERT_SQL,
     _fresh_signal,
@@ -19,6 +20,20 @@ from sniper_smart_money_neon import (
 
 
 class SmartMoneyNeonShadowTests(unittest.TestCase):
+    def test_neon_polling_and_signal_bridge_are_disabled(self):
+        import asyncio
+        self.assertFalse(NEON_SMART_MONEY_RUNTIME_ENABLED)
+        state = {}
+        asyncio.run(smart_money_neon_shadow_worker(state))
+        self.assertEqual(state["smartMoneyShadowStatus"], "disabled_historical_only")
+        self.assertEqual(state["smartMoneyShadowStorage"], "historical_only")
+
+        async def forbidden_request(*args, **kwargs):
+            raise AssertionError("Supabase bridge must not be called")
+
+        asyncio.run(smart_money_neon_signal_bridge_worker(forbidden_request, state))
+        self.assertEqual(state["smartMoneyNeonBridgeStatus"], "disabled_historical_only")
+
     def test_only_paper_mode_is_accepted(self):
         import os
         previous = os.environ.get("SMART_MONEY_SHADOW_MODE")
