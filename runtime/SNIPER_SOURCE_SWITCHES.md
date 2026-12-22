@@ -68,6 +68,23 @@ the original SQL New Launches candidate logic is retained. The DB schema may sta
   observation is never promoted to a later larger buy. This may temporarily
   suppress New Launches until a source can prove continuous coverage; do not
   remove the SQL gate or infer completeness from receive time.
+- When a wallet's first observed BUY arrives, the isolated history verifier
+  checks `getSignaturesForAddress(mint)` through that exact trade signature,
+  locates the launch signature, then fetches full blocks to establish the
+  canonical transaction index and decode every Pump.fun trade event in the
+  launch-to-buy interval. The wallet's earliest independent BUY in that
+  interval is the only event eligible for persistence.
+- History verification uses only the configured Helius HTTP RPC, falling back
+  to the already configured QuickNode HTTP RPC. It makes at most 1 signature
+  request plus 8 block requests per wallet check, runs one verifier at a time,
+  paces block requests by 500 ms, and permits at most 8 wallet checks per mint
+  per rolling minute. No pagination loop, alternate key, paid source, or
+  transaction submission is used.
+- Missing launch/target signatures, incomplete blocks, missing transaction
+  metadata/logs, unsupported block data, request errors, or exhausted budgets
+  all leave coverage incomplete. Transactions in the same block as token
+  creation are excluded because instruction-level create-versus-buy ordering
+  is not inferred.
 - A small first buy still consumes that wallet's one-per-mint claim; later buys
   by the same wallet are not relabeled as first buys. A different wallet may
   independently generate its own first-entry signal for the same mint.
