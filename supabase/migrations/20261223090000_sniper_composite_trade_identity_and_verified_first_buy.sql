@@ -49,6 +49,13 @@ ALTER TABLE sniper.token_trades
 CREATE UNIQUE INDEX IF NOT EXISTS token_trades_event_identity_key
   ON sniper.token_trades(signature,mint,event_index);
 
+-- A mint can have a first independent BUY for many different wallets.
+-- Replace the legacy one-row-per-mint key with one row per (mint,trader).
+ALTER TABLE sniper.first_launch_buys
+  DROP CONSTRAINT IF EXISTS first_launch_buys_pkey;
+CREATE UNIQUE INDEX IF NOT EXISTS first_launch_buys_mint_trader_key
+  ON sniper.first_launch_buys(mint,trader);
+
 ALTER TABLE sniper.first_launch_buys
   ADD COLUMN IF NOT EXISTS event_index integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS event_slot bigint,
@@ -100,7 +107,7 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS first_launch_buys_verified_event_idx
-  ON sniper.first_launch_buys(event_slot,transaction_index,event_index)
+  ON sniper.first_launch_buys(mint,trader,event_slot,transaction_index,event_index)
   WHERE order_verified IS TRUE AND coverage_complete IS TRUE;
 
 CREATE OR REPLACE FUNCTION public.sniper_trade_upsert(p_event jsonb)
@@ -297,7 +304,7 @@ BEGIN
       v_event_index,v_event_slot,v_transaction_index,v_launch_slot,v_launch_transaction_index,
       v_launch_event_index,v_order_verified,v_coverage_complete
     )
-    ON CONFLICT(mint) DO UPDATE SET
+    ON CONFLICT(mint,trader) DO UPDATE SET
       signature=EXCLUDED.signature,
       trader=EXCLUDED.trader,
       event_at=EXCLUDED.event_at,
@@ -359,10 +366,10 @@ BEGIN
     END IF;
   END LOOP;
   DELETE FROM sniper.first_launch_buys f USING (
-    SELECT mint FROM sniper.first_launch_buys
+    SELECT mint,trader FROM sniper.first_launch_buys
     WHERE received_at<clock_timestamp()-interval '3 hours'
     ORDER BY received_at LIMIT 128
-  ) expired WHERE expired.mint=f.mint;
+  ) expired WHERE expired.mint=f.mint AND expired.trader=f.trader;
   RETURN jsonb_build_object('ok',true,'inserted',v_count);
 END;
 $function$;
