@@ -495,7 +495,7 @@ def prewarm_discovered_lp(rows):
         LP_GUARD.prewarm(row["mint"], row["dex_id"], row["pair_address"])
 
 
-async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
+async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS, prewarm_lp=True):
     global DEX_SOURCE_BACKOFF_UNTIL
     # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
     gmgn_mints = [mint for mint, row in bucket.items() if any(key.startswith('gmgn_') for key in row.get('sources', set()))]
@@ -559,7 +559,8 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
                 "source_details": details,
                 "source_mentions": len(source_row["sources"]),
             })
-        prewarm_discovered_lp(enriched[batch_start:])
+        if prewarm_lp:
+            prewarm_discovered_lp(enriched[batch_start:])
     # Always persist fresh GMGN alerts even when DexScreener is rate-limited or has no pair yet.
     existing_mints = {row.get('mint') for row in enriched}
     for mint in mints:
@@ -594,7 +595,7 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
                         bucket[mint] = {"sources": set(), "details": {}}
                 if bucket:
                     async with ClientSession(timeout=timeout, headers=headers) as session:
-                        rows = await _enrich_candidates(session, bucket, max_mints=16)
+                        rows = await _enrich_candidates(session, bucket, max_mints=16, prewarm_lp=False)
                     by_mint = {row["mint"]: row for row in rows if row.get("pair_address")}
                     snapshots = []
                     for item in pending:
