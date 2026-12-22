@@ -21,6 +21,7 @@ from sniper_launch_feed import (
     _restore_launch_monitoring_opt_in,
     _safe_number,
     _dexscreener_pair_activity,
+    _mark_first_launch_persisted,
 )
 
 
@@ -507,6 +508,24 @@ class PumpPortalReconnectTests(unittest.TestCase):
             self.assertEqual(_pumpportal_reconnect_delay(5, 45, status), (120, 240))
         self.assertEqual(_pumpportal_reconnect_delay(600, 0, 429), (600, 600))
 
+class FirstLaunchEventWakeTests(unittest.TestCase):
+    def test_paired_persistence_wakes_live_entry_only_after_both_rows(self):
+        wake = asyncio.Event()
+        state = {"_liveEntryWakeEvent": wake}
+        self.assertFalse(_mark_first_launch_persisted(state, MINT, "sig-1", "capture"))
+        self.assertFalse(wake.is_set())
+        self.assertTrue(_mark_first_launch_persisted(state, MINT, "sig-1", "trade"))
+        self.assertTrue(wake.is_set())
+        self.assertEqual(state["firstLaunchEntryWakeSignals"], 1)
+        self.assertNotIn((MINT, "sig-1"), state["_firstLaunchPersisted"])
+
+    def test_first_launch_persistence_pairs_are_isolated_by_signature(self):
+        state = {"_liveEntryWakeEvent": asyncio.Event()}
+        self.assertFalse(_mark_first_launch_persisted(state, MINT, "sig-a", "capture"))
+        self.assertFalse(_mark_first_launch_persisted(state, MINT, "sig-b", "trade"))
+        self.assertFalse(state["_liveEntryWakeEvent"].is_set())
+        self.assertTrue(_mark_first_launch_persisted(state, MINT, "sig-a", "trade"))
+        self.assertTrue(state["_liveEntryWakeEvent"].is_set())
 
 if __name__ == "__main__":
     unittest.main()

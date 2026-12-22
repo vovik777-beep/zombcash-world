@@ -2236,7 +2236,21 @@ async def _run_priority_live_entry_candidates(supabase_request, **kwargs):
     return await process_live_entry_candidates(supabase_request, **kwargs)
 
 
+async def _wait_for_live_entry_wake(wake_event: asyncio.Event, timeout: float) -> bool:
+    """Wake an entry sweep after persisted first-launch activity; timeout preserves polling."""
+    try:
+        await asyncio.wait_for(wake_event.wait(), timeout=max(0.01, float(timeout)))
+    except asyncio.TimeoutError:
+        return False
+    wake_event.clear()
+    return True
+
+
 async def live_entry_worker(supabase_request, state, launch_enabled=None) -> None:
+    wake_event = state.get("_liveEntryWakeEvent")
+    if not isinstance(wake_event, asyncio.Event):
+        wake_event = asyncio.Event()
+        state["_liveEntryWakeEvent"] = wake_event
     last_sweep_log_at = 0.0
     dex_tasks: dict[tuple[str, str], asyncio.Task] = {}
     try:
@@ -2369,7 +2383,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             # No extra post-order pause: the normal idle cadence is unchanged, and
             # a sweep that spent it confirming a trade can immediately check again.
             elapsed = time.monotonic() - cycle_started if active_cycle else 0.0
-            await asyncio.sleep(max(0.0, cadence - elapsed))
+            await _wait_for_live_entry_wake(wake_event, max(0.01, cadence - elapsed))
     finally:
         for task in dex_tasks.values():
             task.cancel()

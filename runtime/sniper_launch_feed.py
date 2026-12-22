@@ -25,6 +25,28 @@ from sniper_signal_capture import SignalCapturePolicy
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
+
+def _mark_first_launch_persisted(state: dict, mint: str, signature: str, kind: str) -> bool:
+    """Wake Live Entry only after first-launch capture and raw trade rows are durable."""
+    if kind not in {"capture", "trade"} or not mint or not signature:
+        return False
+    pending = state.setdefault("_firstLaunchPersisted", {})
+    key = (str(mint), str(signature))
+    flags = pending.setdefault(key, set())
+    flags.add(kind)
+    while len(pending) > 4096:
+        pending.pop(next(iter(pending)), None)
+    if flags != {"capture", "trade"}:
+        return False
+    pending.pop(key, None)
+    wake = state.get("_liveEntryWakeEvent")
+    if isinstance(wake, asyncio.Event):
+        wake.set()
+        state["firstLaunchEntryWakeSignals"] = int(state.get("firstLaunchEntryWakeSignals", 0)) + 1
+        state["firstLaunchEntryWakeLastAt"] = int(time.time() * 1000)
+    return True
+
+
 async def _drain_pumpportal_session_tasks(tasks) -> None:
     """Cancel pending subscriptions and retrieve completed task exceptions."""
     tasks = tuple(task for task in tasks if task is not None)
@@ -696,6 +718,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 if not isinstance(response, dict) or response.get("ok") is not True:
                     raise RuntimeError("first_buy_capture_unavailable")
                 FEED_STATE["firstBuySignalsCaptured"] = int(FEED_STATE.get("firstBuySignalsCaptured", 0)) + int(response.get("inserted", 0))
+                for item in items:
+                    event = item.get("trade") if isinstance(item, dict) else None
+                    if isinstance(event, dict):
+                        _mark_first_launch_persisted(FEED_STATE, event.get("mint"), event.get("signature"), "capture")
                 # A weak first purchase is recorded but never replaced by a later big one.
                 bucket = {}
                 for item in items:
@@ -794,6 +820,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     queue.task_done()
                 now_ms = int(time.time() * 1000)
                 if kind == "trade":
+                    for event, _source in pending:
+                        if isinstance(event, dict) and str(event.get("side") or "").lower() == "buy":
+                            _mark_first_launch_persisted(FEED_STATE, event.get("mint"), event.get("signature"), "trade")
                     FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + accepted
                     FEED_STATE["lastTradeAt"] = now_ms
                     FEED_STATE["tradeBatchPersistErrors"] = 0
@@ -1683,6 +1712,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def startup(application: web.Application) -> None:
         FEED_STATE.setdefault("_liveExitWakeEvent", asyncio.Event())
+        FEED_STATE.setdefault("_liveEntryWakeEvent", asyncio.Event())
         application["sniper_feed_state"] = FEED_STATE
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
