@@ -24,6 +24,7 @@ class CompositeTradeIdentityMigrationTests(unittest.TestCase):
         )
         self.assertIn("ON sniper.token_trades(signature,mint,event_index)", self.sql)
         self.assertIn("ON CONFLICT (signature,mint,event_index) DO NOTHING", self.sql)
+        self.assertIn("AND f.event_index=v_event_index", self.sql)
         self.assertNotIn("ON CONFLICT (signature) DO NOTHING", self.sql)
 
     def test_first_buy_requires_order_and_complete_coverage(self):
