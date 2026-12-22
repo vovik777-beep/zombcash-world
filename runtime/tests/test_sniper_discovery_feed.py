@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates
+from sniper_discovery_feed import (_remember, _gmgn_fallback_candidate, _enrich_candidates,\n    _discovery_settings_normalize, discovery_source_enabled)
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -77,3 +77,39 @@ class DiscoveryMissingMarketTests(unittest.TestCase):
         with patch("sniper_discovery_feed._json", zero_pair), patch("sniper_discovery_feed.DEX_SOURCE_BACKOFF_UNTIL", 0), patch("sniper_discovery_feed.prewarm_discovered_lp"):
             row = asyncio.run(_enrich_candidates(None, _gmgn_bucket()))[0]
         assert row["liquidity_usd"] == 0 and row["liquidity_observed_at"] is not None
+
+
+
+def test_discovery_branch_switch_disables_all_sources_in_that_branch():
+    settings = _discovery_settings_normalize({
+        "boost_listing": {"enabled": False, "sources": {"dex_latest_boost": True}},
+    })
+    state = {"discoverySourceSettings": settings}
+    assert discovery_source_enabled(state, "boost_listing") is False
+    assert discovery_source_enabled(state, "boost_listing", "dex_latest_boost") is False
+    assert discovery_source_enabled(state, "telegram_social", "gmgn_telegram") is True
+
+
+def test_discovery_source_switches_are_independent_within_branch():
+    settings = _discovery_settings_normalize({
+        "boost_listing": {"enabled": True, "sources": {
+            "dex_latest_boost": False, "dex_top_boost": True, "dex_latest_ads": True,
+        }},
+    })
+    state = {"discoverySourceSettings": settings}
+    assert discovery_source_enabled(state, "boost_listing", "dex_latest_boost") is False
+    assert discovery_source_enabled(state, "boost_listing", "dex_top_boost") is True
+    assert discovery_source_enabled(state, "boost_listing", "dex_latest_ads") is True
+
+
+def test_telegram_channel_switch_is_independent_from_other_channels():
+    settings = _discovery_settings_normalize({
+        "telegram_social": {"enabled": True, "sources": {
+            "telegram_public": True,
+            "telegram_channels": {"solanatokensnew": False},
+        }},
+    })
+    state = {"discoverySourceSettings": settings}
+    assert discovery_source_enabled(state, "telegram_social", "telegram_public") is True
+    assert discovery_source_enabled(state, "telegram_social", "telegram:solanatokensnew") is False
+    assert discovery_source_enabled(state, "telegram_social", "telegram:pumpfunnewpools") is True
