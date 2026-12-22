@@ -271,9 +271,8 @@ class LiveTransactionFillTests(unittest.TestCase):
     def test_pump_bonding_curve_sell_v3_records_nonstable_token_2022_quote(self):
         tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
             quote_mint="Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
-            quote_decimals=8, net_amount=71626, gross_amount=72095,
-            token_program=TOKEN_2022, transfer_kind="checked_with_fee",
-            transfer_fee=469,
+            quote_decimals=8, net_amount=71626, gross_amount=71807,
+            token_program=TOKEN_2022, transfer_kind="checked",
             sold_amount_raw=31424807531, sold_decimals=6,
         )
         fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
@@ -283,8 +282,8 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["quoteMint"], "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh")
         self.assertEqual(fill["quoteAmount"], "0.00071626")
         self.assertEqual(fill["quoteDecimals"], 8)
-        # Gross pool transfer is 0.00072095; Token-2022 withholds 0.00000469.
-        self.assertEqual(72095 - 469, 71626)
+        # Real SellV3 uses TransferChecked (opcode 12): gross 71807,
+        # wallet net delta 71626; 181 raw units are withheld by Token-2022.
 
     def test_pump_bonding_curve_sell_v3_rejects_unproven_quote_transfer(self):
         tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
