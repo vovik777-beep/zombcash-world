@@ -330,6 +330,17 @@ class PaperPriceFeedTests(unittest.TestCase):
         self.assertEqual(mark["pairAddress"], "trade-feed:shrine:buy")
         self.assertEqual(mark["observedAt"], now_ms - 10_000)
 
+    def test_trade_feed_mark_accepts_each_supported_live_trade_source(self):
+        now_ms = 1_800_000_000_000
+        for source in ("shrine", "pumpdev", "pumpportal", "helius_standard_ws"):
+            with self.subTest(source=source):
+                mark = normalize_trade_feed_paper_mark({
+                    "mint": MINT, "source": source, "priceSol": 0.000002,
+                    "eventAt": now_ms - 1000, "side": "sell",
+                }, MINT, now_ms=now_ms)
+                self.assertIsNotNone(mark)
+                self.assertEqual(mark["pairAddress"], f"trade-feed:{source}:sell")
+
     def test_trade_feed_mark_rejects_stale_invalid_or_untrusted_trade(self):
         now_ms = 1_800_000_000_000
         base = {"mint": MINT, "source": "shrine", "priceSol": 0.000002,
