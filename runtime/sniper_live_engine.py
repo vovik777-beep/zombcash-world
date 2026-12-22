@@ -2216,6 +2216,15 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
 LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared account slots.
 
 
+async def _run_priority_live_entry_candidates(supabase_request, **kwargs):
+    """Run BUY preparation below SELL while preserving inherited task priority."""
+    priority_context = getattr(supabase_request, "priority_context", None)
+    if callable(priority_context):
+        async with priority_context("buy"):
+            return await process_live_entry_candidates(supabase_request, **kwargs)
+    return await process_live_entry_candidates(supabase_request, **kwargs)
+
+
 async def live_entry_worker(supabase_request, state, launch_enabled=None) -> None:
     last_sweep_log_at = 0.0
     dex_tasks: dict[tuple[str, str], asyncio.Task] = {}
@@ -2300,10 +2309,10 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 key = (str(candidate.get("telegram_id") or ""), str(candidate.get("mint") or ""))
                                 if key in dex_tasks:
                                     continue
-                                dex_tasks[key] = asyncio.create_task(process_live_entry_candidates(
+                                dex_tasks[key] = asyncio.create_task(_run_priority_live_entry_candidates(
                                     supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1, launch_enabled=launch_enabled),
                                     name="sniper-live-dex-entry")
-                            result = await process_live_entry_candidates(
+                            result = await _run_priority_live_entry_candidates(
                                 supabase_request, prefetched_rows=pump_rows,
                                 include_dex=any(
                                     isinstance(candidate, dict)
