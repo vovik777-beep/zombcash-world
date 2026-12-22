@@ -19,15 +19,16 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
         }
 
     def _block(self, signature, block_time, tx_index, logs=None):
-        return {
-            "blockTime": block_time,
-            "transactions": [
-                {
-                    "transaction": {"signatures": [signature]},
-                    "meta": {"err": None, "logMessages": logs or []},
-                }
-            ],
-        }
+        rows = [
+            {"transaction": {"signatures": [f"other-{index}"]},
+             "meta": {"err": None, "logMessages": []}}
+            for index in range(tx_index)
+        ]
+        rows.append({
+            "transaction": {"signatures": [signature]},
+            "meta": {"err": None, "logMessages": logs or []},
+        })
+        return {"blockTime": block_time, "transactions": rows}
 
     async def test_complete_history_returns_earliest_target_wallet_buy(self):
         signatures = [
@@ -58,7 +59,7 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius")), \
              patch.object(history, "_rpc", side_effect=rpc), \
              patch.object(history, "extract_trade_events", side_effect=decode), \
-             patch.object(history, "_normalize_pumpfun_log_trade", return_value=dict(normalized)), \
+             patch.object(history, "_normalize_pumpfun_log_trade", side_effect=lambda event, mint, signature, event_index: {**normalized, "signature": signature, "eventIndex": event_index}), \
              patch.object(history.asyncio, "sleep", new=AsyncMock()):
             result = await history.verify_first_buy_history(
                 self._launch(), object(), through_signature="target-signature",
