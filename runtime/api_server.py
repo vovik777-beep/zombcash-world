@@ -3856,6 +3856,130 @@ async def sniper_smart_money_source_setting(request):
         return web.json_response({"error": "Could not read or save Discovery strategy setting."}, status=502)
 
 
+def _sniper_discovery_source_defaults():
+    return {
+        "new_launches": {"enabled": True, "sources": {"pumpdev": True}},
+        "dex_selection": {"enabled": True, "sources": {
+            "dexscreener_active": True, "geckoterminal_new_pools": True,
+        }},
+        "boost_listing": {"enabled": True, "sources": {
+            "dex_latest_boost": True, "dex_top_boost": True, "dex_latest_ads": True,
+        }},
+        "telegram_social": {"enabled": True, "sources": {
+            "telegram_public": True, "gmgn_telegram": True,
+            "telegram_channels": {
+                "solanatokensnew": True, "pumpfunnewpools": True,
+                "solanadexscreeneralerts": True, "solana_whales_tracker": True,
+            },
+        }},
+    }
+
+
+def _sniper_discovery_source_normalize(value):
+    config = _sniper_discovery_source_defaults()
+    if not isinstance(value, dict):
+        return config
+    for branch, defaults in config.items():
+        incoming = value.get(branch)
+        if not isinstance(incoming, dict):
+            continue
+        if isinstance(incoming.get("enabled"), bool):
+            defaults["enabled"] = incoming["enabled"]
+        sources = incoming.get("sources")
+        if not isinstance(sources, dict):
+            continue
+        for key in list(defaults["sources"]):
+            if key == "telegram_channels":
+                channels = sources.get(key)
+                if isinstance(channels, dict):
+                    for channel, enabled in channels.items():
+                        normalized = re.sub(r"[^a-z0-9_]+", "_", str(channel).lower()).strip("_")
+                        if normalized and len(normalized) <= 64 and isinstance(enabled, bool):
+                            defaults["sources"][key][normalized] = enabled
+            elif isinstance(sources.get(key), bool):
+                defaults["sources"][key] = sources[key]
+    return config
+
+
+async def sniper_discovery_source_settings(request):
+    """Read/update the four global Live Discovery branches and source switches (admin only)."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    admin_ids = {
+        int(value.strip()) for value in (
+            os.getenv("ZOMBCASH_ADMIN_IDS", "") + "," +
+            os.getenv("SNIPER_SOURCE_SETTINGS_ADMIN_IDS", "")
+        ).split(",") if value.strip().isdigit()
+    }
+    primary_admin = os.getenv("ADMIN_USER_ID", "").strip()
+    if primary_admin.isdigit():
+        admin_ids.add(int(primary_admin))
+    if int(telegram_id) not in admin_ids:
+        return web.json_response({"error": "Administrator access is required."}, status=403)
+    try:
+        if request.method == "GET":
+            rows = await _supabase_request(
+                "GET", "sniper_smart_money_source_settings",
+                params={"select": "discovery_sources,updated_at", "singleton": "eq.true", "limit": "1"},
+            )
+            row = rows[0] if isinstance(rows, list) and rows else {}
+            config = _sniper_discovery_source_normalize(row.get("discovery_sources"))
+            return web.json_response({
+                "ok": True, "branches": config, "updatedAt": row.get("updated_at"),
+            }, headers={"Cache-Control": "no-store"})
+
+        payload = await request.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+            return web.json_response({"error": "A boolean enabled value is required."}, status=400)
+        branch = str(payload.get("branch") or "").strip().lower()
+        source = payload.get("source")
+        config_rows = await _supabase_request(
+            "GET", "sniper_smart_money_source_settings",
+            params={"select": "discovery_sources", "singleton": "eq.true", "limit": "1"},
+        )
+        if not isinstance(config_rows, list) or not config_rows:
+            return web.json_response({"error": "Discovery settings row is unavailable."}, status=503)
+        config = _sniper_discovery_source_normalize(config_rows[0].get("discovery_sources"))
+        if branch not in config:
+            return web.json_response({"error": "Unknown Discovery branch."}, status=400)
+        enabled = payload["enabled"]
+        if source is None:
+            config[branch]["enabled"] = enabled
+        else:
+            source = str(source).strip().lower()
+            sources = config[branch]["sources"]
+            if source.startswith("telegram_channel:") and branch == "telegram_social":
+                channel = re.sub(r"[^a-z0-9_]+", "_", source.split(":", 1)[1]).strip("_")
+                if not channel or len(channel) > 64:
+                    return web.json_response({"error": "Invalid Telegram channel source."}, status=400)
+                sources["telegram_channels"][channel] = enabled
+            elif source in sources and source != "telegram_channels":
+                sources[source] = enabled
+            else:
+                return web.json_response({"error": "Unknown source for this Discovery branch."}, status=400)
+        saved = await _supabase_request(
+            "PATCH", "sniper_smart_money_source_settings",
+            params={"singleton": "eq.true"},
+            payload={
+                "discovery_sources": config,
+                "updated_by": int(telegram_id),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        if not isinstance(saved, list) or not saved:
+            raise RuntimeError("discovery_source_settings_update_returned_no_rows")
+        return web.json_response({
+            "ok": True, "branches": config, "branch": branch, "source": source,
+            "enabled": enabled,
+        }, headers={"Cache-Control": "no-store"})
+    except Exception:
+        log.exception("Live Discovery source setting request failed")
+        return web.json_response({"error": "Could not read or save Live Discovery source settings."}, status=502)
+
+
 async def sniper_settings_update(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -6366,6 +6490,8 @@ app.router.add_post("/api/sniper/smart-money-source", sniper_smart_money_source_
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
 app.router.add_post("/api/sniper/settings/strategy", sniper_live_strategy_settings_update)
 app.router.add_post("/api/sniper/settings/mayhem", sniper_mayhem_setting_update)
+app.router.add_route("GET", "/api/sniper/discovery-sources", sniper_discovery_source_settings)
+app.router.add_post("/api/sniper/discovery-sources", sniper_discovery_source_settings)
 app.router.add_get("/api/sniper/paper", sniper_paper_list)
 app.router.add_route("GET", "/api/sniper/boost-paper/settings", sniper_boost_paper_settings)
 app.router.add_post("/api/sniper/boost-paper/settings", sniper_boost_paper_settings)
