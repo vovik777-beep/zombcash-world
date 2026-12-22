@@ -81,7 +81,7 @@ def _source_enabled(name: str, default: bool = True) -> bool:
 
 
 DEFAULT_DISCOVERY_SOURCE_SETTINGS = {
-    "new_launches": {"enabled": True, "sources": {"pumpdev": True}},
+    "new_launches": {"enabled": True, "sources": {"pumpdev": True, "pumpportal_launches": True}},
     "dex_selection": {"enabled": True, "sources": {
         "dexscreener_active": True, "geckoterminal_new_pools": True,
     }},
