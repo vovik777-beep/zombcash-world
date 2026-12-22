@@ -527,10 +527,23 @@ def _normalize_launch_event(payload, source="pumpportal"):
     mint = str(payload.get("mint") or "").strip()
     if not MINT_RE.fullmatch(mint):
         return None
+    slot_value = _safe_number(payload.get("slot"))
+    tx_index_value = _safe_number(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex"))))
+    launch_event_index = _safe_number(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))))
+    order_verified = (
+        slot_value is not None and slot_value >= 0
+        and tx_index_value is not None and tx_index_value >= 0
+        and launch_event_index is not None and launch_event_index >= 0
+    )
     return {
         "mint": mint,
         "source": str(source or "pumpportal")[:32],
         "signature": str(payload.get("signature") or "")[:128] or None,
+        "slot": int(slot_value) if slot_value is not None and slot_value >= 0 else None,
+        "transactionIndex": int(tx_index_value) if tx_index_value is not None and tx_index_value >= 0 else None,
+        "eventIndex": int(launch_event_index) if launch_event_index is not None and launch_event_index >= 0 else 0,
+        "orderVerified": order_verified,
+        "coverageComplete": payload.get("coverageComplete") is True,
         "name": str(payload.get("name") or "")[:96],
         "symbol": str(payload.get("symbol") or "TOKEN")[:24],
         "creator": str(payload.get("traderPublicKey") or payload.get("creator") or "")[:64] or None,
@@ -590,7 +603,21 @@ def _normalize_pumpdev_trade_event(payload):
         return None
     stamp = _safe_number(payload.get("timestamp"))
     event_at = int(time.time() * 1000) if stamp is None or stamp <= 0 else int(stamp * 1000 if stamp < 1_000_000_000_000 else stamp)
-    return {"mint": mint, "signature": signature[:128], "side": str(payload["txType"]).lower(),
+    slot_value = _safe_number(payload.get("slot"))
+    tx_index_value = _safe_number(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex"))))
+    event_index_value = _safe_number(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))))
+    order_verified = (
+        slot_value is not None and slot_value >= 0
+        and tx_index_value is not None and tx_index_value >= 0
+        and event_index_value is not None and event_index_value >= 0
+    )
+    return {"mint": mint, "signature": signature[:128],
+            "eventIndex": int(event_index_value) if event_index_value is not None and event_index_value >= 0 else 0,
+            "slot": int(slot_value) if slot_value is not None and slot_value >= 0 else None,
+            "transactionIndex": int(tx_index_value) if tx_index_value is not None and tx_index_value >= 0 else None,
+            "orderVerified": order_verified,
+            "coverageComplete": payload.get("coverageComplete") is True,
+            "side": str(payload["txType"]).lower(),
             "solAmount": sol_amount, "tokenAmount": token_amount, "priceSol": price,
             "marketCapSol": _safe_number(payload.get("marketCapSol")),
             "vSolInBondingCurve": v_sol, "vTokensInBondingCurve": v_tokens,
@@ -636,8 +663,22 @@ def _normalize_pumpportal_trade_event(payload):
         return None
     stamp = _safe_number(payload.get("timestamp"))
     event_at = int(time.time() * 1000) if stamp is None or stamp <= 0 else int(stamp * 1000 if stamp < 1_000_000_000_000 else stamp)
+    slot_value = _safe_number(payload.get("slot"))
+    tx_index_value = _safe_number(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex"))))
+    event_index_value = _safe_number(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))))
+    order_verified = (
+        slot_value is not None and slot_value >= 0
+        and tx_index_value is not None and tx_index_value >= 0
+        and event_index_value is not None and event_index_value >= 0
+    )
     return {
-        "mint": mint, "signature": signature[:128], "side": str(payload["txType"]).lower(),
+        "mint": mint, "signature": signature[:128],
+        "eventIndex": int(event_index_value) if event_index_value is not None and event_index_value >= 0 else 0,
+        "slot": int(slot_value) if slot_value is not None and slot_value >= 0 else None,
+        "transactionIndex": int(tx_index_value) if tx_index_value is not None and tx_index_value >= 0 else None,
+        "orderVerified": order_verified,
+        "coverageComplete": payload.get("coverageComplete") is True,
+        "side": str(payload["txType"]).lower(),
         "solAmount": sol_amount, "tokenAmount": token_amount, "priceSol": price,
         "marketCapSol": _safe_number(payload.get("marketCapSol")),
         "vSolInBondingCurve": v_sol, "vTokensInBondingCurve": v_tokens,
