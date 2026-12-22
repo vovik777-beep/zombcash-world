@@ -23,8 +23,8 @@ class FirstLaunchThreeSecondFiveGlobalBuysMigrationTests(unittest.TestCase):
         self.assertIn("t.mint=f.mint", self.migration)
         self.assertIn("t.side='buy'", self.migration)
         self.assertIn("trade_window.buy_count < 5", self.migration)
-        self.assertNotIn("t.trader =", self.migration)
-        self.assertNotIn("telegram_id", self.migration.split("trade_window as (", 1)[-1].split(") where", 1)[0])
+        self.assertNotIn("t.telegram_id", self.migration)
+        self.assertNotIn("t.wallet_id", self.migration)
 
     def test_existing_first_launch_and_execution_safety_gates_remain(self):
         for fragment in (
