@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled
+from sniper_discovery_feed import (_remember, _gmgn_fallback_candidate, _enrich_candidates,\n    _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources,\n    _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events)
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -113,3 +113,62 @@ def test_telegram_channel_switch_is_independent_from_other_channels():
     assert discovery_source_enabled(state, "telegram_social", "telegram_public") is True
     assert discovery_source_enabled(state, "telegram_social", "telegram:solanatokensnew") is False
     assert discovery_source_enabled(state, "telegram_social", "telegram:pumpfunnewpools") is True
+
+
+def test_boost_listing_collector_skips_all_provider_calls_when_branch_is_off():
+    settings = _discovery_settings_normalize({"boost_listing": {"enabled": False}})
+    stats = {}
+
+    async def unexpected_request(*args, **kwargs):
+        raise AssertionError("disabled Boost/Listing source made a provider request")
+
+    with patch("sniper_discovery_feed._json", side_effect=unexpected_request):
+        asyncio.run(_load_dex_sources(None, {}, stats, {"discoverySourceSettings": settings}))
+
+    assert stats == {
+        "dex_latest_boost": "disabled",
+        "dex_top_boost": "disabled",
+        "dex_latest_ads": "disabled",
+    }
+
+
+def test_geckoterminal_collector_skips_provider_call_when_source_is_off():
+    settings = _discovery_settings_normalize({
+        "dex_selection": {"enabled": True, "sources": {"geckoterminal_new_pools": False}},
+    })
+    stats = {}
+    asyncio.run(_load_gecko_new_pools(None, {}, stats, {"discoverySourceSettings": settings}))
+    assert stats["geckoterminal_new_pools"] == "disabled"
+
+
+def test_public_telegram_collector_skips_provider_calls_when_branch_is_off():
+    settings = _discovery_settings_normalize({"telegram_social": {"enabled": False}})
+    stats = {}
+    asyncio.run(_load_telegram_rss(None, {}, stats, {"discoverySourceSettings": settings}))
+    assert stats["telegram_public"] == "disabled"
+    assert all(value == "disabled" for key, value in stats.items() if key.startswith("telegram:"))
+
+
+def test_gmgn_collector_skips_database_read_when_source_is_off():
+    settings = _discovery_settings_normalize({
+        "telegram_social": {"enabled": True, "sources": {"gmgn_telegram": False}},
+    })
+    stats = {}
+
+    async def unexpected_request(*args, **kwargs):
+        raise AssertionError("disabled GMGN source queried the event table")
+
+    asyncio.run(_load_gmgn_events(unexpected_request, {}, stats, {"discoverySourceSettings": settings}))
+    assert stats["gmgn_telegram"] == "disabled"
+    assert stats["gmgn_unique_mints"] == 0
+
+
+def test_new_launch_sources_can_be_disabled_independently():
+    settings = _discovery_settings_normalize({
+        "new_launches": {"enabled": True, "sources": {
+            "pumpdev": False, "pumpportal_launches": True,
+        }},
+    })
+    state = {"discoverySourceSettings": settings}
+    assert not discovery_source_enabled(state, "new_launches", "pumpdev")
+    assert discovery_source_enabled(state, "new_launches", "pumpportal_launches")
