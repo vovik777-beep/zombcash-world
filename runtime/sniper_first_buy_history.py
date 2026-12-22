@@ -2,8 +2,9 @@
 
 Uses only the already configured Helius or QuickNode HTTP RPC. It does not
 submit transactions, inspect wallets' private data, or write to the database.
-Coverage is true only when the launch signature is found in a complete
-getSignaturesForAddress window and every slot in that window is decoded.
+Coverage is true only when the launch and candidate signatures are found in a
+complete getSignaturesForAddress slice and every distinct slot in that slice
+is fetched and cross-checked against full block account keys.
 """
 from __future__ import annotations
 
@@ -150,6 +151,8 @@ async def verify_first_buy_history(
                         if isinstance(signature, str):
                             tx_by_signature[signature] = (slot, tx_index, txrow)
         relevant_signatures = {row["signature"] for row in relevant}
+        if len(relevant_signatures) != len(relevant):
+            raise RuntimeError("history_duplicate_signature")
         ordered_locations = []
         for row in relevant:
             location = tx_by_signature.get(row["signature"])
