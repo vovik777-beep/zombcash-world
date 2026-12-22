@@ -22,6 +22,7 @@ from sniper_live_engine import (
     _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
+    _select_live_entry_candidates,
     _live_database_missing_checks,
     live_entry_worker,
     live_exit_worker,
