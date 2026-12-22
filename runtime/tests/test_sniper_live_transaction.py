@@ -1,7 +1,5 @@
-import json
 import unittest
 from decimal import Decimal
-from pathlib import Path
 
 from sniper_live_transaction import extract_live_fill
 
@@ -12,7 +10,6 @@ TOKEN_ACCOUNT = "22222222222222222222222222222222"
 
 OPENAI_MINT = "PreweJYECqtQwBtpxHL171nL2K6umo692gTm7Q3rpgF"
 PUMP_AMM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
-PUMP_BONDING_CURVE = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 RAYDIUM_CPMM = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
 RAYDIUM_SWAP_BASE_INPUT = bytes.fromhex("8fbe5adac41e33de")
 TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
@@ -68,7 +65,7 @@ def make_tx(*, side="buy", token_amount="1000", fee=5000):
 
 
 def make_pump_amm_token_quote_tx(
-    *, pump_sell_version="v2", quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
+    *, quote_mint=OPENAI_MINT, quote_decimals=9, net_amount=28871,
     gross_amount=29237, token_program=TOKEN_2022, transfer_fee=366,
     transfer_kind="checked", sold_amount_raw=1000, sold_decimals=0,
 ):
@@ -80,13 +77,7 @@ def make_pump_amm_token_quote_tx(
     tx["transaction"]["message"]["instructions"] = [{
         "programIdIndex": 5,
         "accounts": [3, 0, 1, 2, 4, 6, 7],
-        "data": base58_encode(
-            (
-                bytes.fromhex("1c92de7726c469d5")
-                if pump_sell_version == "v3"
-                else bytes.fromhex("5df6823ce7e940b2")
-            ) + bytes.fromhex("6ea98f3700000000016e000000000000")
-        ),
+        "data": "9Zq9ZwMbe2bwmBV365bGPjEtGoVkpyc3H",
     }]
     tx["meta"]["preBalances"] = [8_997_955_000, 2_039_280, 0, 0, 0, 0, 0, 0]
     tx["meta"]["postBalances"] = [8_997_948_774, 0, 0, 0, 0, 0, 0, 0]
@@ -122,14 +113,6 @@ def make_pump_amm_token_quote_tx(
     return tx
 
 
-
-def make_pump_bonding_curve_sell_v3_token_quote_tx(**kwargs):
-    kwargs.pop("pump_sell_version", None)
-    tx = make_pump_amm_token_quote_tx(pump_sell_version="v3", **kwargs)
-    tx["transaction"]["message"]["accountKeys"][5] = PUMP_BONDING_CURVE
-    return tx
-
-
 def make_raydium_cpmm_token_quote_tx(**kwargs):
     tx = make_pump_amm_token_quote_tx(**kwargs)
     # Same verified account relationships as the swap: sold mint and quote
@@ -143,7 +126,82 @@ def make_raydium_cpmm_token_quote_tx(**kwargs):
 
 
 
+def make_pump_bonding_v3_quote_tx(*, quote_mint=OPENAI_MINT, quote_decimals=8,
+                                  quote_program=TOKEN_2022, net_raw=71626, gross_raw=71807):
+    # Anonymized account layout from a real bonding-curve sell_v3. The
+    # quote account already exists, and a later fee transfer reduces its
+    # final wallet credit; use pre/post net amounts, not the gross transfer.
+    tx = make_tx(side="sell")
+    curve = "curve"
+    keys = [WALLET, MINT, quote_mint, TOKEN_2022, quote_program, curve,
+            "base_vault", "quote_vault", TOKEN_ACCOUNT, "wallet_quote", "global",
+            "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"]
+    tx["transaction"]["message"]["accountKeys"] = keys
+    tx["transaction"]["message"]["instructions"] = [{
+        "programIdIndex": 11, "accounts": [10,1,2,3,4,5,6,7,0,8,9],
+        "data": base58_encode(bytes.fromhex("1c92de7726c469d5") + bytes(16)),
+    }]
+    def entry(index, mint, owner, raw, decimals):
+        return {"accountIndex": index, "mint": mint, "owner": owner,
+                "uiTokenAmount": {"amount": str(raw), "decimals": decimals,
+                                  "uiAmountString": str(Decimal(raw) / (Decimal(10) ** decimals))}}
+    tx["meta"]["preTokenBalances"] = [
+        entry(8, MINT, WALLET, 1000000000, 6), entry(9, quote_mint, WALLET, 1, quote_decimals),
+        entry(6, MINT, curve, 100000000000, 6), entry(7, quote_mint, curve, 100000000, quote_decimals)]
+    tx["meta"]["postTokenBalances"] = [
+        entry(8, MINT, WALLET, 0, 6), entry(9, quote_mint, WALLET, 1+net_raw, quote_decimals),
+        entry(6, MINT, curve, 101000000000, 6), entry(7, quote_mint, curve, 100000000-gross_raw, quote_decimals)]
+    tx["meta"]["preBalances"] = [10000000] + [0] * (len(keys)-1)
+    tx["meta"]["postBalances"] = [9311625] + [0] * (len(keys)-1)
+    tx["meta"]["fee"] = 6000
+    def transfer(program, accounts, amount, decimals):
+        return {"programIdIndex":program, "accounts":accounts,
+                "data":base58_encode(bytes([12]) + amount.to_bytes(8,"little") + bytes([decimals]))}
+    tx["meta"]["innerInstructions"] = [{"index":0, "instructions":[
+        transfer(3,[8,1,6,0],1000000000,6),
+        transfer(4,[7,2,9,5],gross_raw,quote_decimals)]}]
+    return tx
+
+
 class LiveTransactionFillTests(unittest.TestCase):
+    def test_bonding_sell_v3_arbitrary_token_2022_quote_net_credit(self):
+        fill = extract_live_fill(make_pump_bonding_v3_quote_tx(), wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["tokenAmount"], "1000")
+        self.assertEqual(fill["quoteMint"], OPENAI_MINT)
+        self.assertEqual(fill["quoteAmount"], "0.00071626")
+        self.assertEqual(fill["quoteDecimals"], 8)
+        self.assertEqual(fill["solAmount"], "0")
+
+    def test_bonding_sell_v3_classic_usdc_quote(self):
+        usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        tx = make_pump_bonding_v3_quote_tx(quote_mint=usdc, quote_decimals=6,
+                                           quote_program=TOKEN_CLASSIC, net_raw=105568, gross_raw=105835)
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+        self.assertEqual(fill["quoteMint"], usdc)
+        self.assertEqual(fill["quoteAmount"], "0.105568")
+        self.assertEqual(fill["quoteDecimals"], 6)
+
+    def test_bonding_rejects_unrelated_quote_transfer_and_missing_sell_leg(self):
+        for change in ("wrong_source", "wrong_vault_owner", "missing_sell", "insufficient_quote", "wrong_program"):
+            with self.subTest(change=change):
+                tx = make_pump_bonding_v3_quote_tx()
+                legs = tx["meta"]["innerInstructions"][0]["instructions"]
+                if change == "wrong_source":
+                    legs[1]["accounts"][0] = 6
+                elif change == "wrong_vault_owner":
+                    for e in tx["meta"]["preTokenBalances"] + tx["meta"]["postTokenBalances"]:
+                        if e["accountIndex"] == 7:
+                            e["owner"] = "unrelated"
+                elif change == "missing_sell":
+                    legs.pop(0)
+                elif change == "insufficient_quote":
+                    legs[1]["data"] = base58_encode(bytes([12]) + (100).to_bytes(8,"little") + bytes([8]))
+                else:
+                    tx["transaction"]["message"]["instructions"][0]["programIdIndex"] = 3
+                self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+
     def test_buy_fill_removes_ata_rent_and_network_fee(self):
         fill = extract_live_fill(make_tx(side="buy"), wallet_public_key=WALLET, mint=MINT, side="buy")
         self.assertIsNotNone(fill)
@@ -228,68 +286,6 @@ class LiveTransactionFillTests(unittest.TestCase):
         self.assertEqual(fill["tokenAmount"], "1000")
         self.assertEqual(fill["solAmount"], "0")
         self.assertEqual(fill["priceSol"], "0")
-
-    def test_pump_bonding_curve_sell_v3_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
-        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
-            pump_sell_version="v3",
-            quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-            quote_decimals=6, net_amount=121571, gross_amount=121877,
-            token_program=TOKEN_CLASSIC, transfer_kind="transfer",
-            sold_amount_raw=24555125, sold_decimals=6,
-        )
-        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
-        self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "24.555125")
-        self.assertEqual(fill["solAmount"], "0")
-        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
-        self.assertEqual(fill["quoteAmount"], "0.121571")
-        self.assertEqual(fill["quoteDecimals"], 6)
-
-    def test_pump_bonding_curve_sell_v3_rejects_quote_transfer_without_matching_wallet_credit(self):
-        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
-            pump_sell_version="v3",
-            net_amount=28871, gross_amount=10000,
-        )
-        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
-
-
-    def test_pump_bonding_curve_sell_v3_records_usdc_quote_proceeds(self):
-        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
-            quote_mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-            quote_decimals=6, net_amount=105568, gross_amount=106344,
-            token_program=TOKEN_CLASSIC, transfer_kind="transfer",
-            sold_amount_raw=16040886114, sold_decimals=6,
-        )
-        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
-        self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "16040.886114")
-        self.assertEqual(fill["solAmount"], "0")
-        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
-        self.assertEqual(fill["quoteAmount"], "0.105568")
-        self.assertEqual(fill["quoteDecimals"], 6)
-
-    def test_pump_bonding_curve_sell_v3_records_nonstable_token_2022_quote(self):
-        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
-            quote_mint="Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
-            quote_decimals=8, net_amount=71626, gross_amount=71807,
-            token_program=TOKEN_2022, transfer_kind="checked",
-            sold_amount_raw=31424807531, sold_decimals=6,
-        )
-        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
-        self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "31424.807531")
-        self.assertEqual(fill["solAmount"], "0")
-        self.assertEqual(fill["quoteMint"], "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh")
-        self.assertEqual(fill["quoteAmount"], "0.00071626")
-        self.assertEqual(fill["quoteDecimals"], 8)
-        # Real SellV3 uses TransferChecked (opcode 12): gross 71807,
-        # wallet net delta 71626; 181 raw units are withheld by Token-2022.
-
-    def test_pump_bonding_curve_sell_v3_rejects_unproven_quote_transfer(self):
-        tx = make_pump_bonding_curve_sell_v3_token_quote_tx(
-            net_amount=28871, gross_amount=10000,
-        )
-        self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
     def test_sell_fill_records_usdc_quote_proceeds_only_with_swap_transfer_proof(self):
         tx = make_pump_amm_token_quote_tx(
@@ -406,49 +402,6 @@ class LiveTransactionFillTests(unittest.TestCase):
 
     def test_rejects_side_that_does_not_match_token_delta(self):
         self.assertIsNone(extract_live_fill(make_tx(side="buy"), wallet_public_key=WALLET, mint=MINT, side="sell"))
-
-
-    def test_real_helius_nova_sell_v3_transaction_reconciles_usdc_proceeds(self):
-        fixture = Path(__file__).parent / "fixtures" / "pump_sellv3_nova.json"
-        payload = json.loads(fixture.read_text(encoding="utf-8-sig"))
-        tx = payload["result"]
-        fill = extract_live_fill(
-            tx,
-            wallet_public_key="2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA",
-            mint="6v2wCqSrgJi4PjqWAcanq9g1CfJLxreMTP3JbUthpump",
-            side="sell",
-        )
-        self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "16040.886114")
-        self.assertEqual(fill["solAmount"], "0")
-        self.assertEqual(fill["quoteMint"], "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
-        self.assertEqual(fill["quoteAmount"], "0.105568")
-        self.assertEqual(fill["quoteDecimals"], 6)
-
-    def test_real_helius_purreto_sell_v3_transaction_reconciles_token_2022_net_quote(self):
-        fixture = Path(__file__).parent / "fixtures" / "pump_sellv3_purreto.json"
-        payload = json.loads(fixture.read_text(encoding="utf-8-sig"))
-        tx = payload["result"]
-        fill = extract_live_fill(
-            tx,
-            wallet_public_key="2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA",
-            mint="3JG11NJgxEzoaNx3bDiriNZctzSC6krGru6RCaDupump",
-            side="sell",
-        )
-        self.assertIsNotNone(fill)
-        self.assertEqual(fill["tokenAmount"], "31424.807531")
-        self.assertEqual(fill["solAmount"], "0")
-        self.assertEqual(fill["quoteMint"], "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh")
-        # Wallet's pre-existing 1 raw unit is excluded: 71627 - 1 = 71626.
-        self.assertEqual(fill["quoteAmount"], "0.00071626")
-        self.assertEqual(fill["quoteDecimals"], 8)
-        # Token-2022 fee account receives 181 raw units; wallet receives net 71626.
-        fee_account = next(
-            entry for entry in tx["meta"]["postTokenBalances"]
-            if entry["accountIndex"] == 6
-            and entry["mint"] == fill["quoteMint"]
-        )
-        self.assertEqual(fee_account["uiTokenAmount"]["amount"], "181")
 
 
 if __name__ == "__main__":

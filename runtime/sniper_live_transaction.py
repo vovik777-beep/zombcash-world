@@ -11,8 +11,11 @@ WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
 PUMP_AMM_SELL_V2_DISCRIMINATOR = bytes.fromhex("5df6823ce7e940b2")
-PUMP_BONDING_CURVE_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
-PUMP_BONDING_CURVE_SELL_V3_DISCRIMINATOR = bytes.fromhex("1c92de7726c469d5")
+PUMP_BONDING_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+PUMP_BONDING_SELL_V3_DISCRIMINATOR = bytes.fromhex("1c92de7726c469d5")
+# Compatibility for existing diagnostic/tests imports.
+PUMP_BONDING_CURVE_PROGRAM_ID = PUMP_BONDING_PROGRAM_ID
+PUMP_BONDING_CURVE_SELL_V3_DISCRIMINATOR = PUMP_BONDING_SELL_V3_DISCRIMINATOR
 RAYDIUM_CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
 RAYDIUM_CPMM_SWAP_BASE_INPUT_DISCRIMINATOR = bytes.fromhex("8fbe5adac41e33de")
 TOKEN_PROGRAM_IDS = {
@@ -43,13 +46,15 @@ def _swap_quote_transfer_proven(
     sold_mint: str,
     quote_mint: str,
     quote_account_indexes: set[int],
+    sold_account_indexes: set[int],
+    sold_amount: Decimal,
     quote_amount: Decimal,
     quote_decimals: int,
 ) -> bool:
     """Require the wallet's incoming token delta to be an output of a supported swap.
 
-    The outer instruction must be a recognized Pump AMM V2 SELL, Pump Bonding Curve
-    V3 SELL, or Raydium CPMM swap_base_input. The destination must be a wallet-owned account for the positive quote mint;
+    The outer instruction must be a recognized Pump AMM V2 SELL, Pump.fun
+    bonding-curve sell_v3, or Raydium CPMM swap_base_input. The destination must be a wallet-owned account for the positive quote mint;
     the source must be a pool account passed to the same top-level swap
     instruction. Transfer-fee tokens may credit less than the gross transfer,
     so the gross transfer must cover the exact net wallet balance increase.
@@ -81,6 +86,12 @@ def _swap_quote_transfer_proven(
     def indexed_key(index):
         return account_keys[index] if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(account_keys) else None
 
+    balance_entries = (meta.get("preTokenBalances") or []) + (meta.get("postTokenBalances") or [])
+
+    def matching_entries(index, owner, mint):
+        return [entry for entry in balance_entries if isinstance(entry, dict)
+                and entry.get("accountIndex") == index and entry.get("owner") == owner and entry.get("mint") == mint]
+
     for group in inner_groups:
         if not isinstance(group, dict):
             continue
@@ -92,16 +103,12 @@ def _swap_quote_transfer_proven(
             continue
         outer_program = indexed_key(outer.get("programIdIndex"))
         outer_data = _base58_decode(outer.get("data"))
-        supported_swap = (
+        bonding_v3 = (outer_program == PUMP_BONDING_PROGRAM_ID and outer_data is not None
+                      and outer_data.startswith(PUMP_BONDING_SELL_V3_DISCRIMINATOR))
+        supported_swap = bonding_v3 or (
             outer_program == PUMP_AMM_PROGRAM_ID
             and outer_data is not None
-            and (
-                outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
-            )
-        ) or (
-            outer_program == PUMP_BONDING_CURVE_PROGRAM_ID
-            and outer_data is not None
-            and outer_data.startswith(PUMP_BONDING_CURVE_SELL_V3_DISCRIMINATOR)
+            and outer_data.startswith(PUMP_AMM_SELL_V2_DISCRIMINATOR)
         ) or (
             outer_program == RAYDIUM_CPMM_PROGRAM_ID
             and outer_data is not None
@@ -109,16 +116,49 @@ def _swap_quote_transfer_proven(
         )
         if not supported_swap:
             continue
+        ordered_accounts = outer.get("accounts") or []
+        if not isinstance(ordered_accounts, list):
+            continue
         outer_accounts = {
-            item for item in (outer.get("accounts") or [])
+            item for item in ordered_accounts
             if isinstance(item, int) and not isinstance(item, bool)
         }
         outer_mints = {indexed_key(index) for index in outer_accounts}
         if not outer_accounts or sold_mint not in outer_mints or quote_mint not in outer_mints:
             continue
+        # The bonding curve uses a different account layout from Pump AMM.
+        # Bind both legs to the exact curve vaults and wallet-owned accounts.
+        if bonding_v3:
+            if len(ordered_accounts) < 11:
+                continue
+            base_mint_i, quote_mint_i, sold_program_i, quote_program_i, curve_i, base_vault_i, quote_vault_i, user_i, user_base_i, user_quote_i = ordered_accounts[1:11]
+            curve = indexed_key(curve_i)
+            if (
+                indexed_key(base_mint_i) != sold_mint or indexed_key(quote_mint_i) != quote_mint
+                or indexed_key(user_i) != wallet_public_key or not curve or curve == wallet_public_key
+                or indexed_key(sold_program_i) not in TOKEN_PROGRAM_IDS
+                or indexed_key(quote_program_i) not in TOKEN_PROGRAM_IDS
+                or user_base_i not in sold_account_indexes or user_quote_i not in quote_account_indexes
+                or not matching_entries(base_vault_i, curve, sold_mint)
+                or not matching_entries(quote_vault_i, curve, quote_mint)
+                or not matching_entries(user_quote_i, wallet_public_key, quote_mint)
+            ):
+                continue
+            sold_decimals = {entry.get("uiTokenAmount", {}).get("decimals")
+                             for entry in matching_entries(user_base_i, wallet_public_key, sold_mint)}
+            if len(sold_decimals) != 1:
+                continue
+            sold_dec = next(iter(sold_decimals))
+            if not isinstance(sold_dec, int) or isinstance(sold_dec, bool) or not 0 <= sold_dec <= 18:
+                continue
+            sold_raw = sold_amount * (Decimal(10) ** sold_dec)
+            if sold_raw != sold_raw.to_integral_value() or sold_raw <= 0:
+                continue
+            bonding_sold_raw = bonding_quote_raw = 0
         for inner in group.get("instructions") or []:
             if not isinstance(inner, dict) or indexed_key(inner.get("programIdIndex")) not in TOKEN_PROGRAM_IDS:
                 continue
+            inner_program = indexed_key(inner.get("programIdIndex"))
             accounts = inner.get("accounts")
             data = _base58_decode(inner.get("data"))
             if not isinstance(accounts, list) or data is None or not data:
@@ -138,6 +178,7 @@ def _swap_quote_transfer_proven(
                 amount_offset, decimals_offset = 1, 9
             elif opcode == 26 and len(data) >= 19 and data[1] == 1 and len(accounts) >= 4:
                 source_index, mint_index, destination_index = accounts[0], accounts[1], accounts[2]
+                mint_account_index = mint_index
                 instruction_mint = indexed_key(mint_index)
                 amount_offset, decimals_offset = 2, 10
             else:
@@ -148,9 +189,6 @@ def _swap_quote_transfer_proven(
                 or indexed_key(source_index) is None or indexed_key(destination_index) is None
                 or source_index not in outer_accounts or destination_index not in outer_accounts
                 or (mint_account_index is not None and mint_account_index not in outer_accounts)
-                or destination_index not in quote_account_indexes
-                or source_index in quote_account_indexes
-                or (instruction_mint is not None and instruction_mint != quote_mint)
             ):
                 continue
             amount_end = amount_offset + 8
@@ -159,9 +197,28 @@ def _swap_quote_transfer_proven(
             transfer_amount = int.from_bytes(data[amount_offset:amount_end], "little")
             if transfer_amount <= 0:
                 continue
+            if bonding_v3:
+                # Checked transfers prove their mint and precision directly; an
+                # unchecked transfer must still match the verified vault pair.
+                if (source_index == user_base_i and destination_index == base_vault_i
+                    and inner_program == indexed_key(sold_program_i)
+                    and (instruction_mint is None or instruction_mint == sold_mint)
+                    and (decimals_offset is None or (len(data) > decimals_offset and data[decimals_offset] == sold_dec))):
+                    bonding_sold_raw += transfer_amount
+                elif (source_index == quote_vault_i and destination_index == user_quote_i
+                      and inner_program == indexed_key(quote_program_i)
+                      and (instruction_mint is None or instruction_mint == quote_mint)
+                      and (decimals_offset is None or (len(data) > decimals_offset and data[decimals_offset] == quote_decimals))):
+                    bonding_quote_raw += transfer_amount
+                continue
+            if (destination_index not in quote_account_indexes or source_index in quote_account_indexes
+                or (instruction_mint is not None and instruction_mint != quote_mint)):
+                continue
             if decimals_offset is not None and (len(data) <= decimals_offset or data[decimals_offset] != quote_decimals):
                 continue
             gross_transfer_raw += transfer_amount
+        if bonding_v3 and bonding_sold_raw == sold_raw and bonding_quote_raw >= required_raw:
+            return True
     return gross_transfer_raw >= required_raw
 
 
@@ -320,7 +377,7 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if side == "sell" and trade_delta_lamports <= 0:
         # A non-SOL quote is accepted only when the exact incoming wallet token
         # account is funded by a transfer nested under the same recognized swap
-        # instruction (currently Pump AMM V2 SELL, Pump Bonding Curve V3 SELL, or Raydium CPMM swap_base_input).
+        # instruction (Pump AMM V2 SELL, Pump.fun bonding sell_v3, or Raydium CPMM).
         other_mints = {
             entry.get("mint")
             for entry in pre_entries + post_entries
@@ -359,6 +416,8 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
                     sold_mint=mint,
                     quote_mint=other_mint,
                     quote_account_indexes=quote_account_indexes,
+                    sold_account_indexes=token_account_indexes,
+                    sold_amount=filled_tokens,
                     quote_amount=quote_delta,
                     quote_decimals=quote_decimals_value,
                 ):
