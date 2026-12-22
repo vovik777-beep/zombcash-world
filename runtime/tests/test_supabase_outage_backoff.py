@@ -1,10 +1,8 @@
 from pathlib import Path
 import unittest
+from supabase_circuit import SupabaseCircuit
 
-
-SOURCE = (
-    Path(__file__).resolve().parents[1] / "api_server.py"
-).read_text(encoding="utf-8")
+SOURCE = (Path(__file__).resolve().parents[1] / "api_server.py").read_text(encoding="utf-8")
 
 
 class SupabaseOutageBackoffTests(unittest.TestCase):
@@ -12,14 +10,23 @@ class SupabaseOutageBackoffTests(unittest.TestCase):
         self.assertIn("_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(2)", SOURCE)
 
     def test_timeout_backoff_is_exponential_and_longer_than_a_single_poll_cycle(self):
-        self.assertIn("_SUPABASE_TIMEOUT_BACKOFF_SECONDS = 15.0", SOURCE)
-        self.assertIn("delay = min(300.0, max(15.0, _SUPABASE_TIMEOUT_BACKOFF_SECONDS))", SOURCE)
-        self.assertIn("_SUPABASE_TIMEOUT_BACKOFF_SECONDS = min(300.0, delay * 2.0)", SOURCE)
+        now = [0.]
+        c = SupabaseCircuit(clock=lambda: now[0])
+        self.assertTrue(c.fail("test", c.admit()))
+        self.assertEqual(c.snapshot()["retryInSeconds"], 60)
+        for previous, expected in ((60, 120), (120, 240), (240, 480), (480, 600), (600, 600)):
+            now[0] += previous
+            c.finish_probe(c.claim_probe(), ok=False)
+            self.assertEqual(c.snapshot()["retryInSeconds"], expected)
 
     def test_queued_requests_recheck_the_circuit_after_acquiring_a_slot(self):
-        self.assertIn("asyncio.wait_for(_SUPABASE_REQUEST_LIMIT.acquire(), timeout=3.0)", SOURCE)
-        self.assertIn("Recheck after acquiring the slot", SOURCE)
-        self.assertIn("if time.monotonic() < _SUPABASE_TIMEOUT_RETRY_AFTER:", SOURCE)
+        transport = SOURCE.split("async def _supabase_request(", 1)[1].split("def _sniper_parse_paper_position", 1)[0]
+        self.assertIn("asyncio.wait_for(_SUPABASE_REQUEST_LIMIT.acquire(), timeout=3.0)", transport)
+        acquire = transport.index("_SUPABASE_REQUEST_LIMIT.acquire()")
+        check = transport.index("_SUPABASE_CIRCUIT.admit(generation)", acquire)
+        dispatch = transport.index("session.request(", check)
+        self.assertLess(acquire, check)
+        self.assertLess(check, dispatch)
 
 
 if __name__ == "__main__":
