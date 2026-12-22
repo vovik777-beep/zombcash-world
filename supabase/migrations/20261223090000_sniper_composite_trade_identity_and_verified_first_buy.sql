@@ -43,6 +43,9 @@ ALTER TABLE sniper.first_launch_buys
   ADD COLUMN IF NOT EXISTS event_index integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS event_slot bigint,
   ADD COLUMN IF NOT EXISTS transaction_index integer,
+  ADD COLUMN IF NOT EXISTS launch_slot bigint,
+  ADD COLUMN IF NOT EXISTS launch_transaction_index integer,
+  ADD COLUMN IF NOT EXISTS launch_event_index integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS order_verified boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS coverage_complete boolean NOT NULL DEFAULT false;
 
@@ -63,7 +66,12 @@ BEGIN
   ) THEN
     ALTER TABLE sniper.first_launch_buys
       ADD CONSTRAINT first_launch_buys_order_metadata_consistent CHECK (
-        NOT order_verified OR (event_slot IS NOT NULL AND transaction_index IS NOT NULL)
+        NOT order_verified OR (
+          event_slot IS NOT NULL AND transaction_index IS NOT NULL
+          AND launch_slot IS NOT NULL AND launch_transaction_index IS NOT NULL
+          AND (launch_slot,launch_transaction_index,launch_event_index)
+              < (event_slot,transaction_index,event_index)
+        )
       );
   END IF;
 END $$;
@@ -192,6 +200,7 @@ DECLARE
   item jsonb; l jsonb; t jsonb; stamp timestamptz; start_stamp timestamptz;
   v_count integer:=0; n integer; v_config jsonb;
   v_event_index integer; v_event_slot bigint; v_transaction_index integer;
+  v_launch_slot bigint; v_launch_transaction_index integer; v_launch_event_index integer;
   v_order_verified boolean; v_coverage_complete boolean;
 BEGIN
   IF NOT sniper.first_buy_only_active() THEN
@@ -230,13 +239,23 @@ BEGIN
     v_event_index:=coalesce(nullif(t->>'eventIndex','')::integer,0);
     v_event_slot:=nullif(t->>'slot','')::bigint;
     v_transaction_index:=nullif(t->>'transactionIndex','')::integer;
+    v_launch_slot:=nullif(l->>'slot','')::bigint;
+    v_launch_transaction_index:=nullif(l->>'transactionIndex','')::integer;
+    v_launch_event_index:=coalesce(nullif(l->>'eventIndex','')::integer,0);
     v_order_verified:=coalesce((t->>'orderVerified')::boolean,false)
-      AND v_event_slot IS NOT NULL AND v_transaction_index IS NOT NULL;
+      AND coalesce((l->>'orderVerified')::boolean,false)
+      AND v_event_slot IS NOT NULL AND v_transaction_index IS NOT NULL
+      AND v_launch_slot IS NOT NULL AND v_launch_transaction_index IS NOT NULL
+      AND (v_launch_slot,v_launch_transaction_index,v_launch_event_index)
+          < (v_event_slot,v_transaction_index,v_event_index);
     v_coverage_complete:=v_order_verified
       AND coalesce((l->>'coverageComplete')::boolean,false)
       AND coalesce((t->>'coverageComplete')::boolean,false);
-    IF v_event_index<0 OR (v_event_slot IS NOT NULL AND v_event_slot<0)
+    IF v_event_index<0 OR v_launch_event_index<0
+       OR (v_event_slot IS NOT NULL AND v_event_slot<0)
        OR (v_transaction_index IS NOT NULL AND v_transaction_index<0)
+       OR (v_launch_slot IS NOT NULL AND v_launch_slot<0)
+       OR (v_launch_transaction_index IS NOT NULL AND v_launch_transaction_index<0)
     THEN CONTINUE; END IF;
     stamp:=to_timestamp((t->>'eventAt')::double precision/1000);
     start_stamp:=to_timestamp((l->>'eventAt')::double precision/1000);
@@ -246,12 +265,14 @@ BEGIN
 
     INSERT INTO sniper.first_launch_buys(
       mint,signature,creator,trader,launch_source,launch_at,event_at,sol_amount,price_sol,market_cap_sol,
-      event_index,event_slot,transaction_index,order_verified,coverage_complete
+      event_index,event_slot,transaction_index,launch_slot,launch_transaction_index,launch_event_index,
+      order_verified,coverage_complete
     ) VALUES (
       l->>'mint',t->>'signature',l->>'creator',t->>'trader',l->>'source',start_stamp,stamp,
       (t->>'solAmount')::numeric,(t->>'priceSol')::numeric,
       CASE WHEN jsonb_typeof(t->'marketCapSol')='number' THEN (t->>'marketCapSol')::numeric END,
-      v_event_index,v_event_slot,v_transaction_index,v_order_verified,v_coverage_complete
+      v_event_index,v_event_slot,v_transaction_index,v_launch_slot,v_launch_transaction_index,
+      v_launch_event_index,v_order_verified,v_coverage_complete
     )
     ON CONFLICT(mint) DO UPDATE SET
       signature=EXCLUDED.signature,
@@ -263,6 +284,9 @@ BEGIN
       event_index=EXCLUDED.event_index,
       event_slot=EXCLUDED.event_slot,
       transaction_index=EXCLUDED.transaction_index,
+      launch_slot=EXCLUDED.launch_slot,
+      launch_transaction_index=EXCLUDED.launch_transaction_index,
+      launch_event_index=EXCLUDED.launch_event_index,
       order_verified=EXCLUDED.order_verified,
       coverage_complete=EXCLUDED.coverage_complete
     WHERE (
@@ -310,6 +334,9 @@ LANGUAGE sql SECURITY DEFINER SET search_path TO '' AS $function$
   WHERE sniper.first_buy_only_active()
     AND f.order_verified IS TRUE AND f.coverage_complete IS TRUE
     AND f.event_slot IS NOT NULL AND f.transaction_index IS NOT NULL
+    AND f.launch_slot IS NOT NULL AND f.launch_transaction_index IS NOT NULL
+    AND (f.launch_slot,f.launch_transaction_index,f.launch_event_index)
+        < (f.event_slot,f.transaction_index,f.event_index)
     AND coalesce((SELECT discovery_sources #>> '{new_launches,enabled}' FROM public.sniper_smart_money_source_settings WHERE singleton),'true')='true'
     AND l.pool='pump'
     AND f.received_at>=now()-interval '25 seconds'
