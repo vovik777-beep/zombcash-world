@@ -974,14 +974,17 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     async def persist_ready_batch(events):
                         # Live marks use their own bounded lane and must not wait
                         # behind the historical batch upsert.
-                        for event in events:
-                            enqueue_smart_money_trade(event, source="shrine")
-                            if on_trade_event is not None:
+                        if on_trade_event is not None:
+                            for event in events:
                                 try:
                                     await on_trade_event(event, "shrine")
                                 except Exception:
                                     feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
-                        return await persist_shrine_trade_batch(events, supabase_request, feed_state)
+                        if not await persist_shrine_trade_batch(events, supabase_request, feed_state):
+                            return False
+                        for event in events:
+                            enqueue_smart_money_trade(event, source="shrine")
+                        return True
 
                     async def replay_pending(queued, mint, quote):
                         nonlocal batch_retry_after
