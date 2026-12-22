@@ -125,7 +125,7 @@ def _discovery_settings_normalize(value):
 
 
 def discovery_source_enabled(feed_state, branch: str, source=None) -> bool:
-    """Combine persisted branch/source controls with the legacy ENV kill switch."""
+    """Check persisted branch/source controls; callers also honor legacy ENV switches."""
     config = _discovery_settings_normalize((feed_state or {}).get("discoverySourceSettings"))
     branch_config = config.get(branch) or {}
     if branch_config.get("enabled") is False:
