@@ -49,6 +49,9 @@ _LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 300.0
 
 async def get_live_database_health(supabase_request):
     """Return a shared, briefly cached health snapshot; collapse concurrent probes."""
+    if not getattr(supabase_request, "db_available", lambda: True)():
+        _LIVE_DB_HEALTH_CACHE.pop(supabase_request, None)
+        return None
     now = time.monotonic()
     cached = _LIVE_DB_HEALTH_CACHE.get(supabase_request)
     if cached is not None:
@@ -77,7 +80,10 @@ async def get_live_database_health(supabase_request):
                 log.debug("[Sniper] Shared Live database health probe paused by Supabase backoff")
             else:
                 log.warning("[Sniper] Shared Live database health probe failed (%s)", type(exc).__name__)
-            _LIVE_DB_HEALTH_CACHE[supabase_request] = (time.monotonic(), None)
+            if getattr(supabase_request, "db_available", lambda: True)():
+                _LIVE_DB_HEALTH_CACHE[supabase_request] = (time.monotonic(), None)
+            else:
+                _LIVE_DB_HEALTH_CACHE.pop(supabase_request, None)
             _LIVE_DB_HEALTH_INFLIGHT.pop(supabase_request, None)
         return None
 
@@ -207,6 +213,50 @@ _MAYHEM_REFUSALS: dict[tuple[int, str], float] = {}
 _MAYHEM_REFUSAL_TTL = 300.0
 _MAYHEM_REFUSAL_LIMIT = 4096
 
+# A reused terminal order is not a new purchase. Cache its exact cycle,
+# without changing the existing deterministic client-order UUID.
+_TERMINAL_ENTRY_CYCLES: dict[tuple[int, str, str], float] = {}
+_TERMINAL_ENTRY_CYCLE_TTL = 1800.0
+
+
+def _entry_cycle_key(row):
+    try:
+        user = int(row.get("telegram_id"))
+    except (TypeError, ValueError):
+        return None
+    mint, launch_at = str(row.get("mint") or ""), str(row.get("launch_at") or "")
+    return (user, mint, launch_at) if user > 0 and mint and launch_at else None
+
+
+def _entry_cycle_cached(row):
+    key = _entry_cycle_key(row)
+    if key is None:
+        return False
+    if _TERMINAL_ENTRY_CYCLES.get(key, 0.0) > time.monotonic():
+        return True
+    _TERMINAL_ENTRY_CYCLES.pop(key, None)
+    return False
+
+
+def _remember_terminal_entry_cycle(row):
+    key = _entry_cycle_key(row)
+    if key is None:
+        return
+    if len(_TERMINAL_ENTRY_CYCLES) >= _MAYHEM_REFUSAL_LIMIT:
+        now = time.monotonic()
+        for old, until in list(_TERMINAL_ENTRY_CYCLES.items()):
+            if until <= now:
+                _TERMINAL_ENTRY_CYCLES.pop(old, None)
+        if len(_TERMINAL_ENTRY_CYCLES) >= _MAYHEM_REFUSAL_LIMIT:
+            _TERMINAL_ENTRY_CYCLES.pop(next(iter(_TERMINAL_ENTRY_CYCLES)), None)
+    _TERMINAL_ENTRY_CYCLES[key] = time.monotonic() + _TERMINAL_ENTRY_CYCLE_TTL
+
+
+def _entry_scheduler_eligible(row):
+    key = _entry_cycle_key(row)
+    return key is not None and not _mayhem_refused(key[0], key[1]) and not _entry_cycle_cached(row)
+
+
 
 def _mayhem_refused(user: int, mint: str) -> bool:
     key = (user, mint)
@@ -253,7 +303,7 @@ async def process_live_entry_candidates(
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
     checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_unlocked = lp_unverified = lp_pending = lp_route_unverified = 0
-    lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = mayhem_skips = 0
+    lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = mayhem_skips = reused_skips = 0
     lp_first_ms_total = lp_first_ms_max = lp_second_ms_total = lp_second_ms_max = 0.0
     # One shared wait budget per sweep: never multiply the LP provider wait by
     # the number of sequential candidates in the batch.
@@ -288,6 +338,9 @@ async def process_live_entry_candidates(
                 continue
             if _mayhem_refused(telegram_id, mint):
                 mayhem_skips += 1
+                continue
+            if _entry_cycle_cached(row):
+                reused_skips += 1
                 continue
             route = row.get("execution_route", "pump")
             is_boost_listing = route == "boost_listing"
@@ -390,6 +443,12 @@ async def process_live_entry_candidates(
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            if isinstance(result, dict) and result.get("reused"):
+                # Prior order status is not a new submission/fill.
+                if status in {"confirmed", "failed", "cancelled", "canceled", "expired"}:
+                    _remember_terminal_entry_cycle(row)
+                reused_skips += 1
+                continue
             if isinstance(result, dict) and result.get("errorCode") == "mayhem_token_excluded":
                 _remember_mayhem_refusal(telegram_id, mint)
                 mayhem_skips += 1
@@ -476,7 +535,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "mayhem_skips": mayhem_skips, "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
+        "mayhem_skips": mayhem_skips, "reused_skips": reused_skips, "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
         "lp_unlocked": lp_unlocked, "lp_unverified": lp_unverified, "lp_pending": lp_pending, "lp_route_unverified": lp_route_unverified,
         "lp_checked": lp_checked, "lp_second_checked": lp_second_checked,
         "lp_unlocked_first": lp_unlocked_first, "lp_unlocked_second": lp_unlocked_second,
@@ -2204,6 +2263,11 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 log.warning("[Sniper] DEX entry lane failed mint=%s (%s)", key[1], type(exc).__name__)
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
+                            # Remove already rejected/terminal cycles before
+                            # taking task slots or truncating the Pump scan.
+                            raw_count = len(rows)
+                            rows = [r for r in rows if isinstance(r, dict) and _entry_scheduler_eligible(r)]
+                            state["liveEntrySchedulerFiltered"] = raw_count - len(rows)
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
                             boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
                             # Preserve Boost's existing lane-specific priority only.
