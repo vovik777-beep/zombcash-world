@@ -809,6 +809,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             FEED_STATE["livePriceEventMarks"] = int(FEED_STATE.get("livePriceEventMarks", 0)) + saved
                             FEED_STATE["livePriceEventLastLatencyMs"] = max(0, int(time.time() * 1000) - int(mark["observedAt"]))
                             FEED_STATE["livePriceEventLastAt"] = int(time.time() * 1000)
+                            # Wake the normal exit evaluator; the event never submits a SELL.
+                            exit_wake = FEED_STATE.get("_liveExitWakeEvent")
+                            if isinstance(exit_wake, asyncio.Event):
+                                exit_wake.set()
+                                FEED_STATE["livePriceEventExitWakeSignals"] = int(FEED_STATE.get("livePriceEventExitWakeSignals", 0)) + 1
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -1529,6 +1534,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         await _run_trade_history_pruner(supabase_request)
 
     async def startup(application: web.Application) -> None:
+        FEED_STATE.setdefault("_liveExitWakeEvent", asyncio.Event())
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
@@ -1734,6 +1740,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "livePriceEventMarks": int(FEED_STATE.get("livePriceEventMarks", 0)),
                     "livePriceEventLastLatencyMs": FEED_STATE.get("livePriceEventLastLatencyMs"),
                     "livePriceEventLastAt": FEED_STATE.get("livePriceEventLastAt"),
+                    "livePriceEventExitWakeSignals": int(FEED_STATE.get("livePriceEventExitWakeSignals", 0)),
                     "liveFillReconcilerStatus": FEED_STATE.get("liveFillReconcilerStatus"),
                     "liveFillReconcilerLastAt": FEED_STATE.get("liveFillReconcilerLastAt"),
                     "liveFillReconcilerLastSweep": FEED_STATE.get("liveFillReconcilerLastSweep"),
