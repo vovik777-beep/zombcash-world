@@ -1233,6 +1233,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     else:
                                         log.debug("[Sniper] PumpPortal trade rejected by normalizer")
                                     continue
+                                if not discovery_source_enabled(FEED_STATE, "new_launches", "pumpportal_launches"):
+                                    continue
                                 launch = _normalize_launch_event(payload, source="pumpportal")
                                 if not launch:
                                     continue
