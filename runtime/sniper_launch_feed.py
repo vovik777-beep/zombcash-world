@@ -19,7 +19,8 @@ from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
-from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker
+from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
+from sniper_signal_capture import SignalCapturePolicy
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -665,6 +666,95 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     trade_event_queue = asyncio.Queue(maxsize=5000)
     live_mark_event_queue = asyncio.Queue(maxsize=1000)
     launch_event_queue = asyncio.Queue(maxsize=2000)
+    first_buy_queue = asyncio.Queue(maxsize=256)
+    position_mint_queues = [asyncio.Queue(maxsize=40) for _ in shrine_mint_queues]
+    capture = SignalCapturePolicy(FEED_STATE, discovery_source_enabled)
+
+    async def first_buy_capture_worker():
+        # All first-buy transactions are tiny, isolated from the broad market queue.
+        # Enrich only substantial first buys, with bounded batches of aggregator requests.
+        timeout = ClientTimeout(total=3, connect=1)
+        while True:
+            first = await first_buy_queue.get()
+            items = [first]
+            while len(items) < 16:
+                try:
+                    items.append(first_buy_queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            original_items = items
+            try:
+                if not capture.enabled:
+                    continue
+                now_ms = int(time.time() * 1000)
+                items = [item for item in items if now_ms - int(item["trade"]["eventAt"]) <= 25_000]
+                if not items:
+                    continue
+                response = await supabase_request(
+                    "POST", "rpc/sniper_first_launch_buy_capture_batch", payload={"p_rows": items}
+                )
+                if not isinstance(response, dict) or response.get("ok") is not True:
+                    raise RuntimeError("first_buy_capture_unavailable")
+                FEED_STATE["firstBuySignalsCaptured"] = int(FEED_STATE.get("firstBuySignalsCaptured", 0)) + int(response.get("inserted", 0))
+                # A weak first purchase is recorded but never replaced by a later big one.
+                bucket = {}
+                for item in items:
+                    event = item["trade"]
+                    if float(event["solAmount"]) >= 0.2:
+                        bucket[event["mint"]] = {"sources": {"launch_first_buy"},
+                                                "details": {"launch_first_buy": {"signature": event["signature"]}}}
+                if bucket:
+                    async with ClientSession(timeout=timeout) as session:
+                        rows = await _enrich_candidates(session, bucket, max_mints=16)
+                    if rows:
+                        # The lean first-buy RPC does not run the broad discovery
+                        # refresh and never writes a second raw market tick.
+                        snapshots = [{
+                            "mint": row["mint"],
+                            "signature": bucket[row["mint"]]["details"]["launch_first_buy"]["signature"],
+                            **{key: row.get(key) for key in (
+                                "liquidity_usd", "market_cap_usd", "volume_m5_usd", "buys_m5", "sells_m5"
+                            )},
+                        } for row in rows if row.get("mint") in bucket]
+                        if snapshots:
+                            stored = await supabase_request("POST", "rpc/sniper_first_launch_buy_snapshot_batch", payload={"p_rows": snapshots})
+                            FEED_STATE["firstBuyAggregatorSnapshots"] = int(FEED_STATE.get("firstBuyAggregatorSnapshots", 0)) + int(stored or 0)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                FEED_STATE["firstBuyCaptureErrors"] = int(FEED_STATE.get("firstBuyCaptureErrors", 0)) + 1
+                log.warning("[Sniper] First-buy capture or enrichment unavailable (%s)", type(exc).__name__)
+            finally:
+                for _ in range(len(original_items)):
+                    first_buy_queue.task_done()
+
+    def capture_raw_trade(event, source):
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            return False
+        if not capture.enabled:
+            return True
+        signal = capture.first_buy(event)
+        if signal is not None:
+            try:
+                first_buy_queue.put_nowait(signal)
+            except asyncio.QueueFull:
+                # Never promote another purchase after queue loss.
+                FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
+        wanted = capture.raw_wanted(event.get("mint"))
+        if not wanted:
+            FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
+        return wanted
+
+    async def live_position_subscription_worker():
+        # Position prices/SELL protection are independent of entry-source switches.
+        # Reuse the successful live mark worker snapshot; do not introduce DB polling.
+        while True:
+            if capture.enabled:
+                for mint in FEED_STATE.get("_shrineProtectedMints", ()):
+                    queue = position_mint_queues[shrine_socket_shard_index(mint, len(position_mint_queues))]
+                    enqueue_fresh_launch_mint(queue, mint, int(time.time() * 1000), FEED_STATE)
+            await asyncio.sleep(5)
+
 
     async def _batch_persist_worker(queue: asyncio.Queue, rpc_name: str, kind: str) -> None:
         pending = []
@@ -681,6 +771,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         pending.append(await asyncio.wait_for(queue.get(), timeout=remaining))
                     except asyncio.TimeoutError:
                         break
+            if capture.enabled:
+                now_ms = int(time.time() * 1000)
+                retained = [item for item in pending
+                            if (now_ms - int(item[0].get("eventAt") or 0) <= 60_000)
+                            and (kind != "trade" or capture.raw_wanted(item[0].get("mint")))]
+                for _ in range(len(pending) - len(retained)):
+                    queue.task_done()
+                pending = retained
+                if not pending:
+                    continue
             events = [item[0] for item in pending]
             sources = {item[1] for item in pending}
             try:
@@ -743,6 +843,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         mark_event = dict(event) if isinstance(event, dict) else None
         if mark_event is None:
             return
+        if capture.enabled and mark_event.get("mint") not in FEED_STATE.get("_shrineProtectedMints", ()):
+            return
         mark_event["source"] = {"helius": "helius_standard_ws"}.get(str(source).lower(), str(source).lower())
         try:
             live_mark_event_queue.put_nowait(mark_event)
@@ -751,6 +853,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def persist_trade(event: dict, source: str) -> None:
         await queue_live_mark_event(event, source)
+        if not capture_raw_trade(event, source):
+            return
         try:
             trade_event_queue.put_nowait((event, source))
         except asyncio.QueueFull as exc:
@@ -811,6 +915,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 for _ in batch: live_mark_event_queue.task_done()
 
     async def persist_launch(event: dict) -> None:
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            return
         source = str(event.get("source") or event.get("eventSource") or "unknown")[:32]
         try:
             launch_event_queue.put_nowait((event, source))
@@ -1004,6 +1110,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if event.get("txType") == "create":
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     mint = str(event.get("mint") or "").strip()
+                                    if capture.enabled and not capture.register_launch(launch):
+                                        continue
                                     if event.get("quoteContextResolved") is not False:
                                         shrine_metadata_gate.remember_launch_quote(mint, event.get("quoteMint"), time.monotonic())
                                     if enqueue_fresh_launch_mint(
@@ -1037,7 +1145,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         _pumpdev_pending_add(pending, mint, now_ms, now_ms)
                                     expired = [
                                         key for key, started_ms in active.items()
-                                        if _pumpdev_subscription_should_rotate(
+                                        if capture.enabled and not capture.needs_subscription(key)
+                                        or _pumpdev_subscription_should_rotate(
                                             started_ms,
                                             active_last_trade_at.get(key, started_ms),
                                             now_ms,
@@ -1060,6 +1169,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                         if next_item is None:
                                             break
                                         next_mint, queued_at = next_item
+                                        if not capture.needs_subscription(next_mint):
+                                            continue
                                         active[next_mint] = now_ms
                                         active_last_trade_at[next_mint] = now_ms
                                         helius_active_mints[next_mint] = now_ms
@@ -1259,6 +1370,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if next_item is None:
                                     continue
                                 mint, queued_at_ms = next_item
+                                if not capture.needs_subscription(mint):
+                                    continue
                                 FEED_STATE["pumpportalTradePendingMints"] = len(pending)
                                 try:
                                     await ws.send_json({"method": "subscribeTokenTrade", "keys": [mint]})
@@ -1319,6 +1432,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if not launch:
                                     continue
                                 mint = launch["mint"]
+                                if capture.enabled and not capture.register_launch(launch):
+                                    continue
                                 if payload.get("txType") == "create" and payload.get("quoteContextResolved") is not False:
                                     shrine_metadata_gate.remember_launch_quote(mint, payload.get("quoteMint"), time.monotonic())
                                 if enqueue_fresh_launch_mint(
@@ -1377,7 +1492,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         """Discover active Solana pairs from public DexScreener endpoints; no API key."""
         while True:
             await launch_enabled.wait()
-            if not discovery_source_enabled(FEED_STATE, "dex_selection", "dexscreener_active"):
+            if not getattr(supabase_request, "db_available", lambda: True)():
+                FEED_STATE["dexScreenerStatus"] = "paused_database_unavailable"
+                await asyncio.sleep(15)
+                continue
+            if (not discovery_source_enabled(FEED_STATE, "dex_selection", "dexscreener_active")
+                    or (capture.enabled and FEED_STATE.get("dexLiveCaptureEnabled") is not True)):
                 FEED_STATE.update({"dexScreenerEnabled": False, "dexScreenerConnected": False,
                                    "dexScreenerStatus": "disabled_by_settings"})
                 await asyncio.sleep(5)
@@ -1432,15 +1552,20 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     now_ms = int(time.time() * 1000)
                     # Warm only a handful of already-qualified conventional DEX
                     # pairs while live buys are armed; never queue Pump curves.
-                    if launch_enabled.is_set() and live_execution_enabled() and live_buy_enabled():
+                    if not capture.enabled and launch_enabled.is_set() and live_execution_enabled() and live_buy_enabled():
                         for lp_item in ranked:
                             LP_GUARD.prewarm(lp_item["mint"], lp_item["dexId"], lp_item.get("pair"))
                     # Promote the strongest DEX pairs into Helius' independent
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
                     dex_helius_queued = 0
-                    for dex_item in ranked[:4]:
+                    qualified_raw = [item for item in ranked if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}
+                                     and item["liquidityUsd"] >= 5000 and item["volumeH1Usd"] >= 5000][:4] if capture.enabled else ranked[:4]
+                    if capture.enabled and live_execution_enabled() and live_buy_enabled():
+                        for lp_item in qualified_raw:
+                            LP_GUARD.prewarm(lp_item["mint"], lp_item["dexId"], lp_item.get("pair"))
+                    for dex_item in qualified_raw:
                         dex_mint = dex_item["mint"]
-                        if MINT_RE.fullmatch(dex_mint):
+                        if MINT_RE.fullmatch(dex_mint) and capture.add_dex(dex_mint):
                             helius_active_mints[dex_mint] = now_ms
                             helius_priority_mints.add(dex_mint)
                             dex_helius_queued += 1
@@ -1448,7 +1573,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         helius_mints_changed.set()
                     queued = 0
                     observations = []
-                    for item in ranked:
+                    for item in qualified_raw if capture.enabled else ranked:
                         event = {
                             "mint": item["mint"], "source": "dexscreener",
                             "signature": None, "name": item["name"], "symbol": item["symbol"],
@@ -1456,7 +1581,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             "eventType": "new_token", "txType": "new_token", "eventAt": now_ms,
                         }
                         try:
-                            await persist_launch(event)
+                            if not capture.enabled or item in qualified_raw:
+                                await persist_launch(event)
                             if (item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}
                                     and MINT_RE.fullmatch(item["pair"])
                                     and item["quoteMint"] in {
@@ -1471,6 +1597,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     "change_m5_pct": item["changeM5Pct"],
                                     "market_cap_usd": item["marketCapUsd"],
                                 })
+                            # In signal-only mode a bounded top-four cohort provides the
+                            # short window still required by the existing DEX last-mile gate.
+                            if capture.enabled and (item not in qualified_raw or not capture.add_dex(item["mint"])):
+                                continue
                             dex_queue = shrine_dex_mint_queues[shrine_socket_shard_index(item["mint"], len(shrine_dex_mint_queues))]
                             if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}:
                                 if enqueue_fresh_launch_mint(dex_queue, item["mint"], now_ms, FEED_STATE):
@@ -1563,6 +1693,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_live_trade_mark_task"] = asyncio.create_task(
             live_trade_mark_worker(), name="sniper-live-trade-price-marks"
         )
+        application["sniper_first_buy_capture_task"] = asyncio.create_task(first_buy_capture_worker())
+        application["sniper_live_position_subscription_task"] = asyncio.create_task(live_position_subscription_worker())
         application["sniper_trade_batch_persist_task"] = asyncio.create_task(
             _batch_persist_worker(trade_event_queue, "sniper_trade_upsert_batch", "trade"),
             name="sniper-trade-batch-persist",
@@ -1610,7 +1742,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
             )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate, on_trade_event=queue_live_mark_event), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate, on_trade_event=queue_live_mark_event, capture_policy=capture, capture_raw_trade=capture_raw_trade, position_mint_queue=position_mint_queues[index]), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
@@ -1674,6 +1806,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         retention_task = application.get("sniper_trade_history_pruner_task")
         live_trade_mark_task = application.get("sniper_live_trade_mark_task")
         source_settings_task = application.get("sniper_discovery_source_settings_task")
+        first_buy_task = application.get("sniper_first_buy_capture_task")
+        position_subscription_task = application.get("sniper_live_position_subscription_task")
         trade_batch_task = application.get("sniper_trade_batch_persist_task")
         launch_batch_task = application.get("sniper_launch_batch_persist_task")
         task = application.get("sniper_launch_feed_task")
@@ -1694,7 +1828,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_entry_task = application.get("sniper_live_entry_task")
         bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
+        for running_task in (retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task, first_buy_task, position_subscription_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
@@ -1855,6 +1989,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "shrineTradeQueueDelayLastMs": FEED_STATE.get("shrineTradeQueueDelayLastMs"),
                     "shrineTradeQueueDelayEwmaMs": FEED_STATE.get("shrineTradeQueueDelayEwmaMs"),
                     "shrineTradePersistLastMs": FEED_STATE.get("shrineTradePersistLastMs"),
+                    "firstBuyOnlyEnabled": FEED_STATE.get("firstBuyOnlyEnabled"),
+                    "dexLiveCaptureEnabled": FEED_STATE.get("dexLiveCaptureEnabled"),
+                    "firstBuySignalsCaptured": FEED_STATE.get("firstBuySignalsCaptured", 0),
+                    "firstBuyAggregatorSnapshots": FEED_STATE.get("firstBuyAggregatorSnapshots", 0),
+                    "firstBuyCaptureErrors": FEED_STATE.get("firstBuyCaptureErrors", 0),
+                    "firstBuyQueueDrops": FEED_STATE.get("firstBuyQueueDrops", 0),
+                    "marketTicksFiltered": FEED_STATE.get("marketTicksFiltered", 0),
                     "shrineTradePersistEwmaMs": FEED_STATE.get("shrineTradePersistEwmaMs"),
                     "shrineTradeFresh15": FEED_STATE.get("shrineTradeFresh15"),
                     "shrineTradeLate15": FEED_STATE.get("shrineTradeLate15"),

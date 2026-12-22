@@ -666,7 +666,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None, capture_policy=None, capture_raw_trade=None, position_mint_queue=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     metadata_gate = metadata_gate if metadata_gate is not None else ShrineMetadataGate()
@@ -951,6 +951,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 await on_trade_event(normalized, "shrine")
                             except Exception:
                                 feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
+                        if capture_raw_trade is not None and not capture_raw_trade(normalized, "shrine"):
+                            return True
                         try:
                             persist_started = time.monotonic()
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
@@ -980,8 +982,20 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     await on_trade_event(event, "shrine")
                                 except Exception:
                                     feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
-                        if not await persist_shrine_trade_batch(events, supabase_request, feed_state):
-                            return False
+                        selected = [event for event in events
+                                    if capture_raw_trade is None or capture_raw_trade(event, "shrine")]
+                        if len(selected) >= 2:
+                            if not await persist_shrine_trade_batch(selected, supabase_request, feed_state):
+                                return False
+                        elif selected:
+                            try:
+                                await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": selected[0]})
+                                feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
+                                feed_state["lastTradeAt"] = int(time.time() * 1000)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                return False
                         for event in events:
                             enqueue_smart_money_trade(event, source="shrine")
                         return True
@@ -1251,7 +1265,15 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             # New launch subscriptions must win the free slots: otherwise
                             # a backlog of old Paper positions can occupy 18/20 slots and
                             # leave newly-created tokens without first-minute trade signals.
-                            next_subscription = take_shrine_subscription(mint_queue, paper_mint_queue, dex_mint_queue)
+                            next_subscription = None
+                            if position_mint_queue is not None:
+                                try:
+                                    next_subscription = (position_mint_queue, position_mint_queue.get_nowait())
+                                    position_mint_queue.task_done()
+                                except asyncio.QueueEmpty:
+                                    pass
+                            if next_subscription is None:
+                                next_subscription = take_shrine_subscription(mint_queue, paper_mint_queue, dex_mint_queue)
                             if next_subscription is None:
                                 # A new launch waits at most one short idle poll, not
                                 # a two-second wait on an unrelated empty Paper queue.
@@ -1267,6 +1289,18 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 continue
                             if mint in active:
                                 continue
+                            if capture_policy is not None and not capture_policy.needs_subscription(mint):
+                                continue
+                            if len(active) >= max_active and queue_used is position_mint_queue:
+                                # Positions may preempt any completed/expired candidate, never other positions.
+                                protected = set((position_state or {}).get("_shrineProtectedMints", ()))
+                                victim = next((key for key in active if key not in protected), None)
+                                if victim:
+                                    params = active_params.get(victim, {"mint": victim})
+                                    if not await _safe_ws_send(ws, "42" + json.dumps(["unsubscribe_trades", params], separators=(",", ":")), send_lock):
+                                        await ws.close()
+                                        return
+                                    release_subscription(victim)
                             if len(active) >= max_active and queue_used is mint_queue:
                                 # Do not evict a live position or an actively
                                 # trading/young mint. The position snapshot is
@@ -1330,7 +1364,12 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                             if last_trade_at > active.get(target, last_trade_at)
                                             else SHRINE_QUIET_SUBSCRIPTION_TTL_SECONDS
                                         )
-                                        if time.monotonic() - last_trade_at < quiet_limit:
+                                        if capture_policy is not None and capture_policy.enabled:
+                                            if target in (position_state or {}).get("_shrineProtectedMints", ()):
+                                                continue
+                                            if capture_policy.needs_subscription(target) and time.monotonic() - last_trade_at < quiet_limit:
+                                                continue
+                                        elif time.monotonic() - last_trade_at < quiet_limit:
                                             continue
                                         params = active_params.get(target, {"mint": target})
                                         release_subscription(target)
@@ -1427,6 +1466,8 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 if not discovered:
                                     continue
                                 mint = discovered["mint"]
+                                if capture_policy is not None and not capture_policy.register_launch(discovered["launch"]):
+                                    continue
                                 if shrine_socket_shard_index(mint, shard_count) != int(shard_index):
                                     continue
                                 remember_shrine_value(launch_metadata, mint, discovered)
@@ -1478,6 +1519,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                     pass
                             freshness_key = shrine_ingress_freshness_key(lag_ms)
                             feed_state[freshness_key] = int(feed_state.get(freshness_key, 0)) + 1
+                            if capture_policy is not None and not capture_policy.needs_subscription(mint_value):
+                                feed_state["shrineTradeFiltered"] = int(feed_state.get("shrineTradeFiltered", 0)) + 1
+                                continue
                             if not _shrine_database_available(supabase_request):
                                 _shrine_record_db_pause(feed_state)
                                 continue
