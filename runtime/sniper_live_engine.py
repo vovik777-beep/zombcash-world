@@ -2351,7 +2351,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             await asyncio.gather(*dex_tasks.values(), return_exceptions=True)
 
 
-async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc):
+async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc, unknown_sell_orders=None):
     """Run exit readiness and position processing ahead of ordinary DB work."""
     priority_context = getattr(supabase_request, "priority_context", None)
     if callable(priority_context):
@@ -2361,7 +2361,7 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
                 return missing, None
             result = await process_live_exit_positions(
                 supabase_request,
-                unknown_sell_orders=None,
+                unknown_sell_orders=unknown_sell_orders,
                 stale_probe_schedule=stale_probe_schedule,
                 position_snapshot_rpc=position_snapshot_rpc,
             )
@@ -2408,6 +2408,7 @@ async def live_exit_worker(supabase_request, state) -> None:
                     supabase_request,
                     stale_probe_schedule=stale_probe_schedule,
                     position_snapshot_rpc=position_snapshot_rpc,
+                    unknown_sell_orders=state.get("liveUnknownSellOrders"),
                 )
                 state["liveExitMissingDatabaseChecks"] = missing
                 if missing:
