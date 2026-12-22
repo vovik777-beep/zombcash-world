@@ -303,6 +303,7 @@ def _normalize_pumpfun_log_trade(event, mint: str, signature: str, event_index: 
         "tokenAmount": token_amount,
         "priceSol": price,
         "eventAt": int(time.time() * 1000),
+        "eventIndex": int(event_index),
         "trader": str(event.get("user") or "")[:64],
         "source": "helius_standard_ws",
     }
