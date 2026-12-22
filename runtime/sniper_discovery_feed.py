@@ -495,7 +495,7 @@ def prewarm_discovered_lp(rows):
         LP_GUARD.prewarm(row["mint"], row["dex_id"], row["pair_address"])
 
 
-async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
+async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS, prewarm_lp=True):
     global DEX_SOURCE_BACKOFF_UNTIL
     # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
     gmgn_mints = [mint for mint, row in bucket.items() if any(key.startswith('gmgn_') for key in row.get('sources', set()))]
@@ -559,7 +559,8 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
                 "source_details": details,
                 "source_mentions": len(source_row["sources"]),
             })
-        prewarm_discovered_lp(enriched[batch_start:])
+        if prewarm_lp:
+            prewarm_discovered_lp(enriched[batch_start:])
     # Always persist fresh GMGN alerts even when DexScreener is rate-limited or has no pair yet.
     existing_mints = {row.get('mint') for row in enriched}
     for mint in mints:
@@ -567,6 +568,58 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
             enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
             existing_mints.add(mint)
     return enriched
+
+
+async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, feed_state):
+    """Poll only the durable first-BUY retry queue; one bounded batch per sweep."""
+    timeout = ClientTimeout(total=8, connect=4)
+    headers = {"User-Agent": "ZombieCash-FirstBuyEnrichment/1.0", "accept": "application/json"}
+    global DEX_SOURCE_BACKOFF_UNTIL
+    while True:
+        if not launch_enabled.is_set() or feed_state.get("firstBuyOnlyEnabled") is not True:
+            await asyncio.sleep(5)
+            continue
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            await asyncio.sleep(5)
+            continue
+        if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+            await asyncio.sleep(5)
+            continue
+        try:
+            pending = await supabase_request("POST", "rpc/sniper_first_launch_enrichment_claim_batch", payload={"p_limit": 16})
+            if isinstance(pending, list) and pending:
+                bucket = {}
+                for item in pending:
+                    mint = str(item.get("mint") or "")
+                    if MINT_RE.fullmatch(mint):
+                        bucket[mint] = {"sources": set(), "details": {}}
+                if bucket:
+                    async with ClientSession(timeout=timeout, headers=headers) as session:
+                        rows = await _enrich_candidates(session, bucket, max_mints=16, prewarm_lp=False)
+                    by_mint = {row["mint"]: row for row in rows if row.get("pair_address")}
+                    snapshots = []
+                    for item in pending:
+                        row = by_mint.get(item.get("mint"))
+                        if not row:
+                            continue
+                        snapshots.append({
+                            "mint": item["mint"], "signature": item["signature"],
+                            "liquidity_usd": row.get("liquidity_usd"),
+                            "market_cap_usd": row.get("market_cap_usd"),
+                            "volume_m5_usd": row.get("volume_m5_usd"),
+                            "buys_m5": row.get("buys_m5"), "sells_m5": row.get("sells_m5"),
+                        })
+                    if snapshots:
+                        written = await supabase_request("POST", "rpc/sniper_first_launch_buy_snapshot_batch", payload={"p_rows": snapshots})
+                        log.info("[First Launch] bounded enrichment claimed=%s snapshots=%s", len(pending), int(written or 0))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            message = str(exc).lower()
+            if "429" in message or "rate_limited" in message:
+                DEX_SOURCE_BACKOFF_UNTIL = max(DEX_SOURCE_BACKOFF_UNTIL, time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS)
+            log.info("[First Launch] bounded retry sweep unavailable (%s)", type(exc).__name__)
+        await asyncio.sleep(5)
 
 
 def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False):
@@ -688,6 +741,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
     tasks = [
         asyncio.create_task(_gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
         asyncio.create_task(_general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
+        asyncio.create_task(_first_buy_enrichment_retry_worker(launch_enabled, supabase_request, feed_state)),
     ]
     try:
         await asyncio.gather(*tasks)
