@@ -296,4 +296,6 @@ async def verify_first_buy_history(
         state["firstBuyHistoryRpcRequests"] = int(state.get("firstBuyHistoryRpcRequests", 0)) + requests
         state["firstBuyHistoryIncomplete"] = int(state.get("firstBuyHistoryIncomplete", 0)) + 1
         state["firstBuyHistoryLastError"] = type(exc).__name__
+        if provider == "helius" and str(exc) in {"rpc_http_429", "rpc_http_502", "rpc_http_503", "rpc_http_504"}:
+            state["heliusBudgetBlockedUntil"] = time.time() + 60
         return {"complete": False, "events": [], "reason": type(exc).__name__, "requests": requests}
