@@ -56,6 +56,22 @@ class TradeHistoryRetentionTests(unittest.IsolatedAsyncioTestCase):
             await _run_trade_history_pruner(rpc, sleep=sleep)
         self.assertEqual(delays, [20, 60, 60, 120, 240, 300, 300, 20])
 
+    async def test_database_circuit_defers_maintenance_without_rpc(self):
+        calls = []
+        delays = []
+        async def rpc(*args, **kwargs):
+            calls.append(args)
+            return {"ok": True, "deleted": 2000, "retention_hours": 3}
+        rpc.db_available = lambda: bool(delays)
+        async def sleep(seconds):
+            delays.append(seconds)
+            if len(delays) == 2:
+                raise asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await _run_trade_history_pruner(rpc, sleep=sleep)
+        self.assertEqual(delays, [120, 20])
+        self.assertEqual(len(calls), 1)
+
     async def test_cancelled_rpc_propagates_without_retry(self):
         async def rpc(*args, **kwargs):
             raise asyncio.CancelledError()

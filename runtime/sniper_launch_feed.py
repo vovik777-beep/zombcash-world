@@ -53,6 +53,11 @@ async def _run_trade_history_pruner(supabase_request, *, sleep=asyncio.sleep) ->
     failures = 0
     last_report = -float("inf")
     while True:
+        # Retention is not urgent during a DB outage. Do not compete with the
+        # circuit breaker or reserve its recovery probe for housekeeping.
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            await sleep(120)
+            continue
         try:
             result = await supabase_request(
                 "POST", "rpc/sniper_trade_prune", payload={"p_batch_size": 2000}
@@ -75,7 +80,7 @@ async def _run_trade_history_pruner(supabase_request, *, sleep=asyncio.sleep) ->
                 if time.monotonic() - last_report >= 900:
                     size = int(result.get("table_bytes") or 0)
                     if size > 300 * 1024 * 1024:
-                        log.warning("[Sniper] Trade tick table remains large: bytes=%s", size)
+                        log.warning("[Sniper] Trade history retention: bytes=%s deleted=%s batch_size=2000", size, deleted)
                         last_report = time.monotonic()
                     elif deleted == 2000:
                         log.info("[Sniper] Trade history catching up in bounded batches")
@@ -1468,6 +1473,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             _batch_persist_worker(launch_event_queue, "sniper_launch_upsert_batch", "launch"),
             name="sniper-launch-batch-persist",
         )
+        # The DB Cron is only a slow fallback; start the bounded background
+        # pruner regardless of monitoring or Paper mode.
+        application["sniper_trade_history_pruner_task"] = asyncio.create_task(
+            trade_history_pruner(), name="sniper-trade-history-pruner"
+        )
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
@@ -1557,6 +1567,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def cleanup(application: web.Application) -> None:
         monitoring_sync_task = application.get("sniper_monitoring_sync_task")
+        retention_task = application.get("sniper_trade_history_pruner_task")
         trade_batch_task = application.get("sniper_trade_batch_persist_task")
         launch_batch_task = application.get("sniper_launch_batch_persist_task")
         task = application.get("sniper_launch_feed_task")
@@ -1576,7 +1587,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (retention_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
