@@ -75,7 +75,9 @@ class SignalCapturePolicy:
                     key: launch.get(key) for key in
                     ("slot", "transactionIndex", "eventIndex", "orderVerified", "coverageComplete")
                 })
-            elif launch.get("coverageComplete") is True and current.get("orderVerified") is True:
+            elif (launch.get("orderVerified") is True
+                  and launch.get("coverageComplete") is True
+                  and current.get("orderVerified") is True):
                 current["coverageComplete"] = True
         return mint not in self.first
 
