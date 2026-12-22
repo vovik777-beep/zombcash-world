@@ -738,16 +738,19 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(30.0, retry_delay * 2.0)
 
-    async def persist_trade(event: dict, source: str) -> None:
-        # Feed the independent Live-mark lane without waiting for DB persistence.
-        # Only the consumer may write marks, and it accepts currently open mints only.
+    async def queue_live_mark_event(event: dict, source: str) -> None:
+        # Non-blocking side lane; it never signs, submits, or broadcasts trades.
         mark_event = dict(event) if isinstance(event, dict) else None
-        if mark_event is not None:
-            mark_event["source"] = {"helius": "helius_standard_ws"}.get(str(source).lower(), str(source).lower())
-            try:
-                live_mark_event_queue.put_nowait(mark_event)
-            except asyncio.QueueFull:
-                FEED_STATE["livePriceEventQueueDrops"] = int(FEED_STATE.get("livePriceEventQueueDrops", 0)) + 1
+        if mark_event is None:
+            return
+        mark_event["source"] = {"helius": "helius_standard_ws"}.get(str(source).lower(), str(source).lower())
+        try:
+            live_mark_event_queue.put_nowait(mark_event)
+        except asyncio.QueueFull:
+            FEED_STATE["livePriceEventQueueDrops"] = int(FEED_STATE.get("livePriceEventQueueDrops", 0)) + 1
+
+    async def persist_trade(event: dict, source: str) -> None:
+        await queue_live_mark_event(event, source)
         try:
             trade_event_queue.put_nowait((event, source))
         except asyncio.QueueFull as exc:
@@ -769,7 +772,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     continue
                 protected = FEED_STATE.get("_shrineProtectedMints", ())
                 protected_at = float(FEED_STATE.get("_shrineProtectedMintsAt", 0) or 0)
-                if time.monotonic() - protected_at > 15.0:
+                if time.monotonic() - protected_at > 90.0:
                     FEED_STATE["livePriceEventStaleCacheDrops"] = int(FEED_STATE.get("livePriceEventStaleCacheDrops", 0)) + 1
                     continue
                 mint = str(event.get("mint") or "")
@@ -1555,7 +1558,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
             )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate, on_trade_event=queue_live_mark_event), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
