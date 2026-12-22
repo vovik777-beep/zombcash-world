@@ -49,6 +49,11 @@ DEFAULT_X_ACCOUNTS = (
 )
 
 
+def _is_missing_rpc_error(exc):
+    message = str(exc).lower()
+    return "404" in message or "pgrst202" in message or "could not find the function" in message
+
+
 def _num(value, default=0.0):
     try:
         result = float(value)
@@ -575,9 +580,19 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
     timeout = ClientTimeout(total=8, connect=4)
     headers = {"User-Agent": "ZombieCash-FirstBuyEnrichment/1.0", "accept": "application/json"}
     global DEX_SOURCE_BACKOFF_UNTIL
+    rpc_backoff_seconds = 0
+    rpc_retry_at = 0.0
     while True:
         if not launch_enabled.is_set() or feed_state.get("firstBuyOnlyEnabled") is not True:
+            feed_state["firstBuyEnrichmentRetryStatus"] = "disabled"
             await asyncio.sleep(5)
+            continue
+        now_mono = time.monotonic()
+        if rpc_retry_at and now_mono < rpc_retry_at:
+            remaining = max(1, int(rpc_retry_at - now_mono))
+            feed_state["firstBuyEnrichmentRetryStatus"] = "rpc_missing"
+            feed_state["firstBuyEnrichmentRetryBackoffSeconds"] = remaining
+            await asyncio.sleep(min(30, remaining))
             continue
         if not getattr(supabase_request, "db_available", lambda: True)():
             await asyncio.sleep(5)
@@ -587,6 +602,10 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
             continue
         try:
             pending = await supabase_request("POST", "rpc/sniper_first_launch_enrichment_claim_batch", payload={"p_limit": 16})
+            rpc_backoff_seconds = 0
+            rpc_retry_at = 0.0
+            feed_state["firstBuyEnrichmentRetryStatus"] = "active"
+            feed_state["firstBuyEnrichmentRetryBackoffSeconds"] = 0
             if isinstance(pending, list) and pending:
                 bucket = {}
                 for item in pending:
@@ -616,9 +635,22 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
             raise
         except Exception as exc:
             message = str(exc).lower()
-            if "429" in message or "rate_limited" in message:
+            if _is_missing_rpc_error(exc):
+                rpc_backoff_seconds = min(3600, max(300, rpc_backoff_seconds * 2))
+                rpc_retry_at = time.monotonic() + rpc_backoff_seconds
+                feed_state["firstBuyEnrichmentRetryStatus"] = "rpc_missing"
+                feed_state["firstBuyEnrichmentRetryBackoffSeconds"] = rpc_backoff_seconds
+                log.warning(
+                    "[First Launch] enrichment RPC unavailable; retry paused for %ss",
+                    rpc_backoff_seconds,
+                )
+            elif "429" in message or "rate_limited" in message:
                 DEX_SOURCE_BACKOFF_UNTIL = max(DEX_SOURCE_BACKOFF_UNTIL, time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS)
-            log.info("[First Launch] bounded retry sweep unavailable (%s)", type(exc).__name__)
+                feed_state["firstBuyEnrichmentRetryStatus"] = "rate_limited"
+                log.info("[First Launch] bounded retry sweep rate-limited (%s)", type(exc).__name__)
+            else:
+                feed_state["firstBuyEnrichmentRetryStatus"] = "error"
+                log.info("[First Launch] bounded retry sweep unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(5)
 
 

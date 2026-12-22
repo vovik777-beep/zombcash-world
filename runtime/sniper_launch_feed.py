@@ -1995,6 +1995,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "firstBuyAggregatorSnapshots": FEED_STATE.get("firstBuyAggregatorSnapshots", 0),
                     "firstBuyCaptureErrors": FEED_STATE.get("firstBuyCaptureErrors", 0),
                     "firstBuyQueueDrops": FEED_STATE.get("firstBuyQueueDrops", 0),
+                    "firstBuyEnrichmentRetryStatus": FEED_STATE.get("firstBuyEnrichmentRetryStatus", "unknown"),
+                    "firstBuyEnrichmentRetryBackoffSeconds": int(FEED_STATE.get("firstBuyEnrichmentRetryBackoffSeconds", 0) or 0),
                     "marketTicksFiltered": FEED_STATE.get("marketTicksFiltered", 0),
                     "shrineTradePersistEwmaMs": FEED_STATE.get("shrineTradePersistEwmaMs"),
                     "shrineTradeFresh15": FEED_STATE.get("shrineTradeFresh15"),
