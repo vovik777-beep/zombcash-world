@@ -40,7 +40,6 @@ begin
   if p_order_id is null
      or p_token_amount is null or p_token_amount <= 0
      or p_sol_amount is null or p_sol_amount < 0
-     or (p_sol_amount = 0 and p_fee_sol is not null and p_fee_sol < 0)
      or p_fee_sol is null or p_fee_sol < 0 then
     raise exception 'invalid_live_fill';
   end if;
