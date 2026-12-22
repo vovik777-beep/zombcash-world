@@ -30,6 +30,8 @@ class FirstLaunchBoundedEnrichmentRetryTests(unittest.TestCase):
         self.assertIn('rpc/sniper_first_launch_enrichment_claim_batch', self.runtime)
         self.assertIn('payload={"p_limit": 16}', self.runtime)
         self.assertIn("await asyncio.sleep(5)", self.runtime)
+        self.assertIn("prewarm_lp=False", self.runtime)
+        self.assertIn("if prewarm_lp:", self.runtime)
         self.assertIn('feed_state.get("firstBuyOnlyEnabled") is not True', self.runtime)
 
     def test_retry_updates_only_first_buy_snapshot_and_never_persists_trade_stream(self):
