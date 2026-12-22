@@ -2103,15 +2103,26 @@ async def process_live_exit_positions(
             "sweep_ms": round((time.monotonic() - started_at) * 1000)}
 
 
-async def parked_position_recovery_worker(supabase_request, state) -> None:
-    """Attempt one safe, batched SELL pass over parked LIVE positions every hour."""
+async def parked_position_recovery_worker(supabase_request, state, wake_event=None) -> None:
+    """Safely retry parked LIVE exits hourly, or immediately after a stop request."""
     interval = 3600.0
     state["parkedRecoveryIntervalSeconds"] = int(interval)
     state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
-    log.info("[Sniper] Hourly parked recovery worker started interval_s=%s", int(interval))
+    log.info("[Sniper] Parked recovery worker started interval_s=%s", int(interval))
     while True:
         try:
-            await asyncio.sleep(interval)
+            if wake_event is not None:
+                if wake_event.is_set():
+                    wake_event.clear()
+                else:
+                    try:
+                        await asyncio.wait_for(wake_event.wait(), timeout=interval)
+                    except asyncio.TimeoutError:
+                        pass
+                    finally:
+                        wake_event.clear()
+            else:
+                await asyncio.sleep(interval)
             if not live_execution_ready() or not live_execution_enabled():
                 state["parkedRecoveryStatus"] = "locked_live_execution"
                 continue
@@ -2129,6 +2140,7 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
             if not isinstance(rows, list):
                 raise RuntimeError("parked_recovery_candidates_unavailable")
             checked = sold = partial = deferred = errors = 0
+            draining_pending = False
             state["parkedRecoveryStatus"] = "active"
             for row in rows[:100]:
                 if not isinstance(row, dict):
@@ -2145,9 +2157,11 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                         "POST", "rpc/sniper_user_settings_get",
                         payload={"p_telegram_id": telegram_id},
                     )
-                    if not isinstance(settings, dict) or settings.get("mode") != "live" or settings.get("enabled") is not True or settings.get("live_armed") is not True:
+                    if not isinstance(settings, dict) or settings.get("mode") != "live" or settings.get("live_armed") is not True:
                         deferred += 1
                         continue
+                    if settings.get("enabled") is not True:
+                        draining_pending = True
                     checked += 1
                     async with _live_sell_position_lock(telegram_id, mint):
                         # Recheck ledger state and unresolved SELL lock immediately before a sale.
@@ -2202,15 +2216,28 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                 "checked": checked, "sold": sold, "partial": partial,
                 "deferred": deferred, "errors": errors,
             }
-            state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
-            log.info("[Sniper] Hourly parked recovery checked=%s sold=%s partial=%s deferred=%s errors=%s",
-                     checked, sold, partial, deferred, errors)
+            try:
+                finalized = await supabase_request(
+                    "POST", "rpc/sniper_live_finalize_drained_users", payload={}
+                )
+                if isinstance(finalized, dict):
+                    state["liveDrainFinalizedUsers"] = int(finalized.get("finalized") or 0)
+            except Exception as finalize_exc:
+                log.warning("[Sniper] Drain finalization deferred (%s)", type(finalize_exc).__name__)
+            interval = 300.0 if draining_pending and (partial or deferred or errors) else 3600.0
+            state["parkedRecoveryIntervalSeconds"] = int(interval)
+            state["parkedRecoveryStatus"] = "waiting_for_drain_retry" if interval < 3600 else "waiting_for_hourly_window"
+            log.info("[Sniper] Parked recovery checked=%s sold=%s partial=%s deferred=%s errors=%s next_interval_s=%s",
+                     checked, sold, partial, deferred, errors, int(interval))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            interval = min(interval, 300.0)
+            state["parkedRecoveryIntervalSeconds"] = int(interval)
             state["parkedRecoveryStatus"] = "error"
             state["parkedRecoveryLastError"] = type(exc).__name__
-            log.warning("[Sniper] Hourly parked recovery worker failed (%s)", type(exc).__name__)
+            log.warning("[Sniper] Parked recovery worker failed (%s); retry_interval_s=%s",
+                        type(exc).__name__, int(interval))
 
 
 LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared account slots.

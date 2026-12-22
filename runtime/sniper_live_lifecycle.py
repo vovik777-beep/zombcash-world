@@ -590,11 +590,16 @@ async def live_fill_reconciliation_worker(supabase_request, state):
                 continue
             unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
             confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
+            finalized = await supabase_request(
+                "POST", "rpc/sniper_live_finalize_drained_users", payload={}
+            )
             result = {
                 'unknownChecked': unknown['checked'], 'unknownConfirmed': unknown['confirmed'],
                 'unknownFailed': unknown['failed'], 'unknownPending': unknown['pending'],
                 'confirmedChecked': confirmed_result['checked'], 'fillsApplied': confirmed_result['applied'],
-                'fillPending': confirmed_result['pending'], 'errors': unknown['errors'] + confirmed_result['errors'],
+                'fillPending': confirmed_result['pending'],
+                'drainedUsersFinalized': int(finalized.get('finalized') or 0) if isinstance(finalized, dict) else 0,
+                'errors': unknown['errors'] + confirmed_result['errors'],
             }
             checked = result['unknownChecked'] + result['confirmedChecked']
             state['liveFillReconcilerStatus'] = 'active' if checked else 'idle'
