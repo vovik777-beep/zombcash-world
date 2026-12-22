@@ -26,6 +26,7 @@ from sniper_live_engine import (
     _select_live_entry_candidates,
     _live_database_missing_checks,
     _run_priority_live_entry_candidates,
+    _wait_for_live_entry_wake,
     _run_priority_live_sell,
     live_entry_worker,
     live_exit_worker,
@@ -41,6 +42,18 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_entry_wake_event_returns_early_and_clears_signal(self):
+        wake = asyncio.Event()
+        wake.set()
+        woke = await _wait_for_live_entry_wake(wake, 5.0)
+        self.assertTrue(woke)
+        self.assertFalse(wake.is_set())
+
+    async def test_live_entry_wake_event_keeps_timeout_polling_fallback(self):
+        wake = asyncio.Event()
+        woke = await _wait_for_live_entry_wake(wake, 0.01)
+        self.assertFalse(woke)
+
     async def test_live_exit_wake_event_returns_early_and_clears_signal(self):
         from sniper_live_engine import _wait_for_live_exit_wake
 
