@@ -75,7 +75,7 @@ class SignalCapturePolicy:
     def sync_dex_shortlist(self, mints):
         """Keep raw subscriptions only for the current bounded DEX shortlist."""
         keep = {str(mint) for mint in mints if MINT_RE.fullmatch(str(mint or ""))}
-        for mint in list(self.dex_started_at):
+        for mint in set(self.dex_started_at) | set(self.dex):
             if mint not in keep:
                 self.dex_started_at.pop(mint, None)
                 self.dex.pop(mint, None)
