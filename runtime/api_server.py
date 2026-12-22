@@ -20,6 +20,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 import aiohttp
 from sniper_boost_paper import boost_paper_worker
 from supabase_circuit import SupabaseCircuit, supabase_outage_reason
+from supabase_priority import PriorityRequestGate, priority_context, current_priority_name
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zombcash_api")
@@ -2567,8 +2568,8 @@ def _read_survivor_session(request):
 _SUPABASE_CIRCUIT = SupabaseCircuit()
 _SUPABASE_SESSION = None
 _SUPABASE_PROBE_TASK = None
-# All API routes and sniper workers share the same two-slot transport.
-_SUPABASE_REQUEST_LIMIT = asyncio.Semaphore(2)
+# All API routes and sniper workers share two slots; SELL waiters are prioritized.
+_SUPABASE_REQUEST_GATE = PriorityRequestGate(2)
 
 
 def _record_supabase_outage(reason, generation):
@@ -2591,7 +2592,7 @@ async def _supabase_recovery_worker():
             key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
             # Read only one column of one row without count/order. No RPC, no
             # mutation, no trading/ledger query; a real Postgres round-trip.
-            async with _SUPABASE_REQUEST_LIMIT:
+            async with _SUPABASE_REQUEST_GATE.slot("background"):
                 started = time.monotonic()
                 async with _SUPABASE_SESSION.get(
                     base_url + "/rest/v1/survivor_profiles",
@@ -2691,11 +2692,13 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
     try:
-        await asyncio.wait_for(_SUPABASE_REQUEST_LIMIT.acquire(), timeout=3.0)
+        queue_wait_ms = await asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(), timeout=3.0)
     except asyncio.TimeoutError as exc:
         # Local contention is not itself a database outage. Do not pile up
         # requests or trip a healthy circuit during the recovery ramp.
         raise RuntimeError("Supabase request queue saturated") from exc
+    if queue_wait_ms >= 100.0:
+        log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", current_priority_name(), queue_wait_ms)
     try:
         # Check both state and generation. A request queued BEFORE an outage
         # cannot run after recovery, even if the circuit has closed by then.
@@ -2731,8 +2734,12 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         # Ordinary in-flight success NEVER closes the circuit.
         return result
     finally:
-        _SUPABASE_REQUEST_LIMIT.release()
+        await _SUPABASE_REQUEST_GATE.release()
 
+
+# Priority context is inherited by every Supabase request awaited by a worker.
+_supabase_request.priority_context = priority_context
+_supabase_request.priority_snapshot = _SUPABASE_REQUEST_GATE.snapshot
 
 # Local health gate usable by the workers without any database request.
 _supabase_request.db_available = _SUPABASE_CIRCUIT.available

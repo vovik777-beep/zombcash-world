@@ -1,0 +1,59 @@
+import asyncio
+import unittest
+
+from supabase_priority import PriorityRequestGate, priority_context
+
+
+class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_higher_priority_waiter_runs_before_background_fifo(self):
+        gate = PriorityRequestGate(1)
+        order = []
+        await gate.acquire()
+        async def waiter(name, priority):
+            async with gate.slot(priority):
+                order.append(name)
+        tasks = [
+            asyncio.create_task(waiter("background", "background")),
+            asyncio.create_task(waiter("buy", "buy")),
+            asyncio.create_task(waiter("sell", "sell")),
+            asyncio.create_task(waiter("emergency", "emergency_sell")),
+        ]
+        while gate.snapshot()["queued"] != 4:
+            await asyncio.sleep(0)
+        await gate.release()
+        await asyncio.gather(*tasks)
+        self.assertEqual(order, ["emergency", "sell", "buy", "background"])
+
+    async def test_cancelled_waiter_does_not_consume_capacity(self):
+        gate = PriorityRequestGate(1)
+        await gate.acquire()
+        cancelled = asyncio.create_task(gate.acquire("sell"))
+        while gate.snapshot()["queued"] != 1:
+            await asyncio.sleep(0)
+        cancelled.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await cancelled
+        await gate.release()
+        async with gate.slot("buy"):
+            self.assertEqual(gate.snapshot()["active"], 1)
+        self.assertEqual(gate.snapshot()["active"], 0)
+
+    async def test_priority_context_is_inherited_by_gate_acquire(self):
+        gate = PriorityRequestGate(1)
+        order = []
+        await gate.acquire()
+        async def waiter(name, priority):
+            async with priority_context(priority):
+                async with gate.slot():
+                    order.append(name)
+        low = asyncio.create_task(waiter("background", "background"))
+        high = asyncio.create_task(waiter("sell", "sell"))
+        while gate.snapshot()["queued"] != 2:
+            await asyncio.sleep(0)
+        await gate.release()
+        await asyncio.gather(low, high)
+        self.assertEqual(order, ["sell", "background"])
+
+
+if __name__ == "__main__":
+    unittest.main()
