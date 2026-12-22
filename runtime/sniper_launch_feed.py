@@ -19,8 +19,6 @@ from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
-from sniper_smart_money_neon import smart_money_neon_shadow_worker
-from smart_money_neon_ingest import enqueue_smart_money_trade, smart_money_neon_ingestion_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -986,7 +984,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                              str(event.get("quoteMint") or "")[:48],
                                              str(event.get("quoteContextResolved"))[:8])
                                     continue
-                                enqueue_smart_money_trade(normalized, source="pumpdev")
                                 try:
                                     await persist_trade(normalized, "pumpdev")
                                     FEED_STATE["pumpdevLastError"] = None
@@ -1131,7 +1128,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     FEED_STATE["pumpportalTradeEventsSeen"] = int(FEED_STATE.get("pumpportalTradeEventsSeen", 0)) + 1
                                     normalized_trade = _normalize_pumpportal_trade_event(payload)
                                     if normalized_trade:
-                                        enqueue_smart_money_trade(normalized_trade, source="pumpportal")
                                         try:
                                             await persist_trade(normalized_trade, "pumpportal")
                                             FEED_STATE["pumpportalTradeLastError"] = None
@@ -1412,12 +1408,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             application["sniper_discovery_paper_task"] = asyncio.create_task(
                 discovery_paper_worker(supabase_request)
             )
-        application["sniper_smart_money_neon_ingestion_task"] = asyncio.create_task(
-            smart_money_neon_ingestion_worker(FEED_STATE)
-        )
-        application["sniper_smart_money_neon_task"] = asyncio.create_task(
-            smart_money_neon_shadow_worker(FEED_STATE)
-        )
         if paper_runtime_enabled:
             application["shrine_paper_subscription_task"] = asyncio.create_task(
                 paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
@@ -1492,8 +1482,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         shrine_aggregate_task = application.get("shrine_trade_aggregate_task")
         shrine_paper_task = application.get("shrine_paper_subscription_task")
         watchdog_task = application.get("sniper_paper_watchdog_task")
-        smart_money_neon_task = application.get("sniper_smart_money_neon_task")
-        smart_money_neon_ingestion_task = application.get("sniper_smart_money_neon_ingestion_task")
         helius_task = application.get("helius_trade_feed_task")
         corto_task = application.get("corto_shadow_trade_feed_task")
         publicnode_task = application.get("publicnode_yellowstone_shadow_task")
@@ -1502,7 +1490,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         fill_reconciler_task = application.get("sniper_live_fill_reconciler_task")
         live_entry_task = application.get("sniper_live_entry_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, smart_money_neon_task, smart_money_neon_ingestion_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
+        for running_task in (monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:

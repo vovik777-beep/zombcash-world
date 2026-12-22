@@ -5,10 +5,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from smart_money_neon_ingest import normalize_observation
+from smart_money_neon_ingest import (
+    NEON_SMART_MONEY_RUNTIME_ENABLED,
+    enqueue_smart_money_candidate,
+    enqueue_smart_money_trade,
+    normalize_observation,
+    smart_money_neon_ingestion_worker,
+)
 
 
 class SmartMoneyNeonIngestionTests(unittest.TestCase):
+    def test_neon_ingestion_is_hard_disabled_without_queueing(self):
+        import asyncio
+        self.assertFalse(NEON_SMART_MONEY_RUNTIME_ENABLED)
+        event = {
+            "mint": "So11111111111111111111111111111111111111112",
+            "signature": "sig-disabled", "side": "buy",
+            "solAmount": 0.1, "tokenAmount": 10, "trader": "wallet",
+        }
+        self.assertFalse(enqueue_smart_money_trade(event, source="helius"))
+        self.assertFalse(enqueue_smart_money_candidate({"mint": event["mint"]}))
+        state = {}
+        asyncio.run(smart_money_neon_ingestion_worker(state))
+        self.assertEqual(state["smartMoneyIngestionStatus"], "disabled_historical_only")
+        self.assertEqual(state["smartMoneyIngestionQueue"], 0)
+
     def test_normalizes_helius_style_event(self):
         row = normalize_observation({
             "mint": "So11111111111111111111111111111111111111112",
@@ -99,17 +120,13 @@ class SmartMoneyDiscoveryQueueTests(unittest.TestCase):
         self.assertFalse(hasattr(discovery, "enqueue_smart_money_candidate"))
 
 
-    def test_ingestion_worker_is_cancelled_during_app_cleanup(self):
+    def test_neon_workers_are_not_started_by_app(self):
         launch_feed = Path(__file__).resolve().parents[1] / "sniper_launch_feed.py"
         source = launch_feed.read_text(encoding="utf-8")
-        cleanup = source.split("async def cleanup(application: web.Application)", 1)[1]
-        cleanup = cleanup.split("\n    async def list_launches", 1)[0]
-        self.assertIn(
-            'smart_money_neon_ingestion_task = application.get("sniper_smart_money_neon_ingestion_task")',
-            cleanup,
-        )
-        task_list = cleanup.split("for running_task in", 1)[1]
-        self.assertIn("smart_money_neon_ingestion_task", task_list)
+        self.assertNotIn("smart_money_neon_ingestion_worker", source)
+        self.assertNotIn("smart_money_neon_shadow_worker", source)
+        self.assertNotIn("sniper_smart_money_neon_ingestion_task", source)
+        self.assertNotIn("sniper_smart_money_neon_task", source)
 
 
 if __name__ == "__main__":

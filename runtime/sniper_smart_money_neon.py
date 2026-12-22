@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from smart_money_shadow_policy import evaluate_shadow_exit
+from smart_money_neon_ingest import NEON_SMART_MONEY_RUNTIME_ENABLED
 
 log = logging.getLogger("zombcash.sniper.smart_money_neon")
 DEX_API = "https://api.dexscreener.com"
@@ -309,7 +310,12 @@ async def _run_paper_sweep(pool, feed_state: dict) -> dict[str, int]:
 
 
 async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
-    """Fully Neon-backed virtual position ledger. No Supabase or live order path."""
+    """Neon polling is disabled; retain existing virtual positions without updates."""
+    if not NEON_SMART_MONEY_RUNTIME_ENABLED:
+        feed_state["smartMoneyShadowStatus"] = "disabled_historical_only"
+        feed_state["smartMoneyShadowStorage"] = "historical_only"
+        log.info("[SmartMoney Neon] polling disabled; historical data retained")
+        return
     dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
     if not dsn:
         feed_state["smartMoneyShadowStatus"] = "disabled_no_neon_database_url"
@@ -367,7 +373,10 @@ async def smart_money_neon_shadow_worker(feed_state: dict) -> None:
 
 
 async def smart_money_neon_signal_bridge_worker(supabase_request, feed_state: dict) -> None:
-    """Low-frequency one-way signal sync; Copier itself never calls Supabase."""
+    """Disabled: do not copy new signals into the historical Neon store."""
+    if not NEON_SMART_MONEY_RUNTIME_ENABLED:
+        feed_state["smartMoneyNeonBridgeStatus"] = "disabled_historical_only"
+        return
     dsn = (os.getenv("NEON_DATABASE_URL") or "").strip()
     if not dsn or os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
         return
