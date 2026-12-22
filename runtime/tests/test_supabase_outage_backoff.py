@@ -13,8 +13,8 @@ class SupabaseOutageBackoffTests(unittest.TestCase):
         now = [0.]
         c = SupabaseCircuit(clock=lambda: now[0])
         self.assertTrue(c.fail("test", c.admit()))
-        self.assertEqual(c.snapshot()["retryInSeconds"], 60)
-        for previous, expected in ((60, 120), (120, 240), (240, 480), (480, 600), (600, 600)):
+        self.assertEqual(c.snapshot()["retryInSeconds"], 3)
+        for previous, expected in ((3, 30), (30, 60), (60, 120), (120, 240), (240, 300), (300, 300)):
             now[0] += previous
             c.finish_probe(c.claim_probe(), ok=False)
             self.assertEqual(c.snapshot()["retryInSeconds"], expected)
