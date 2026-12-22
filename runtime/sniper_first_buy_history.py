@@ -23,6 +23,9 @@ MAX_SIGNATURE_ROWS = 1000
 MAX_BLOCKS_PER_LAUNCH = 8
 MAX_HISTORY_RPC_REQUESTS_PER_LAUNCH = 1 + MAX_BLOCKS_PER_LAUNCH
 RPC_TIMEOUT_SECONDS = 8
+RPC_MIN_INTERVAL_SECONDS = 0.5
+_rpc_lock = asyncio.Lock()
+_last_rpc_request_at = 0.0
 
 
 def _rpc_endpoint(*, prefer_quicknode=False):
@@ -38,11 +41,17 @@ def _rpc_endpoint(*, prefer_quicknode=False):
 
 
 async def _rpc(session, url: str, method: str, params: list, request_id: int, headers=None):
+    global _last_rpc_request_at
     payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-    async with session.post(url, json=payload, headers=headers or {}, timeout=ClientTimeout(total=RPC_TIMEOUT_SECONDS)) as response:
-        if response.status != 200:
-            raise RuntimeError(f"rpc_http_{response.status}")
-        body = await response.json(content_type=None)
+    async with _rpc_lock:
+        delay = RPC_MIN_INTERVAL_SECONDS - (time.monotonic() - _last_rpc_request_at)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        _last_rpc_request_at = time.monotonic()
+        async with session.post(url, json=payload, headers=headers or {}, timeout=ClientTimeout(total=RPC_TIMEOUT_SECONDS)) as response:
+            if response.status != 200:
+                raise RuntimeError(f"rpc_http_{response.status}")
+            body = await response.json(content_type=None)
     if not isinstance(body, dict) or body.get("error") or "result" not in body:
         raise RuntimeError("rpc_response_incomplete")
     return body["result"]
@@ -114,7 +123,6 @@ async def verify_first_buy_history(
         for slot in slots:
             if requests >= MAX_HISTORY_RPC_REQUESTS_PER_LAUNCH:
                 raise RuntimeError("history_rpc_budget_exceeded")
-            await asyncio.sleep(0.5)
             block = await _rpc(
                 session, url, "getBlock",
                 [slot, {
