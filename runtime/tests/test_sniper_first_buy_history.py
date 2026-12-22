@@ -41,7 +41,7 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
             101: self._block("earlier-signature", 1_800_000_001, 2, ["earlier"]),
             102: self._block("target-signature", 1_800_000_002, 3, ["target"]),
         }
-        async def rpc(_session, _url, method, params, _request_id):
+        async def rpc(_session, _url, method, params, _request_id, _headers):
             if method == "getSignaturesForAddress":
                 return signatures
             return blocks[params[0]]
@@ -56,7 +56,7 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
                 "quote_mint": "So11111111111111111111111111111111111111112",
                 "sol_amount": 300_000_000, "token_amount": 10_000_000,
             }] if logs else []
-        with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius")), \
+        with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius", {})), \
              patch.object(history, "_rpc", side_effect=rpc), \
              patch.object(history, "extract_trade_events", side_effect=decode), \
              patch.object(history, "_normalize_pumpfun_log_trade", side_effect=lambda event, mint, signature, event_index: {**normalized, "signature": signature, "eventIndex": event_index}), \
