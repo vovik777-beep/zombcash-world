@@ -2,6 +2,7 @@ import time
 import unittest
 
 from helius_standard_ws import (
+    _BoundedTradeEventDeduper,
     _helius_rpc_url_from_env,
     _helius_ws_url_from_rpc,
     _quicknode_rpc_config_from_env,
@@ -173,6 +174,12 @@ class HeliusStandardWsTests(unittest.TestCase):
         self.assertAlmostEqual(normalized["tokenAmount"], 2)
         self.assertAlmostEqual(normalized["priceSol"], 0.05)
         self.assertEqual(normalized["trader"], "TraderWallet")
+        self.assertEqual(normalized["eventIndex"], 0)
+        self.assertEqual(normalized["signature"], "signature")
+
+        second = _normalize_pumpfun_log_trade(event, MINT, "signature", 1)
+        self.assertEqual(second["eventIndex"], 1)
+        self.assertEqual(second["signature"], "signature:1")
 
     def test_rejects_non_sol_pumpfun_quote_mint(self):
         event = {
@@ -195,6 +202,42 @@ class HeliusStandardWsTests(unittest.TestCase):
         tx["transaction"]["message"]["accountKeys"].append({"pubkey": "TraderWallet", "signer": True})
         self.assertIsNone(_normalize_helius_trade_event(tx, MINT))
 
+
+
+class HeliusEventDeduperTests(unittest.TestCase):
+    def test_identity_includes_signature_mint_and_instruction_index(self):
+        deduper = _BoundedTradeEventDeduper()
+        deduper.mark_seen("signature", MINT, 0)
+
+        self.assertTrue(deduper.is_seen("signature", MINT, 0))
+        self.assertFalse(deduper.is_seen("signature", MINT, 1))
+        self.assertFalse(deduper.is_seen("signature", "OtherMint", 0))
+
+    def test_entries_expire_after_ttl(self):
+        now = [0.0]
+        deduper = _BoundedTradeEventDeduper(
+            max_items=8, ttl_seconds=120, clock=lambda: now[0]
+        )
+        deduper.mark_seen("signature", MINT, 0)
+        self.assertTrue(deduper.is_seen("signature", MINT, 0))
+
+        now[0] = 121.0
+        self.assertFalse(deduper.is_seen("signature", MINT, 0))
+        self.assertEqual(len(deduper), 0)
+
+    def test_cache_has_a_hard_size_limit(self):
+        now = [0.0]
+        deduper = _BoundedTradeEventDeduper(
+            max_items=2, ttl_seconds=120, clock=lambda: now[0]
+        )
+        deduper.mark_seen("one", MINT, 0)
+        deduper.mark_seen("two", MINT, 0)
+        deduper.mark_seen("three", MINT, 0)
+
+        self.assertEqual(len(deduper), 2)
+        self.assertFalse(deduper.is_seen("one", MINT, 0))
+        self.assertTrue(deduper.is_seen("two", MINT, 0))
+        self.assertTrue(deduper.is_seen("three", MINT, 0))
 
 
 class HeliusBudgetFallbackTests(unittest.IsolatedAsyncioTestCase):
