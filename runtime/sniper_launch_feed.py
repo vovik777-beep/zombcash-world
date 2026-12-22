@@ -831,6 +831,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 trade = dict(signal.get("trade") or {})
                 mint_key = str(launch.get("mint") or "")
                 now_mono = time.monotonic()
+                if mint_key not in first_buy_history_mint_windows and len(first_buy_history_mint_windows) >= 4096:
+                    first_buy_history_mint_windows.pop(next(iter(first_buy_history_mint_windows)))
                 window = first_buy_history_mint_windows.setdefault(mint_key, [])
                 window[:] = [stamp for stamp in window if now_mono - stamp < 60.0]
                 if len(window) >= 8:
