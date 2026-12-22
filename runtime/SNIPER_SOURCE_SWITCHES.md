@@ -55,8 +55,18 @@ then set the flag true. It is automatically ineffective if an enabled Paper-mode
 exists. Rollback: set the flag false and wait for the five-second settings refresh;
 the original SQL New Launches candidate logic is retained. The DB schema may stay.
 
-- Actual New Launches creation and its first **observed independent buy** only.
-  A small first buy still consumes the one-per-mint claim; later buys are not
+- Actual New Launches creation and its first independent buy only. The raw
+  Solana signature is retained; individual events are keyed by
+  `signature + mint + event_index`, so one transaction can contain distinct
+  events for multiple mints or multiple Pump.fun instructions.
+- First-buy eligibility is fail-closed: the creation and buy events must carry
+  canonical slot/transaction/event ordering, and the capture window must be
+  explicitly marked complete. A row without those facts is retained as
+  unverified and cannot reach the LIVE candidate function. An unverified first
+  observation is never promoted to a later larger buy. This may temporarily
+  suppress New Launches until a source can prove continuous coverage; do not
+  remove the SQL gate or infer completeness from receive time.
+- A small first buy still consumes the one-per-mint claim; later buys are not
   relabeled as first buys. Creator's initial purchase is not an independent buy.
 - Only first purchases of at least 0.2 SOL request a compact DexScreener snapshot.
   Missing or delayed metrics produce no eligible entry. Aggregate transaction counts
@@ -70,6 +80,12 @@ the original SQL New Launches candidate logic is retained. The DB schema may sta
   checks, account limits, TP/SL and wallet state are not changed.
 - If Supabase is unavailable, candidate collection pauses instead of repeatedly
   queuing stale market writes. The existing circuit / SELL priority is retained.
+- Migration `20261223090000_sniper_composite_trade_identity_and_verified_first_buy.sql`
+  replaces signature-only uniqueness with `(signature,mint,event_index)` and
+  adds fail-closed launch/buy order and coverage metadata. Rollback must restore
+  the prior writer and uniqueness only after verifying no composite-key
+  collisions; do not discard event_index data.
 - Verify `firstBuyOnlyEnabled`, `firstBuySignalsCaptured`,
-  `firstBuyAggregatorSnapshots`, `marketTicksFiltered`, `firstBuyCaptureErrors`
-  and position-price updates in runtime status before leaving the flag enabled.
+  `firstBuyAggregatorSnapshots`, `marketTicksFiltered`, `firstBuyCaptureErrors`,
+  unverified/incomplete first-buy counts and position-price updates in runtime
+  status before leaving the flag enabled.
