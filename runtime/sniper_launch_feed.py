@@ -19,7 +19,7 @@ from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
-from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker
+from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -798,6 +798,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         backoff = 30
         while True:
             await launch_enabled.wait()
+            if not discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
+                FEED_STATE.update({"pumpdevEnabled": False, "pumpdevConnected": False,
+                                   "pumpdevStatus": "disabled_by_settings", "pumpdevSubscribedMints": 0})
+                await asyncio.sleep(5)
+                continue
             retry_delay = None
             configured_api_key = os.getenv("PUMPDEV_API_KEY", "").strip()
             api_key = _pumpdev_effective_api_key(configured_api_key)
@@ -834,7 +839,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             await ws.send_json({"method": "subscribeNewToken"})
                             subscribed_new_tokens = True
                         async for message in ws:
-                            if not launch_enabled.is_set():
+                            if not launch_enabled.is_set() or not discovery_source_enabled(FEED_STATE, "new_launches", "pumpdev"):
                                 await ws.close()
                                 break
                             if message.type == WSMsgType.TEXT:
@@ -1295,6 +1300,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         )
         while True:
             await launch_enabled.wait()
+            if not discovery_source_enabled(FEED_STATE, "dex_selection", "dexscreener_active"):
+                FEED_STATE.update({"dexScreenerEnabled": False, "dexScreenerConnected": False,
+                                   "dexScreenerStatus": "disabled_by_settings"})
+                await asyncio.sleep(5)
+                continue
             try:
                 async with ClientSession(timeout=ClientTimeout(total=20)) as session:
                     discovered = []
@@ -1480,6 +1490,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             trade_history_pruner(), name="sniper-trade-history-pruner"
         )
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
+        application["sniper_discovery_source_settings_task"] = asyncio.create_task(
+            discovery_source_settings_worker(supabase_request, FEED_STATE)
+        )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         else:
@@ -1572,6 +1585,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def cleanup(application: web.Application) -> None:
         monitoring_sync_task = application.get("sniper_monitoring_sync_task")
         retention_task = application.get("sniper_trade_history_pruner_task")
+        source_settings_task = application.get("sniper_discovery_source_settings_task")
         trade_batch_task = application.get("sniper_trade_batch_persist_task")
         launch_batch_task = application.get("sniper_launch_batch_persist_task")
         task = application.get("sniper_launch_feed_task")
@@ -1592,7 +1606,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_entry_task = application.get("sniper_live_entry_task")
         bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (retention_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
+        for running_task in (retention_task, source_settings_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
