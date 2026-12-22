@@ -1262,7 +1262,7 @@ async def manual_close_live_position(
             "[Sniper] Manual SELL requested position_id=%s mint=%s route=%s quantity=%s",
             normalized_position_id, mint, position.get("execution_route"), str(quantity),
         )
-        return await _submit_live_sell_in_chunks(
+        return await _run_priority_live_sell(
             supabase_request,
             telegram_id=telegram_id,
             position_id=normalized_position_id,
@@ -2183,7 +2183,7 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                         if not current_quantity.is_finite() or current_quantity <= 0:
                             deferred += 1
                             continue
-                        result = await _submit_live_sell_in_chunks(
+                        result = await _run_priority_live_sell(
                             supabase_request,
                             telegram_id=telegram_id,
                             position_id=position_id,
