@@ -850,6 +850,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 window = first_buy_history_mint_windows.setdefault(mint_key, [])
                 window[:] = [stamp for stamp in window if now_mono - stamp < 60.0]
                 if len(window) >= 8:
+                    release_first_buy_claim(signal)
                     FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
                     FEED_STATE["firstBuyHistoryLastError"] = "mint_history_budget_exhausted"
                     continue
