@@ -24,8 +24,13 @@ MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 
 def is_pumpfun_mint(mint):
-    """Recognize canonical Pump.fun vanity mints for the narrow RugCheck exemption."""
-    return isinstance(mint, str) and len(mint) >= 36 and mint.endswith("pump")
+    """Recognize only valid base58 mint addresses with the canonical Pump.fun suffix."""
+    return (
+        isinstance(mint, str)
+        and len(mint) >= 36
+        and MINT_RE.fullmatch(mint) is not None
+        and mint.endswith("pump")
+    )
 URL = "https://api.rugcheck.xyz/v1/tokens/{}/report"
 # Public API is documented at 1 request/s. Keep a margin, even on retries.
 REQUEST_INTERVAL = 1.1
