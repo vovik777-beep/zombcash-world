@@ -284,6 +284,30 @@ BEGIN
       event_index=EXCLUDED.event_index,
       event_slot=EXCLUDED.event_slot,
       transaction_index=EXCLUDED.transaction_index,
+      aggregator_at=CASE
+        WHEN sniper.first_launch_buys.signature=EXCLUDED.signature
+         AND sniper.first_launch_buys.event_index=EXCLUDED.event_index
+        THEN sniper.first_launch_buys.aggregator_at ELSE NULL END,
+      liquidity_usd=CASE
+        WHEN sniper.first_launch_buys.signature=EXCLUDED.signature
+         AND sniper.first_launch_buys.event_index=EXCLUDED.event_index
+        THEN sniper.first_launch_buys.liquidity_usd ELSE NULL END,
+      market_cap_usd=CASE
+        WHEN sniper.first_launch_buys.signature=EXCLUDED.signature
+         AND sniper.first_launch_buys.event_index=EXCLUDED.event_index
+        THEN sniper.first_launch_buys.market_cap_usd ELSE NULL END,
+      volume_m5_usd=CASE
+        WHEN sniper.first_launch_buys.signature=EXCLUDED.signature
+         AND sniper.first_launch_buys.event_index=EXCLUDED.event_index
+        THEN sniper.first_launch_buys.volume_m5_usd ELSE NULL END,
+      buys_m5=CASE
+        WHEN sniper.first_launch_buys.signature=EXCLUDED.signature
+         AND sniper.first_launch_buys.event_index=EXCLUDED.event_index
+        THEN sniper.first_launch_buys.buys_m5 ELSE NULL END,
+      sells_m5=CASE
+        WHEN sniper.first_launch_buys.signature=EXCLUDED.signature
+         AND sniper.first_launch_buys.event_index=EXCLUDED.event_index
+        THEN sniper.first_launch_buys.sells_m5 ELSE NULL END,
       launch_slot=EXCLUDED.launch_slot,
       launch_transaction_index=EXCLUDED.launch_transaction_index,
       launch_event_index=EXCLUDED.launch_event_index,
