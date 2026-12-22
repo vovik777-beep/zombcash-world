@@ -28,16 +28,16 @@ RPC_TIMEOUT_SECONDS = 8
 def _rpc_endpoint():
     helius = _helius_rpc_url_from_env()
     if helius:
-        return helius, "helius"
-    quicknode, _ws, _headers = _quicknode_rpc_config_from_env()
+        return helius, "helius", {}
+    quicknode, _ws, headers = _quicknode_rpc_config_from_env()
     if quicknode:
-        return quicknode, "quicknode"
-    return None, None
+        return quicknode, "quicknode", headers
+    return None, None, {}
 
 
-async def _rpc(session, url: str, method: str, params: list, request_id: int):
+async def _rpc(session, url: str, method: str, params: list, request_id: int, headers=None):
     payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-    async with session.post(url, json=payload, timeout=ClientTimeout(total=RPC_TIMEOUT_SECONDS)) as response:
+    async with session.post(url, json=payload, headers=headers or {}, timeout=ClientTimeout(total=RPC_TIMEOUT_SECONDS)) as response:
         if response.status != 200:
             raise RuntimeError(f"rpc_http_{response.status}")
         body = await response.json(content_type=None)
@@ -65,7 +65,7 @@ async def verify_first_buy_history(
         return {"complete": False, "events": [], "reason": "launch_or_target_identity_missing", "requests": 0}
     if through_signature == launch_signature:
         return {"complete": False, "events": [], "reason": "target_is_launch_transaction", "requests": 0}
-    url, provider = _rpc_endpoint()
+    url, provider, headers = _rpc_endpoint()
     if not url:
         return {"complete": False, "events": [], "reason": "rpc_not_configured", "requests": 0}
 
@@ -73,7 +73,7 @@ async def verify_first_buy_history(
     try:
         signatures = await _rpc(
             session, url, "getSignaturesForAddress",
-            [mint, {"limit": MAX_SIGNATURE_ROWS, "commitment": "confirmed"}], 1,
+            [mint, {"limit": MAX_SIGNATURE_ROWS, "commitment": "confirmed"}], 1, headers,
         )
         requests += 1
         if not isinstance(signatures, list) or not signatures:
@@ -120,7 +120,7 @@ async def verify_first_buy_history(
                     "rewards": False,
                     "maxSupportedTransactionVersion": 0,
                 }],
-                requests + 1,
+                requests + 1, headers,
             )
             requests += 1
             if not isinstance(block, dict) or not isinstance(block.get("transactions"), list):
