@@ -2684,6 +2684,8 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         # Local contention is not itself a database outage. Do not pile up
         # requests or trip a healthy circuit during the recovery ramp.
         raise RuntimeError("Supabase request queue saturated") from exc
+    if queue_wait_ms >= 100.0:
+        log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", _SUPABASE_REQUEST_GATE.snapshot().get("active"), queue_wait_ms)
     try:
         # Check both state and generation. A request queued BEFORE an outage
         # cannot run after recovery, even if the circuit has closed by then.
@@ -2719,7 +2721,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         # Ordinary in-flight success NEVER closes the circuit.
         return result
     finally:
-        _SUPABASE_REQUEST_GATE.release()
+        await _SUPABASE_REQUEST_GATE.release()
 
 
 # Priority context is inherited by every Supabase request awaited by a worker.
