@@ -80,6 +80,95 @@ def _source_enabled(name: str, default: bool = True) -> bool:
     return raw not in {"0", "false", "no", "off", "disabled"}
 
 
+DEFAULT_DISCOVERY_SOURCE_SETTINGS = {
+    "new_launches": {"enabled": True, "sources": {"pumpdev": True, "pumpportal_launches": True}},
+    "dex_selection": {"enabled": True, "sources": {
+        "dexscreener_active": True, "geckoterminal_new_pools": True,
+    }},
+    "boost_listing": {"enabled": True, "sources": {
+        "dex_latest_boost": True, "dex_top_boost": True, "dex_latest_ads": True,
+    }},
+    "telegram_social": {"enabled": True, "sources": {
+        "telegram_public": True, "gmgn_telegram": True,
+        "telegram_channels": {
+            "solanatokensnew": True, "pumpfunnewpools": True,
+            "solanadexscreeneralerts": True, "solana_whales_tracker": True,
+        },
+    }},
+}
+
+
+def _discovery_settings_normalize(value):
+    config = json.loads(json.dumps(DEFAULT_DISCOVERY_SOURCE_SETTINGS))
+    if not isinstance(value, dict):
+        return config
+    for branch, defaults in config.items():
+        incoming = value.get(branch)
+        if not isinstance(incoming, dict):
+            continue
+        if isinstance(incoming.get("enabled"), bool):
+            defaults["enabled"] = incoming["enabled"]
+        sources = incoming.get("sources")
+        if not isinstance(sources, dict):
+            continue
+        for key in list(defaults["sources"]):
+            if key == "telegram_channels":
+                channels = sources.get(key)
+                if isinstance(channels, dict):
+                    for channel, enabled in channels.items():
+                        normalized = re.sub(r"[^a-z0-9_]+", "_", str(channel).lower()).strip("_")
+                        if normalized and len(normalized) <= 64 and isinstance(enabled, bool):
+                            defaults["sources"][key][normalized] = enabled
+            elif isinstance(sources.get(key), bool):
+                defaults["sources"][key] = sources[key]
+    return config
+
+
+def discovery_source_enabled(feed_state, branch: str, source=None) -> bool:
+    """Check persisted branch/source controls; callers also honor legacy ENV switches."""
+    config = _discovery_settings_normalize((feed_state or {}).get("discoverySourceSettings"))
+    branch_config = config.get(branch) or {}
+    if branch_config.get("enabled") is False:
+        return False
+    if source:
+        sources = branch_config.get("sources") or {}
+        if source.startswith("telegram:"):
+            channel = source.split(":", 1)[1]
+            channels = sources.get("telegram_channels") or {}
+            if channels.get(channel) is False:
+                return False
+        elif sources.get(source) is False:
+            return False
+    return True
+
+
+async def discovery_source_settings_worker(supabase_request, feed_state, *, interval=5):
+    """Refresh persisted Discovery switches for all collectors without restarting workers."""
+    while True:
+        try:
+            rows = await supabase_request(
+                "GET", "sniper_smart_money_source_settings",
+                params={"select": "discovery_sources,updated_at", "singleton": "eq.true", "limit": "1"},
+            )
+            row = rows[0] if isinstance(rows, list) and rows else {}
+            feed_state["discoverySourceSettings"] = _discovery_settings_normalize(
+                row.get("discovery_sources") if isinstance(row, dict) else None
+            )
+            feed_state["discoverySourceSettingsUpdatedAt"] = row.get("updated_at") if isinstance(row, dict) else None
+            feed_state["discoverySourceSettingsStatus"] = "ready"
+            feed_state["discoverySourceSettingsError"] = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            feed_state["discoverySourceSettingsStatus"] = (
+                "stale" if isinstance(feed_state.get("discoverySourceSettings"), dict) else "unavailable"
+            )
+            feed_state["discoverySourceSettingsError"] = type(exc).__name__
+            log.warning("[Discovery] Source settings refresh unavailable (%s)", type(exc).__name__)
+        await asyncio.sleep(max(2, interval))
+
+
+
 def _remember(bucket, mint, source, detail=None):
     if not MINT_RE.fullmatch(str(mint or "")):
         return
@@ -103,21 +192,21 @@ async def _json(session, url, *, headers=None, params=None):
         return await response.json(content_type=None)
 
 
-async def _load_dex_sources(session, bucket, stats):
+async def _load_dex_sources(session, bucket, stats, feed_state=None):
     global DEX_SOURCE_BACKOFF_UNTIL
     endpoints = tuple(
         (source, url) for source, url, switch in (
             ("dex_latest_boost", f"{DEX_API}/token-boosts/latest/v1", "SNIPER_SOURCE_DEX_LATEST_BOOST"),
             ("dex_top_boost", f"{DEX_API}/token-boosts/top/v1", "SNIPER_SOURCE_DEX_TOP_BOOST"),
             ("dex_latest_ads", f"{DEX_API}/ads/latest/v1", "SNIPER_SOURCE_DEX_LATEST_ADS"),
-        ) if _source_enabled(switch)
+        ) if (_source_enabled(switch) and discovery_source_enabled(feed_state or {}, "boost_listing", source))
     )
     for source, _url, switch in (
         ("dex_latest_boost", "", "SNIPER_SOURCE_DEX_LATEST_BOOST"),
         ("dex_top_boost", "", "SNIPER_SOURCE_DEX_TOP_BOOST"),
         ("dex_latest_ads", "", "SNIPER_SOURCE_DEX_LATEST_ADS"),
     ):
-        if not _source_enabled(switch):
+        if not _source_enabled(switch) or not discovery_source_enabled(feed_state or {}, "boost_listing", source):
             stats[source] = "disabled"
     if not endpoints:
         return
@@ -150,8 +239,11 @@ async def _load_dex_sources(session, bucket, stats):
             log.info("[Discovery] %s unavailable (%s)", source, type(exc).__name__)
 
 
-async def _load_gecko_new_pools(session, bucket, stats):
+async def _load_gecko_new_pools(session, bucket, stats, feed_state=None):
     source = "geckoterminal_new_pools"
+    if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
+        stats[source] = "disabled"
+        return
     try:
         raw = await _json(session, f"{GECKO_API}/networks/solana/new_pools",
                           headers={"accept": "application/json"})
@@ -172,9 +264,14 @@ async def _load_gecko_new_pools(session, bucket, stats):
         log.info("[Discovery] GeckoTerminal unavailable (%s)", type(exc).__name__)
 
 
-async def _load_telegram_rss(session, bucket, stats):
+async def _load_telegram_rss(session, bucket, stats, feed_state=None):
     """Read only recent Telegram posts; old page items must never refresh candidates."""
     channels = _csv_env("SNIPER_DISCOVERY_TELEGRAM_CHANNELS", DEFAULT_TELEGRAM_CHANNELS)
+    if not discovery_source_enabled(feed_state or {}, "telegram_social", "telegram_public"):
+        stats["telegram_public"] = "disabled"
+        for channel in channels:
+            stats["telegram:" + channel] = "disabled"
+        return
     now = datetime.now(timezone.utc)
     max_age = max(60, min(600, int(_num(os.getenv("SNIPER_TELEGRAM_MAX_POST_AGE_SECONDS"), 180))))
     headers = {
@@ -184,7 +281,7 @@ async def _load_telegram_rss(session, bucket, stats):
 
     async def load_channel(channel):
         switch = "SNIPER_SOURCE_TELEGRAM_" + re.sub(r"[^A-Z0-9]+", "_", channel.upper()).strip("_")
-        if not _source_enabled(switch):
+        if not _source_enabled(switch) or not discovery_source_enabled(feed_state or {}, "telegram_social", "telegram:" + channel):
             return channel, "disabled", 0
         source = "telegram:" + channel
         try:
@@ -235,10 +332,14 @@ async def _load_telegram_rss(session, bucket, stats):
     stats["telegram_public"] = total
 
 
-async def _load_gmgn_events(supabase_request, bucket, stats):
+async def _load_gmgn_events(supabase_request, bucket, stats, feed_state=None):
     """Route every fresh GMGN Telegram signal into the unfiltered Telegram/Social source lane."""
     # The hot worker only revisits the recent recovery window; old messages
     # must not repeatedly refresh a candidate's last_seen_at.
+    if not discovery_source_enabled(feed_state or {}, "telegram_social", "gmgn_telegram"):
+        stats["gmgn_telegram"] = "disabled"
+        stats["gmgn_unique_mints"] = 0
+        return
     lookback_minutes = max(2, min(5, int(_num(os.getenv("SNIPER_GMGN_LOOKBACK_MINUTES"), 5))))
     cutoff = datetime.now(timezone.utc).timestamp() - lookback_minutes * 60
     try:
@@ -492,13 +593,13 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
         if not launch_enabled.is_set():
             await asyncio.sleep(GMGN_FAST_POLL_SECONDS)
             continue
-        if not _source_enabled("GMGN_TG_ENABLED", True):
+        if not _source_enabled("GMGN_TG_ENABLED", True) or not discovery_source_enabled(feed_state, "telegram_social", "gmgn_telegram"):
             feed_state["gmgnFastStatus"] = "disabled"
             await asyncio.sleep(GMGN_FAST_POLL_SECONDS)
             continue
         try:
             bucket, stats = {}, {}
-            await _load_gmgn_events(supabase_request, bucket, stats)
+            await _load_gmgn_events(supabase_request, bucket, stats, feed_state)
             now = time.monotonic()
             for cache in (seen, fallback_seen, retry_at):
                 for key, until in list(cache.items()):
@@ -588,17 +689,17 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
             stats = {}
             async with ClientSession(timeout=timeout, headers=headers) as session:
                 source_tasks = []
-                if _source_enabled("SNIPER_SOURCE_DEXSCREENER", True):
-                    source_tasks.append(_load_dex_sources(session, bucket, stats))
+                if _source_enabled("SNIPER_SOURCE_DEXSCREENER", True) and discovery_source_enabled(feed_state, "boost_listing"):
+                    source_tasks.append(_load_dex_sources(session, bucket, stats, feed_state))
                 else:
                     for key in ("dex_latest_boost", "dex_top_boost", "dex_latest_ads"):
                         stats[key] = "disabled"
-                if _source_enabled("SNIPER_SOURCE_TELEGRAM_PUBLIC", True):
-                    source_tasks.append(_load_telegram_rss(session, bucket, stats))
+                if _source_enabled("SNIPER_SOURCE_TELEGRAM_PUBLIC", True) and discovery_source_enabled(feed_state, "telegram_social", "telegram_public"):
+                    source_tasks.append(_load_telegram_rss(session, bucket, stats, feed_state))
                 else:
                     stats["telegram_public"] = "disabled"
-                if _source_enabled("SNIPER_SOURCE_GECKOTERMINAL", True):
-                    source_tasks.append(_load_gecko_new_pools(session, bucket, stats))
+                if _source_enabled("SNIPER_SOURCE_GECKOTERMINAL", True) and discovery_source_enabled(feed_state, "dex_selection", "geckoterminal_new_pools"):
+                    source_tasks.append(_load_gecko_new_pools(session, bucket, stats, feed_state))
                 else:
                     stats["geckoterminal_new_pools"] = "disabled"
                 if source_tasks:

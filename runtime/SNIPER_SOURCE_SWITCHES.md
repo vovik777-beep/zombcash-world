@@ -12,6 +12,21 @@ All switches are optional environment variables on the bot host. They default to
 - `SNIPER_SOURCE_TELEGRAM_PUBLIC` — public Telegram channel scraping.
 - `SNIPER_SOURCE_TELEGRAM_<CHANNEL>` — one public Telegram channel, where channel name is uppercased and non-alphanumeric characters become underscores. Example: `SNIPER_SOURCE_TELEGRAM_SOLANA_WHALES_TRACKER=false`.
 
+## Live Terminal Discovery controls
+
+The admin-only Live Terminal Settings panel persists four independent branches in
+`sniper_smart_money_source_settings.discovery_sources`. Changes are read by the
+A background settings task refreshes the persisted config every five seconds; each collector applies it on its next loop/message check, without a Worker restart.
+
+- **New Launches** — PumpDev and PumpPortal launch-event ingestion (PumpPortal trade messages for already-subscribed mints remain available to position monitoring).
+- **DEX Selection** — active DexScreener profiles and GeckoTerminal new pools.
+- **Boost / Listing** — DexScreener latest boosts, top boosts, and latest ads.
+- **Telegram / Social** — public Telegram channels (including per-channel switches) and GMGN Telegram.
+
+A disabled branch suppresses every source in that branch. A disabled source does not
+suppress its siblings. The existing environment switches remain additional host-level
+kill switches and can still disable a source regardless of the database setting.
+
 ## Trade/event feeds
 
 - `SNIPER_SOURCE_PUMPDEV` — PumpDev websocket source.
