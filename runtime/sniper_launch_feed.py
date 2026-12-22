@@ -738,15 +738,23 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     raise RuntimeError("first_buy_capture_unavailable")
                 FEED_STATE["firstBuySignalsCaptured"] = int(FEED_STATE.get("firstBuySignalsCaptured", 0)) + int(response.get("inserted", 0))
                 # A weak first purchase is recorded but never replaced by a later big one.
+                # Aggregator enrichment is per mint; fan the same fresh snapshot
+                # out to every wallet's own first-buy event captured in this batch.
                 bucket = {}
+                events_by_mint = {}
                 for item in items:
                     event = item["trade"]
                     if float(event["solAmount"]) >= 0.2:
-                        bucket[event["mint"]] = {"sources": {"launch_first_buy"},
-                                                "details": {"launch_first_buy": {
-                                                    "signature": event["signature"],
-                                                    "event_index": int(event.get("eventIndex", 0) or 0),
-                                                }}}
+                        mint = event["mint"]
+                        bucket[mint] = {"sources": {"launch_first_buy"},
+                                        "details": {"launch_first_buy": {
+                                            "signature": event["signature"],
+                                            "event_index": int(event.get("eventIndex", 0) or 0),
+                                        }}}
+                        events_by_mint.setdefault(mint, []).append({
+                            "signature": event["signature"],
+                            "event_index": int(event.get("eventIndex", 0) or 0),
+                        })
                 if bucket:
                     async with ClientSession(timeout=timeout) as session:
                         rows = await _enrich_candidates(session, bucket, max_mints=16)
@@ -755,12 +763,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         # refresh and never writes a second raw market tick.
                         snapshots = [{
                             "mint": row["mint"],
-                            "signature": bucket[row["mint"]]["details"]["launch_first_buy"]["signature"],
-                            "event_index": bucket[row["mint"]]["details"]["launch_first_buy"]["event_index"],
+                            "signature": event["signature"],
+                            "event_index": event["event_index"],
                             **{key: row.get(key) for key in (
                                 "liquidity_usd", "market_cap_usd", "volume_m5_usd", "buys_m5", "sells_m5"
                             )},
-                        } for row in rows if row.get("mint") in bucket]
+                        } for row in rows for event in events_by_mint.get(row.get("mint"), ())]
                         if snapshots:
                             stored = await supabase_request("POST", "rpc/sniper_first_launch_buy_snapshot_batch", payload={"p_rows": snapshots})
                             FEED_STATE["firstBuyAggregatorSnapshots"] = int(FEED_STATE.get("firstBuyAggregatorSnapshots", 0)) + int(stored or 0)
