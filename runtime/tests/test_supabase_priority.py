@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 
-from supabase_priority import PriorityRequestGate, priority_context
+from supabase_priority import PriorityQueueFull, PriorityRequestGate, priority_context
 
 
 class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
@@ -53,6 +53,70 @@ class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
         await gate.release()
         await asyncio.gather(low, high)
         self.assertEqual(order, ["sell", "background"])
+
+    async def test_reserved_waiter_capacity_keeps_room_for_sell(self):
+        gate = PriorityRequestGate(1, max_waiters=2, reserved_waiters=1)
+        await gate.acquire("background")
+        background = asyncio.create_task(gate.acquire("background"))
+        while gate.snapshot()["queued"] != 1:
+            await asyncio.sleep(0)
+
+        with self.assertRaises(PriorityQueueFull):
+            await gate.acquire("buy")
+
+        sell = asyncio.create_task(gate.acquire("sell"))
+        while gate.snapshot()["queued"] != 2:
+            await asyncio.sleep(0)
+        await gate.release()
+        await sell
+        await gate.release()
+        await background
+        await gate.release()
+
+        snapshot = gate.snapshot()
+        self.assertEqual(snapshot["rejected"], 1)
+        self.assertEqual(snapshot["queued"], 0)
+        self.assertEqual(snapshot["active"], 0)
+
+    async def test_emergency_sell_preempts_low_priority_waiter_at_hard_limit(self):
+        gate = PriorityRequestGate(1, max_waiters=2, reserved_waiters=0)
+        await gate.acquire("background")
+        background = asyncio.create_task(gate.acquire("background"))
+        buy = asyncio.create_task(gate.acquire("buy"))
+        while gate.snapshot()["queued"] != 2:
+            await asyncio.sleep(0)
+
+        emergency = asyncio.create_task(gate.acquire("emergency_sell"))
+        while gate.snapshot()["preempted"] != 1:
+            await asyncio.sleep(0)
+        with self.assertRaises(PriorityQueueFull):
+            await background
+
+        await gate.release()
+        await emergency
+        await gate.release()
+        await buy
+        await gate.release()
+
+        snapshot = gate.snapshot()
+        self.assertEqual(snapshot["preempted"], 1)
+        self.assertEqual(snapshot["queued"], 0)
+        self.assertEqual(snapshot["active"], 0)
+
+    async def test_full_critical_queue_does_not_evict_another_sell(self):
+        gate = PriorityRequestGate(1, max_waiters=1, reserved_waiters=0)
+        await gate.acquire("sell")
+        emergency = asyncio.create_task(gate.acquire("emergency_sell"))
+        while gate.snapshot()["queued"] != 1:
+            await asyncio.sleep(0)
+
+        with self.assertRaises(PriorityQueueFull):
+            await gate.acquire("sell")
+
+        await gate.release()
+        await emergency
+        await gate.release()
+        self.assertEqual(gate.snapshot()["queued"], 0)
 
 
 if __name__ == "__main__":
