@@ -842,6 +842,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         # No history work is done in the trade hot path.
         while True:
             signal = await first_buy_history_queue.get()
+            claim_to_release = signal
             try:
                 if not capture.enabled or not launch_enabled.is_set():
                     release_first_buy_claim(signal)
@@ -908,6 +909,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     release_first_buy_claim(signal)
                     FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
                     continue
+                claim_to_release = final_signal
                 try:
                     first_buy_queue.put_nowait(final_signal)
                     FEED_STATE["firstBuyHistoryVerified"] = int(FEED_STATE.get("firstBuyHistoryVerified", 0)) + 1
@@ -915,12 +917,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         0, int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) - 1
                     )
                 except asyncio.QueueFull:
-                    release_first_buy_claim(signal)
+                    release_first_buy_claim(claim_to_release)
                     FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                release_first_buy_claim(signal)
+                release_first_buy_claim(claim_to_release)
                 FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
                 FEED_STATE["firstBuyHistoryLastError"] = type(exc).__name__
                 log.warning("[Sniper] First-buy history verification failed (%s)", type(exc).__name__)
