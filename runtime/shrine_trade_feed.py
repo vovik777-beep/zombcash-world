@@ -402,6 +402,12 @@ def normalize_shrine_new_token(payload, now_ms=None):
             "symbol": str(payload.get("symbol") or "TOKEN")[:24],
             "uri": str(payload.get("uri") or "")[:512] or None,
             "eventType": "create", "eventAt": observed,
+            "slot": _positive_finite(payload.get("slot")),
+            "transactionIndex": _positive_finite(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))),
+            "eventIndex": _positive_finite(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) or 0,
+            "orderVerified": all(_positive_finite(payload.get(k)) is not None for k in ("slot", "transactionIndex"))
+                and any(payload.get(k) is not None for k in ("eventIndex", "event_index", "instructionIndex")),
+            "coverageComplete": payload.get("coverageComplete") is True,
             "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
         },
     }
@@ -512,6 +518,16 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_us
         "vSolInBondingCurve": None,
         "vTokensInBondingCurve": None,
         "eventAt": int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp),
+        "eventIndex": int(_positive_finite(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))) or 0)),
+        "slot": int(_positive_finite(payload.get("slot"))) if _positive_finite(payload.get("slot")) is not None else None,
+        "transactionIndex": int(_positive_finite(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))))
+            if _positive_finite(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))) is not None else None,
+        "orderVerified": (
+            _positive_finite(payload.get("slot")) is not None
+            and _positive_finite(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))) is not None
+            and any(payload.get(k) is not None for k in ("eventIndex", "event_index", "instructionIndex"))
+        ),
+        "coverageComplete": payload.get("coverageComplete") is True,
         "trader": str(payload.get("wallet") or "")[:64] or None,
         "source": "shrine",
     }
