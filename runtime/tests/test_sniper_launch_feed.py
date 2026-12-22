@@ -108,6 +108,45 @@ class PumpPortalSessionCleanupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SniperLaunchFeedTests(unittest.TestCase):
+    def test_trade_normalizers_keep_raw_signature_and_event_order_metadata(self):
+        pumpportal = _normalize_pumpportal_trade_event({
+            "txType": "buy", "mint": MINT, "signature": "same-signature",
+            "quoteMint": "So11111111111111111111111111111111111111112",
+            "solAmount": 0.1, "tokenAmount": 10, "vSolInBondingCurve": 1,
+            "vTokensInBondingCurve": 100, "timestamp": 1_800_000_000,
+            "traderPublicKey": "Trader", "slot": 100, "transactionIndex": 0,
+            "eventIndex": 2, "coverageComplete": True,
+        })
+        self.assertEqual(pumpportal["signature"], "same-signature")
+        self.assertEqual(pumpportal["eventIndex"], 2)
+        self.assertEqual(pumpportal["transactionIndex"], 0)
+        self.assertTrue(pumpportal["orderVerified"])
+        self.assertTrue(pumpportal["coverageComplete"])
+
+        pumpdev = _normalize_pumpdev_trade_event({
+            "txType": "buy", "mint": MINT, "signature": "same-signature",
+            "quoteMint": "So11111111111111111111111111111111111111112",
+            "solAmount": 0.1, "tokenAmount": 10_000_000,
+            "vSolInBondingCurve": 1, "vTokensInBondingCurve": 100_000_000,
+            "timestamp": 1_800_000_000, "traderPublicKey": "Trader",
+            "slot": 100, "transactionIndex": 0, "eventIndex": 2,
+        })
+        self.assertEqual(pumpdev["signature"], "same-signature")
+        self.assertEqual(pumpdev["eventIndex"], 2)
+        self.assertTrue(pumpdev["orderVerified"])
+
+    def test_trade_normalizers_do_not_invent_order_completeness(self):
+        event = _normalize_pumpportal_trade_event({
+            "txType": "buy", "mint": MINT, "signature": "same-signature",
+            "quoteMint": "So11111111111111111111111111111111111111112",
+            "solAmount": 0.1, "tokenAmount": 10, "vSolInBondingCurve": 1,
+            "vTokensInBondingCurve": 100, "timestamp": 1_800_000_000,
+            "traderPublicKey": "Trader",
+        })
+        self.assertEqual(event["eventIndex"], 0)
+        self.assertFalse(event["orderVerified"])
+        self.assertFalse(event["coverageComplete"])
+
     def test_normalizes_new_token_event(self):
         event = _normalize_launch_event({
             "txType": "create", "mint": MINT, "name": "Test Launch",

@@ -21,6 +21,7 @@ from sniper_execution import live_buy_enabled, live_execution_enabled
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
+from sniper_first_buy_history import verify_first_buy_history
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -249,6 +250,14 @@ FEED_STATE = {
     "discoveryCandidatesStored": 0,
     "discoverySubscriptionsQueued": 0,
     "discoveryMetricsUpdated": 0,
+    "firstBuyHistoryChecks": 0,
+    "firstBuyHistoryVerified": 0,
+    "firstBuyHistoryIncomplete": 0,
+    "firstBuyHistoryNoTargetBuy": 0,
+    "firstBuyHistoryQueueDrops": 0,
+    "firstBuyHistoryRpcRequests": 0,
+    "firstBuyHistoryLastError": None,
+    "firstBuyHistoryLastProvider": None,
 }
 
 
@@ -527,10 +536,23 @@ def _normalize_launch_event(payload, source="pumpportal"):
     mint = str(payload.get("mint") or "").strip()
     if not MINT_RE.fullmatch(mint):
         return None
+    slot_value = _safe_number(payload.get("slot"))
+    tx_index_value = _safe_number(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex"))))
+    launch_event_index = _safe_number(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))))
+    order_verified = (
+        slot_value is not None and slot_value >= 0
+        and tx_index_value is not None and tx_index_value >= 0
+        and launch_event_index is not None and launch_event_index >= 0
+    )
     return {
         "mint": mint,
         "source": str(source or "pumpportal")[:32],
         "signature": str(payload.get("signature") or "")[:128] or None,
+        "slot": int(slot_value) if slot_value is not None and slot_value >= 0 else None,
+        "transactionIndex": int(tx_index_value) if tx_index_value is not None and tx_index_value >= 0 else None,
+        "eventIndex": int(launch_event_index) if launch_event_index is not None and launch_event_index >= 0 else 0,
+        "orderVerified": order_verified,
+        "coverageComplete": payload.get("coverageComplete") is True,
         "name": str(payload.get("name") or "")[:96],
         "symbol": str(payload.get("symbol") or "TOKEN")[:24],
         "creator": str(payload.get("traderPublicKey") or payload.get("creator") or "")[:64] or None,
@@ -590,7 +612,21 @@ def _normalize_pumpdev_trade_event(payload):
         return None
     stamp = _safe_number(payload.get("timestamp"))
     event_at = int(time.time() * 1000) if stamp is None or stamp <= 0 else int(stamp * 1000 if stamp < 1_000_000_000_000 else stamp)
-    return {"mint": mint, "signature": signature[:128], "side": str(payload["txType"]).lower(),
+    slot_value = _safe_number(payload.get("slot"))
+    tx_index_value = _safe_number(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex"))))
+    event_index_value = _safe_number(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))))
+    order_verified = (
+        slot_value is not None and slot_value >= 0
+        and tx_index_value is not None and tx_index_value >= 0
+        and event_index_value is not None and event_index_value >= 0
+    )
+    return {"mint": mint, "signature": signature[:128],
+            "eventIndex": int(event_index_value) if event_index_value is not None and event_index_value >= 0 else 0,
+            "slot": int(slot_value) if slot_value is not None and slot_value >= 0 else None,
+            "transactionIndex": int(tx_index_value) if tx_index_value is not None and tx_index_value >= 0 else None,
+            "orderVerified": order_verified,
+            "coverageComplete": payload.get("coverageComplete") is True,
+            "side": str(payload["txType"]).lower(),
             "solAmount": sol_amount, "tokenAmount": token_amount, "priceSol": price,
             "marketCapSol": _safe_number(payload.get("marketCapSol")),
             "vSolInBondingCurve": v_sol, "vTokensInBondingCurve": v_tokens,
@@ -636,8 +672,22 @@ def _normalize_pumpportal_trade_event(payload):
         return None
     stamp = _safe_number(payload.get("timestamp"))
     event_at = int(time.time() * 1000) if stamp is None or stamp <= 0 else int(stamp * 1000 if stamp < 1_000_000_000_000 else stamp)
+    slot_value = _safe_number(payload.get("slot"))
+    tx_index_value = _safe_number(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex"))))
+    event_index_value = _safe_number(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex"))))
+    order_verified = (
+        slot_value is not None and slot_value >= 0
+        and tx_index_value is not None and tx_index_value >= 0
+        and event_index_value is not None and event_index_value >= 0
+    )
     return {
-        "mint": mint, "signature": signature[:128], "side": str(payload["txType"]).lower(),
+        "mint": mint, "signature": signature[:128],
+        "eventIndex": int(event_index_value) if event_index_value is not None and event_index_value >= 0 else 0,
+        "slot": int(slot_value) if slot_value is not None and slot_value >= 0 else None,
+        "transactionIndex": int(tx_index_value) if tx_index_value is not None and tx_index_value >= 0 else None,
+        "orderVerified": order_verified,
+        "coverageComplete": payload.get("coverageComplete") is True,
+        "side": str(payload["txType"]).lower(),
         "solAmount": sol_amount, "tokenAmount": token_amount, "priceSol": price,
         "marketCapSol": _safe_number(payload.get("marketCapSol")),
         "vSolInBondingCurve": v_sol, "vTokensInBondingCurve": v_tokens,
@@ -667,6 +717,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     live_mark_event_queue = asyncio.Queue(maxsize=1000)
     launch_event_queue = asyncio.Queue(maxsize=2000)
     first_buy_queue = asyncio.Queue(maxsize=256)
+    first_buy_history_queue = asyncio.Queue(maxsize=256)
     position_mint_queues = [asyncio.Queue(maxsize=40) for _ in shrine_mint_queues]
     capture = SignalCapturePolicy(FEED_STATE, discovery_source_enabled)
 
@@ -685,6 +736,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             original_items = items
             try:
                 if not capture.enabled:
+                    for item in original_items:
+                        release_first_buy_claim(item)
                     continue
                 now_ms = int(time.time() * 1000)
                 items = [item for item in items if now_ms - int(item["trade"]["eventAt"]) <= 25_000]
@@ -697,12 +750,23 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     raise RuntimeError("first_buy_capture_unavailable")
                 FEED_STATE["firstBuySignalsCaptured"] = int(FEED_STATE.get("firstBuySignalsCaptured", 0)) + int(response.get("inserted", 0))
                 # A weak first purchase is recorded but never replaced by a later big one.
+                # Aggregator enrichment is per mint; fan the same fresh snapshot
+                # out to every wallet's own first-buy event captured in this batch.
                 bucket = {}
+                events_by_mint = {}
                 for item in items:
                     event = item["trade"]
                     if float(event["solAmount"]) >= 0.2:
-                        bucket[event["mint"]] = {"sources": {"launch_first_buy"},
-                                                "details": {"launch_first_buy": {"signature": event["signature"]}}}
+                        mint = event["mint"]
+                        bucket[mint] = {"sources": {"launch_first_buy"},
+                                        "details": {"launch_first_buy": {
+                                            "signature": event["signature"],
+                                            "event_index": int(event.get("eventIndex", 0) or 0),
+                                        }}}
+                        events_by_mint.setdefault(mint, []).append({
+                            "signature": event["signature"],
+                            "event_index": int(event.get("eventIndex", 0) or 0),
+                        })
                 if bucket:
                     async with ClientSession(timeout=timeout) as session:
                         rows = await _enrich_candidates(session, bucket, max_mints=16)
@@ -711,17 +775,20 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         # refresh and never writes a second raw market tick.
                         snapshots = [{
                             "mint": row["mint"],
-                            "signature": bucket[row["mint"]]["details"]["launch_first_buy"]["signature"],
+                            "signature": event["signature"],
+                            "event_index": event["event_index"],
                             **{key: row.get(key) for key in (
                                 "liquidity_usd", "market_cap_usd", "volume_m5_usd", "buys_m5", "sells_m5"
                             )},
-                        } for row in rows if row.get("mint") in bucket]
+                        } for row in rows for event in events_by_mint.get(row.get("mint"), ())]
                         if snapshots:
                             stored = await supabase_request("POST", "rpc/sniper_first_launch_buy_snapshot_batch", payload={"p_rows": snapshots})
                             FEED_STATE["firstBuyAggregatorSnapshots"] = int(FEED_STATE.get("firstBuyAggregatorSnapshots", 0)) + int(stored or 0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                for item in original_items:
+                    release_first_buy_claim(item)
                 FEED_STATE["firstBuyCaptureErrors"] = int(FEED_STATE.get("firstBuyCaptureErrors", 0)) + 1
                 log.warning("[Sniper] First-buy capture or enrichment unavailable (%s)", type(exc).__name__)
             finally:
@@ -735,15 +802,132 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return True
         signal = capture.first_buy(event)
         if signal is not None:
+            trade = signal.get("trade") or {}
+            launch = signal.get("launch") or {}
+            if trade.get("orderVerified") is True and launch.get("orderVerified") is True:
+                FEED_STATE["firstBuyOrderVerified"] = int(FEED_STATE.get("firstBuyOrderVerified", 0)) + 1
+            else:
+                FEED_STATE["firstBuyOrderMetadataMissing"] = int(FEED_STATE.get("firstBuyOrderMetadataMissing", 0)) + 1
+            if not (trade.get("coverageComplete") is True and launch.get("coverageComplete") is True):
+                FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
             try:
-                first_buy_queue.put_nowait(signal)
+                first_buy_history_queue.put_nowait(signal)
             except asyncio.QueueFull:
-                # Never promote another purchase after queue loss.
-                FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
+                # Release only this exact in-memory claim; a later trade can trigger
+                # another bounded history check, which still searches from launch.
+                release_first_buy_claim(signal)
+                FEED_STATE["firstBuyHistoryQueueDrops"] = int(FEED_STATE.get("firstBuyHistoryQueueDrops", 0)) + 1
         wanted = capture.raw_wanted(event.get("mint"))
         if not wanted:
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
         return wanted
+
+    def release_first_buy_claim(signal):
+        trade = signal.get("trade") if isinstance(signal, dict) else None
+        if not isinstance(trade, dict):
+            return
+        mint = str(trade.get("mint") or "")
+        trader = str(trade.get("trader") or "")
+        key = (mint, trader)
+        claim = capture.first.get(key)
+        event_key = (str(trade.get("signature") or ""), int(trade.get("eventIndex", 0) or 0))
+        if claim is not None and claim[0] == event_key:
+            capture.first.pop(key, None)
+
+    first_buy_history_mint_windows = {}
+
+    async def first_buy_history_worker():
+        # One serial worker; the verifier caps each wallet check at 9 RPC calls
+        # and paces all RPC requests at 2 per second. A mint gets at most 8 wallet checks per minute.
+        # No history work is done in the trade hot path.
+        while True:
+            signal = await first_buy_history_queue.get()
+            claim_to_release = signal
+            try:
+                if not capture.enabled or not launch_enabled.is_set():
+                    release_first_buy_claim(signal)
+                    continue
+                launch = dict(signal.get("launch") or {})
+                trade = dict(signal.get("trade") or {})
+                mint_key = str(launch.get("mint") or "")
+                now_mono = time.monotonic()
+                if mint_key not in first_buy_history_mint_windows and len(first_buy_history_mint_windows) >= 4096:
+                    first_buy_history_mint_windows.pop(next(iter(first_buy_history_mint_windows)))
+                window = first_buy_history_mint_windows.setdefault(mint_key, [])
+                window[:] = [stamp for stamp in window if now_mono - stamp < 60.0]
+                if len(window) >= 8:
+                    release_first_buy_claim(signal)
+                    FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
+                    FEED_STATE["firstBuyHistoryLastError"] = "mint_history_budget_exhausted"
+                    continue
+                window.append(now_mono)
+                FEED_STATE["firstBuyHistoryChecks"] = int(FEED_STATE.get("firstBuyHistoryChecks", 0)) + 1
+                async with ClientSession(timeout=ClientTimeout(total=90, connect=5)) as session:
+                    result = await verify_first_buy_history(
+                        launch, session,
+                        through_signature=str(trade.get("signature") or ""),
+                        target_trader=str(trade.get("trader") or ""),
+                        state=FEED_STATE,
+                    )
+                if result.get("complete") is not True:
+                    release_first_buy_claim(signal)
+                    FEED_STATE["firstBuyCoverageIncomplete"] = int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) + 1
+                    continue
+                FEED_STATE["firstBuyHistoryLastError"] = None
+                launch_order = result.get("launch_order") or {}
+                stored_launch = capture.launches.get(str(launch.get("mint") or ""))
+                if not isinstance(stored_launch, dict):
+                    release_first_buy_claim(signal)
+                    continue
+                stored_launch.update({
+                    "slot": launch_order.get("slot"),
+                    "transactionIndex": launch_order.get("transactionIndex"),
+                    "eventIndex": launch_order.get("eventIndex", 0),
+                    "eventAt": launch_order.get("eventAt", stored_launch.get("eventAt")),
+                    "orderVerified": True,
+                    "coverageComplete": True,
+                })
+                events = result.get("events") or []
+                if not events:
+                    FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
+                    continue
+                # The verifier returns the wallet's chronologically earliest BUY
+                # from launch through the observed transaction, not merely the
+                # first event received by a websocket.
+                verified = events[0]
+                verified["coverageComplete"] = True
+                final_signal = capture.first_buy(verified)
+                if final_signal is None:
+                    wallet_key = (mint_key, str(verified.get("trader") or ""))
+                    claim = capture.first.get(wallet_key)
+                    if (claim is not None
+                            and claim[0] == (str(verified.get("signature") or ""), int(verified.get("eventIndex", 0) or 0))
+                            and claim[1].get("orderVerified") is True
+                            and claim[1].get("coverageComplete") is True):
+                        final_signal = {"launch": dict(stored_launch), "trade": dict(claim[1])}
+                if final_signal is None:
+                    release_first_buy_claim(signal)
+                    FEED_STATE["firstBuyHistoryNoTargetBuy"] = int(FEED_STATE.get("firstBuyHistoryNoTargetBuy", 0)) + 1
+                    continue
+                claim_to_release = final_signal
+                try:
+                    first_buy_queue.put_nowait(final_signal)
+                    FEED_STATE["firstBuyHistoryVerified"] = int(FEED_STATE.get("firstBuyHistoryVerified", 0)) + 1
+                    FEED_STATE["firstBuyCoverageIncomplete"] = max(
+                        0, int(FEED_STATE.get("firstBuyCoverageIncomplete", 0)) - 1
+                    )
+                except asyncio.QueueFull:
+                    release_first_buy_claim(claim_to_release)
+                    FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                release_first_buy_claim(claim_to_release)
+                FEED_STATE["firstBuyHistoryIncomplete"] = int(FEED_STATE.get("firstBuyHistoryIncomplete", 0)) + 1
+                FEED_STATE["firstBuyHistoryLastError"] = type(exc).__name__
+                log.warning("[Sniper] First-buy history verification failed (%s)", type(exc).__name__)
+            finally:
+                first_buy_history_queue.task_done()
 
     async def live_position_subscription_worker():
         # Position prices/SELL protection are independent of entry-source switches.
@@ -1694,6 +1878,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_trade_mark_worker(), name="sniper-live-trade-price-marks"
         )
         application["sniper_first_buy_capture_task"] = asyncio.create_task(first_buy_capture_worker())
+        application["sniper_first_buy_history_task"] = asyncio.create_task(
+            first_buy_history_worker(), name="sniper-first-buy-history-verifier"
+        )
         application["sniper_live_position_subscription_task"] = asyncio.create_task(live_position_subscription_worker())
         application["sniper_trade_batch_persist_task"] = asyncio.create_task(
             _batch_persist_worker(trade_event_queue, "sniper_trade_upsert_batch", "trade"),
@@ -1995,6 +2182,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "firstBuyAggregatorSnapshots": FEED_STATE.get("firstBuyAggregatorSnapshots", 0),
                     "firstBuyCaptureErrors": FEED_STATE.get("firstBuyCaptureErrors", 0),
                     "firstBuyQueueDrops": FEED_STATE.get("firstBuyQueueDrops", 0),
+                    "firstBuyOrderVerified": FEED_STATE.get("firstBuyOrderVerified", 0),
+                    "firstBuyOrderMetadataMissing": FEED_STATE.get("firstBuyOrderMetadataMissing", 0),
+                    "firstBuyCoverageIncomplete": FEED_STATE.get("firstBuyCoverageIncomplete", 0),
                     "marketTicksFiltered": FEED_STATE.get("marketTicksFiltered", 0),
                     "shrineTradePersistEwmaMs": FEED_STATE.get("shrineTradePersistEwmaMs"),
                     "shrineTradeFresh15": FEED_STATE.get("shrineTradeFresh15"),

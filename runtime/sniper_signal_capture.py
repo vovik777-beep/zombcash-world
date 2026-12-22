@@ -14,12 +14,12 @@ MAX_TRACKED = 4096
 
 
 class SignalCapturePolicy:
-    """First external BUY for new launches; short raw window only for active DEX and positions.
+    """First independent BUY per wallet and mint; bounded capture for new launches.
 
-    The mode is enabled by a database-backed deployment flag. A restart may
-    rediscover a mint; the server uses a one-per-mint idempotency key.
-    A small first purchase consumes the first-buy signal too, so a later
-    purchase is never misrepresented as the first one.
+    Each wallet's earliest BUY is a separate signal. A small first purchase
+    consumes that wallet's claim; another wallet may still produce its own
+    first-entry signal for the same mint. Canonical ordering may replace a
+    later observation, but unknown ordering never promotes a later buy.
     """
     def __init__(self, state, source_enabled, *, now_ms=None):
         self.state = state
@@ -63,10 +63,24 @@ class SignalCapturePolicy:
                 or not now - LAUNCH_MAX_AGE_MS <= observed <= now + 2_000
                 or not self._source_on(launch)):
             return False
-        # Never reset an observed first-buy claim on a duplicate launch from another provider.
-        if mint not in self.launches:
+        # A duplicate create may enrich canonical order metadata, but never
+        # replace the original creator/source identity or claim completeness by inference.
+        current = self.launches.get(mint)
+        if current is None:
             self._put(self.launches, mint, dict(launch))
-        return mint not in self.first
+        elif current.get("creator") == creator:
+            if (launch.get("orderVerified") is True
+                    and current.get("orderVerified") is not True):
+                current.update({
+                    key: launch.get(key) for key in
+                    ("slot", "transactionIndex", "eventIndex", "orderVerified", "coverageComplete")
+                })
+            elif (launch.get("orderVerified") is True
+                  and launch.get("coverageComplete") is True
+                  and current.get("orderVerified") is True):
+                current["coverageComplete"] = True
+        # Keep the launch subscription alive for other wallets' first buys.
+        return True
 
     def add_dex(self, mint, source="dexscreener_active"):
         if not self.enabled:
@@ -93,7 +107,7 @@ class SignalCapturePolicy:
         if self._position(mint) or self._dex_active(mint):
             return True
         launch = self.launches.get(mint)
-        return bool(launch and mint not in self.first and self._source_on(launch)
+        return bool(launch and self._source_on(launch)
                     and self.now_ms() - int(launch["eventAt"]) <= LAUNCH_MAX_AGE_MS)
 
     def raw_wanted(self, mint):
@@ -105,12 +119,58 @@ class SignalCapturePolicy:
             return None
         mint = str(event.get("mint") or "")
         launch = self.launches.get(mint)
-        if not launch or not self._source_on(launch) or mint in self.first:
+        if not launch or not self._source_on(launch):
             return None
         if event.get("side") != "buy" or not MINT_RE.fullmatch(str(event.get("trader") or "")):
             return None
         if event["trader"] == launch["creator"] or not event.get("signature"):
             return None
+        try:
+            event_index = int(event.get("eventIndex", 0))
+            if event_index < 0:
+                return None
+        except (TypeError, ValueError, OverflowError):
+            return None
+        # The claim is scoped to the buyer wallet, not globally to the mint.
+        wallet_key = (mint, str(event["trader"]))
+        event_key = (str(event["signature"]), event_index)
+        existing = self.first.get(wallet_key)
+        if existing is not None:
+            existing_key, existing_event = existing
+            if event_key == existing_key:
+                # The same on-chain event may arrive from a second provider with
+                # stronger order/coverage metadata; let the durable RPC enrich it.
+                if (event.get("orderVerified") is True and
+                        (existing_event.get("orderVerified") is not True
+                         or (event.get("coverageComplete") is True
+                             and existing_event.get("coverageComplete") is not True))):
+                    pass
+                else:
+                    return None
+            else:
+                def order_key(value):
+                    try:
+                        if value.get("orderVerified") is not True:
+                            return None
+                        return (
+                            int(value["slot"]), int(value["transactionIndex"]),
+                            int(value.get("eventIndex", 0)),
+                        )
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        return None
+                old_order, new_order = order_key(existing_event), order_key(event)
+                history_proven = (
+                    event.get("historyVerified") is True
+                    and event.get("coverageComplete") is True
+                    and new_order is not None
+                )
+                if new_order is None:
+                    return None
+                if old_order is None:
+                    if not history_proven:
+                        return None
+                elif new_order >= old_order:
+                    return None
         try:
             event_at = int(event["eventAt"])
             now = self.now_ms()
@@ -121,6 +181,6 @@ class SignalCapturePolicy:
                 or not now - FIRST_BUY_MAX_AGE_MS <= event_at <= now + 2_000
                 or not int(launch["eventAt"]) <= event_at <= int(launch["eventAt"]) + LAUNCH_MAX_AGE_MS):
             return None
-        self._put(self.first, mint, str(event["signature"]))
+        self._put(self.first, wallet_key, (event_key, dict(event)))
         return {"launch": dict(launch), "trade": dict(event)}
 

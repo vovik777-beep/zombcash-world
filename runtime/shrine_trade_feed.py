@@ -377,6 +377,14 @@ def shrine_market_cap_sol(payload, quote, sol_amount, quote_price=None, total_su
     return None
 
 
+def _nonnegative_event_index(value):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
 def normalize_shrine_new_token(payload, now_ms=None):
     """Use only actual PUMPFUN creates with verified identity and human-unit supply."""
     if not isinstance(payload, dict) or str(payload.get("protocol") or "").upper() != "PUMPFUN":
@@ -402,6 +410,15 @@ def normalize_shrine_new_token(payload, now_ms=None):
             "symbol": str(payload.get("symbol") or "TOKEN")[:24],
             "uri": str(payload.get("uri") or "")[:512] or None,
             "eventType": "create", "eventAt": observed,
+            "slot": _nonnegative_event_index(payload.get("slot")),
+            "transactionIndex": _nonnegative_event_index(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))),
+            "eventIndex": _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) or 0,
+            "orderVerified": (
+                _nonnegative_event_index(payload.get("slot")) is not None
+                and _nonnegative_event_index(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))) is not None
+                and _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) is not None
+            ),
+            "coverageComplete": payload.get("coverageComplete") is True,
             "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
         },
     }
@@ -512,6 +529,15 @@ def normalize_shrine_trade(payload, quote_mint=None, sol_usd_price=None, pump_us
         "vSolInBondingCurve": None,
         "vTokensInBondingCurve": None,
         "eventAt": int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp),
+        "eventIndex": _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) or 0,
+        "slot": _nonnegative_event_index(payload.get("slot")),
+        "transactionIndex": _nonnegative_event_index(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))),
+        "orderVerified": (
+            _nonnegative_event_index(payload.get("slot")) is not None
+            and _nonnegative_event_index(payload.get("transactionIndex", payload.get("transaction_index", payload.get("txIndex")))) is not None
+            and _nonnegative_event_index(payload.get("eventIndex", payload.get("event_index", payload.get("instructionIndex")))) is not None
+        ),
+        "coverageComplete": payload.get("coverageComplete") is True,
         "trader": str(payload.get("wallet") or "")[:64] or None,
         "source": "shrine",
     }
