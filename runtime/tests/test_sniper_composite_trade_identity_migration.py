@@ -17,7 +17,7 @@ class CompositeTradeIdentityMigrationTests(unittest.TestCase):
 
     def test_trade_identity_is_signature_mint_and_event_index(self):
         self.assertIn("ADD COLUMN IF NOT EXISTS event_index integer NOT NULL DEFAULT 0", self.sql)
-        self.assertIn("DROP INDEX IF EXISTS sniper.token_trades_signature_key", self.sql)
+        self.assertIn("DROP CONSTRAINT IF EXISTS token_trades_signature_key", self.sql)
         self.assertIn(
             "CREATE UNIQUE INDEX IF NOT EXISTS token_trades_event_identity_key",
             self.sql,
