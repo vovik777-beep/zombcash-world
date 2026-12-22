@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import inspect
 import re
 import math
 import os
@@ -1637,7 +1638,7 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
 async def _run_priority_live_sell(supabase_request, *, emergency=False, **kwargs):
     """Promote confirmed flash-dump exits above ordinary SELL and BUY traffic."""
     priority_context = getattr(supabase_request, "priority_context", None)
-    if callable(priority_context):
+    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
         async with priority_context("emergency_sell" if emergency else "sell"):
             return await _submit_live_sell_in_chunks(supabase_request, **kwargs)
     return await _submit_live_sell_in_chunks(supabase_request, **kwargs)
@@ -2229,7 +2230,7 @@ LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared
 async def _run_priority_live_entry_candidates(supabase_request, **kwargs):
     """Run BUY preparation below SELL while preserving inherited task priority."""
     priority_context = getattr(supabase_request, "priority_context", None)
-    if callable(priority_context):
+    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
         async with priority_context("buy"):
             return await process_live_entry_candidates(supabase_request, **kwargs)
     return await process_live_entry_candidates(supabase_request, **kwargs)
@@ -2373,7 +2374,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
 async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc, unknown_sell_orders=None):
     """Run exit readiness and position processing ahead of ordinary DB work."""
     priority_context = getattr(supabase_request, "priority_context", None)
-    if callable(priority_context):
+    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
         async with priority_context("sell"):
             missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
             if missing:
