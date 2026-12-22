@@ -13,7 +13,6 @@ from urllib.parse import quote
 from aiohttp import ClientSession, ClientTimeout
 
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
-from smart_money_neon_ingest import enqueue_smart_money_candidate
 from sniper_lp_guard import LP_GUARD, CONVENTIONAL_DEX
 from smart_money_shadow_policy import evaluate_shadow_exit
 
@@ -363,8 +362,6 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
     enriched = []
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         enriched = [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
-        for candidate in enriched:
-            enqueue_smart_money_candidate(candidate)
         return enriched
     for offset in range(0, len(mints), 25):
         batch = mints[offset:offset + 25]
@@ -425,8 +422,6 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS):
         if mint not in existing_mints and any(key.startswith('gmgn_') for key in bucket[mint]['sources']):
             enriched.append(_gmgn_fallback_candidate(mint, bucket[mint]))
             existing_mints.add(mint)
-    for candidate in enriched:
-        enqueue_smart_money_candidate(candidate)
     return enriched
 
 
