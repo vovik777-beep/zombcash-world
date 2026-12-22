@@ -40,6 +40,156 @@ SOL_MINT = "So11111111111111111111111111111111111111112"
 # configured Helius/public read-only fallback handle reconciliation.
 _QUICKNODE_COOLDOWN_UNTIL = 0.0
 _QUICKNODE_COOLDOWN_SECONDS = 60.0
+# PublicNode's documented Solana HTTP gateway supports read RPC and signed
+# transaction relay. Foundation public RPC remains read-only.
+_PUBLICNODE_RPC = "https://solana-rpc.publicnode.com"
+_PROVIDER_COOLDOWN_UNTIL = {}
+
+
+def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None):
+    helius = explicit_primary or os.getenv("HELIUS_RPC_URL", "").strip()
+    quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
+    quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+    publicnode = os.getenv("PUBLICNODE_SOLANA_RPC_URL", _PUBLICNODE_RPC).strip()
+    candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+                  (publicnode, {}, "publicnode")]
+    if reserve_first:
+        candidates = [candidates[2], candidates[1], candidates[0]]
+    if not broadcast:
+        candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
+    result = []
+    seen = set()
+    now = time.monotonic()
+    for url, headers, name in candidates:
+        if not url.startswith("https://") or url in seen:
+            continue
+        if now < _PROVIDER_COOLDOWN_UNTIL.get(name, 0):
+            continue
+        if name == "quicknode" and now < _QUICKNODE_COOLDOWN_UNTIL:
+            continue
+        seen.add(url)
+        result.append((url, headers, name))
+    return result
+
+
+def _rpc_outage(status, body):
+    error = body.get("error") if isinstance(body, dict) else None
+    message = str(error.get("message", "")) if isinstance(error, dict) else ""
+    msg = message.lower()
+    if status in (401, 402, 403, 408, 429) or status >= 500:
+        return True
+    return bool(isinstance(error, dict) and (
+        str(error.get("code")) in {"-32005", "-32429"} or
+        any(x in msg for x in ("rate limit", "too many requests", "quota", "out of credits", "credit limit",
+                               "credits exhausted", "daily request limit", "monthly request limit"))
+    ))
+
+
+def _cooldown_provider(name, status=None, body=None, retry_after=None):
+    global _QUICKNODE_COOLDOWN_UNTIL
+    err = body.get("error") if isinstance(body, dict) else None
+    message = str(err.get("message", "")) if isinstance(err, dict) else ""
+    lower = message.lower()
+    delay = 60.0 if status is None or status >= 500 else 300.0
+    if retry_after is not None:
+        try:
+            delay = max(delay, min(float(retry_after), 3600.0))
+        except (TypeError, ValueError):
+            pass
+    if "daily request limit" in lower:
+        now_epoch = time.time()
+        delay = max(delay, ((int(now_epoch) // 86400) + 1) * 86400 - now_epoch)
+    elif "quota" in lower or "credits" in lower or "credit limit" in lower or status == 402:
+        delay = max(delay, 3600.0)
+    now = time.monotonic()
+    previous = _PROVIDER_COOLDOWN_UNTIL.get(name, 0)
+    _PROVIDER_COOLDOWN_UNTIL[name] = max(previous, now + delay)
+    if name == "quicknode":
+        _QUICKNODE_COOLDOWN_UNTIL = max(_QUICKNODE_COOLDOWN_UNTIL, now + delay)
+    if previous <= now:
+        log.warning("Solana RPC cooling down provider=%s http=%s seconds=%.0f", name, status, delay)
+
+
+async def _rpc_response_once(session, url, headers, payload, *, deadline):
+    async def call():
+        kwargs = {"json": payload}
+        if headers:
+            kwargs["headers"] = headers
+        async with session.post(url, **kwargs) as response:
+            status = response.status
+            retry_after = response.headers.get("Retry-After") if hasattr(response, "headers") else None
+            try:
+                body = await response.json(content_type=None)
+            except Exception:
+                body = None
+            return status, body, retry_after
+    return await asyncio.wait_for(call(), timeout=deadline)
+
+
+async def _send_signed_rpc(session, payload, signature, *, exclude=()):
+    """Relay exactly the same signed transaction on provider outage.
+
+    A rejected preflight after an ambiguous relay is NOT proof of failure.
+    Never rebuild here; return an inconclusive response for reconciliation.
+    """
+    if payload.get("method") != "sendTransaction":
+        raise LiveExecutionError("invalid_signed_rpc_method")
+    transaction = VersionedTransaction.from_bytes(base64.b64decode(payload["params"][0], validate=True))
+    if not transaction.signatures or str(transaction.signatures[0]) != signature:
+        raise LiveExecutionError("signed_transaction_signature_mismatch")
+    ambiguous = False
+    last_provider = "none"
+    # At most three attempts with the same signature; no public foundation
+    # endpoint, no re-signing, and no retry on a definitive program error.
+    for url, headers, name in _rpc_providers(broadcast=True):
+        if name in exclude:
+            continue
+        last_provider = name
+        try:
+            status, body, retry_after = await _rpc_response_once(
+                session, url, headers, payload, deadline=4.0)
+        except Exception:
+            _cooldown_provider(name)
+            ambiguous = True
+            continue
+        if _rpc_outage(status, body):
+            _cooldown_provider(name, status, body, retry_after)
+            ambiguous = True
+            continue
+        if status == 200 and isinstance(body, dict) and not body.get("error"):
+            if body.get("result") == signature:
+                return status, body, name
+            # A mismatched signature is unsafe; do not mark terminal success.
+            ambiguous = True
+            continue
+        if not isinstance(body, dict):
+            ambiguous = True
+            _cooldown_provider(name, status, body, retry_after)
+            continue
+        if ambiguous:
+            return 503, None, name
+        return status, body, name
+    return 503, None, last_provider
+
+
+async def _simulate_signed_rpc(session, payload, rpc_url):
+    """Maintain the mandatory BUY cost check on the best available execution RPC."""
+    for url, headers, name in _rpc_providers(broadcast=True, explicit_primary=rpc_url):
+        try:
+            status, body, retry_after = await _rpc_response_once(
+                session, url, headers, payload, deadline=1.7)
+        except Exception:
+            _cooldown_provider(name)
+            continue
+        if _rpc_outage(status, body):
+            _cooldown_provider(name, status, body, retry_after)
+            continue
+        if status == 200 and isinstance(body, dict) and not body.get("error"):
+            return body
+        # If the provider returns a valid RPC error, do not treat it as a
+        # successful simulation. Try a separate execution provider only.
+    raise LiveExecutionError("pump_buy_cost_check_unavailable")
+
 
 
 class LiveExecutionDisabled(RuntimeError):
@@ -67,27 +217,14 @@ def classify_signature_status(status: Any) -> str | None:
 
 
 async def _solana_rpc_call(method: str, params: list) -> Any:
-    """Read RPC with Helius primary and optional QuickNode fallback.
+    """Read through PublicNode first; use Helius credits only when needed.
 
-    Null transaction lookups and empty signature histories are checked against
-    each configured read provider. Broadcasts never use this helper.
+    Null transaction lookups and empty signature histories remain inconclusive.
+    Foundation mainnet is a read-only last resort; broadcasts are separate.
     """
-    providers = []
-    helius = os.getenv("HELIUS_RPC_URL", "").strip()
-    quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
-    quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
-    if helius.startswith("https://"):
-        providers.append((helius, {}, "helius"))
-    global _QUICKNODE_COOLDOWN_UNTIL
-    if quicknode.startswith("https://") and quicknode_token:
-        if time.monotonic() >= _QUICKNODE_COOLDOWN_UNTIL:
-            providers.append((quicknode, {"x-token": quicknode_token}, "quicknode"))
-        else:
-            log.info("Solana RPC provider skipped provider=quicknode reason=rate_limit_cooldown")
-    # Public Solana mainnet RPC is a read-only last resort for reconciliation
-    # and balance lookups. Transaction broadcasts use their separate, guarded
-    # path and can never fall back to this endpoint.
-    providers.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
+    if method == "sendTransaction":
+        raise LiveExecutionError("read_rpc_cannot_broadcast")
+    providers = _rpc_providers(reserve_first=True)
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
@@ -95,37 +232,12 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     async with ClientSession(timeout=timeout) as session:
         for rpc_url, headers, provider_name in providers:
             try:
-                async with session.post(rpc_url, json=payload, headers=headers) as response:
-                    http_status = response.status
-                    retry_after = response.headers.get("Retry-After")
-                    data = await response.json(content_type=None)
-                rpc_error = data.get("error") if isinstance(data, dict) else None
-                rpc_message = str(rpc_error.get("message") or "") if isinstance(rpc_error, dict) else ""
-                if http_status == 429 and provider_name == "quicknode":
-                    cooldown = _QUICKNODE_COOLDOWN_SECONDS
-                    if "daily request limit" in rpc_message.lower():
-                        now_epoch = time.time()
-                        cooldown = max(cooldown, ((int(now_epoch) // 86400) + 1) * 86400 - now_epoch)
-                    else:
-                        try:
-                            if retry_after:
-                                cooldown = max(cooldown, min(900.0, float(retry_after)))
-                        except (TypeError, ValueError):
-                            pass
-                    _QUICKNODE_COOLDOWN_UNTIL = time.monotonic() + cooldown
+                http_status, data, retry_after = await _rpc_response_once(
+                    session, rpc_url, headers, payload, deadline=3.0)
+                if _rpc_outage(http_status, data):
+                    _cooldown_provider(provider_name, http_status, data, retry_after)
+                    continue
                 if http_status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
-                    rpc_code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
-                    # Never log endpoint URLs, auth headers, or response bodies wholesale.
-                    log.warning(
-                        "Solana RPC provider failed provider=%s method=%s http=%s rpc_code=%s rpc_message=%s",
-                        provider_name, method, http_status, rpc_code,
-                        re.sub(r"\s+", " ", rpc_message)[:180],
-                    )
-                    if http_status == 429 and provider_name == "quicknode":
-                        log.warning(
-                            "QuickNode read requests paused for %.0fs after HTTP 429; using read-only fallback",
-                            cooldown,
-                        )
                     continue
                 successful_response = True
                 last_result = data.get("result")
@@ -135,14 +247,11 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     and isinstance(last_result.get("value"), list)
                     and all(item is None for item in last_result["value"])
                 )
-                if last_result is None or empty_history:
+                if last_result is None or empty_history or (method == "getSignaturesForAddress" and last_result == []):
                     continue
-                if provider_name != "helius":
-                    log.info("Solana read RPC failover succeeded provider=%s method=%s", provider_name, method)
                 return last_result
-            except Exception as exc:
-                log.warning("Solana RPC provider failed provider=%s method=%s error=%s",
-                            provider_name, method, type(exc).__name__)
+            except Exception:
+                _cooldown_provider(provider_name)
     if successful_response:
         return last_result
     raise LiveExecutionError("solana_rpc_request_inconclusive")
@@ -301,7 +410,7 @@ def live_execution_ready() -> bool:
     # Actual arming also requires database health and SNIPER_LIVE_TRADING_ENABLED.
     rpc_url = os.getenv("HELIUS_RPC_URL", "").strip()
     trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", "https://pumpportal.fun/api/trade-local").strip()
-    return rpc_url.startswith("https://") and trade_url.startswith("https://")
+    return rpc_url.startswith("https://") and trade_url.startswith("https://") and bool(_rpc_providers(broadcast=True))
 
 
 def _positive_amount(value: Any, name: str) -> float:
@@ -2026,12 +2135,7 @@ async def _broadcast_signed_transaction_via_rpc(
     timeout = ClientTimeout(total=20, connect=5)
     try:
         async with ClientSession(timeout=timeout) as session:
-            async with session.post(rpc_url, json=payload) as response:
-                http_status = response.status
-                try:
-                    result = await response.json(content_type=None)
-                except Exception:
-                    result = None
+            http_status, result, _execution_provider = await _send_signed_rpc(session, payload, signature)
     except Exception as exc:
         log.warning("%s signed transaction broadcast outcome unknown mint=%s error=%s", provider, mint, type(exc).__name__)
         return {"signature": signature, "status": "unknown", "errorCode": provider + "_broadcast_outcome_unknown", "side": side, "mint": mint}
@@ -2349,10 +2453,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             "jsonrpc": "2.0", "id": 1, "method": "simulateTransaction",
             "params": [base64.b64encode(signed_bytes).decode("ascii"), config],
         }
-        async with session.post(rpc_url, json=payload) as response:
-            if response.status != 200:
-                raise LiveExecutionError("pump_buy_cost_check_unavailable")
-            result = await response.json(content_type=None)
+        result = await _simulate_signed_rpc(session, payload, rpc_url)
         if not isinstance(result, dict) or result.get("error"):
             raise LiveExecutionError("pump_buy_cost_check_unavailable")
         value = (result.get("result") or {}).get("value")
@@ -2392,7 +2493,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
 
     started = time.perf_counter()
     try:
-        value = await asyncio.wait_for(simulate(), timeout=2.5)
+        value = await asyncio.wait_for(simulate(), timeout=5.5)
         account_keys = value.get("_pump_simulation_account_keys")
         program_rent = (
             await _pump_new_program_account_rent(value, account_keys)
@@ -2572,12 +2673,9 @@ async def execute_pumpportal_local_trade(
         }
         try:
             broadcast_started = time.perf_counter()
-            async with session.post(rpc_url, json=rpc_payload) as response:
-                response_status = response.status
-                try:
-                    rpc_result = await response.json(content_type=None)
-                except Exception:
-                    rpc_result = None
+            response_status, rpc_result, execution_provider = await _send_signed_rpc(
+                session, rpc_payload, local_signature
+            )
             primary_broadcast_ms = (time.perf_counter() - broadcast_started) * 1000
             log.info(
                 "Live execution phase=primary_send_rpc side=%s mint=%s http=%s elapsed_ms=%.1f",
@@ -2639,12 +2737,9 @@ async def execute_pumpportal_local_trade(
                                 {"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 3},
                             ],
                         }
-                        async with session.post(rpc_url, json=retry_payload) as retry_response:
-                            retry_http = retry_response.status
-                            try:
-                                retry_result = await retry_response.json(content_type=None)
-                            except Exception:
-                                retry_result = None
+                        retry_http, retry_result, execution_provider = await _send_signed_rpc(
+                            session, retry_payload, local_signature
+                        )
                         retry_error = retry_result.get("error") if isinstance(retry_result, dict) else None
                         if retry_http == 200 and not retry_error and isinstance(retry_result, dict) and retry_result.get("result"):
                             rpc_result = retry_result
@@ -2720,50 +2815,26 @@ async def execute_pumpportal_local_trade(
                         "Solana preflight rejected provider=helius code=-32002 err=%r failing_program=%s logs=%r",
                         details.get("err"), failing_program or "unknown", safe_logs,
                     )
-                    quicknode_url = os.getenv("QUICKNODE_RPC_URL", "").strip()
-                    quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
-                    if quicknode_url.startswith("https://") and quicknode_token:
-                        try:
-                            async with session.post(
-                                quicknode_url, json=rpc_payload, headers={"x-token": quicknode_token}
-                            ) as fallback_response:
-                                fallback_status = fallback_response.status
-                                try:
-                                    fallback_result = await fallback_response.json(content_type=None)
-                                except Exception:
-                                    fallback_result = None
-                            fallback_error = fallback_result.get("error") if isinstance(fallback_result, dict) else None
-                            if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
-                                rpc_result = fallback_result
-                                response_status = fallback_status
-                                used_quicknode = True
-                                log.info("Solana sendTransaction failover succeeded provider=quicknode after helius_preflight_rejection")
-                            else:
-                                fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
-                                fallback_data = fallback_error.get("data") if isinstance(fallback_error, dict) and isinstance(fallback_error.get("data"), dict) else {}
-                                fallback_logs = fallback_data.get("logs") if isinstance(fallback_data.get("logs"), list) else []
-                                fallback_safe_logs = [" ".join(x.split())[:240] for x in fallback_logs[-20:] if isinstance(x, str)]
-                                fallback_program = None
-                                for line in reversed(fallback_logs):
-                                    if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
-                                        fallback_program = line.split(" ", 2)[1][:64]
-                                        break
-                                log.warning(
-                                    "Solana preflight rejected provider=quicknode http=%s rpc_code=%s err=%r failing_program=%s logs=%r",
-                                    fallback_status, fallback_code, fallback_data.get("err"),
-                                    fallback_program or "unknown", fallback_safe_logs,
-                                )
-                                if fallback_status == 429 or fallback_status >= 500 or (fallback_status == 200 and not fallback_error):
-                                    return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
-                                raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
-                        except LiveExecutionError:
-                            raise
-                        except Exception as exc:
-                            # QuickNode request outcome is ambiguous; do not send again elsewhere.
-                            log.warning("QuickNode fallback broadcast outcome unknown (%s)", type(exc).__name__)
-                            return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
-                    else:
+                    # Original preflight was definitive. Try the same signed bytes with
+                    # another available provider, preserving ambiguity if any send times out.
+                    fallback_status, fallback_result, fallback_provider = await _send_signed_rpc(
+                        session, rpc_payload, local_signature, exclude=(execution_provider,)
+                    )
+                    fallback_error = fallback_result.get("error") if isinstance(fallback_result, dict) else None
+                    if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
+                        rpc_result = fallback_result
+                        rpc_error = None
+                        response_status = fallback_status
+                        used_quicknode = fallback_provider != "helius"
+                        log.info("Solana identical send failover accepted provider=%s after preflight rejection", fallback_provider)
+                    elif fallback_provider == "none":
                         raise LiveExecutionError("solana_transaction_rejected_-32002")
+                    elif fallback_status == 429 or fallback_status >= 500 or (fallback_status == 200 and not fallback_error):
+                        return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+                    else:
+                        fallback_code = fallback_error.get("code") if isinstance(fallback_error, dict) else None
+                        raise LiveExecutionError("solana_transaction_rejected_" + str(fallback_code or ("http_" + str(fallback_status))))
+
     
             if response_status == 429 or response_status >= 500:
                 return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
