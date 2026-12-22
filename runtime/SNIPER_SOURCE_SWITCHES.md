@@ -77,7 +77,7 @@ the original SQL New Launches candidate logic is retained. The DB schema may sta
 - History verification uses only the configured Helius HTTP RPC, falling back
   to the already configured QuickNode HTTP RPC. It makes at most 1 signature
   request plus 8 block requests per wallet check, runs one verifier at a time,
-  paces block requests by 500 ms, and permits at most 8 wallet checks per mint
+  paces all RPC requests by at least 500 ms, and permits at most 8 wallet checks per mint
   per rolling minute. No pagination loop, alternate key, paid source, or
   transaction submission is used.
 - Missing launch/target signatures, incomplete blocks, missing transaction
