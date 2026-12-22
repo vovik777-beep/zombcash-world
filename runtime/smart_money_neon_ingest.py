@@ -14,6 +14,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 log = logging.getLogger("zombcash.sniper.smart_money_ingest")
+
+# Hard stop: Neon is retained as a historical store; runtime ingestion is disabled.
+NEON_SMART_MONEY_RUNTIME_ENABLED = False
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 QUEUE_LIMIT = 5000
 BATCH_SIZE = 250
@@ -75,7 +78,9 @@ def normalize_observation(event: dict, source: str | None = None) -> dict | None
 
 
 def enqueue_smart_money_trade(event: dict, source: str | None = None) -> bool:
-    """Queue an observation without awaiting network or database work."""
+    """Disabled side-channel; preserve the caller's normal trade pipeline."""
+    if not NEON_SMART_MONEY_RUNTIME_ENABLED:
+        return False
     global _queue, _dropped
     normalized = normalize_observation(event, source)
     if normalized is None:
@@ -101,7 +106,9 @@ def _number_or_zero(value: Any) -> float:
 
 
 def enqueue_smart_money_candidate(row: dict) -> bool:
-    """Queue the latest bounded market snapshot used by existing copy eligibility gates."""
+    """Disabled side-channel; normal Discovery output remains unaffected."""
+    if not NEON_SMART_MONEY_RUNTIME_ENABLED:
+        return False
     global _candidate_queue, _candidate_dropped
     if not isinstance(row, dict):
         return False
@@ -167,7 +174,13 @@ ON CONFLICT (signature) DO NOTHING
 
 
 async def smart_money_neon_ingestion_worker(feed_state: dict) -> None:
-    """Drain bounded observations; retain failed batches in memory for retry."""
+    """Neon ingestion is hard-disabled; historical records remain untouched."""
+    if not NEON_SMART_MONEY_RUNTIME_ENABLED:
+        feed_state["smartMoneyIngestionStatus"] = "disabled_historical_only"
+        feed_state["smartMoneyIngestionQueue"] = 0
+        feed_state["smartMoneyIngestionCandidateQueue"] = 0
+        feed_state["smartMoneyIngestionPendingRetry"] = 0
+        return
     global _pool
     if os.getenv("SMART_MONEY_SHADOW_ENABLED", "true").strip().lower() in {"0", "false", "off", "no"}:
         feed_state["smartMoneyIngestionStatus"] = "disabled_by_config"
