@@ -324,7 +324,7 @@ async def process_live_entry_candidates(
             # one initial decision; LOCKED passes immediately, UNLOCKED blocks,
             # and every other result waits for the in-flight report before one
             # final decision. Only a verified UNLOCKED result blocks entry.
-            if route == "pump" or is_pumpfun_mint(mint):
+            if is_pumpfun_mint(mint):
                 lp_first_status = "pumpfun_bypass"
                 log.info("[Sniper][LPGuard] pumpfun_lp_check_skipped route=%s mint=%s", route, mint)
             else:
