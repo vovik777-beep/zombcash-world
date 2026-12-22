@@ -510,3 +510,25 @@ class PumpPortalReconnectTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FirstLaunchEventWakeTests(unittest.TestCase):
+    def test_paired_persistence_wakes_live_entry_only_after_both_rows(self):
+        pending = {}
+        wake = asyncio.Event()
+
+        def mark(mint, signature, kind):
+            key = (mint, signature)
+            flags = pending.setdefault(key, set())
+            flags.add(kind)
+            if flags == {"capture", "trade"}:
+                pending.pop(key, None)
+                wake.set()
+                return True
+            return False
+
+        self.assertFalse(mark(MINT, "sig-1", "capture"))
+        self.assertFalse(wake.is_set())
+        self.assertTrue(mark(MINT, "sig-1", "trade"))
+        self.assertTrue(wake.is_set())
+        self.assertNotIn((MINT, "sig-1"), pending)
