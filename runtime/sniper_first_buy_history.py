@@ -1,0 +1,192 @@
+"""Bounded, fail-closed Pump.fun first-buy history verification.
+
+Uses only the already configured Helius or QuickNode HTTP RPC. It does not
+submit transactions, inspect wallets' private data, or write to the database.
+Coverage is true only when the launch signature is found in a complete
+getSignaturesForAddress window and every slot in that window is decoded.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+from aiohttp import ClientTimeout
+from soi.sources.pumpfun import extract_trade_events
+from helius_standard_ws import (
+    _helius_rpc_url_from_env,
+    _quicknode_rpc_config_from_env,
+    _normalize_pumpfun_log_trade,
+)
+
+MAX_SIGNATURE_ROWS = 1000
+MAX_BLOCKS_PER_LAUNCH = 8
+MAX_HISTORY_RPC_REQUESTS_PER_LAUNCH = 1 + MAX_BLOCKS_PER_LAUNCH
+RPC_TIMEOUT_SECONDS = 8
+
+
+def _rpc_endpoint():
+    helius = _helius_rpc_url_from_env()
+    if helius:
+        return helius, "helius"
+    quicknode, _ws, _headers = _quicknode_rpc_config_from_env()
+    if quicknode:
+        return quicknode, "quicknode"
+    return None, None
+
+
+async def _rpc(session, url: str, method: str, params: list, request_id: int):
+    payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+    async with session.post(url, json=payload, timeout=ClientTimeout(total=RPC_TIMEOUT_SECONDS)) as response:
+        if response.status != 200:
+            raise RuntimeError(f"rpc_http_{response.status}")
+        body = await response.json(content_type=None)
+    if not isinstance(body, dict) or body.get("error") or "result" not in body:
+        raise RuntimeError("rpc_response_incomplete")
+    return body["result"]
+
+
+async def verify_first_buy_history(launch: dict[str, Any], session, *, state=None, now_ms=None):
+    """Return canonical independent BUY events only when the full launch window is covered.
+
+    RPC ceiling: one signatures request plus at most eight getBlock requests.
+    The launch transaction is located in its block; buys in that same transaction
+    are excluded because instruction-level create-vs-buy ordering is not proven.
+    """
+    state = state if isinstance(state, dict) else {}
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    mint = str(launch.get("mint") or "")
+    launch_signature = str(launch.get("signature") or "")
+    creator = str(launch.get("creator") or "")
+    if not mint or not launch_signature or not creator:
+        return {"complete": False, "events": [], "reason": "launch_identity_missing", "requests": 0}
+    url, provider = _rpc_endpoint()
+    if not url:
+        return {"complete": False, "events": [], "reason": "rpc_not_configured", "requests": 0}
+
+    requests = 0
+    try:
+        signatures = await _rpc(
+            session, url, "getSignaturesForAddress",
+            [mint, {"limit": MAX_SIGNATURE_ROWS, "commitment": "confirmed"}], 1,
+        )
+        requests += 1
+        if not isinstance(signatures, list) or not signatures:
+            raise RuntimeError("signature_history_empty")
+        launch_index = next(
+            (i for i, row in enumerate(signatures)
+             if isinstance(row, dict) and row.get("signature") == launch_signature),
+            None,
+        )
+        if launch_index is None:
+            raise RuntimeError("launch_signature_outside_history_window")
+        relevant = signatures[:launch_index + 1]
+        slots = sorted({
+            int(row["slot"]) for row in relevant
+            if isinstance(row, dict) and isinstance(row.get("slot"), int) and row["slot"] >= 0
+        })
+        if len(slots) == 0 or len(slots) > MAX_BLOCKS_PER_LAUNCH:
+            raise RuntimeError("history_slot_budget_exceeded")
+        if len(relevant) != len([row for row in relevant if isinstance(row, dict)
+                                 and isinstance(row.get("signature"), str)
+                                 and isinstance(row.get("slot"), int)]):
+            raise RuntimeError("signature_history_malformed")
+
+        blocks = {}
+        for slot in slots:
+            if requests >= MAX_HISTORY_RPC_REQUESTS_PER_LAUNCH:
+                raise RuntimeError("history_rpc_budget_exceeded")
+            block = await _rpc(
+                session, url, "getBlock",
+                [slot, {
+                    "commitment": "confirmed",
+                    "encoding": "json",
+                    "transactionDetails": "full",
+                    "rewards": False,
+                    "maxSupportedTransactionVersion": 0,
+                }],
+                requests + 1,
+            )
+            requests += 1
+            if not isinstance(block, dict) or not isinstance(block.get("transactions"), list):
+                raise RuntimeError("history_block_unavailable")
+            blocks[slot] = block
+
+        # Every address-history signature must be represented in its full block.
+        tx_by_signature = {}
+        for slot, block in blocks.items():
+            for tx_index, txrow in enumerate(block["transactions"]):
+                tx = txrow.get("transaction") if isinstance(txrow, dict) else None
+                sigs = tx.get("signatures") if isinstance(tx, dict) else None
+                if isinstance(sigs, list):
+                    for signature in sigs:
+                        if isinstance(signature, str):
+                            tx_by_signature[signature] = (slot, tx_index, txrow)
+        for row in relevant:
+            if row["signature"] not in tx_by_signature:
+                raise RuntimeError("history_transaction_missing_from_block")
+
+        launch_loc = tx_by_signature.get(launch_signature)
+        if launch_loc is None:
+            raise RuntimeError("launch_transaction_missing_from_block")
+        launch_slot, launch_tx_index, _launch_tx = launch_loc
+
+        # Ensure the address history is a contiguous newest-to-launch window.
+        # If the provider truncated the page before the launch event, the check above
+        # fails; if any relevant transaction is absent from a block, it fails too.
+        found = []
+        for row in relevant:
+            signature = row["signature"]
+            slot, tx_index, txrow = tx_by_signature[signature]
+            if (slot, tx_index) <= (launch_slot, launch_tx_index):
+                continue
+            meta = txrow.get("meta") if isinstance(txrow, dict) else None
+            if not isinstance(meta, dict):
+                raise RuntimeError("history_transaction_meta_missing")
+            if meta.get("err") is not None:
+                continue
+            logs = meta.get("logMessages")
+            if not isinstance(logs, list):
+                raise RuntimeError("history_transaction_logs_missing")
+            trade_events = extract_trade_events(logs)
+            mint_events = [event for event in trade_events if event.get("mint") == mint]
+            for event_index, event in enumerate(mint_events):
+                if event.get("is_buy") is not True:
+                    continue
+                trader = str(event.get("user") or "")
+                if not trader or trader == creator:
+                    continue
+                normalized = _normalize_pumpfun_log_trade(
+                    event, mint, signature, event_index
+                )
+                if not normalized:
+                    raise RuntimeError("history_trade_decode_failed")
+                normalized.update({
+                    "slot": slot,
+                    "transactionIndex": tx_index,
+                    "orderVerified": True,
+                    "coverageComplete": True,
+                    # Keep candidate freshness tied to capture time; on-chain order
+                    # comes exclusively from slot/transaction/event indices.
+                    "eventAt": now_ms,
+                    "source": "helius_first_buy_history",
+                })
+                found.append(normalized)
+
+        found.sort(key=lambda event: (
+            int(event["slot"]), int(event["transactionIndex"]), int(event["eventIndex"])
+        ))
+        state["firstBuyHistoryRpcRequests"] = int(state.get("firstBuyHistoryRpcRequests", 0)) + requests
+        state["firstBuyHistoryLastProvider"] = provider
+        return {"complete": True, "events": found, "reason": None, "requests": requests,
+                "launch_order": {
+                    "slot": launch_slot, "transactionIndex": launch_tx_index,
+                    "eventIndex": int(launch.get("eventIndex", 0) or 0),
+                }}
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        state["firstBuyHistoryRpcRequests"] = int(state.get("firstBuyHistoryRpcRequests", 0)) + requests
+        state["firstBuyHistoryIncomplete"] = int(state.get("firstBuyHistoryIncomplete", 0)) + 1
+        state["firstBuyHistoryLastError"] = type(exc).__name__
+        return {"complete": False, "events": [], "reason": type(exc).__name__, "requests": requests}
