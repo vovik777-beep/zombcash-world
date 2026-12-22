@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import (_remember, _gmgn_fallback_candidate, _enrich_candidates,\n    _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources,\n    _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events)
+from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events
 
 
 def test_remember_stamps_each_source_observation_independently():
