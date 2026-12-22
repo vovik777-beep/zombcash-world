@@ -1341,7 +1341,7 @@ async def soi_public_report(request):
 
 
 async def health(request):
-    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot()})
+    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot(), "supabasePriority": _SUPABASE_REQUEST_GATE.snapshot()})
 
 
 async def radar(request):
