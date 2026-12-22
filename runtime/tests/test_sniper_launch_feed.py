@@ -11,6 +11,7 @@ from sniper_launch_feed import (
     _normalize_pumpdev_trade_event,
     _normalize_pumpportal_trade_event,
     _pumpdev_effective_api_key,
+    PumpDevTradeHealth,
     _pumpdev_pending_add,
     _pumpdev_pending_take,
     _pumpdev_safe_subscription_limit,
@@ -345,6 +346,37 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertIn("await launch_enabled.wait()", worker)
         self.assertIn('os.getenv("PUMPDEV_API_KEY", "")', worker)
         self.assertIn("backoff = min(backoff * 2, 300)", worker)
+
+class PumpDevTradeHealthTests(unittest.TestCase):
+    def test_acknowledgements_are_not_trades_and_silence_is_reversible(self):
+        health = PumpDevTradeHealth()
+        self.assertFalse(health.evaluate(999))
+        health.acknowledge(1000, 5)
+        self.assertFalse(health.evaluate(1059))
+        self.assertTrue(health.evaluate(1060))
+        self.assertTrue(health.trade())
+        self.assertFalse(health.evaluate(1061))
+        self.assertFalse(health.trade())
+
+    def test_known_quota_uses_short_bounded_probes_and_restores_on_real_trade(self):
+        health = PumpDevTradeHealth(known_quota_exhausted=True)
+        self.assertTrue(health.evaluate(100))
+        self.assertEqual(health.subscription_capacity(100, 20), 2)
+        self.assertEqual(health.subscription_capacity(129, 20), 2)
+        self.assertEqual(health.subscription_capacity(130, 20), 0)
+        self.assertEqual(health.subscription_capacity(279, 20), 0)
+        self.assertEqual(health.subscription_capacity(280, 20), 2)
+        self.assertTrue(health.trade())
+        self.assertEqual(health.subscription_capacity(281, 20), 20)
+
+    def test_few_or_rejected_subscriptions_do_not_mark_provider_silent(self):
+        health = PumpDevTradeHealth()
+        health.acknowledge(100, 0)
+        health.acknowledge(110, 2)
+        self.assertFalse(health.evaluate(300))
+        health.trade()
+        self.assertFalse(health.evaluate(600))
+
 
 class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_malformed_rpc_result_is_unknown_not_opt_out(self):
