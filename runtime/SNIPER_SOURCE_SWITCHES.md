@@ -55,10 +55,12 @@ then set the flag true. It is automatically ineffective if an enabled Paper-mode
 exists. Rollback: set the flag false and wait for the five-second settings refresh;
 the original SQL New Launches candidate logic is retained. The DB schema may stay.
 
-- Actual New Launches creation and its first independent buy only. The raw
-  Solana signature is retained; individual events are keyed by
-  `signature + mint + event_index`, so one transaction can contain distinct
-  events for multiple mints or multiple Pump.fun instructions.
+- Actual New Launches creation and the first independent BUY per buyer wallet
+  and mint. The same token may therefore produce one first-entry signal for
+  each distinct buyer wallet; subsequent buys by that wallet do not replace
+  its first event. The raw Solana signature is retained; individual events are
+  keyed by `signature + mint + event_index`, so one transaction can contain
+  distinct events for multiple mints or multiple Pump.fun instructions.
 - First-buy eligibility is fail-closed: the creation and buy events must carry
   canonical slot/transaction/event ordering, and the capture window must be
   explicitly marked complete. A row without those facts is retained as
@@ -66,8 +68,10 @@ the original SQL New Launches candidate logic is retained. The DB schema may sta
   observation is never promoted to a later larger buy. This may temporarily
   suppress New Launches until a source can prove continuous coverage; do not
   remove the SQL gate or infer completeness from receive time.
-- A small first buy still consumes the one-per-mint claim; later buys are not
-  relabeled as first buys. Creator's initial purchase is not an independent buy.
+- A small first buy still consumes that wallet's one-per-mint claim; later buys
+  by the same wallet are not relabeled as first buys. A different wallet may
+  independently generate its own first-entry signal for the same mint.
+  Creator's initial purchase is not an independent buy.
 - Only first purchases of at least 0.2 SOL request a compact DexScreener snapshot.
   Missing or delayed metrics produce no eligible entry. Aggregate transaction counts
   are not unique-wallet counts. Existing 1,800 USD cap is kept; the high-cap
