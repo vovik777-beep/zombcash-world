@@ -63,9 +63,20 @@ class SignalCapturePolicy:
                 or not now - LAUNCH_MAX_AGE_MS <= observed <= now + 2_000
                 or not self._source_on(launch)):
             return False
-        # Never reset an observed first-buy claim on a duplicate launch from another provider.
-        if mint not in self.launches:
+        # A duplicate create may enrich canonical order metadata, but never
+        # replace the original creator/source identity or claim completeness by inference.
+        current = self.launches.get(mint)
+        if current is None:
             self._put(self.launches, mint, dict(launch))
+        elif current.get("creator") == creator:
+            if (launch.get("orderVerified") is True
+                    and current.get("orderVerified") is not True):
+                current.update({
+                    key: launch.get(key) for key in
+                    ("slot", "transactionIndex", "eventIndex", "orderVerified", "coverageComplete")
+                })
+            elif launch.get("coverageComplete") is True and current.get("orderVerified") is True:
+                current["coverageComplete"] = True
         return mint not in self.first
 
     def add_dex(self, mint, source="dexscreener_active"):
@@ -112,6 +123,40 @@ class SignalCapturePolicy:
         if event["trader"] == launch["creator"] or not event.get("signature"):
             return None
         try:
+            event_index = int(event.get("eventIndex", 0))
+            if event_index < 0:
+                return None
+        except (TypeError, ValueError, OverflowError):
+            return None
+        event_key = (str(event["signature"]), event_index)
+        existing = self.first.get(mint)
+        if existing is not None:
+            existing_key, existing_event = existing
+            if event_key == existing_key:
+                # The same on-chain event may arrive from a second provider with
+                # stronger order/coverage metadata; let the durable RPC enrich it.
+                if (event.get("orderVerified") is True and
+                        (existing_event.get("orderVerified") is not True
+                         or (event.get("coverageComplete") is True
+                             and existing_event.get("coverageComplete") is not True))):
+                    pass
+                else:
+                    return None
+            else:
+                def order_key(value):
+                    try:
+                        if value.get("orderVerified") is not True:
+                            return None
+                        return (
+                            int(value["slot"]), int(value["transactionIndex"]),
+                            int(value.get("eventIndex", 0)),
+                        )
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        return None
+                old_order, new_order = order_key(existing_event), order_key(event)
+                if old_order is None or new_order is None or new_order >= old_order:
+                    return None
+        try:
             event_at = int(event["eventAt"])
             now = self.now_ms()
             amounts = [float(event[k]) for k in ("solAmount", "tokenAmount", "priceSol")]
@@ -121,6 +166,6 @@ class SignalCapturePolicy:
                 or not now - FIRST_BUY_MAX_AGE_MS <= event_at <= now + 2_000
                 or not int(launch["eventAt"]) <= event_at <= int(launch["eventAt"]) + LAUNCH_MAX_AGE_MS):
             return None
-        self._put(self.first, mint, str(event["signature"]))
+        self._put(self.first, mint, (event_key, dict(event)))
         return {"launch": dict(launch), "trade": dict(event)}
 
