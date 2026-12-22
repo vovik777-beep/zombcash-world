@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
-from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker
+from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
@@ -663,6 +663,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     monitoring_lock = asyncio.Lock()
     trade_event_queue = asyncio.Queue(maxsize=5000)
+    live_mark_event_queue = asyncio.Queue(maxsize=1000)
     launch_event_queue = asyncio.Queue(maxsize=2000)
 
     async def _batch_persist_worker(queue: asyncio.Queue, rpc_name: str, kind: str) -> None:
@@ -738,7 +739,19 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(30.0, retry_delay * 2.0)
 
+    async def queue_live_mark_event(event: dict, source: str) -> None:
+        # Non-blocking side lane; it never signs, submits, or broadcasts trades.
+        mark_event = dict(event) if isinstance(event, dict) else None
+        if mark_event is None:
+            return
+        mark_event["source"] = {"helius": "helius_standard_ws"}.get(str(source).lower(), str(source).lower())
+        try:
+            live_mark_event_queue.put_nowait(mark_event)
+        except asyncio.QueueFull:
+            FEED_STATE["livePriceEventQueueDrops"] = int(FEED_STATE.get("livePriceEventQueueDrops", 0)) + 1
+
     async def persist_trade(event: dict, source: str) -> None:
+        await queue_live_mark_event(event, source)
         try:
             trade_event_queue.put_nowait((event, source))
         except asyncio.QueueFull as exc:
@@ -749,6 +762,68 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["heliusPendingWrites"] = int(FEED_STATE.get("heliusPendingWrites", 0)) + 1
             FEED_STATE["heliusTradesQueued"] = int(FEED_STATE.get("heliusTradesQueued", 0)) + 1
         FEED_STATE["tradeBatchQueueSize"] = trade_event_queue.qsize()
+
+    async def live_trade_mark_worker() -> None:
+        """Coalesce bursts and mark only the cached set of open Live mints."""
+        while True:
+            first = await live_mark_event_queue.get()
+            batch = [first]
+            deadline = asyncio.get_running_loop().time() + 0.025
+            while len(batch) < 64:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    batch.append(await asyncio.wait_for(live_mark_event_queue.get(), timeout=remaining))
+                except asyncio.TimeoutError:
+                    break
+            try:
+                if not launch_enabled.is_set():
+                    continue
+                protected = set(FEED_STATE.get("_shrineProtectedMints", ()))
+                protected_at = float(FEED_STATE.get("_shrineProtectedMintsAt", 0) or 0)
+                if time.monotonic() - protected_at > 90.0:
+                    FEED_STATE["livePriceEventStaleCacheDrops"] = int(FEED_STATE.get("livePriceEventStaleCacheDrops", 0)) + len(batch)
+                    continue
+                # One latest event per open mint prevents a busy token from
+                # generating a DB write for every websocket trade.
+                latest_by_mint = {}
+                for event in batch:
+                    if not isinstance(event, dict):
+                        continue
+                    mint = str(event.get("mint") or "")
+                    if mint not in protected:
+                        continue
+                    stamp = int(_safe_number(event.get("eventAt")) or 0)
+                    previous = latest_by_mint.get(mint)
+                    if previous is None or stamp >= int(_safe_number(previous.get("eventAt")) or 0):
+                        latest_by_mint[mint] = event
+                for mint, event in latest_by_mint.items():
+                    try:
+                        now_ms = int(time.time() * 1000)
+                        mark = normalize_trade_feed_paper_mark(event, mint, now_ms)
+                        if mark is None:
+                            FEED_STATE["livePriceEventInvalid"] = int(FEED_STATE.get("livePriceEventInvalid", 0)) + 1
+                            continue
+                        saved = await _save_live_price_mark(supabase_request, mark)
+                        if saved:
+                            FEED_STATE["livePriceEventMarks"] = int(FEED_STATE.get("livePriceEventMarks", 0)) + saved
+                            FEED_STATE["livePriceEventLastLatencyMs"] = max(0, int(time.time() * 1000) - int(mark["observedAt"]))
+                            FEED_STATE["livePriceEventLastAt"] = int(time.time() * 1000)
+                            # Wake the normal exit evaluator; the event never submits a SELL.
+                            exit_wake = FEED_STATE.get("_liveExitWakeEvent")
+                            if isinstance(exit_wake, asyncio.Event):
+                                exit_wake.set()
+                                FEED_STATE["livePriceEventExitWakeSignals"] = int(FEED_STATE.get("livePriceEventExitWakeSignals", 0)) + 1
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        FEED_STATE["livePriceEventErrors"] = int(FEED_STATE.get("livePriceEventErrors", 0)) + 1
+                        log.debug("[Sniper] Event-driven Live price mark deferred (%s)", type(exc).__name__)
+            finally:
+                for _ in batch:
+                    live_mark_event_queue.task_done()
+
 
     async def persist_launch(event: dict) -> None:
         source = str(event.get("source") or event.get("eventSource") or "unknown")[:32]
@@ -1460,11 +1535,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         await _run_trade_history_pruner(supabase_request)
 
     async def startup(application: web.Application) -> None:
+        FEED_STATE.setdefault("_liveExitWakeEvent", asyncio.Event())
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
         application["sniper_monitoring_sync_task"] = asyncio.create_task(
             _run_launch_monitoring_sync(set_enabled, launch_enabled)
+        )
+        application["sniper_live_trade_mark_task"] = asyncio.create_task(
+            live_trade_mark_worker(), name="sniper-live-trade-price-marks"
         )
         application["sniper_trade_batch_persist_task"] = asyncio.create_task(
             _batch_persist_worker(trade_event_queue, "sniper_trade_upsert_batch", "trade"),
@@ -1510,7 +1589,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
             )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate, on_trade_event=queue_live_mark_event), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
@@ -1572,6 +1651,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     async def cleanup(application: web.Application) -> None:
         monitoring_sync_task = application.get("sniper_monitoring_sync_task")
         retention_task = application.get("sniper_trade_history_pruner_task")
+        live_trade_mark_task = application.get("sniper_live_trade_mark_task")
         trade_batch_task = application.get("sniper_trade_batch_persist_task")
         launch_batch_task = application.get("sniper_launch_batch_persist_task")
         task = application.get("sniper_launch_feed_task")
@@ -1592,7 +1672,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_entry_task = application.get("sniper_live_entry_task")
         bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (retention_task, monitoring_sync_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
+        for running_task in (retention_task, monitoring_sync_task, live_trade_mark_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
@@ -1657,6 +1737,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "livePriceFeedErrors": int(FEED_STATE.get("livePriceFeedErrors", 0)),
                     "livePriceFeedLastAt": FEED_STATE.get("livePriceFeedLastAt"),
                     "livePriceFeedError": FEED_STATE.get("livePriceFeedError"),
+                    "livePriceEventQueueDepth": live_mark_event_queue.qsize(),
+                    "livePriceEventQueueDrops": int(FEED_STATE.get("livePriceEventQueueDrops", 0)),
+                    "livePriceEventStaleCacheDrops": int(FEED_STATE.get("livePriceEventStaleCacheDrops", 0)),
+                    "livePriceEventInvalid": int(FEED_STATE.get("livePriceEventInvalid", 0)),
+                    "livePriceEventErrors": int(FEED_STATE.get("livePriceEventErrors", 0)),
+                    "livePriceEventMarks": int(FEED_STATE.get("livePriceEventMarks", 0)),
+                    "livePriceEventLastLatencyMs": FEED_STATE.get("livePriceEventLastLatencyMs"),
+                    "livePriceEventLastAt": FEED_STATE.get("livePriceEventLastAt"),
+                    "livePriceEventExitWakeSignals": int(FEED_STATE.get("livePriceEventExitWakeSignals", 0)),
                     "liveFillReconcilerStatus": FEED_STATE.get("liveFillReconcilerStatus"),
                     "liveFillReconcilerLastAt": FEED_STATE.get("liveFillReconcilerLastAt"),
                     "liveFillReconcilerLastSweep": FEED_STATE.get("liveFillReconcilerLastSweep"),
