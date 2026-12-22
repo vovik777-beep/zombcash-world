@@ -2371,7 +2371,7 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
         return missing, None
     result = await process_live_exit_positions(
         supabase_request,
-        unknown_sell_orders=None,
+        unknown_sell_orders=unknown_sell_orders,
         stale_probe_schedule=stale_probe_schedule,
         position_snapshot_rpc=position_snapshot_rpc,
     )
