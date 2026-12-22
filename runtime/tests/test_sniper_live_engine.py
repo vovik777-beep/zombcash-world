@@ -22,6 +22,7 @@ from sniper_live_engine import (
     _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
+    _source_profitability_priority,
     _live_database_missing_checks,
     live_entry_worker,
     live_exit_worker,
@@ -37,6 +38,28 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def test_live_source_priority_follows_attributed_profitability(self):
+        self.assertGreater(
+            _source_profitability_priority({"source_keys": ["launch:pumpportal"]}),
+            _source_profitability_priority({"source_keys": ["gmgn_cto"]}),
+        )
+        self.assertGreater(
+            _source_profitability_priority({"source_keys": ["gmgn_cto"]}),
+            _source_profitability_priority({"source_keys": ["launch:shrine"]}),
+        )
+        self.assertEqual(_source_profitability_priority({"source_keys": ["unknown_source"]}), 0.0)
+
+    def test_live_source_priority_collapses_duplicate_gmgn_event_tags(self):
+        self.assertEqual(
+            _source_profitability_priority({"source_keys": [
+                "gmgn_signal", "gmgn_dev_burn", "gmgn_volume_burst", "telegram:gmgn",
+            ]}),
+            -7.0,
+        )
+        self.assertEqual(
+            _source_profitability_priority({"source_keys": ["launch:pumpportal", "gmgn_dev_burn"]}),
+            0.5,
+        )
     def test_live_entry_worker_logs_empty_sweeps_periodically(self):
         source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
         self.assertIn("last_sweep_log_at = 0.0", source)
