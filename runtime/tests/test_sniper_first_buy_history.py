@@ -73,7 +73,7 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["launch_order"]["slot"], 100)
 
     async def test_missing_launch_signature_fails_closed(self):
-        with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius")), \
+        with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius", {})), \
              patch.object(history, "_rpc", new=AsyncMock(return_value=[
                  {"signature": "target-signature", "slot": 102, "err": None},
              ])):
@@ -90,7 +90,7 @@ class FirstBuyHistoryTests(unittest.IsolatedAsyncioTestCase):
                       for i in range(9)]
         signatures.append({"signature": "launch-signature", "slot": 100, "err": None})
         request = AsyncMock(return_value=signatures)
-        with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius")), \
+        with patch.object(history, "_rpc_endpoint", return_value=("https://rpc.invalid", "helius", {})), \
              patch.object(history, "_rpc", request):
             result = await history.verify_first_buy_history(
                 self._launch(), object(), through_signature="trade-0",
