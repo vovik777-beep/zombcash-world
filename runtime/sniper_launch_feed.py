@@ -948,6 +948,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 log.info("[Sniper] Launch monitoring active from persisted enabled Auto Sniper settings")
                 return
             launch_enabled.clear()
+            capture.sync_dex_shortlist(())
             helius_active_mints.clear()
             helius_priority_mints.clear()
             helius_mints_changed.set()
