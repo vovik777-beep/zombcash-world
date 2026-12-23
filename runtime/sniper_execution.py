@@ -1006,8 +1006,18 @@ def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int
             ("prioritizationFeeLamports", "prioritizationFeePayer", 1_000),
             ("rentFeeLamports", "rentFeePayer", 5_000_000),
         ):
-            value = Decimal(str(order.get(field)))
-            if not value.is_finite() or value<0 or (order.get(payer) in (None, "", public_key) and value>cap):
+            # Jupiter omits optional fee fields when that fee is zero. Treat
+            # an omitted amount as zero only when no payer is declared; if a
+            # payer is present but its amount is absent, fail closed.
+            raw_fee = order.get(field)
+            fee_payer = order.get(payer)
+            if raw_fee is None:
+                if fee_payer not in (None, ""):
+                    raise ValueError("fee amount missing")
+                value = Decimal(0)
+            else:
+                value = Decimal(str(raw_fee))
+            if not value.is_finite() or value < 0 or (fee_payer in (None, "", public_key) and value > cap):
                 raise ValueError("fee ceiling")
     except (TypeError, ValueError, InvalidOperation) as exc:
         raise LiveExecutionError("jupiter_dex_buy_price_or_fee_rejected") from exc
