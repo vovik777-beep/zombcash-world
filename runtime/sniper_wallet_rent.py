@@ -339,9 +339,11 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     ])
     # Compare chain inventory against every mint recorded in the wallet ledger,
     # not only the closed-position allowlist used to authorize reclaim.
-    ledger_rows = await req("GET", "sniper.positions", params={
-        "select": "mint,status", "wallet_id": "eq." + str(db["wallet_id"]),
-    })
+    ledger_inventory = await req("POST", "rpc/sniper_wallet_rent_inventory",
+                                  payload={"p_telegram_id": int(telegram_id)})
+    if not isinstance(ledger_inventory, dict) or ledger_inventory.get("ok") is not True:
+        raise ReclaimRejected("rent_ledger_inventory_unavailable")
+    ledger_rows = ledger_inventory.get("mints")
     if not isinstance(ledger_rows, list):
         raise ReclaimRejected("rent_ledger_inventory_unavailable")
     tracked_mints = {row.get("mint") for row in ledger_rows
