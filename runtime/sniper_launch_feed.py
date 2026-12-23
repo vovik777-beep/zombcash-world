@@ -766,6 +766,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             # first-launch capture or raw-trade persistence completes.
             try:
                 first_launch_entry_queue.put_nowait((dict(event), source, int(time.time() * 1000)))
+                FEED_STATE.setdefault("_firstLaunchQueuedMints", set()).add(str(event.get("mint") or ""))
                 FEED_STATE["firstLaunchEntryQueued"] = int(FEED_STATE.get("firstLaunchEntryQueued", 0)) + 1
             except asyncio.QueueFull:
                 FEED_STATE["firstLaunchEntryQueueDrops"] = int(FEED_STATE.get("firstLaunchEntryQueueDrops", 0)) + 1
