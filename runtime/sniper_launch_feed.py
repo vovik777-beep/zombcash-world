@@ -573,7 +573,7 @@ def _normalize_launch_event(payload, source="pumpportal"):
         "uri": str(payload.get("uri") or "")[:512] or None,
         "pool": str(payload.get("pool") or payload.get("poolKey") or "")[:64] or None,
         "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "is_mayhem", "mayhem", "mayhemMode", "mayhem_mode")),
-        "initialBuy": _safe_number(payload.get("initialBuy") or payload.get("solAmount")),
+        "initialBuy": _safe_number(payload.get("initialBuy")),
         "creatorBuySol": creator_buy_sol,
         "marketCapSol": _safe_number(payload.get("marketCapSol")),
         "vSolInBondingCurve": _safe_number(payload.get("vSolInBondingCurve")),
