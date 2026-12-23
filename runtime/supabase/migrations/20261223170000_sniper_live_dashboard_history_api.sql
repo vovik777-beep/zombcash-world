@@ -154,7 +154,7 @@ page_rows AS MATERIALIZED (
       )
     )
   ORDER BY coalesce(p.closed_at, p.opened_at) DESC, p.id::text DESC
-  LIMIT (pg_catalog.least(pg_catalog.greatest(coalesce(p_limit, 30), 1), 100) + 1)
+  LIMIT (LEAST(GREATEST(coalesce(p_limit, 30), 1), 100) + 1)
 ),
 page_items AS (
   SELECT p.row_num, p.sort_at, p.id,
@@ -227,7 +227,7 @@ page_items AS (
       AND f.telegram_id = p.telegram_id
       AND f.wallet_id = p.wallet_id
   ) cf ON true
-  WHERE p.row_num <= pg_catalog.least(pg_catalog.greatest(coalesce(p_limit, 30), 1), 100)
+  WHERE p.row_num <= LEAST(GREATEST(coalesce(p_limit, 30), 1), 100)
 ),
 last_item AS (
   SELECT sort_at, id
@@ -238,7 +238,7 @@ last_item AS (
 page_meta AS (
   SELECT EXISTS (
     SELECT 1 FROM page_rows
-    WHERE row_num > pg_catalog.least(pg_catalog.greatest(coalesce(p_limit, 30), 1), 100)
+    WHERE row_num > LEAST(GREATEST(coalesce(p_limit, 30), 1), 100)
   ) AS has_more
 )
 SELECT pg_catalog.jsonb_build_object(
