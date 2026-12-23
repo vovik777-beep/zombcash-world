@@ -2266,6 +2266,12 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             except asyncio.TimeoutError:
                 break
         started_ms = int(time.time() * 1000)
+        queued_mints = {
+            str(item[0].get("mint") or "").strip()
+            for item in batch
+            if isinstance(item, (tuple, list)) and item and isinstance(item[0], dict)
+            and item[0].get("mint")
+        }
         try:
             if launch_enabled is not None and not launch_enabled.is_set():
                 state["firstLaunchWorkerSkippedPaused"] = int(state.get("firstLaunchWorkerSkippedPaused", 0)) + len(batch)
@@ -2373,6 +2379,9 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             state["firstLaunchWorkerErrors"] = int(state.get("firstLaunchWorkerErrors", 0)) + 1
             log.warning("[Sniper][FirstLaunch] dedicated worker failed (%s)", type(exc).__name__)
         finally:
+            pending_mints = state.get("_firstLaunchQueuedMints")
+            if isinstance(pending_mints, set):
+                pending_mints.difference_update(queued_mints)
             for _ in batch:
                 event_queue.task_done()
 
@@ -2435,6 +2444,12 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 log.warning("[Sniper] DEX entry lane failed mint=%s (%s)", key[1], type(exc).__name__)
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
+                            # The dedicated First Launch worker owns queued mints;
+                            # keep the shared sweep from racing its event-triggered path.
+                            first_launch_pending = state.get("_firstLaunchQueuedMints")
+                            if isinstance(first_launch_pending, set) and first_launch_pending:
+                                rows = [r for r in rows if not isinstance(r, dict)
+                                        or str(r.get("mint") or "") not in first_launch_pending]
                             # Remove already rejected/terminal cycles before
                             # taking task slots or truncating the Pump scan.
                             raw_count = len(rows)
