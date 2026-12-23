@@ -2471,7 +2471,9 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 pending_mints.difference_update(queued_mints)
             handled_mints = state.setdefault("_firstLaunchHandledMints", {})
             if isinstance(handled_mints, dict):
-                expiry = time.monotonic() + 15.0
+                # Suppress the shared Pump sweep only while the 3-second accelerated window settles.
+                # If First Launch does not qualify, the ordinary legacy Pump strategy must regain the mint.
+                expiry = time.monotonic() + 3.0
                 for mint in queued_mints:
                     handled_mints[mint] = expiry
                 now_monotonic = time.monotonic()

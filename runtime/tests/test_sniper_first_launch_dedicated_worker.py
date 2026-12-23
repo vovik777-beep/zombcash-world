@@ -97,6 +97,53 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["firstLaunchWorkerBuyConfirmed"], 0)
 
 
+    async def test_worker_rechecks_after_each_distinct_buy_in_the_window(self):
+        mint = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+        now = int(datetime.now(timezone.utc).timestamp() * 1000)
+        first = {"mint": mint, "signature": "buy-1", "side": "buy", "eventAt": now,
+                 "trader": "C" * 32, "solAmount": 0.01, "tokenAmount": 1000, "priceSol": 0.00001}
+        second = dict(first, signature="buy-2", solAmount=0.01, eventAt=now + 500)
+        candidate = {
+            "telegram_id": 7, "mint": mint, "launch_at": datetime.now(timezone.utc).isoformat(),
+            "entry_at": datetime.now(timezone.utc).isoformat(), "entry_trader": "C" * 32,
+            "max_trade_sol": 0.002, "max_slippage_bps": 500, "execution_route": "pump",
+        }
+        queue = asyncio.Queue()
+        queue.put_nowait((first, "shrine", now, "pumpdev"))
+        queue.put_nowait((second, "shrine", now + 500, "pumpdev"))
+        state = {}
+        request = AsyncMock(side_effect=[[], [candidate]])
+        request.db_available = lambda: True
+        processed = asyncio.Event()
+        processed_rows = []
+
+        async def process_candidates(*args, **kwargs):
+            processed_rows.extend(kwargs.get("prefetched_rows") or [])
+            processed.set()
+            return {"checked": 1, "submitted": 0, "confirmed": 0,
+                    "unknown": 0, "failed": 0, "errors": 0, "sweep_ms": 1}
+
+        with (
+            patch("sniper_live_engine.live_execution_ready", return_value=True),
+            patch("sniper_live_engine.live_execution_enabled", return_value=True),
+            patch("sniper_live_engine.live_buy_enabled", return_value=True),
+            patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])),
+            patch("sniper_live_engine._run_priority_live_entry_candidates", new=process_candidates),
+        ):
+            task = asyncio.create_task(first_launch_event_worker(request, state, queue))
+            try:
+                await asyncio.wait_for(processed.wait(), timeout=1.5)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        self.assertEqual(request.await_count, 2)
+        self.assertEqual(state["firstLaunchWorkerEvents"], 2)
+        self.assertEqual(state["firstLaunchWorkerNoCandidate"], 1)
+        self.assertEqual(len(processed_rows), 1)
+        self.assertEqual(processed_rows[0]["mint"], mint)
+
     async def test_first_launch_queue_latency_uses_enqueue_timestamp(self):
         self.assertEqual(_first_launch_queue_latency_ms(1000, now_ms=1375), 375)
         self.assertEqual(_first_launch_queue_latency_ms(1500, now_ms=1375), 0)

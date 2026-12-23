@@ -8,6 +8,7 @@ import time
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 FIRST_BUY_MAX_AGE_MS = 25_000
+FIRST_BUY_CAPTURE_WINDOW_MS = 3_000
 LAUNCH_MAX_AGE_MS = 60_000
 DEX_WINDOW_MS = 45_000
 MAX_TRACKED = 4096
@@ -27,6 +28,8 @@ class SignalCapturePolicy:
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.launches = OrderedDict()
         self.first = OrderedDict()
+        self.first_buy_window_until = OrderedDict()
+        self.first_window_signatures = OrderedDict()
         self.dex = OrderedDict()
 
     @property
@@ -87,17 +90,53 @@ class SignalCapturePolicy:
         return (deadline >= self.now_ms() and self.state.get("dexLiveCaptureEnabled") is True
                 and self.source_enabled(self.state, "dex_selection", source))
 
+    def first_buy_window_open(self, mint):
+        """Keep capturing a launch through the full first-buy analysis window."""
+        deadline = self.first_buy_window_until.get(str(mint or ""), 0)
+        return bool(deadline and self.now_ms() <= deadline)
+
+    def claim_first_window_buy(self, event):
+        """Return true once for each distinct BUY signature inside the first-buy window."""
+        if not self.enabled or not isinstance(event, dict) or str(event.get("side") or "").lower() != "buy":
+            return False
+        mint = str(event.get("mint") or "")
+        signature = str(event.get("signature") or "")
+        launch = self.launches.get(mint)
+        trader = str(event.get("trader") or "")
+        try:
+            event_at = int(event.get("eventAt"))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        deadline = self.first_buy_window_until.get(mint, 0)
+        first_buy_at = deadline - FIRST_BUY_CAPTURE_WINDOW_MS if deadline else 0
+        if (not signature or not MINT_RE.fullmatch(mint) or not MINT_RE.fullmatch(trader)
+                or not launch or trader == str(launch.get("creator") or "")
+                or not self.first_buy_window_open(mint)
+                or not first_buy_at <= event_at <= deadline):
+            return False
+        signatures = self.first_window_signatures.get(mint)
+        if signatures is None:
+            signatures = set()
+            self._put(self.first_window_signatures, mint, signatures)
+        if signature in signatures:
+            return False
+        if len(signatures) >= 32:
+            return False
+        signatures.add(signature)
+        return True
+
     def needs_subscription(self, mint):
         if not self.enabled:
             return True
-        if self._position(mint) or self._dex_active(mint):
+        if self._position(mint) or self._dex_active(mint) or self.first_buy_window_open(mint):
             return True
         launch = self.launches.get(mint)
         return bool(launch and mint not in self.first and self._source_on(launch)
                     and self.now_ms() - int(launch["eventAt"]) <= LAUNCH_MAX_AGE_MS)
 
     def raw_wanted(self, mint):
-        return not self.enabled or self._position(mint) or self._dex_active(mint)
+        return (not self.enabled or self._position(mint) or self._dex_active(mint)
+                or self.first_buy_window_open(mint))
 
     def first_buy(self, event):
         """Claim first valid independent BUY before any amount/quality threshold."""
@@ -122,5 +161,7 @@ class SignalCapturePolicy:
                 or not int(launch["eventAt"]) <= event_at <= int(launch["eventAt"]) + LAUNCH_MAX_AGE_MS):
             return None
         self._put(self.first, mint, str(event["signature"]))
+        self._put(self.first_buy_window_until, mint, event_at + FIRST_BUY_CAPTURE_WINDOW_MS)
+        self._put(self.first_window_signatures, mint, {str(event["signature"])})
         return {"launch": dict(launch), "trade": dict(event)}
 
