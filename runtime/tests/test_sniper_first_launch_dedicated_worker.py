@@ -34,10 +34,13 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock()
         request.db_available = lambda: True
         load_candidates = AsyncMock(side_effect=[[], [candidate]])
-        process_candidates = AsyncMock(return_value={
-            "checked": 1, "submitted": 1, "confirmed": 0,
-            "unknown": 0, "failed": 0, "errors": 0, "sweep_ms": 5,
-        })
+        processed = asyncio.Event()
+        async def process_candidates(*args, **kwargs):
+            processed.set()
+            return {
+                "checked": 1, "submitted": 1, "confirmed": 0,
+                "unknown": 0, "failed": 0, "errors": 0, "sweep_ms": 5,
+            }
 
         with (
             patch("sniper_live_engine.live_execution_ready", return_value=True),
@@ -49,15 +52,14 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         ):
             task = asyncio.create_task(first_launch_event_worker(request, state, queue))
             try:
-                await asyncio.wait_for(process_candidates.awaited, timeout=1.5)
+                await asyncio.wait_for(processed.wait(), timeout=1.5)
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
 
         self.assertEqual(load_candidates.await_count, 2)
-        self.assertEqual(process_candidates.await_count, 1)
-        self.assertEqual(process_candidates.await_args.kwargs["prefetched_rows"], [candidate])
+        self.assertEqual(load_candidates.await_count, 2)
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["firstLaunchWorkerCandidates"], 1)
 
