@@ -156,31 +156,61 @@ def _is_active(row):
 
 
 def _safe_items(results, eligible):
-    """Only empty, canonical ATA accounts with a closed trading position."""
-    found = {}
+    """Fail closed per mint: close only its sole, verified empty canonical ATA.
+
+    A non-empty, non-canonical, duplicate, malformed, or unsupported account for
+    an otherwise eligible mint blocks that mint from this reclaim snapshot.
+    This deliberately prefers leaving rent behind over risking an untracked
+    token balance or silently overlooking another account for the same mint.
+    """
+    eligible = set(eligible)
+    candidates = {}
+    blocked = set()
+    seen_addresses = set()
     for result in results:
         values = result.get("value") if isinstance(result, dict) else None
         if not isinstance(values, list):
             raise ReclaimRejected("token_account_snapshot_unavailable")
         for row in values:
+            # getTokenAccountsByOwner must return parseable account records. If
+            # even one row is malformed, the inventory is not trustworthy enough
+            # to authorize any close operation from this scan.
             try:
                 account = row["account"]
                 info = account["data"]["parsed"]["info"]
                 mint = info["mint"]
-                if mint not in eligible or info["tokenAmount"]["amount"] != "0":
-                    continue
-                item = {"address": row["pubkey"], "mint": mint,
+                address = row["pubkey"]
+                amount = info["tokenAmount"]["amount"]
+            except (KeyError, TypeError, AttributeError) as exc:
+                raise ReclaimRejected("token_account_snapshot_incomplete") from exc
+            if mint not in eligible:
+                continue
+            if not isinstance(address, str) or address in seen_addresses:
+                blocked.add(mint)
+                candidates.pop(mint, None)
+                continue
+            seen_addresses.add(address)
+            if amount != "0":
+                blocked.add(mint)
+                candidates.pop(mint, None)
+                continue
+            try:
+                item = {"address": address, "mint": mint,
                         "program": account["owner"], "amount": "0",
                         "decimals": info["tokenAmount"]["decimals"], "rent": account["lamports"]}
                 _verified_account(item, account, burn=False)
-                if mint in found and found[mint]["address"] != item["address"]:
-                    # Multiple programs / unexpected duplicate mint: do not close.
-                    found[mint] = None
-                elif mint not in found:
-                    found[mint] = item
             except (KeyError, TypeError, ValueError, ReclaimRejected, AttributeError):
+                blocked.add(mint)
+                candidates.pop(mint, None)
                 continue
-    return sorted((item for item in found.values() if item),
+            if mint in candidates:
+                # More than one token account for the same eligible mint:
+                # do not close either until the full account set is understood.
+                blocked.add(mint)
+                candidates.pop(mint, None)
+            elif mint not in blocked:
+                candidates[mint] = item
+    return sorted((item for mint, item in candidates.items() if mint not in blocked),
                   key=lambda item: (-item["rent"], item["mint"], item["address"]))
 
 
