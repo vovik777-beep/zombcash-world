@@ -1038,7 +1038,7 @@ async def submit_live_order(
             priority_fee_sol=float(execution_fee),
             pool=requested_execution_pool,
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
-            **({"require_reference_price": False} if boost_listing_buy else {}),
+            **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy) else {}),
         )
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
