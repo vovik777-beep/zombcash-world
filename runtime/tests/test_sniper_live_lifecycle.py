@@ -905,19 +905,19 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["pool"], "pump")
             return {"status": "failed", "errorCode": "test_executor_stop"}
 
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle._get_pump_curve_state", side_effect=AssertionError("direct lane must not query candidate curve")):
-            result = await submit_live_order(
-                telegram_id=123456789, client_order_id=ORDER_ID,
-                mint="6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump",
-                side="buy", amount=0.01, supabase_request=request,
-                executor=executor, balance_checker=self.balance_ok,
-                pool="zombcash_direct",
-                source_attribution={"source_keys": ["zombcash_direct"],
-                                    "execution_route": "pump",
-                                    "source_status": "direct_user_enabled"},
-            )
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
+            with patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+                with patch("sniper_live_lifecycle._get_pump_curve_state", side_effect=AssertionError("direct lane must not query candidate curve")):
+                    result = await submit_live_order(
+                        telegram_id=123456789, client_order_id=ORDER_ID,
+                        mint="6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump",
+                        side="buy", amount=0.01, supabase_request=request,
+                        executor=executor, balance_checker=self.balance_ok,
+                        pool="zombcash_direct",
+                        source_attribution={"source_keys": ["zombcash_direct"],
+                                            "execution_route": "pump",
+                                            "source_status": "direct_user_enabled"},
+                    )
         self.assertEqual(result["status"], "failed")
         self.assertIn("rpc/sniper_live_zombcash_direct_order_prepare", [path for path, _ in calls])
         self.assertNotIn("rpc/sniper_live_order_prepare", [path for path, _ in calls])
