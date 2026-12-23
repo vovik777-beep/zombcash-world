@@ -7,9 +7,9 @@ SET LOCAL lock_timeout='3s';
 DO $migration$
 DECLARE
   v_definition text;
-  v_old_count text := E'    AND trade_window.buy_count < 5\\n';
-  v_old_window text := E'    AND pg_catalog.clock_timestamp() < first_trade.first_buy_at + interval ''3 seconds''\\n';
-  v_new_window text := E'    AND pg_catalog.clock_timestamp() >= first_trade.first_buy_at + interval ''3 seconds''\\n';
+  v_old_count text := E'    AND trade_window.buy_count < 5\n';
+  v_old_window text := E'    AND pg_catalog.clock_timestamp() < first_trade.first_buy_at + interval ''3 seconds''\n';
+  v_new_window text := E'    AND pg_catalog.clock_timestamp() >= first_trade.first_buy_at + interval ''3 seconds''\n';
 BEGIN
   v_definition := pg_catalog.pg_get_functiondef('sniper.first_launch_buy_candidates()'::regprocedure);
 
