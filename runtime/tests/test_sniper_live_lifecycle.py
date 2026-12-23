@@ -875,6 +875,54 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
 
+    async def test_zombcash_direct_buy_uses_narrow_prepare_and_skips_candidate_curve_gates(self):
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_user_settings_get":
+                return {"enabled": True, "mode": "live", "live_armed": True,
+                        "buy_zombcash": True, "exclude_mayhem": True, "max_slippage_bps": 300}
+            if path == "rpc/sniper_live_zombcash_direct_order_prepare":
+                self.assertEqual(payload["p_mint"], "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump")
+                self.assertEqual(payload["p_side"], "buy")
+                self.assertEqual(payload["p_amount_unit"], "sol")
+                return {"orderId": "22222222-2222-4222-8222-222222222222",
+                        "walletId": "33333333-3333-4333-8333-333333333333", "status": "prepared"}
+            if path == "rpc/sniper_live_order_set_source_attribution":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {"walletId": "33333333-3333-4333-8333-333333333333",
+                        "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
+            if path == "rpc/sniper_live_order_wallet_secret":
+                return DUMMY_KEY_MATERIAL
+            if path == "rpc/sniper_live_order_transition":
+                return {"orderId": payload["p_order_id"], "status": payload["p_status"],
+                        "signature": payload.get("p_signature"), "errorCode": payload.get("p_error_code")}
+            raise AssertionError("unexpected RPC: " + path)
+
+        async def executor(**kwargs):
+            self.assertEqual(kwargs["mint"], "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump")
+            self.assertEqual(kwargs["pool"], "pump")
+            return {"status": "failed", "errorCode": "test_executor_stop"}
+
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle._get_pump_curve_state", side_effect=AssertionError("direct lane must not query candidate curve")):
+            result = await submit_live_order(
+                telegram_id=123456789, client_order_id=ORDER_ID,
+                mint="6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump",
+                side="buy", amount=0.01, supabase_request=request,
+                executor=executor, balance_checker=self.balance_ok,
+                pool="zombcash_direct",
+                source_attribution={"source_keys": ["zombcash_direct"],
+                                    "execution_route": "pump",
+                                    "source_status": "direct_user_enabled"},
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("rpc/sniper_live_zombcash_direct_order_prepare", [path for path, _ in calls])
+        self.assertNotIn("rpc/sniper_live_order_prepare", [path for path, _ in calls])
+        self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
     async def test_mayhem_live_buy_is_blocked_before_order_prepare(self):
         request, calls = self.make_supabase(settings={
             "enabled": True, "mode": "live", "live_armed": True,
