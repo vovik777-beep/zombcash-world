@@ -2555,19 +2555,42 @@ async def execute_pumpportal_local_trade(
     require_reference_price: bool = True,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
-    if side == "buy" and pool == "jupiter":
-        return await execute_jupiter_local_trade(
-            public_key=public_key, secret_key_base58=secret_key_base58, mint=mint, side=side,
-            amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-            pool=pool, entry_reference_price_sol=entry_reference_price_sol,
-            require_reference_price=require_reference_price,
-        )
+    if side == "buy" and pool in {"jupiter", "zombcash_direct"}:
+        # Jupiter is the primary BUY route for non-First-Launch strategies and
+        # the direct ZOMBCASH cycle. PumpPortal is a fallback ONLY when Jupiter
+        # explicitly reports that no usable route/token route exists before
+        # signing or broadcast. Price, fee, slippage, simulation, and unknown
+        # execution outcomes must never trigger a second BUY via fallback.
+        direct_zombcash = pool == "zombcash_direct"
+        try:
+            return await execute_jupiter_local_trade(
+                public_key=public_key, secret_key_base58=secret_key_base58, mint=mint, side=side,
+                amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+                pool="jupiter", entry_reference_price_sol=entry_reference_price_sol,
+                require_reference_price=require_reference_price,
+            )
+        except LiveExecutionError as exc:
+            code = str(exc)
+            fallback_codes = (
+                "jupiter_order_http_400_no_route",
+                "jupiter_order_http_400_token_not_tradable",
+                "jupiter_order_http_400_insufficient_liquidity",
+                "jupiter_order_http_400_unsupported_token",
+                "jupiter_order_http_404_no_route",
+                "jupiter_order_http_404_token_not_tradable",
+                "jupiter_order_http_404_insufficient_liquidity",
+                "jupiter_order_http_404_unsupported_token",
+            )
+            if code not in fallback_codes:
+                raise
+            log.warning(
+                "Jupiter BUY has no route; using PumpPortal fallback mint=%s reason=%s",
+                mint, code,
+            )
+            pool = "auto" if direct_zombcash else "pump"
     if side == "buy":
         if pool == "zombcash_direct":
-            # The fixed-mint direct lane deliberately uses PumpPortal's
-            # automatic pool selection so it still works after migration.
-            # Ordinary Pump entries remain pinned to the validated Pump curve.
-            pool = "auto"
+            raise LiveExecutionDisabled("live_buy_route_not_verified")
         elif pool in {"auto", "pump"}:
             pool = "pump"
         else:
