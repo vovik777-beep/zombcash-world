@@ -18,9 +18,10 @@ BEGIN
 
   original := definition;
   definition := replace(definition,
-    '''creatorPolicy'',''requireSocials'',''excludeMayhem'',''buyZombieCash'',
+    '''creatorPolicy'',''requireSocials'',''excludeMayhem'',
       ''minPriceMovePct'',''idleExitSeconds''',
-    '''creatorPolicy'',''requireSocials'',''excludeMayhem'',''buyZombieCash'',''minPriceMovePct'''
+    '''creatorPolicy'',''requireSocials'',''excludeMayhem'',''buyZombieCash'',
+      ''minPriceMovePct'',''idleExitSeconds'''
   );
   definition := replace(definition,
     '  IF p_settings ? ''excludeMayhem'' AND pg_catalog.jsonb_typeof(p_settings->''excludeMayhem'') <> ''boolean'' THEN\n    RAISE EXCEPTION ''invalid_exclude_mayhem'';\n  END IF;',
@@ -34,7 +35,8 @@ BEGIN
     '''excludeMayhem'',v_row.exclude_mayhem,',
     '''excludeMayhem'',v_row.exclude_mayhem,\n    ''buyZombieCash'',v_row.buy_zombcash,'
   );
-  IF definition = original OR position('buy_zombcash = CASE' in definition) = 0
+  IF definition = original OR position('buyZombieCash' in definition) = 0
+     OR position('buy_zombcash = CASE' in definition) = 0
      OR position('invalid_buy_zombcash' in definition) = 0 THEN
     RAISE EXCEPTION 'could_not_patch_sniper_user_settings_strategy_update';
   END IF;
