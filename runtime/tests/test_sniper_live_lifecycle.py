@@ -903,6 +903,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def executor(**kwargs):
             self.assertEqual(kwargs["mint"], "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump")
             self.assertEqual(kwargs["pool"], "zombcash_direct")
+            self.assertIs(kwargs["require_reference_price"], False)
             return {"status": "failed", "errorCode": "test_executor_stop"}
 
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True):
