@@ -18,6 +18,28 @@ def row(amount="0", *, state="initialized", mint=None):
 
 
 class WalletRentSafetyTests(unittest.TestCase):
+    def test_inventory_separates_untracked_and_tracked_token_balances(self):
+        empty, mint_empty = row()
+        funded, mint_funded = row("250")
+        unknown_mint = str(Pubkey.new_unique())
+        untracked, _ = row("7", mint=unknown_mint)
+        inventory = rent._account_inventory(
+            [{"value":[empty, funded, untracked]}],
+            {mint_empty}, {mint_empty, mint_funded})
+        self.assertEqual(inventory["counts"]["total"], 3)
+        self.assertEqual(inventory["counts"]["eligibleEmpty"], 1)
+        self.assertEqual(inventory["counts"]["trackedNonempty"], 1)
+        self.assertEqual(inventory["counts"]["untracked"], 1)
+        self.assertFalse(inventory["hasUnknown"])
+        self.assertEqual(inventory["accounts"][2]["status"], "untracked_mint")
+        self.assertFalse(inventory["accounts"][2]["safeToClose"])
+
+    def test_inventory_marks_malformed_account_unknown(self):
+        inventory = rent._account_inventory([{"value":[{}]}], set(), set())
+        self.assertTrue(inventory["hasUnknown"])
+        self.assertEqual(inventory["counts"]["unknown"], 1)
+        self.assertEqual(inventory["accounts"][0]["status"], "unknown")
+
     def test_only_verified_empty_accounts_from_eligible_closed_mints(self):
         good, mint = row()
         nonempty, mint2 = row("1")
