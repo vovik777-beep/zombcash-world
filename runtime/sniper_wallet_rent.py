@@ -351,9 +351,13 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     inventory = _account_inventory(results, eligible, tracked_mints)
     try:
         all_items = _safe_items(results, set(eligible))
+        # Count only accounts that passed the exact same canonical-ATA and
+        # single-account checks used by Reclaim, not merely empty eligible mints.
+        inventory["counts"]["eligibleEmpty"] = len(all_items)
     except ReclaimRejected:
         # Keep the read-only inventory visible, but never authorize a partial scan.
         all_items = []
+        inventory["counts"]["eligibleEmpty"] = 0
         inventory["hasUnknown"] = True
         inventory["counts"]["unknown"] += 1
     # If any account could not be fully decoded, the inventory is incomplete:
