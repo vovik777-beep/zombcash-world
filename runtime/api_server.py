@@ -93,10 +93,8 @@ async def cors_middleware(request, handler):
     else:
         try:
             response = await handler(request)
-        except RuntimeError as exc:
-            if str(exc) != "Supabase timeout backoff active":
-                raise
-            response = web.json_response({"error": "database_temporarily_unavailable"}, status=503)
+        except RuntimeError:
+            raise
     origin = request.headers.get("Origin", "")
     if origin == ALLOWED_ORIGIN:
         response.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
@@ -2651,8 +2649,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     try:
         queue_wait_ms = await asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(), timeout=3.0)
     except asyncio.TimeoutError as exc:
-        # Local contention is not itself a database outage. Do not pile up
-        # requests or trip a healthy circuit during the recovery ramp.
+        # Local contention is not itself a database outage; keep queue bounds.
         raise RuntimeError("Supabase request queue saturated") from exc
     if queue_wait_ms >= 100.0:
         log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", current_priority_name(), queue_wait_ms)
@@ -2686,7 +2683,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         if elapsed >= 2.0:
             log.warning("Supabase slow request: method=%s path=%s elapsed=%.2fs",
                         method, path.split("?", 1)[0], elapsed)
-        # Ordinary in-flight success NEVER closes the circuit.
+        # Requests continue independently; no circuit state is maintained.
         return result
     finally:
         await _SUPABASE_REQUEST_GATE.release()
@@ -3565,7 +3562,6 @@ async def sniper_live_manual_close(request):
 
 async def _sniper_realtime_dashboard_socket(telegram_id):
     """Open a server-side, user-filtered Supabase Realtime subscription."""
-    generation = _SUPABASE_CIRCUIT.admit()
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base_url.startswith("https://") or not service_key:
@@ -3578,7 +3574,6 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
             headers={"Authorization": "Bearer " + service_key},
             heartbeat=20, receive_timeout=65,
         )
-        _SUPABASE_CIRCUIT.admit(generation)
         topic = "realtime:sniper-dashboard:" + str(int(telegram_id))
         changes = [
             {"event": "*", "schema": "sniper", "table": table,
@@ -3606,7 +3601,6 @@ async def _sniper_realtime_dashboard_socket(telegram_id):
             if payload.get("event") == "phx_reply" and payload.get("ref") == "1":
                 if payload.get("payload", {}).get("status") != "ok":
                     raise RuntimeError("supabase_realtime_join_rejected")
-                _SUPABASE_CIRCUIT.admit(generation)
                 return session, ws
         raise RuntimeError("supabase_realtime_join_timeout")
     except Exception:
@@ -3629,12 +3623,7 @@ async def _sniper_dashboard_snapshot(telegram_id):
     if cached is not None and cached_age < _SNIPER_DASHBOARD_CACHE_TTL_SECONDS:
         return cached[1]
 
-    # Do not add DB traffic while the circuit is open. The terminal may display
-    # the last confirmed snapshot for at most three minutes, clearly marked stale.
-    if not _SUPABASE_CIRCUIT.available():
-        if cached is not None and cached_age <= _SNIPER_DASHBOARD_STALE_MAX_SECONDS:
-            return {**cached[1], "dataFreshness": "stale", "staleAgeSeconds": int(cached_age)}
-        raise RuntimeError("Live dashboard snapshot unavailable while database circuit is open")
+    # The circuit breaker is disabled; dashboard reads follow normal request handling.
 
     task = _SNIPER_DASHBOARD_INFLIGHT.get(key)
     if task is None or task.done():
