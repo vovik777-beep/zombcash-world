@@ -156,31 +156,61 @@ def _is_active(row):
 
 
 def _safe_items(results, eligible):
-    """Only empty, canonical ATA accounts with a closed trading position."""
-    found = {}
+    """Fail closed per mint: close only its sole, verified empty canonical ATA.
+
+    A non-empty, non-canonical, duplicate, malformed, or unsupported account for
+    an otherwise eligible mint blocks that mint from this reclaim snapshot.
+    This deliberately prefers leaving rent behind over risking an untracked
+    token balance or silently overlooking another account for the same mint.
+    """
+    eligible = set(eligible)
+    candidates = {}
+    blocked = set()
+    seen_addresses = set()
     for result in results:
         values = result.get("value") if isinstance(result, dict) else None
         if not isinstance(values, list):
             raise ReclaimRejected("token_account_snapshot_unavailable")
         for row in values:
+            # getTokenAccountsByOwner must return parseable account records. If
+            # even one row is malformed, the inventory is not trustworthy enough
+            # to authorize any close operation from this scan.
             try:
                 account = row["account"]
                 info = account["data"]["parsed"]["info"]
                 mint = info["mint"]
-                if mint not in eligible or info["tokenAmount"]["amount"] != "0":
-                    continue
-                item = {"address": row["pubkey"], "mint": mint,
+                address = row["pubkey"]
+                amount = info["tokenAmount"]["amount"]
+            except (KeyError, TypeError, AttributeError) as exc:
+                raise ReclaimRejected("token_account_snapshot_incomplete") from exc
+            if mint not in eligible:
+                continue
+            if not isinstance(address, str) or address in seen_addresses:
+                blocked.add(mint)
+                candidates.pop(mint, None)
+                continue
+            seen_addresses.add(address)
+            if amount != "0":
+                blocked.add(mint)
+                candidates.pop(mint, None)
+                continue
+            try:
+                item = {"address": address, "mint": mint,
                         "program": account["owner"], "amount": "0",
                         "decimals": info["tokenAmount"]["decimals"], "rent": account["lamports"]}
                 _verified_account(item, account, burn=False)
-                if mint in found and found[mint]["address"] != item["address"]:
-                    # Multiple programs / unexpected duplicate mint: do not close.
-                    found[mint] = None
-                elif mint not in found:
-                    found[mint] = item
             except (KeyError, TypeError, ValueError, ReclaimRejected, AttributeError):
+                blocked.add(mint)
+                candidates.pop(mint, None)
                 continue
-    return sorted((item for item in found.values() if item),
+            if mint in candidates:
+                # More than one token account for the same eligible mint:
+                # do not close either until the full account set is understood.
+                blocked.add(mint)
+                candidates.pop(mint, None)
+            elif mint not in blocked:
+                candidates[mint] = item
+    return sorted((item for mint, item in candidates.items() if mint not in blocked),
                   key=lambda item: (-item["rent"], item["mint"], item["address"]))
 
 
@@ -234,6 +264,63 @@ def _register_bulk_plan(telegram_id, wallet_id, items, fee):
             "bulkExpiresAt":int(plan["expires"]*1000)}
 
 
+def _account_inventory(results, eligible_mints, tracked_mints):
+    """Build a read-only inventory; unknown rows are never reclaim candidates."""
+    eligible = set(eligible_mints)
+    tracked = set(tracked_mints)
+    rows = []
+    counts = {"total": 0, "eligibleEmpty": 0, "trackedNonempty": 0,
+              "untracked": 0, "protectedOrUnsupported": 0, "unknown": 0}
+    unknown = False
+    seen = set()
+    for result in results:
+        values = result.get("value") if isinstance(result, dict) else None
+        if not isinstance(values, list):
+            raise ReclaimRejected("token_account_snapshot_unavailable")
+        for row in values:
+            counts["total"] += 1
+            address = row.get("pubkey") if isinstance(row, dict) else None
+            account = row.get("account") if isinstance(row, dict) else None
+            try:
+                info = account["data"]["parsed"]["info"]
+                mint = info["mint"]
+                amount = info["tokenAmount"]["amount"]
+                decimals = info["tokenAmount"]["decimals"]
+                program = account["owner"]
+                lamports = account["lamports"]
+                state = info.get("state")
+                if (not isinstance(address, str) or not isinstance(mint, str)
+                        or not isinstance(amount, str) or type(decimals) is not int
+                        or type(lamports) is not int or not isinstance(program, str)):
+                    raise ValueError("invalid_account_fields")
+            except (KeyError, TypeError, AttributeError, ValueError):
+                unknown = True
+                counts["unknown"] += 1
+                rows.append({"address": address if isinstance(address, str) else None,
+                             "status": "unknown", "safeToClose": False})
+                continue
+            if address in seen:
+                unknown = True
+                counts["unknown"] += 1
+                rows.append({"address": address, "mint": mint, "status": "duplicate_rpc_record",
+                             "safeToClose": False})
+                continue
+            seen.add(address)
+            if mint in eligible and amount == "0" and state == "initialized":
+                status = "eligible_empty_candidate"
+                counts["eligibleEmpty"] += 1
+            elif mint not in tracked:
+                status = "untracked_mint"
+                counts["untracked"] += 1
+            else:
+                status = "tracked_not_reclaimable"
+                counts["trackedNonempty" if amount != "0" else "protectedOrUnsupported"] += 1
+            rows.append({"address": address, "mint": mint, "program": program,
+                         "amount": amount, "decimals": decimals, "lamports": lamports,
+                         "state": state, "status": status, "safeToClose": False})
+    return {"counts": counts, "accounts": rows, "hasUnknown": unknown}
+
+
 async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     db = await _control(req, telegram_id, "scan")
     if db.get("ok") is not True or db.get("public_key") != WALLET:
@@ -250,17 +337,47 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
              {"encoding": "jsonParsed", "commitment": "confirmed"}])
         for program in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM)
     ])
-    all_items = _safe_items(results, set(eligible))
+    # Compare chain inventory against every mint recorded in the wallet ledger,
+    # not only the closed-position allowlist used to authorize reclaim.
+    ledger_inventory = await req("POST", "rpc/sniper_wallet_rent_inventory",
+                                  payload={"p_telegram_id": int(telegram_id)})
+    if not isinstance(ledger_inventory, dict) or ledger_inventory.get("ok") is not True:
+        raise ReclaimRejected("rent_ledger_inventory_unavailable")
+    ledger_rows = ledger_inventory.get("mints")
+    if not isinstance(ledger_rows, list):
+        raise ReclaimRejected("rent_ledger_inventory_unavailable")
+    tracked_mints = {row.get("mint") for row in ledger_rows
+                     if isinstance(row, dict) and isinstance(row.get("mint"), str)}
+    inventory = _account_inventory(results, eligible, tracked_mints)
+    try:
+        all_items = _safe_items(results, set(eligible))
+        # Count only accounts that passed the exact same canonical-ATA and
+        # single-account checks used by Reclaim, not merely empty eligible mints.
+        inventory["counts"]["eligibleEmpty"] = len(all_items)
+    except ReclaimRejected:
+        # Keep the read-only inventory visible, but never authorize a partial scan.
+        all_items = []
+        inventory["counts"]["eligibleEmpty"] = 0
+        inventory["hasUnknown"] = True
+        inventory["counts"]["unknown"] += 1
+    # If any account could not be fully decoded, the inventory is incomplete:
+    # expose the report but prohibit this preview from authorizing any close.
+    if inventory["hasUnknown"]:
+        all_items = []
     items = all_items[:MAX_BATCH]
     total = sum(item["rent"] for item in all_items)
     if not items:
         return {"ok": True, "wallet": WALLET, "accounts": 0, "totalAccounts": 0,
                 "grossLamports": 0, "totalGrossLamports": 0, "feeLamports": 0,
-                "netLamports": 0, "canExecute": False, "request": _public_status(db.get("request"))}, None
+                "netLamports": 0, "canExecute": False, "inventory": inventory,
+                "reason": "inventory_incomplete" if inventory["hasUnknown"] else "no_eligible_empty_accounts",
+                "request": _public_status(db.get("request"))}, None
     quote, bundle = await _quote_batch(items, db["wallet_id"])
     response = {"ok": True, "wallet": WALLET, "accounts": len(items), "totalAccounts": len(all_items),
-                **quote, "totalGrossLamports": total,
-                "reason": None if quote["canExecute"] else "fee_reserve_unavailable",
+                **quote, "totalGrossLamports": total, "inventory": inventory,
+                "canExecute": bool(quote["canExecute"] and not inventory["hasUnknown"]),
+                "reason": ("inventory_incomplete" if inventory["hasUnknown"] else
+                           None if quote["canExecute"] else "fee_reserve_unavailable"),
                 "previewId": _preview_hash(items, quote["feeLamports"]),
                 "request": _public_status(db.get("request"))}
     if include_bulk and quote["canExecute"]:
