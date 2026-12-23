@@ -63,7 +63,6 @@ BEGIN
     AND l.pool='pump'
     AND l.is_mayhem IS NOT TRUE
     AND l.creator IS NOT NULL
-    AND l.creator IS DISTINCT FROM v_trader
     AND l.source=p_source
     AND l.event_at <= v_event_at
     AND l.event_at >= v_event_at-interval '60 seconds'
