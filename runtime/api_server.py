@@ -3624,6 +3624,89 @@ _SNIPER_DASHBOARD_CACHE_TTL_SECONDS = 15.0
 _SNIPER_DASHBOARD_STALE_MAX_SECONDS = 180.0
 
 
+_SNIPER_WALLET_SOL_CACHE = {}
+_SNIPER_WALLET_SOL_INFLIGHT = {}
+_SNIPER_WALLET_SOL_CACHE_TTL_SECONDS = 10.0
+_SNIPER_WALLET_SOL_STALE_MAX_SECONDS = 180.0
+
+
+async def _sniper_wallet_sol_snapshot(telegram_id):
+    """Return a cached confirmed native SOL balance without blocking the dashboard on RPC outages."""
+    key = int(telegram_id)
+    now = time.monotonic()
+    cached = _SNIPER_WALLET_SOL_CACHE.get(key)
+    cached_age = max(0.0, now - cached[0]) if cached is not None else None
+    if cached is not None and cached_age < _SNIPER_WALLET_SOL_CACHE_TTL_SECONDS:
+        return {**cached[1], "freshness": "fresh", "staleAgeSeconds": 0}
+
+    task = _SNIPER_WALLET_SOL_INFLIGHT.get(key)
+    if task is None or task.done():
+        async def fetch_balance():
+            wallet = await _supabase_request(
+                "POST", "rpc/sniper_wallet_get",
+                payload={"p_telegram_id": key},
+            )
+            public_key = wallet.get("publicKey") if isinstance(wallet, dict) else None
+            if not public_key:
+                raise RuntimeError("managed_wallet_unavailable")
+            rpc_url = os.getenv("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com").strip()
+            if not rpc_url.startswith("https://"):
+                raise RuntimeError("solana_rpc_not_configured")
+            timeout = ClientTimeout(total=8, connect=3)
+            async with ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    rpc_url,
+                    json={
+                        "jsonrpc": "2.0", "id": 1, "method": "getBalance",
+                        "params": [public_key, {"commitment": "confirmed"}],
+                    },
+                    headers={"Content-Type": "application/json"},
+                ) as response:
+                    if response.status != 200:
+                        raise RuntimeError("solana_rpc_non_200")
+                    payload = await response.json(content_type=None)
+            if not isinstance(payload, dict) or payload.get("error"):
+                raise RuntimeError("solana_rpc_error")
+            result = payload.get("result")
+            lamports = result.get("value") if isinstance(result, dict) else None
+            if isinstance(lamports, bool) or not isinstance(lamports, int) or lamports < 0:
+                raise RuntimeError("solana_balance_invalid")
+            return {
+                "lamports": lamports,
+                "sol": lamports / 1_000_000_000,
+                "commitment": "confirmed",
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
+            }
+        task = asyncio.create_task(fetch_balance())
+        _SNIPER_WALLET_SOL_INFLIGHT[key] = task
+
+    try:
+        balance = await asyncio.shield(task)
+    except Exception as exc:
+        if cached is not None and cached_age <= _SNIPER_WALLET_SOL_STALE_MAX_SECONDS:
+            return {
+                **cached[1], "freshness": "stale",
+                "staleAgeSeconds": int(cached_age),
+            }
+        log.warning("Live dashboard SOL balance unavailable (%s)", type(exc).__name__)
+        return {
+            "lamports": None, "sol": None, "commitment": "confirmed",
+            "updatedAt": None, "freshness": "unavailable",
+            "staleAgeSeconds": None,
+        }
+    finally:
+        if _SNIPER_WALLET_SOL_INFLIGHT.get(key) is task and task.done():
+            _SNIPER_WALLET_SOL_INFLIGHT.pop(key, None)
+
+    _SNIPER_WALLET_SOL_CACHE[key] = (time.monotonic(), balance)
+    if len(_SNIPER_WALLET_SOL_CACHE) > 512:
+        cutoff = time.monotonic() - _SNIPER_WALLET_SOL_STALE_MAX_SECONDS
+        for cached_key, (cached_at, _) in list(_SNIPER_WALLET_SOL_CACHE.items()):
+            if cached_at < cutoff:
+                _SNIPER_WALLET_SOL_CACHE.pop(cached_key, None)
+    return {**balance, "freshness": "fresh", "staleAgeSeconds": 0}
+
+
 async def _sniper_dashboard_snapshot(telegram_id):
     """Share fresh snapshots and serve a clearly marked stale copy during short DB outages."""
     key = int(telegram_id)
@@ -3655,7 +3738,13 @@ async def _sniper_dashboard_snapshot(telegram_id):
 
     if not isinstance(snapshot, dict):
         raise RuntimeError("Live dashboard snapshot is unavailable")
-    fresh_snapshot = {**snapshot, "dataFreshness": "fresh", "staleAgeSeconds": 0}
+    wallet_balance = await _sniper_wallet_sol_snapshot(key)
+    fresh_snapshot = {
+        **snapshot,
+        "walletBalance": wallet_balance,
+        "dataFreshness": "fresh",
+        "staleAgeSeconds": 0,
+    }
     _SNIPER_DASHBOARD_CACHE[key] = (time.monotonic(), fresh_snapshot)
     if len(_SNIPER_DASHBOARD_CACHE) > 512:
         cutoff = time.monotonic() - _SNIPER_DASHBOARD_STALE_MAX_SECONDS
