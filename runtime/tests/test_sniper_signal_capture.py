@@ -28,13 +28,29 @@ class SignalCaptureTests(unittest.TestCase):
                 "signature": "first", "eventAt": NOW, "solAmount": 0.001,
                 "tokenAmount": 1000, "priceSol": 0.000001, **updates}
 
-    def test_weak_first_buy_consumes_signal_and_stops_raw_subscription(self):
+    def test_first_buy_keeps_subscription_and_raw_capture_for_full_three_second_window(self):
         self.assertTrue(self.policy.register_launch(self.launch()))
         self.assertTrue(self.policy.needs_subscription(MINT))
         self.assertIsNotNone(self.policy.first_buy(self.trade()))
         self.assertIsNone(self.policy.first_buy(self.trade(signature="second", solAmount=10)))
+        self.assertTrue(self.policy.needs_subscription(MINT))
+        self.assertTrue(self.policy.raw_wanted(MINT))
+        self.assertTrue(self.policy.first_buy_window_open(MINT))
+        self.now += 3001
         self.assertFalse(self.policy.needs_subscription(MINT))
         self.assertFalse(self.policy.raw_wanted(MINT))
+        self.assertFalse(self.policy.first_buy_window_open(MINT))
+
+    def test_each_unique_buy_in_first_window_can_trigger_candidate_recheck_once(self):
+        self.assertTrue(self.policy.register_launch(self.launch()))
+        first = self.trade(signature="first")
+        self.assertIsNotNone(self.policy.first_buy(first))
+        second = self.trade(signature="second", solAmount=0.01)
+        self.assertTrue(self.policy.claim_first_window_buy(second))
+        self.assertFalse(self.policy.claim_first_window_buy(second))
+        self.assertTrue(self.policy.claim_first_window_buy(self.trade(signature="third")))
+        self.now += 3001
+        self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="fourth")))
 
     def test_creation_and_creator_buy_not_independent_buy(self):
         self.assertTrue(self.policy.register_launch(self.launch()))
