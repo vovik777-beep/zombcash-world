@@ -2309,9 +2309,12 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             rows = None
             for attempt in range(2):
                 if attempt:
-                    await asyncio.sleep(0.12)
+                    await asyncio.sleep(0.28)
                 rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
-                if isinstance(rows, list):
+                if isinstance(rows, list) and any(
+                    isinstance(row, dict) and str(row.get("mint") or "") in events_by_mint
+                    for row in rows
+                ):
                     break
             if not isinstance(rows, list):
                 state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
@@ -2358,7 +2361,12 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     break
                 mint = str(row.get("mint") or "")
                 candidate_started = int(time.time() * 1000)
-                log.info("[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s", mint, candidate_started - started_ms)
+                queued_at_ms = next((
+                    int(item[2]) for item in batch
+                    if isinstance(item, (tuple, list)) and len(item) > 2
+                    and isinstance(item[0], dict) and str(item[0].get("mint") or "") == mint
+                ), started_ms)
+                log.info("[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s", mint, candidate_started - queued_at_ms)
                 result = await _run_priority_live_entry_candidates(
                     supabase_request,
                     include_dex=False,
