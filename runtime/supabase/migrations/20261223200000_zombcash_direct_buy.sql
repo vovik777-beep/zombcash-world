@@ -18,7 +18,8 @@ BEGIN
 
   original := definition;
   definition := replace(definition,
-    '''creatorPolicy'',''requireSocials'',''excludeMayhem'',''minPriceMovePct''',
+    '''creatorPolicy'',''requireSocials'',''excludeMayhem'',''buyZombieCash'',
+      ''minPriceMovePct'',''idleExitSeconds''',
     '''creatorPolicy'',''requireSocials'',''excludeMayhem'',''buyZombieCash'',''minPriceMovePct'''
   );
   definition := replace(definition,
