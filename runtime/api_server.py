@@ -2628,9 +2628,15 @@ def _supabase_live_prepare_gate_error(path, status, raw):
     if not isinstance(body, dict) or body.get("code") != "P0001":
         return None
     message = body.get("message")
-    if isinstance(message, str) and re.fullmatch(r"[a-z0-9_]{1,80}", message):
-        return message
-    return None
+    allowed_messages = {
+        "live_max_open_positions_reached",
+        "live_daily_loss_limit_reached",
+        "invalid_zombcash_direct_order",
+        "zombcash_direct_buy_not_enabled",
+        "live_trading_not_armed",
+        "zombcash_direct_amount_mismatch",
+    }
+    return message if message in allowed_messages else None
 
 
 async def _supabase_request(method, path, *, payload=None, params=None):
