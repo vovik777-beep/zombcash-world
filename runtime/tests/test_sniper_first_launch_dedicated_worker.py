@@ -37,6 +37,14 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock()
         request.db_available = lambda: True
         request.return_value = [candidate]
+        priorities = []
+
+        @asynccontextmanager
+        async def priority_context(name):
+            priorities.append(name)
+            yield
+
+        request.priority_context = priority_context
         processed = asyncio.Event()
 
         async def process_candidates(*args, **kwargs):
@@ -65,6 +73,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         args, kwargs = request.await_args
         self.assertEqual(args[1], "rpc/sniper_first_launch_event_candidates")
         self.assertEqual(kwargs["payload"]["p_source"], "shrine")
+        self.assertEqual(priorities, ["buy", "buy"])
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["firstLaunchWorkerCandidates"], 1)
         self.assertEqual(state["firstLaunchWorkerEvents"], 1)
