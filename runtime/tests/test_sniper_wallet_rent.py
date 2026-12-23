@@ -22,13 +22,32 @@ class WalletRentSafetyTests(unittest.TestCase):
         good, mint = row()
         nonempty, mint2 = row("1")
         frozen, mint3 = row(state="frozen")
-        not_closed, _ = row()
-        bad, mint4 = row()
+        not_closed, mint4 = row()
+        bad, mint5 = row()
         bad["pubkey"] = str(Pubkey.new_unique())
-        items = rent._safe_items([{"value":[good,nonempty,frozen,not_closed,bad]}], {mint,mint2,mint3,mint4})
+        items = rent._safe_items([{"value":[good,nonempty,frozen,not_closed,bad]}], {mint,mint2,mint3,mint5})
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]["address"],good["pubkey"])
         self.assertEqual(items[0]["amount"],"0")
+        self.assertNotIn(mint4, {item["mint"] for item in items})
+
+    def test_nonempty_sibling_blocks_empty_account_for_same_mint(self):
+        empty, mint = row()
+        funded, _ = row("1", mint=mint)
+        items = rent._safe_items([{"value":[empty,funded]}], {mint})
+        self.assertEqual(items, [])
+
+    def test_noncanonical_sibling_blocks_empty_account_for_same_mint(self):
+        empty, mint = row()
+        other, _ = row(mint=mint)
+        other["pubkey"] = str(Pubkey.new_unique())
+        items = rent._safe_items([{"value":[empty,other]}], {mint})
+        self.assertEqual(items, [])
+
+    def test_malformed_account_snapshot_fails_closed(self):
+        good, mint = row()
+        with self.assertRaisesRegex(rent.ReclaimRejected, "token_account_snapshot_incomplete"):
+            rent._safe_items([{"value":[good,{}]}], {mint})
 
     def test_hash_binds_amount_and_fee(self):
         account,mint=row()
