@@ -24,16 +24,25 @@ BEGIN
       ''minPriceMovePct'',''idleExitSeconds'''
   );
   definition := replace(definition,
-    '  IF p_settings ? ''excludeMayhem'' AND pg_catalog.jsonb_typeof(p_settings->''excludeMayhem'') <> ''boolean'' THEN\n    RAISE EXCEPTION ''invalid_exclude_mayhem'';\n  END IF;',
-    '  IF p_settings ? ''excludeMayhem'' AND pg_catalog.jsonb_typeof(p_settings->''excludeMayhem'') <> ''boolean'' THEN\n    RAISE EXCEPTION ''invalid_exclude_mayhem'';\n  END IF;\n  IF p_settings ? ''buyZombieCash'' AND pg_catalog.jsonb_typeof(p_settings->''buyZombieCash'') <> ''boolean'' THEN\n    RAISE EXCEPTION ''invalid_buy_zombcash'';\n  END IF;'
+    $old$  IF p_settings ? 'excludeMayhem' AND pg_catalog.jsonb_typeof(p_settings->'excludeMayhem') <> 'boolean' THEN
+    RAISE EXCEPTION 'invalid_exclude_mayhem';
+  END IF;$old$,
+    $new$  IF p_settings ? 'excludeMayhem' AND pg_catalog.jsonb_typeof(p_settings->'excludeMayhem') <> 'boolean' THEN
+    RAISE EXCEPTION 'invalid_exclude_mayhem';
+  END IF;
+  IF p_settings ? 'buyZombieCash' AND pg_catalog.jsonb_typeof(p_settings->'buyZombieCash') <> 'boolean' THEN
+    RAISE EXCEPTION 'invalid_buy_zombcash';
+  END IF;$new$
   );
   definition := replace(definition,
-    '    exclude_mayhem = CASE WHEN p_settings ? ''excludeMayhem'' THEN (p_settings->>''excludeMayhem'')::boolean ELSE exclude_mayhem END,',
-    '    exclude_mayhem = CASE WHEN p_settings ? ''excludeMayhem'' THEN (p_settings->>''excludeMayhem'')::boolean ELSE exclude_mayhem END,\n    buy_zombcash = CASE WHEN p_settings ? ''buyZombieCash'' THEN (p_settings->>''buyZombieCash'')::boolean ELSE buy_zombcash END,'
+    $old$    exclude_mayhem = CASE WHEN p_settings ? 'excludeMayhem' THEN (p_settings->>'excludeMayhem')::boolean ELSE exclude_mayhem END,$old$,
+    $new$    exclude_mayhem = CASE WHEN p_settings ? 'excludeMayhem' THEN (p_settings->>'excludeMayhem')::boolean ELSE exclude_mayhem END,
+    buy_zombcash = CASE WHEN p_settings ? 'buyZombieCash' THEN (p_settings->>'buyZombieCash')::boolean ELSE buy_zombcash END,$new$
   );
   definition := replace(definition,
-    '''excludeMayhem'',v_row.exclude_mayhem,',
-    '''excludeMayhem'',v_row.exclude_mayhem,\n    ''buyZombieCash'',v_row.buy_zombcash,'
+    $old$'excludeMayhem',v_row.exclude_mayhem,$old$,
+    $new$'excludeMayhem',v_row.exclude_mayhem,
+    'buyZombieCash',v_row.buy_zombcash,$new$
   );
   IF definition = original OR position('buyZombieCash' in definition) = 0
      OR position('buy_zombcash = CASE' in definition) = 0
