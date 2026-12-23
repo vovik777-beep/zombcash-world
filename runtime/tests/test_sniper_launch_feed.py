@@ -125,6 +125,29 @@ class SniperLaunchFeedTests(unittest.TestCase):
         self.assertEqual(event["eventType"], "complete")
         self.assertEqual(event["pool"], "PoolAddress")
 
+    def test_keeps_creator_sol_spend_separate_from_initial_token_amount(self):
+        event = _normalize_launch_event({
+            "txType": "create", "mint": MINT,
+            "initialBuy": 377547636.812866,
+            "initialBuySol": 0.196,
+        }, source="pumpdev")
+        self.assertEqual(event["initialBuy"], 377547636.812866)
+        self.assertEqual(event["creatorBuySol"], 0.196)
+
+    def test_does_not_infer_creator_sol_spend_from_token_amount(self):
+        event = _normalize_launch_event({
+            "txType": "create", "mint": MINT,
+            "initialBuy": 377547636.812866,
+        }, source="pumpdev")
+        self.assertEqual(event["initialBuy"], 377547636.812866)
+        self.assertIsNone(event["creatorBuySol"])
+
+    def test_reads_explicit_sol_amount_without_reusing_it_as_token_quantity(self):
+        event = _normalize_launch_event({
+            "txType": "create", "mint": MINT, "solAmount": 0.196,
+        }, source="pumpdev")
+        self.assertEqual(event["creatorBuySol"], 0.196)
+
     def test_rejects_invalid_mint_and_non_launch_events(self):
         self.assertIsNone(_normalize_launch_event({"txType": "create", "mint": "bad"}))
         self.assertIsNone(_normalize_launch_event({"txType": "buy", "mint": MINT}))
