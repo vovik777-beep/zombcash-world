@@ -46,6 +46,9 @@ $new$);
       'realizedPnlSol', coalesce(sum(p.net_pnl_sol) FILTER (
         WHERE p.quote_valuation_pending IS NOT TRUE AND p.net_pnl_sol IS NOT NULL
       ), 0),
+      'closedInvestedSol', coalesce(sum(coalesce(p.initial_invested_sol, p.invested_sol, 0)) FILTER (
+        WHERE p.quote_valuation_pending IS NOT TRUE AND p.net_pnl_sol IS NOT NULL
+      ), 0),
       'cashReconciledCount', count(*) FILTER (WHERE cf.complete),
       'cashPnlSol', coalesce(sum(cf.net_sol) FILTER (WHERE cf.complete), 0),
       'cashBuyDebitSol', coalesce(sum(cf.buy_debit_sol) FILTER (WHERE cf.complete), 0),
