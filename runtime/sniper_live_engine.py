@@ -2386,6 +2386,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             matched = []
             rpc_no_candidate_events = 0
             for mint, (event, source, queued_at_ms, launch_source) in latest_event_by_mint.items():
+                signature = str(event.get("signature") or "")
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
                 event_payload = dict(event)
