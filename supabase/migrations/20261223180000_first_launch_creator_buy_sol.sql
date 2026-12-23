@@ -78,7 +78,7 @@ BEGIN
           AND t.event_at <= pg_catalog.clock_timestamp()
         GROUP BY t.signature
       ) dev_signature_buys
-    ), 0) < 17.0
+    ), 0) <= 3.0
 $old$;
 
   v_new := $new$
