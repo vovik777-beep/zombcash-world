@@ -3777,6 +3777,46 @@ async def sniper_live_dashboard(request):
         return web.json_response({"error": "Could not load the Live trading ledger."}, status=502)
 
 
+
+async def sniper_live_dashboard_history(request):
+    """Return one authenticated, bounded page of closed Live positions."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+
+    try:
+        limit = int(request.query.get("limit", "30"))
+        if limit < 1 or limit > 100:
+            return web.json_response({"error": "History page limit must be between 1 and 100."}, status=400)
+        before_closed_at = request.query.get("before_closed_at") or None
+        before_id = request.query.get("before_id") or None
+        if bool(before_closed_at) != bool(before_id):
+            return web.json_response({"error": "Both history cursor fields are required."}, status=400)
+        if before_closed_at and (len(before_closed_at) > 64 or len(before_id) > 128):
+            return web.json_response({"error": "Invalid history cursor."}, status=400)
+
+        page = await _supabase_request(
+            "POST",
+            "rpc/sniper_live_dashboard_history",
+            payload={
+                "p_telegram_id": int(telegram_id),
+                "p_limit": limit,
+                "p_before_closed_at": before_closed_at,
+                "p_before_id": before_id,
+            },
+        )
+        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+            raise RuntimeError("Live dashboard history response is invalid")
+        return web.json_response({"ok": True, **page}, headers={"Cache-Control": "no-store"})
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Invalid history page parameters."}, status=400)
+    except Exception as exc:
+        log.warning("Sniper Live dashboard history lookup failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not load Live trade history."}, status=502)
+
+
 async def sniper_smart_money_source_setting(request):
     """Read/update independent global Discovery strategy switches (admin only)."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -6448,6 +6488,7 @@ app.router.add_post("/api/sniper/jupiter-cost-diagnostic", sniper_jupiter_cost_d
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
+app.router.add_get("/api/sniper/live-dashboard/history", sniper_live_dashboard_history)
 app.router.add_get("/api/sniper/live-dashboard/events", sniper_live_dashboard_stream)
 app.router.add_get("/api/sniper/wallet/parked-balances", sniper_parked_wallet_balances)
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
