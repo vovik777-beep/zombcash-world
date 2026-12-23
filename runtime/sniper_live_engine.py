@@ -2246,6 +2246,18 @@ async def _wait_for_live_entry_wake(wake_event: asyncio.Event, timeout: float) -
     return True
 
 
+def _first_launch_queue_latency_ms(queued_at_ms, now_ms=None):
+    """Measure enqueue-to-candidate wall-clock latency from the queue timestamp."""
+    try:
+        queued = int(queued_at_ms or 0)
+        current = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if queued <= 0:
+        return None
+    return max(0, current - queued)
+
+
 async def _first_launch_event_rpc(supabase_request, event_payload, source, state):
     """Run First Launch persistence at BUY priority and retry one idempotent deadlock."""
     priority_context = getattr(supabase_request, "priority_context", None)
@@ -2279,7 +2291,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
     """Process first BUYs through a dedicated, event-scoped SQL candidate RPC.
 
     The RPC persists the raw trade and first-launch signal atomically, then
-    applies the authoritative three-second/five-global-BUY candidate gate.
+    applies the authoritative five-second/fewer-than-five-global-BUY gate.
     No broad discovery MUX or enrichment queue is involved.
     """
     while True:
@@ -2324,16 +2336,23 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 event, source = item[0], item[1]
                 if not isinstance(event, dict):
                     continue
+                try:
+                    queued_at_ms = int(item[2] or 0) if len(item) > 2 else 0
+                except (TypeError, ValueError, OverflowError):
+                    queued_at_ms = 0
                 mint = str(event.get("mint") or "").strip()
                 signature = str(event.get("signature") or "").strip()
                 if not mint or not signature or str(event.get("side") or "").lower() != "buy":
                     continue
-                events_by_key.setdefault((mint, signature), (event, str(source or event.get("source") or "")))
+                events_by_key.setdefault(
+                    (mint, signature),
+                    (event, str(source or event.get("source") or ""), queued_at_ms),
+                )
             if not events_by_key:
                 continue
 
             matched = []
-            for (mint, signature), (event, source) in events_by_key.items():
+            for (mint, signature), (event, source, queued_at_ms) in events_by_key.items():
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
                 event_payload = dict(event)
@@ -2354,7 +2373,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     candidate["_candidate_feed"] = "sniper_first_launch_event_candidates"
                     candidate["source_keys"] = [f"launch:{source}", f"trade:{source}"]
                     candidate["source_details"] = {"first_launch_event": {"signature": signature}}
-                    matched.append(candidate)
+                    matched.append((candidate, queued_at_ms))
                 log.info(
                     "[Sniper][FirstLaunch] direct_event mint=%s candidate=%s query_ms=%s",
                     mint, sum(1 for row in matched if row.get("mint") == mint), query_ms,
@@ -2366,13 +2385,16 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 state["firstLaunchWorkerNoCandidate"] = int(state.get("firstLaunchWorkerNoCandidate", 0)) + len(events_by_key)
                 continue
 
-            for row in matched:
+            for row, queued_at_ms in matched:
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
                 mint = str(row.get("mint") or "")
+                queue_latency_ms = _first_launch_queue_latency_ms(queued_at_ms)
+                state["firstLaunchWorkerLastQueueToCandidateMs"] = queue_latency_ms
                 log.info(
-                    "[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s",
-                    mint, int((time.monotonic() - started) * 1000),
+                    "[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s worker_batch_ms=%s",
+                    mint, queue_latency_ms if queue_latency_ms is not None else -1,
+                    int((time.monotonic() - started) * 1000),
                 )
                 result = await _run_priority_live_entry_candidates(
                     supabase_request,
@@ -2382,6 +2404,15 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     launch_enabled=launch_enabled,
                 )
                 state["firstLaunchWorkerLastResult"] = result
+                for counter, result_key in (
+                    ("firstLaunchWorkerBuyChecked", "checked"),
+                    ("firstLaunchWorkerBuySubmitted", "submitted"),
+                    ("firstLaunchWorkerBuyConfirmed", "confirmed"),
+                    ("firstLaunchWorkerBuyUnknown", "unknown"),
+                    ("firstLaunchWorkerBuyFailed", "failed"),
+                    ("firstLaunchWorkerBuyErrors", "errors"),
+                ):
+                    state[counter] = int(state.get(counter, 0)) + int(result.get(result_key, 0) or 0)
                 log.info(
                     "[Sniper][FirstLaunch] candidate_processed mint=%s checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s sweep_ms=%s",
                     mint, result.get("checked", 0), result.get("submitted", 0),
@@ -2394,6 +2425,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             state["firstLaunchWorkerErrors"] = int(state.get("firstLaunchWorkerErrors", 0)) + 1
             log.warning("[Sniper][FirstLaunch] dedicated worker failed (%s)", type(exc).__name__)
         finally:
+            state["firstLaunchEntryQueueDepth"] = event_queue.qsize()
             pending_mints = state.get("_firstLaunchQueuedMints")
             if isinstance(pending_mints, set):
                 pending_mints.difference_update(queued_mints)
