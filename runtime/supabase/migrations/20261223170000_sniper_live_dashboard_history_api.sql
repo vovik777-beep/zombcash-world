@@ -71,28 +71,32 @@ $new$);
         SELECT pg_catalog.jsonb_build_object(
           'NEW LAUNCHES', count(*) FILTER (
             WHERE sp.source_attribution ->> 'source_status' IN ('attributed', 'attributed_partial')
+              AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND sp.source_attribution ->> 'execution_route' = 'pump'
           ),
           'DEX SELECTION', count(*) FILTER (
             WHERE sp.source_attribution ->> 'source_status' IN ('attributed', 'attributed_partial')
+              AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND sp.source_attribution ->> 'execution_route' = 'jupiter'
           ),
           'BOOST / LISTING', count(*) FILTER (
             WHERE sp.source_attribution ->> 'source_status' IN ('attributed', 'attributed_partial')
+              AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND sp.source_attribution ->> 'execution_route' = 'boost_listing'
           ),
           'TELEGRAM / SOCIAL', count(*) FILTER (
             WHERE sp.source_attribution ->> 'source_status' IN ('attributed', 'attributed_partial')
+              AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text ~* '(telegram|social|twitter|discord|gmgn)'
               AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND coalesce(sp.source_attribution ->> 'execution_route', '') NOT IN ('pump', 'jupiter', 'boost_listing')
           ),
           'UNKNOWN', count(*) FILTER (
             WHERE sp.source_attribution ->> 'source_status' IN ('attributed', 'attributed_partial')
+              AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND coalesce(sp.source_attribution ->> 'execution_route', '') NOT IN ('pump', 'jupiter', 'boost_listing')
               AND (
                 coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(telegram|social|twitter|discord|gmgn)'
-                OR coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text ~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               )
           )
         )
