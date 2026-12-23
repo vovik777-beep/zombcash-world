@@ -103,7 +103,7 @@ AS $function$
     ) < s.max_open_positions
   ORDER BY f.event_at ASC, f.received_at ASC, f.mint ASC
   LIMIT 100;
-$function$
+$function$;
 
 
 CREATE OR REPLACE FUNCTION public.sniper_first_launch_event_candidates(p_event jsonb, p_source text)
@@ -205,7 +205,7 @@ BEGIN
   FROM sniper.first_launch_buy_candidates() c
   WHERE c.mint=v_mint;
 END;
-$function$
+$function$;
 
 
 REVOKE ALL ON FUNCTION public.sniper_first_launch_event_candidates(jsonb,text) FROM PUBLIC;
