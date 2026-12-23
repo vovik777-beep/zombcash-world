@@ -4428,7 +4428,10 @@ async def sniper_zombcash_direct_buy(request):
         if not isinstance(current, dict):
             return web.json_response({"error": "Live strategy settings are unavailable."}, status=502)
         if enabled and current.get("mode") != "live":
-            return web.json_response({"error": "Live mode must be selected."}, status=409)
+            return web.json_response(
+                {"ok": False, "enabled": False, "error": "Live mode must be selected."},
+                status=409, headers={"Cache-Control": "no-store"},
+            )
         was_enabled = current.get("buy_zombcash") is True
         if enabled and (not current.get("enabled") or not current.get("live_armed")):
             return web.json_response(
