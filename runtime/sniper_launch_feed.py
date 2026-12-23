@@ -760,28 +760,42 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return False
         if not capture.enabled:
             return True
+        mint = str(event.get("mint") or "")
         signal = capture.first_buy(event)
-        if signal is not None:
-            FEED_STATE["firstLaunchEntryDetected"] = int(FEED_STATE.get("firstLaunchEntryDetected", 0)) + 1
-            # Wake the isolated Live First Launch lane immediately, before either
-            # first-launch capture or raw-trade persistence completes.
+        first_window_buy = (
+            signal is None
+            and str(event.get("side") or "").lower() == "buy"
+            and capture.claim_first_window_buy(event)
+        )
+        if signal is not None or first_window_buy:
+            launch = signal.get("launch") if signal is not None else capture.launches.get(mint)
+            launch_source = str((launch or {}).get("source") or "")
+            if signal is not None:
+                FEED_STATE["firstLaunchEntryDetected"] = int(FEED_STATE.get("firstLaunchEntryDetected", 0)) + 1
+            else:
+                FEED_STATE["firstLaunchWindowBuyEventsQueued"] = int(
+                    FEED_STATE.get("firstLaunchWindowBuyEventsQueued", 0)
+                ) + 1
+            # Re-evaluate the First Launch candidate after each distinct BUY in
+            # its original 3-second window. The first BUY alone is not enough to
+            # evaluate the 50% largest-purchase concentration rule.
             queued_at_ms = int(time.time() * 1000)
-            launch_source = str((signal.get("launch") or {}).get("source") or "")
             try:
                 first_launch_entry_queue.put_nowait((dict(event), source, queued_at_ms, launch_source))
-                FEED_STATE.setdefault("_firstLaunchQueuedMints", set()).add(str(event.get("mint") or ""))
+                FEED_STATE.setdefault("_firstLaunchQueuedMints", set()).add(mint)
                 FEED_STATE["firstLaunchEntryQueued"] = int(FEED_STATE.get("firstLaunchEntryQueued", 0)) + 1
             except asyncio.QueueFull:
                 FEED_STATE["firstLaunchEntryQueueDrops"] = int(FEED_STATE.get("firstLaunchEntryQueueDrops", 0)) + 1
-                log.warning("[Sniper][FirstLaunch] dedicated event queue full mint=%s", str(event.get("mint") or "")[:64])
+                log.warning("[Sniper][FirstLaunch] dedicated event queue full mint=%s", mint[:64])
             finally:
                 FEED_STATE["firstLaunchEntryQueueDepth"] = first_launch_entry_queue.qsize()
-            try:
-                first_buy_queue.put_nowait(signal)
-            except asyncio.QueueFull:
-                # Never promote another purchase after queue loss.
-                FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
-        wanted = capture.raw_wanted(event.get("mint"))
+            if signal is not None:
+                try:
+                    first_buy_queue.put_nowait(signal)
+                except asyncio.QueueFull:
+                    # Never promote another purchase after queue loss.
+                    FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
+        wanted = capture.raw_wanted(mint)
         if not wanted:
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
         return wanted
