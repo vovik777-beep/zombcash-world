@@ -49,6 +49,8 @@ class SignalCaptureTests(unittest.TestCase):
         self.assertTrue(self.policy.claim_first_window_buy(second))
         self.assertFalse(self.policy.claim_first_window_buy(second))
         self.assertTrue(self.policy.claim_first_window_buy(self.trade(signature="third")))
+        self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="creator", trader=CREATOR)))
+        self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="late", eventAt=NOW + 3001)))
         self.now += 3001
         self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="fourth")))
 
