@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import time
+import uuid
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -4405,6 +4406,82 @@ async def sniper_live_strategy_settings_update(request):
         return web.json_response({"error": "Could not save Live strategy settings."}, status=502)
 
 
+async def sniper_zombcash_direct_buy(request):
+    """One explicit checkbox rising-edge triggers one fixed-mint BUY; OFF never closes positions."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Expected JSON"}, status=400)
+    enabled = body.get("enabled") if isinstance(body, dict) else None
+    if not isinstance(enabled, bool):
+        return web.json_response({"error": "A boolean enabled value is required."}, status=400)
+    try:
+        current = await _supabase_request(
+            "POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(current, dict) or current.get("mode") != "live":
+            return web.json_response({"error": "Live mode must be selected."}, status=409)
+        was_enabled = current.get("buy_zombcash") is True
+        if enabled and was_enabled:
+            return web.json_response(
+                {"ok": True, "enabled": True, "alreadyActive": True,
+                 "message": "ZOMBCASH direct-buy is already enabled; no second BUY was submitted."},
+                headers={"Cache-Control": "no-store"},
+            )
+        saved = await _supabase_request(
+            "POST", "rpc/sniper_user_settings_strategy_update",
+            payload={"p_telegram_id": int(telegram_id), "p_settings": {"buyZombieCash": enabled}},
+        )
+        if not isinstance(saved, dict):
+            raise RuntimeError("zombcash_setting_save_failed")
+        if not enabled:
+            return web.json_response(
+                {"ok": True, "enabled": False, "message": "New ZOMBCASH buys are disabled. Existing positions remain under normal exit management."},
+                headers={"Cache-Control": "no-store"},
+            )
+        if not current.get("enabled") or not current.get("live_armed"):
+            return web.json_response(
+                {"ok": False, "enabled": True, "error": "Live trading must be enabled and armed before direct BUY."},
+                status=409, headers={"Cache-Control": "no-store"},
+            )
+        amount = float(current.get("max_trade_sol") or 0)
+        if not math.isfinite(amount) or amount <= 0:
+            return web.json_response({"ok": False, "enabled": True, "error": "Invalid maxTradeSol setting."}, status=409)
+        from sniper_live_lifecycle import submit_live_order
+        result = await submit_live_order(
+            telegram_id=int(telegram_id),
+            client_order_id=str(uuid.uuid4()),
+            mint="6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump",
+            side="buy",
+            amount=amount,
+            supabase_request=_supabase_request,
+            pool="zombcash_direct",
+            source_attribution={
+                "source_keys": ["zombcash_direct"],
+                "source_details": {"zombcash_direct": {"mint": "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump"}},
+                "execution_route": "pump",
+                "source_status": "direct_user_enabled",
+                "candidate_feed": "live_settings_checkbox",
+            },
+        )
+        return web.json_response(
+            {"ok": True, "enabled": True, "order": result},
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
+        log.exception("ZOMBCASH direct BUY request failed (%s)", type(exc).__name__)
+        return web.json_response(
+            {"ok": False, "error": "ZOMBCASH direct BUY could not be completed. The activation remains enabled; turn it OFF then ON to retry."},
+            status=502, headers={"Cache-Control": "no-store"},
+        )
+
+
 async def sniper_mayhem_setting_update(request):
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
         return web.json_response({"error": "Invalid website origin"}, status=403)
@@ -6742,6 +6819,7 @@ app.router.add_route("GET", "/api/sniper/smart-money-source", sniper_smart_money
 app.router.add_post("/api/sniper/smart-money-source", sniper_smart_money_source_setting)
 app.router.add_post("/api/sniper/settings", sniper_settings_update)
 app.router.add_post("/api/sniper/settings/strategy", sniper_live_strategy_settings_update)
+app.router.add_post("/api/sniper/zombcash-direct-buy", sniper_zombcash_direct_buy)
 app.router.add_post("/api/sniper/settings/mayhem", sniper_mayhem_setting_update)
 app.router.add_route("GET", "/api/sniper/discovery-sources", sniper_discovery_source_settings)
 app.router.add_post("/api/sniper/discovery-sources", sniper_discovery_source_settings)
