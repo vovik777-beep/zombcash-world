@@ -72,6 +72,17 @@ def _pumpportal_reconnect_delay(previous: int, connected_seconds: float, status=
     return delay, min(60, delay * 2)
 
 
+async def _cancel_and_await_tasks(tasks) -> None:
+    """Cancel application workers and wait for their shutdown to complete."""
+    for running_task in tasks:
+        if running_task:
+            running_task.cancel()
+            try:
+                await running_task
+            except asyncio.CancelledError:
+                pass
+
+
 async def _run_trade_history_pruner(supabase_request, *, sleep=asyncio.sleep) -> None:
     """Keep retention outside ingestion; catch up only with the new bounded RPC."""
     failures = 0
@@ -1914,13 +1925,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_entry_task = application.get("sniper_live_entry_task")
         bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task, first_buy_task, first_launch_entry_task, position_subscription_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
-            if running_task:
-                running_task.cancel()
-                try:
-                    await running_task
-                except asyncio.CancelledError:
-                    pass
+        parked_recovery_task = application.get("sniper_live_parked_recovery_task")
+        await _cancel_and_await_tasks((
+            retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
+            first_buy_task, first_launch_entry_task, position_subscription_task, trade_batch_task,
+            launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task,
+            shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,
+            publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task,
+            live_entry_task, bitquery_metrics_task, live_exit_task, parked_recovery_task,
+        ))
 
     async def list_launches(request: web.Request) -> web.Response:
         if request.headers.get("Origin", "") != allowed_origin:
