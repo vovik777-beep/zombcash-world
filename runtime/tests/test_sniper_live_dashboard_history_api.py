@@ -38,7 +38,7 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
         self.assertIn("sniper_live_dashboard_history", self.sql)
         self.assertIn("p_before_closed_at timestamptz DEFAULT NULL", self.sql)
         self.assertIn("p_before_id text DEFAULT NULL", self.sql)
-        self.assertIn("LIMIT (LEAST(GREATEST(COALESCE(p_limit, 30), 1), 100) + 1)", self.sql)
+        self.assertIn("LIMIT (LEAST(GREATEST(coalesce(p_limit, 30), 1), 100) + 1)", self.sql)
         self.assertIn("p.id::text < p_before_id", self.sql)
         self.assertIn("'hasMore'", self.sql)
         self.assertIn("'nextCursor'", self.sql)
