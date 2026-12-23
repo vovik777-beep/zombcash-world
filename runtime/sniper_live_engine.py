@@ -2376,7 +2376,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     matched.append((candidate, queued_at_ms))
                 log.info(
                     "[Sniper][FirstLaunch] direct_event mint=%s candidate=%s query_ms=%s",
-                    mint, sum(1 for row in matched if row.get("mint") == mint), query_ms,
+                    mint, sum(1 for row, _queued_at_ms in matched if row.get("mint") == mint), query_ms,
                 )
 
             state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
