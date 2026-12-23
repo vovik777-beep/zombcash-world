@@ -2671,6 +2671,16 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                         raise RuntimeError("signal_capture_rpc_missing")
                     log.warning("Supabase request rejected: method=%s path=%s HTTP=%s",
                                 method, path.split("?", 1)[0], response.status)
+                    if path == "rpc/sniper_first_launch_event_candidates" and response.status >= 500:
+                        try:
+                            error_body = json.loads(raw)
+                        except (ValueError, TypeError):
+                            error_body = None
+                        if isinstance(error_body, dict) and error_body.get("code") == "40P01":
+                            # This RPC is idempotent by trade signature and mint. A
+                            # deadlock aborts its transaction, so one bounded replay
+                            # is safe and avoids dropping this first-buy event.
+                            raise RuntimeError("first_launch_rpc_retryable_deadlock")
                     raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
                 result = json.loads(raw) if raw else None
         except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
