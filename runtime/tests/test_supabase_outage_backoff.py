@@ -1,32 +1,29 @@
 from pathlib import Path
 import unittest
-from supabase_circuit import SupabaseCircuit
 
 SOURCE = (Path(__file__).resolve().parents[1] / "api_server.py").read_text(encoding="utf-8")
 
 
 class SupabaseOutageBackoffTests(unittest.TestCase):
-    def test_pool_concurrency_is_bounded_for_the_shared_small_database(self):
+    def test_pool_concurrency_remains_bounded_for_the_shared_small_database(self):
         self.assertIn("_SUPABASE_REQUEST_GATE = PriorityRequestGate(2)", SOURCE)
 
-    def test_timeout_backoff_is_exponential_and_longer_than_a_single_poll_cycle(self):
-        now = [0.]
-        c = SupabaseCircuit(clock=lambda: now[0])
-        self.assertTrue(c.fail("test", c.admit()))
-        self.assertEqual(c.snapshot()["retryInSeconds"], 60)
-        for previous, expected in ((60, 120), (120, 240), (240, 480), (480, 600), (600, 600)):
-            now[0] += previous
-            c.finish_probe(c.claim_probe(), ok=False)
-            self.assertEqual(c.snapshot()["retryInSeconds"], expected)
+    def test_circuit_breaker_is_fully_disabled(self):
+        self.assertIn('class _DisabledSupabaseCircuit:', SOURCE)
+        self.assertIn('"state": "disabled", "available": True', SOURCE)
+        self.assertNotIn("from supabase_circuit import", SOURCE)
+        self.assertNotIn("_supabase_recovery_worker", SOURCE)
+        self.assertNotIn("_SUPABASE_PROBE_TASK", SOURCE)
+        self.assertNotIn("_SUPABASE_CIRCUIT.admit(", SOURCE)
+        self.assertNotIn("_SUPABASE_CIRCUIT.dispatch_delay(", SOURCE)
+        self.assertNotIn("supabase_outage_reason(", SOURCE)
 
-    def test_queued_requests_recheck_the_circuit_after_acquiring_a_slot(self):
+    def test_request_path_keeps_bounded_queue_but_has_no_outage_admission_gate(self):
         transport = SOURCE.split("async def _supabase_request(", 1)[1].split("def _sniper_parse_paper_position", 1)[0]
         self.assertIn("asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(), timeout=3.0)", transport)
-        acquire = transport.index("_SUPABASE_REQUEST_GATE.acquire()")
-        check = transport.index("_SUPABASE_CIRCUIT.admit(generation)", acquire)
-        dispatch = transport.index("session.request(", check)
-        self.assertLess(acquire, check)
-        self.assertLess(check, dispatch)
+        self.assertNotIn("_SUPABASE_CIRCUIT", transport)
+        self.assertNotIn("dispatch_delay", transport)
+        self.assertIn("session.request(", transport)
 
 
 if __name__ == "__main__":
