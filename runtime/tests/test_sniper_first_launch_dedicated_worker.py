@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
-from sniper_live_engine import first_launch_event_worker, _first_launch_event_rpc
+from sniper_live_engine import first_launch_event_worker, _first_launch_event_rpc, _first_launch_queue_latency_ms
 
 
 class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -67,7 +67,15 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["payload"]["p_source"], "shrine")
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["firstLaunchWorkerCandidates"], 1)
+        self.assertEqual(state["firstLaunchWorkerBuyChecked"], 1)
+        self.assertEqual(state["firstLaunchWorkerBuySubmitted"], 1)
+        self.assertEqual(state["firstLaunchWorkerBuyConfirmed"], 0)
 
+
+    async def test_first_launch_queue_latency_uses_enqueue_timestamp(self):
+        self.assertEqual(_first_launch_queue_latency_ms(1000, now_ms=1375), 375)
+        self.assertEqual(_first_launch_queue_latency_ms(1500, now_ms=1375), 0)
+        self.assertIsNone(_first_launch_queue_latency_ms(None, now_ms=1375))
 
     async def test_first_launch_rpc_retries_one_database_deadlock(self):
         request = AsyncMock(side_effect=[
