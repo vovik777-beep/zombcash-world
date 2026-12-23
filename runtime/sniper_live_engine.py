@@ -2247,9 +2247,17 @@ async def _wait_for_live_entry_wake(wake_event: asyncio.Event, timeout: float) -
 
 
 async def _first_launch_event_rpc(supabase_request, event_payload, source, state):
-    """Retry one PostgreSQL deadlock for this idempotent first-buy RPC only."""
+    """Run First Launch persistence at BUY priority and retry one idempotent deadlock."""
+    priority_context = getattr(supabase_request, "priority_context", None)
     for attempt in range(2):
         try:
+            if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
+                async with priority_context("buy"):
+                    return await supabase_request(
+                        "POST",
+                        "rpc/sniper_first_launch_event_candidates",
+                        payload={"p_event": event_payload, "p_source": source},
+                    )
             return await supabase_request(
                 "POST",
                 "rpc/sniper_first_launch_event_candidates",
