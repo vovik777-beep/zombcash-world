@@ -2403,13 +2403,27 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     mint, queue_latency_ms if queue_latency_ms is not None else -1,
                     int((time.monotonic() - started) * 1000),
                 )
-                result = await _run_priority_live_entry_candidates(
-                    supabase_request,
-                    include_dex=False,
-                    prefetched_rows=[row],
-                    limit=1,
-                    launch_enabled=launch_enabled,
-                )
+                priority_context = getattr(supabase_request, "priority_context", None)
+                if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
+                    # Keep every Supabase read/prepare/write in this one candidate's
+                    # BUY path ahead of background discovery refreshes. The shared
+                    # gate still ranks emergency SELL and SELL above BUY.
+                    async with priority_context("buy"):
+                        result = await _run_priority_live_entry_candidates(
+                            supabase_request,
+                            include_dex=False,
+                            prefetched_rows=[row],
+                            limit=1,
+                            launch_enabled=launch_enabled,
+                        )
+                else:
+                    result = await _run_priority_live_entry_candidates(
+                        supabase_request,
+                        include_dex=False,
+                        prefetched_rows=[row],
+                        limit=1,
+                        launch_enabled=launch_enabled,
+                    )
                 state["firstLaunchWorkerLastResult"] = result
                 state["firstLaunchWorkerBuyOrdersAttempted"] = int(
                     state.get("firstLaunchWorkerBuyOrdersAttempted", 0)
