@@ -26,6 +26,7 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
             "'profitableCount'",
             "'losingCount'",
             "'realizedPnlSol'",
+            "'closedInvestedSol'",
             "'lastHourPnlSol'",
             "'cashReconciledCount'",
             "'cashPnlSol'",
