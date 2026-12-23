@@ -1,5 +1,5 @@
 -- Reject First Launch candidates when the creator's cumulative BUY volume
--- in the complete first three-second window is 3 SOL or more.
+-- in the complete first three-second window exceeds 3 SOL.
 -- Deduplicate token_trades by signature because one on-chain BUY can be ingested
 -- more than once by overlapping trade providers.
 BEGIN;
@@ -11,7 +11,7 @@ DECLARE
   v_anchor text := '    AND concentration.max_buy_share <= 0.50';
   v_replacement text := $predicate$    AND concentration.max_buy_share <= 0.50
     -- Total creator BUY volume across the complete first three-second window
-    -- must be strictly below 3 SOL. Count each transaction signature once.
+    -- must not exceed 3 SOL. Count each transaction signature once.
     AND coalesce((
       SELECT sum(dev_signature_buys.signature_sol)
       FROM (
@@ -26,7 +26,7 @@ DECLARE
           AND t.event_at <= pg_catalog.clock_timestamp()
         GROUP BY t.signature
       ) dev_signature_buys
-    ), 0::numeric) < 3::numeric
+    ), 0::numeric) <= 3::numeric
     -- Fail closed if a creator BUY in the window has no positive SOL amount.
     AND NOT EXISTS (
       SELECT 1
