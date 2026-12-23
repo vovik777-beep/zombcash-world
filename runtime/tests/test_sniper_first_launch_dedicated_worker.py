@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
-from sniper_live_engine import first_launch_event_worker
+from sniper_live_engine import first_launch_event_worker, _first_launch_event_rpc
 
 
 class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -66,6 +66,31 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["payload"]["p_source"], "shrine")
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["firstLaunchWorkerCandidates"], 1)
+
+
+    async def test_first_launch_rpc_retries_one_database_deadlock(self):
+        request = AsyncMock(side_effect=[
+            RuntimeError("first_launch_rpc_retryable_deadlock"),
+            [{"mint": "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"}],
+        ])
+        state = {}
+        payload = {
+            "mint": "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump",
+            "signature": "idempotent-signature",
+            "side": "buy",
+        }
+
+        rows = await _first_launch_event_rpc(request, payload, "shrine", state)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(request.await_count, 2)
+        self.assertEqual(state["firstLaunchWorkerDeadlockRetries"], 1)
+
+    async def test_first_launch_rpc_does_not_retry_validation_errors(self):
+        request = AsyncMock(side_effect=RuntimeError("invalid_first_launch_trade_event"))
+        with self.assertRaisesRegex(RuntimeError, "invalid_first_launch_trade_event"):
+            await _first_launch_event_rpc(request, {"side": "buy"}, "shrine", {})
+        self.assertEqual(request.await_count, 1)
 
 
 if __name__ == "__main__":
