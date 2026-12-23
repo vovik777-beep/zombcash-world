@@ -4428,6 +4428,11 @@ async def sniper_zombcash_direct_buy(request):
         if not isinstance(current, dict) or current.get("mode") != "live":
             return web.json_response({"error": "Live mode must be selected."}, status=409)
         was_enabled = current.get("buy_zombcash") is True
+        if enabled and (not current.get("enabled") or not current.get("live_armed")):
+            return web.json_response(
+                {"ok": False, "enabled": False, "error": "Live trading must be enabled and armed before direct BUY."},
+                status=409, headers={"Cache-Control": "no-store"},
+            )
         if enabled and was_enabled:
             return web.json_response(
                 {"ok": True, "enabled": True, "alreadyActive": True,
@@ -4444,11 +4449,6 @@ async def sniper_zombcash_direct_buy(request):
             return web.json_response(
                 {"ok": True, "enabled": False, "message": "New ZOMBCASH buys are disabled. Existing positions remain under normal exit management."},
                 headers={"Cache-Control": "no-store"},
-            )
-        if not current.get("enabled") or not current.get("live_armed"):
-            return web.json_response(
-                {"ok": False, "enabled": True, "error": "Live trading must be enabled and armed before direct BUY."},
-                status=409, headers={"Cache-Control": "no-store"},
             )
         amount = float(current.get("max_trade_sol") or 0)
         if not math.isfinite(amount) or amount <= 0:
@@ -4624,6 +4624,7 @@ async def sniper_wallet_info(request):
                 "paperNetworkFeeSol": float(row.get("paper_network_fee_sol") if row.get("paper_network_fee_sol") is not None else 0.00005),
                 "takeProfitPct": float(row.get("take_profit_pct", 10) or 10),
                 "maxTradeSol": float(row.get("max_trade_sol", 10) or 10),
+                "buyZombieCash": bool(row.get("buy_zombcash", False)),
                 "maxOpenPositions": int(row.get("max_open_positions", 1) or 1),
                 "maxDailyLossSol": float(row.get("max_daily_loss_sol") if row.get("max_daily_loss_sol") is not None else 0.10),
                 "maxSlippageBps": int(row.get("max_slippage_bps", 300) or 300),
