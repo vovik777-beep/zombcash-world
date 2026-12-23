@@ -766,8 +766,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             # Wake the isolated Live First Launch lane immediately, before either
             # first-launch capture or raw-trade persistence completes.
             queued_at_ms = int(time.time() * 1000)
+            launch_source = str((signal.get("launch") or {}).get("source") or "")
             try:
-                first_launch_entry_queue.put_nowait((dict(event), source, queued_at_ms))
+                first_launch_entry_queue.put_nowait((dict(event), source, queued_at_ms, launch_source))
                 FEED_STATE.setdefault("_firstLaunchQueuedMints", set()).add(str(event.get("mint") or ""))
                 FEED_STATE["firstLaunchEntryQueued"] = int(FEED_STATE.get("firstLaunchEntryQueued", 0)) + 1
             except asyncio.QueueFull:
