@@ -25,6 +25,9 @@ DECLARE
   v_event_at timestamptz;
   v_launch record;
 BEGIN
+  IF NOT sniper.first_buy_only_active() THEN
+    RETURN;
+  END IF;
   IF p_event IS NULL OR jsonb_typeof(p_event) IS DISTINCT FROM 'object'
      OR p_source NOT IN ('pumpdev','pumpportal','shrine') THEN
     RAISE EXCEPTION 'invalid_first_launch_event';
