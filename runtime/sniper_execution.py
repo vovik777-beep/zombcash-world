@@ -995,32 +995,35 @@ def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int
     raw = _dex_exact_sol_lamports(amount)
     output, minimum = _validate_dex_exact_in_quote(order, input_mint=SOL_MINT, output_mint=mint,
                                                    amount_raw=raw, max_slippage_bps=max_slippage_bps)
-    try:
-        if require_reference_price:
+    if require_reference_price:
+        try:
             reference = Decimal(str(entry_reference_price_sol))
             quote_price = (Decimal(raw) / Decimal(1_000_000_000)) / (Decimal(output) / (Decimal(10) ** decimals))
-            if not reference.is_finite() or reference <= 0 or quote_price > reference*(1+Decimal(max_slippage_bps)/10000):
-                raise ValueError("stale reference")
-        for field, payer, cap in (
-            ("signatureFeeLamports", "signatureFeePayer", 50_000),
-            ("prioritizationFeeLamports", "prioritizationFeePayer", 1_000),
-            ("rentFeeLamports", "rentFeePayer", 5_000_000),
-        ):
-            # Jupiter omits optional fee fields when that fee is zero. Treat
-            # an omitted amount as zero only when no payer is declared; if a
-            # payer is present but its amount is absent, fail closed.
-            raw_fee = order.get(field)
-            fee_payer = order.get(payer)
+            if not reference.is_finite() or reference <= 0 or quote_price > reference * (1 + Decimal(max_slippage_bps) / 10000):
+                raise LiveExecutionError("jupiter_buy_reference_price_rejected")
+        except (TypeError, ValueError, InvalidOperation) as exc:
+            raise LiveExecutionError("jupiter_buy_reference_price_rejected") from exc
+
+    for field, payer, cap, error_code in (
+        ("signatureFeeLamports", "signatureFeePayer", 50_000, "jupiter_buy_signature_fee_exceeded"),
+        ("prioritizationFeeLamports", "prioritizationFeePayer", 1_000, "jupiter_buy_priority_fee_exceeded"),
+        ("rentFeeLamports", "rentFeePayer", 5_000_000, "jupiter_buy_rent_fee_exceeded"),
+    ):
+        raw_fee = order.get(field)
+        fee_payer = order.get(payer)
+        try:
             if raw_fee is None:
                 if fee_payer not in (None, ""):
                     raise ValueError("fee amount missing")
                 value = Decimal(0)
             else:
                 value = Decimal(str(raw_fee))
-            if not value.is_finite() or value < 0 or (fee_payer in (None, "", public_key) and value > cap):
-                raise ValueError("fee ceiling")
-    except (TypeError, ValueError, InvalidOperation) as exc:
-        raise LiveExecutionError("jupiter_dex_buy_price_or_fee_rejected") from exc
+            if not value.is_finite() or value < 0:
+                raise ValueError("invalid fee")
+            if fee_payer in (None, "", public_key) and value > cap:
+                raise LiveExecutionError(error_code)
+        except (TypeError, ValueError, InvalidOperation) as exc:
+            raise LiveExecutionError(error_code) from exc
     return minimum
 
 
