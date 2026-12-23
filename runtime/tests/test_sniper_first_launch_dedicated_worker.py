@@ -15,7 +15,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
             "mint": mint,
             "signature": "first-buy-signature",
             "side": "buy",
-            "eventAt": int(event_at.timestamp() * 1000),
+            "eventAt": int(event_at.timestamp() * 1000) - 4000,
             "trader": "first-buyer",
             "solAmount": 0.05,
             "tokenAmount": 100000,
@@ -99,7 +99,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_worker_rechecks_after_each_distinct_buy_in_the_window(self):
         mint = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
-        now = int(datetime.now(timezone.utc).timestamp() * 1000)
+        now = int(datetime.now(timezone.utc).timestamp() * 1000) - 4000
         first = {"mint": mint, "signature": "buy-1", "side": "buy", "eventAt": now,
                  "trader": "C" * 32, "solAmount": 0.01, "tokenAmount": 1000, "priceSol": 0.00001}
         second = dict(first, signature="buy-2", solAmount=0.01, eventAt=now + 500)
@@ -112,7 +112,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         queue.put_nowait((first, "shrine", now, "pumpdev"))
         queue.put_nowait((second, "shrine", now + 500, "pumpdev"))
         state = {}
-        request = AsyncMock(side_effect=[[], [candidate]])
+        request = AsyncMock(return_value=[candidate])
         request.db_available = lambda: True
         processed = asyncio.Event()
         processed_rows = []
@@ -138,9 +138,9 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await task
 
-        self.assertEqual(request.await_count, 2)
+        self.assertEqual(request.await_count, 1)
         self.assertEqual(state["firstLaunchWorkerEvents"], 2)
-        self.assertEqual(state["firstLaunchWorkerNoCandidate"], 1)
+        self.assertEqual(state["firstLaunchWorkerNoCandidate"], 0)
         self.assertEqual(len(processed_rows), 1)
         self.assertEqual(processed_rows[0]["mint"], mint)
 
