@@ -14,7 +14,7 @@ from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
-from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker
+from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
@@ -689,6 +689,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     live_mark_event_queue = asyncio.Queue(maxsize=1000)
     launch_event_queue = asyncio.Queue(maxsize=2000)
     first_buy_queue = asyncio.Queue(maxsize=256)
+    first_launch_entry_queue = asyncio.Queue(maxsize=256)
     position_mint_queues = [asyncio.Queue(maxsize=40) for _ in shrine_mint_queues]
     capture = SignalCapturePolicy(FEED_STATE, discovery_source_enabled)
 
@@ -761,6 +762,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return True
         signal = capture.first_buy(event)
         if signal is not None:
+            # Wake the isolated Live First Launch lane immediately, before either
+            # first-launch capture or raw-trade persistence completes.
+            try:
+                first_launch_entry_queue.put_nowait((dict(event), source, int(time.time() * 1000)))
+                FEED_STATE["firstLaunchEntryQueued"] = int(FEED_STATE.get("firstLaunchEntryQueued", 0)) + 1
+            except asyncio.QueueFull:
+                FEED_STATE["firstLaunchEntryQueueDrops"] = int(FEED_STATE.get("firstLaunchEntryQueueDrops", 0)) + 1
+                log.warning("[Sniper][FirstLaunch] dedicated event queue full mint=%s", str(event.get("mint") or "")[:64])
             try:
                 first_buy_queue.put_nowait(signal)
             except asyncio.QueueFull:
@@ -1724,6 +1733,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             live_trade_mark_worker(), name="sniper-live-trade-price-marks"
         )
         application["sniper_first_buy_capture_task"] = asyncio.create_task(first_buy_capture_worker())
+        application["sniper_first_launch_entry_task"] = asyncio.create_task(
+            first_launch_event_worker(supabase_request, FEED_STATE, first_launch_entry_queue, launch_enabled),
+            name="sniper-first-launch-event-worker",
+        )
         application["sniper_live_position_subscription_task"] = asyncio.create_task(live_position_subscription_worker())
         application["sniper_trade_batch_persist_task"] = asyncio.create_task(
             _batch_persist_worker(trade_event_queue, "sniper_trade_upsert_batch", "trade"),
@@ -1837,6 +1850,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_trade_mark_task = application.get("sniper_live_trade_mark_task")
         source_settings_task = application.get("sniper_discovery_source_settings_task")
         first_buy_task = application.get("sniper_first_buy_capture_task")
+        first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
         trade_batch_task = application.get("sniper_trade_batch_persist_task")
         launch_batch_task = application.get("sniper_launch_batch_persist_task")
@@ -1858,7 +1872,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_entry_task = application.get("sniper_live_entry_task")
         bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
-        for running_task in (retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task, first_buy_task, position_subscription_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
+        for running_task in (retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task, first_buy_task, first_launch_entry_task, position_subscription_task, trade_batch_task, launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task, shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task, publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task, live_entry_task, bitquery_metrics_task, live_exit_task):
             if running_task:
                 running_task.cancel()
                 try:
