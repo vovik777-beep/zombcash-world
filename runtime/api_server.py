@@ -2616,55 +2616,6 @@ async def _supabase_recovery_worker():
                             _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
 
 
-_SUPABASE_SESSION = None
-# Keep bounded concurrency and SELL priority; only the outage circuit is disabled.
-_SUPABASE_REQUEST_GATE = PriorityRequestGate(2)
-
-
-def _record_supabase_outage(reason, generation):
-    if _SUPABASE_CIRCUIT.fail(reason, generation):
-        log.warning("Supabase circuit OPEN reason=%s cooldown=%ss; DB requests paused",
-                    reason, _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
-
-
-async def _supabase_recovery_worker():
-    """Only this task may contact PostgREST while the circuit is open."""
-    while True:
-        await asyncio.sleep(2)
-        generation = _SUPABASE_CIRCUIT.claim_probe()
-        if generation is None:
-            continue
-        ok = False
-        reason = "probe_failed"
-        try:
-            base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-            key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-            # Read only one column of one row without count/order. No RPC, no
-            # mutation, no trading/ledger query; a real Postgres round-trip.
-            async with _SUPABASE_REQUEST_GATE.slot("background"):
-                started = time.monotonic()
-                async with _SUPABASE_SESSION.get(
-                    base_url + "/rest/v1/survivor_profiles",
-                    params={"select": "telegram_id", "limit": "1"},
-                    headers={"apikey": key, "Authorization": "Bearer " + key},
-                    timeout=ClientTimeout(total=4, connect=2, sock_read=3),
-                ) as response:
-                    raw = await response.text()
-                    ok = response.status == 200 and isinstance(json.loads(raw), list) and time.monotonic() - started <= 2.0
-                    reason = "probe_slow_or_invalid" if response.status == 200 else "probe_http_" + str(response.status)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            reason = "probe_" + type(exc).__name__
-        finally:
-            restored = _SUPABASE_CIRCUIT.finish_probe(generation, ok=ok, reason=reason)
-            if restored:
-                log.info("Supabase circuit RECOVERED; two successful probes, gradual dispatch resumes")
-            elif not ok:
-                log.warning("Supabase circuit remains OPEN reason=%s cooldown=%ss", reason,
-                            _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
-
-
 async def _start_supabase_session(application):
     """Create one pooled HTTP client for the lifetime of the API process."""
     global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
