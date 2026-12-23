@@ -762,15 +762,19 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return True
         signal = capture.first_buy(event)
         if signal is not None:
+            FEED_STATE["firstLaunchEntryDetected"] = int(FEED_STATE.get("firstLaunchEntryDetected", 0)) + 1
             # Wake the isolated Live First Launch lane immediately, before either
             # first-launch capture or raw-trade persistence completes.
+            queued_at_ms = int(time.time() * 1000)
             try:
-                first_launch_entry_queue.put_nowait((dict(event), source, int(time.time() * 1000)))
+                first_launch_entry_queue.put_nowait((dict(event), source, queued_at_ms))
                 FEED_STATE.setdefault("_firstLaunchQueuedMints", set()).add(str(event.get("mint") or ""))
                 FEED_STATE["firstLaunchEntryQueued"] = int(FEED_STATE.get("firstLaunchEntryQueued", 0)) + 1
             except asyncio.QueueFull:
                 FEED_STATE["firstLaunchEntryQueueDrops"] = int(FEED_STATE.get("firstLaunchEntryQueueDrops", 0)) + 1
                 log.warning("[Sniper][FirstLaunch] dedicated event queue full mint=%s", str(event.get("mint") or "")[:64])
+            finally:
+                FEED_STATE["firstLaunchEntryQueueDepth"] = first_launch_entry_queue.qsize()
             try:
                 first_buy_queue.put_nowait(signal)
             except asyncio.QueueFull:
@@ -2040,6 +2044,39 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "firstBuyAggregatorSnapshots": FEED_STATE.get("firstBuyAggregatorSnapshots", 0),
                     "firstBuyCaptureErrors": FEED_STATE.get("firstBuyCaptureErrors", 0),
                     "firstBuyQueueDrops": FEED_STATE.get("firstBuyQueueDrops", 0),
+                    "firstLaunchFunnel": {
+                        "counterScope": "process_lifetime",
+                        "detected": int(FEED_STATE.get("firstLaunchEntryDetected", 0)),
+                        "queued": int(FEED_STATE.get("firstLaunchEntryQueued", 0)),
+                        "queueDrops": int(FEED_STATE.get("firstLaunchEntryQueueDrops", 0)),
+                        "queueDepth": int(FEED_STATE.get("firstLaunchEntryQueueDepth", 0)),
+                        "rpcEvents": int(FEED_STATE.get("firstLaunchWorkerEvents", 0)),
+                        "passedFilters": int(FEED_STATE.get("firstLaunchWorkerCandidates", 0)),
+                        "noCandidate": int(FEED_STATE.get("firstLaunchWorkerNoCandidate", 0)),
+                        "queryErrors": int(FEED_STATE.get("firstLaunchWorkerQueryErrors", 0)),
+                        "gateSkips": int(FEED_STATE.get("firstLaunchWorkerGateSkips", 0)),
+                        "buyChecked": int(FEED_STATE.get("firstLaunchWorkerBuyChecked", 0)),
+                        "buySubmitted": int(FEED_STATE.get("firstLaunchWorkerBuySubmitted", 0)),
+                        "buyConfirmed": int(FEED_STATE.get("firstLaunchWorkerBuyConfirmed", 0)),
+                        "buyUnknown": int(FEED_STATE.get("firstLaunchWorkerBuyUnknown", 0)),
+                        "buyFailed": int(FEED_STATE.get("firstLaunchWorkerBuyFailed", 0)),
+                        "buyErrors": int(FEED_STATE.get("firstLaunchWorkerBuyErrors", 0)),
+                        "deadlockRetries": int(FEED_STATE.get("firstLaunchWorkerDeadlockRetries", 0)),
+                        "workerErrors": int(FEED_STATE.get("firstLaunchWorkerErrors", 0)),
+                        "lastQueueToCandidateMs": FEED_STATE.get("firstLaunchWorkerLastQueueToCandidateMs"),
+                    },
+                    "discoveryFunnel": {
+                        "counterScope": "process_lifetime",
+                        "gmgnAlerts": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("alerts", 0)),
+                        "gmgnSubscriptionsQueued": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("new_subscriptions", 0)),
+                        "gmgnStored": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("stored", 0)),
+                        "gmgnPairs": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("market_pairs", 0)),
+                        "discoveryMintsSeen": int(FEED_STATE.get("discoveryMintsSeen", 0)),
+                        "discoveryCandidatesStored": int(FEED_STATE.get("discoveryCandidatesStored", 0)),
+                        "discoverySubscriptionsQueued": int(FEED_STATE.get("discoverySubscriptionsQueued", 0)),
+                        "dexPairsScanned": int(FEED_STATE.get("dexScreenerPairsScanned", 0)),
+                        "dexCandidatesQueued": int(FEED_STATE.get("dexScreenerCandidatesQueued", 0)),
+                    },
                     "marketTicksFiltered": FEED_STATE.get("marketTicksFiltered", 0),
                     "shrineTradePersistEwmaMs": FEED_STATE.get("shrineTradePersistEwmaMs"),
                     "shrineTradeFresh15": FEED_STATE.get("shrineTradeFresh15"),
