@@ -19,7 +19,6 @@ from email.utils import parsedate_to_datetime
 from aiohttp import ClientSession, ClientTimeout, web
 import aiohttp
 from sniper_boost_paper import boost_paper_worker
-from supabase_circuit import SupabaseCircuit, supabase_outage_reason
 from supabase_priority import PriorityRequestGate, priority_context, current_priority_name
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -97,9 +96,7 @@ async def cors_middleware(request, handler):
         except RuntimeError as exc:
             if str(exc) != "Supabase timeout backoff active":
                 raise
-            snapshot = _SUPABASE_CIRCUIT.snapshot()
-            response = web.json_response({"error": "database_temporarily_unavailable", "supabaseCircuit": snapshot},
-                                         status=503, headers={"Retry-After": str(max(5, snapshot["retryInSeconds"]))})
+            response = web.json_response({"error": "database_temporarily_unavailable"}, status=503)
     origin = request.headers.get("Origin", "")
     if origin == ALLOWED_ORIGIN:
         response.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
@@ -2565,60 +2562,27 @@ def _read_survivor_session(request):
         return None
 
 
-_SUPABASE_CIRCUIT = SupabaseCircuit()
+class _DisabledSupabaseCircuit:
+    """Compatibility health surface; Supabase circuit breaking is intentionally disabled."""
+    @staticmethod
+    def available():
+        return True
+
+    @staticmethod
+    def snapshot():
+        return {"state": "disabled", "available": True, "reason": None,
+                "retryInSeconds": 0, "successfulProbes": 0, "suppressedRequests": 0}
+
+
+_SUPABASE_CIRCUIT = _DisabledSupabaseCircuit()
 _SUPABASE_SESSION = None
-_SUPABASE_PROBE_TASK = None
-# All API routes and sniper workers share two slots; SELL waiters are prioritized.
+# Keep bounded concurrency and SELL priority; only the outage circuit is disabled.
 _SUPABASE_REQUEST_GATE = PriorityRequestGate(2)
-
-
-def _record_supabase_outage(reason, generation):
-    if _SUPABASE_CIRCUIT.fail(reason, generation):
-        log.warning("Supabase circuit OPEN reason=%s cooldown=%ss; DB requests paused",
-                    reason, _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
-
-
-async def _supabase_recovery_worker():
-    """Only this task may contact PostgREST while the circuit is open."""
-    while True:
-        await asyncio.sleep(2)
-        generation = _SUPABASE_CIRCUIT.claim_probe()
-        if generation is None:
-            continue
-        ok = False
-        reason = "probe_failed"
-        try:
-            base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-            key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-            # Read only one column of one row without count/order. No RPC, no
-            # mutation, no trading/ledger query; a real Postgres round-trip.
-            async with _SUPABASE_REQUEST_GATE.slot("background"):
-                started = time.monotonic()
-                async with _SUPABASE_SESSION.get(
-                    base_url + "/rest/v1/survivor_profiles",
-                    params={"select": "telegram_id", "limit": "1"},
-                    headers={"apikey": key, "Authorization": "Bearer " + key},
-                    timeout=ClientTimeout(total=4, connect=2, sock_read=3),
-                ) as response:
-                    raw = await response.text()
-                    ok = response.status == 200 and isinstance(json.loads(raw), list) and time.monotonic() - started <= 2.0
-                    reason = "probe_slow_or_invalid" if response.status == 200 else "probe_http_" + str(response.status)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            reason = "probe_" + type(exc).__name__
-        finally:
-            restored = _SUPABASE_CIRCUIT.finish_probe(generation, ok=ok, reason=reason)
-            if restored:
-                log.info("Supabase circuit RECOVERED; two successful probes, gradual dispatch resumes")
-            elif not ok:
-                log.warning("Supabase circuit remains OPEN reason=%s cooldown=%ss", reason,
-                            _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
 
 
 async def _start_supabase_session(application):
     """Create one pooled HTTP client for the lifetime of the API process."""
-    global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
+    global _SUPABASE_SESSION
     if _SUPABASE_SESSION is None or _SUPABASE_SESSION.closed:
         connector = aiohttp.TCPConnector(
             limit=12,
@@ -2636,18 +2600,12 @@ async def _start_supabase_session(application):
             timeout=timeout,
             raise_for_status=False,
         )
-    if application is not None and (_SUPABASE_PROBE_TASK is None or _SUPABASE_PROBE_TASK.done()):
-        _SUPABASE_CIRCUIT.require_initial_probe()
-        _SUPABASE_PROBE_TASK = asyncio.create_task(_supabase_recovery_worker(), name="supabase-circuit-probe")
+    # No startup probe task: every request reaches Supabase directly.
     log.info("Supabase pooled HTTP client ready")
 
 
 async def _close_supabase_session(application):
-    global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
-    if _SUPABASE_PROBE_TASK is not None:
-        _SUPABASE_PROBE_TASK.cancel()
-        await asyncio.gather(_SUPABASE_PROBE_TASK, return_exceptions=True)
-        _SUPABASE_PROBE_TASK = None
+    global _SUPABASE_SESSION
     session = _SUPABASE_SESSION
     _SUPABASE_SESSION = None
     if session is not None and not session.closed:
@@ -2680,7 +2638,6 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     if not base_url or not service_key:
         raise RuntimeError("Supabase is not configured")
 
-    generation = _SUPABASE_CIRCUIT.admit()
     session = _SUPABASE_SESSION
     if session is None or session.closed:
         await _start_supabase_session(None)
@@ -2700,12 +2657,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     if queue_wait_ms >= 100.0:
         log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", current_priority_name(), queue_wait_ms)
     try:
-        # Check both state and generation. A request queued BEFORE an outage
-        # cannot run after recovery, even if the circuit has closed by then.
-        delay = _SUPABASE_CIRCUIT.dispatch_delay(generation)
-        if delay:
-            await asyncio.sleep(delay)
-        _SUPABASE_CIRCUIT.admit(generation)
+        # No circuit admission, cooldown, or soft-start delay.
         started = time.monotonic()
         try:
             async with session.request(
@@ -2714,10 +2666,9 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             ) as response:
                 raw = await response.text()
                 if response.status >= 300:
-                    reason = supabase_outage_reason(response.status, raw)
-                    if reason:
-                        _record_supabase_outage(reason, generation)
-                        raise RuntimeError("Supabase timeout backoff active")
+                    if response.status >= 500 or response.status in (408, 429):
+                        log.error("Supabase returned HTTP %s for %s; circuit breaker is disabled, request was not retried",
+                                  response.status, path.split("?", 1)[0])
                     if path == "rpc/sniper_signal_capture_config" and response.status == 404:
                         # The staged worker can run against a pre-migration schema.
                         raise RuntimeError("signal_capture_rpc_missing")
@@ -2726,12 +2677,13 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
                 result = json.loads(raw) if raw else None
         except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
-            _record_supabase_outage("transport_" + type(exc).__name__, generation)
-            # Do not retry, even for connection failures. Caller reconciles
-            # any possible write using the durable order/signature records.
-            raise RuntimeError("Supabase timeout backoff active") from exc
+            # Do not replay ambiguous writes. The circuit is disabled, so a
+            # later independent request is not blocked by this transport error.
+            log.error("Supabase transport failure for %s (%s); request was not retried",
+                      path.split("?", 1)[0], type(exc).__name__)
+            raise RuntimeError("Supabase transport failure") from exc
         elapsed = time.monotonic() - started
-        if elapsed >= 2.0 and _SUPABASE_CIRCUIT.available():
+        if elapsed >= 2.0:
             log.warning("Supabase slow request: method=%s path=%s elapsed=%.2fs",
                         method, path.split("?", 1)[0], elapsed)
         # Ordinary in-flight success NEVER closes the circuit.
