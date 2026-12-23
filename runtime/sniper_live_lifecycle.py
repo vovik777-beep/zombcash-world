@@ -1035,7 +1035,7 @@ async def submit_live_order(
             amount=numeric_amount,
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
-            pool=("jupiter" if boost_listing_buy else ("auto" if zombcash_direct_buy else pool)),
+            pool=("jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)),
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
             **({"require_reference_price": False} if boost_listing_buy else {}),
         )
