@@ -2246,6 +2246,163 @@ async def _wait_for_live_entry_wake(wake_event: asyncio.Event, timeout: float) -
     return True
 
 
+async def first_launch_event_worker(supabase_request, state, event_queue, launch_enabled=None) -> None:
+    """Process first-BUY events on an isolated lane, independent of the shared entry sweep.
+
+    The feed enqueues before its persistence workers run. A short bounded handoff
+    gives the existing capture/trade batch writers time to make the event visible
+    to the authoritative SQL candidate and order-prepare safety checks.
+    """
+    while True:
+        first = await event_queue.get()
+        batch = [first]
+        deadline = asyncio.get_running_loop().time() + 0.015
+        while len(batch) < 16:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                batch.append(await asyncio.wait_for(event_queue.get(), timeout=remaining))
+            except asyncio.TimeoutError:
+                break
+        started_ms = int(time.time() * 1000)
+        queued_mints = {
+            str(item[0].get("mint") or "").strip()
+            for item in batch
+            if isinstance(item, (tuple, list)) and item and isinstance(item[0], dict)
+            and item[0].get("mint")
+        }
+        try:
+            if launch_enabled is not None and not launch_enabled.is_set():
+                state["firstLaunchWorkerSkippedPaused"] = int(state.get("firstLaunchWorkerSkippedPaused", 0)) + len(batch)
+                continue
+            if not getattr(supabase_request, "db_available", lambda: True)():
+                state["firstLaunchWorkerDatabaseSkips"] = int(state.get("firstLaunchWorkerDatabaseSkips", 0)) + len(batch)
+                continue
+            if not live_execution_ready() or not live_execution_enabled() or not live_buy_enabled():
+                state["firstLaunchWorkerGateSkips"] = int(state.get("firstLaunchWorkerGateSkips", 0)) + len(batch)
+                continue
+            missing = await _live_database_missing_checks(supabase_request, LIVE_ENTRY_DATABASE_CHECKS)
+            state["firstLaunchWorkerMissingDatabaseChecks"] = missing
+            if missing:
+                state["firstLaunchWorkerGateSkips"] = int(state.get("firstLaunchWorkerGateSkips", 0)) + len(batch)
+                continue
+
+            events_by_mint = {}
+            for item in batch:
+                if not isinstance(item, (tuple, list)) or not item:
+                    continue
+                event = item[0]
+                if not isinstance(event, dict):
+                    continue
+                mint = str(event.get("mint") or "").strip()
+                signature = str(event.get("signature") or "").strip()
+                if not mint or not signature:
+                    continue
+                events_by_mint.setdefault(mint, event)
+            if not events_by_mint:
+                continue
+
+            # Do not wait for the general worker or its DEX/Boost tasks. The
+            # first read is immediate; one bounded retry covers async DB batch
+            # persistence without waiting for both persistence acknowledgements.
+            rows = None
+            for attempt in range(2):
+                if attempt:
+                    await asyncio.sleep(0.28)
+                rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
+                if isinstance(rows, list) and any(
+                    isinstance(row, dict) and str(row.get("mint") or "") in events_by_mint
+                    for row in rows
+                ):
+                    break
+            if not isinstance(rows, list):
+                state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
+                log.warning("[Sniper][FirstLaunch] dedicated candidate query unavailable")
+                continue
+
+            matched = []
+            for mint, event in events_by_mint.items():
+                event_at = event.get("eventAt") or event.get("timestamp") or event.get("blockTime")
+                try:
+                    event_seconds = float(event_at)
+                    if event_seconds > 1_000_000_000_000:
+                        event_seconds /= 1000.0
+                except (TypeError, ValueError):
+                    event_seconds = None
+                trader = str(event.get("trader") or event.get("user") or "").strip()
+                candidates = []
+                for row in rows:
+                    if not isinstance(row, dict) or str(row.get("mint") or "") != mint:
+                        continue
+                    if str(row.get("execution_route") or "pump") != "pump":
+                        continue
+                    entry_at = _parse_datetime(row.get("entry_at"))
+                    if event_seconds is not None and entry_at is not None:
+                        if abs(entry_at.timestamp() - event_seconds) > 2.0:
+                            continue
+                    row_trader = str(row.get("entry_trader") or "").strip()
+                    if trader and row_trader and trader != row_trader:
+                        continue
+                    candidates.append(row)
+                if candidates:
+                    candidates.sort(key=lambda row: _parse_datetime(row.get("entry_at")) or datetime.max.replace(tzinfo=timezone.utc))
+                    matched.append(candidates[0])
+
+            state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_mint)
+            state["firstLaunchWorkerCandidates"] = int(state.get("firstLaunchWorkerCandidates", 0)) + len(matched)
+            if not matched:
+                state["firstLaunchWorkerNoCandidate"] = int(state.get("firstLaunchWorkerNoCandidate", 0)) + len(events_by_mint)
+                log.info("[Sniper][FirstLaunch] event batch=%s candidate=0 query_ms=%s", len(events_by_mint), int(time.time() * 1000) - started_ms)
+                continue
+
+            for row in matched:
+                if launch_enabled is not None and not launch_enabled.is_set():
+                    break
+                mint = str(row.get("mint") or "")
+                candidate_started = int(time.time() * 1000)
+                queued_at_ms = next((
+                    int(item[2]) for item in batch
+                    if isinstance(item, (tuple, list)) and len(item) > 2
+                    and isinstance(item[0], dict) and str(item[0].get("mint") or "") == mint
+                ), started_ms)
+                log.info("[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s", mint, candidate_started - queued_at_ms)
+                result = await _run_priority_live_entry_candidates(
+                    supabase_request,
+                    include_dex=False,
+                    prefetched_rows=[row],
+                    limit=1,
+                    launch_enabled=launch_enabled,
+                )
+                state["firstLaunchWorkerLastResult"] = result
+                log.info(
+                    "[Sniper][FirstLaunch] candidate_processed mint=%s checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s sweep_ms=%s",
+                    mint, result.get("checked", 0), result.get("submitted", 0),
+                    result.get("confirmed", 0), result.get("unknown", 0),
+                    result.get("failed", 0), result.get("errors", 0), result.get("sweep_ms", 0),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state["firstLaunchWorkerErrors"] = int(state.get("firstLaunchWorkerErrors", 0)) + 1
+            log.warning("[Sniper][FirstLaunch] dedicated worker failed (%s)", type(exc).__name__)
+        finally:
+            pending_mints = state.get("_firstLaunchQueuedMints")
+            if isinstance(pending_mints, set):
+                pending_mints.difference_update(queued_mints)
+            handled_mints = state.setdefault("_firstLaunchHandledMints", {})
+            if isinstance(handled_mints, dict):
+                expiry = time.monotonic() + 15.0
+                for mint in queued_mints:
+                    handled_mints[mint] = expiry
+                now_monotonic = time.monotonic()
+                for mint, until in list(handled_mints.items()):
+                    if until <= now_monotonic:
+                        handled_mints.pop(mint, None)
+            for _ in batch:
+                event_queue.task_done()
+
+
 async def live_entry_worker(supabase_request, state, launch_enabled=None) -> None:
     wake_event = state.get("_liveEntryWakeEvent")
     if not isinstance(wake_event, asyncio.Event):
@@ -2304,6 +2461,22 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 log.warning("[Sniper] DEX entry lane failed mint=%s (%s)", key[1], type(exc).__name__)
                             dex_tasks.pop(key, None)
                         if isinstance(rows, list):
+                            # The dedicated First Launch worker owns queued mints;
+                            # keep the shared sweep from racing its event-triggered path.
+                            first_launch_pending = state.get("_firstLaunchQueuedMints")
+                            first_launch_handled = state.get("_firstLaunchHandledMints")
+                            if ((isinstance(first_launch_pending, set) and first_launch_pending)
+                                    or isinstance(first_launch_handled, dict)):
+                                now_monotonic = time.monotonic()
+                                if isinstance(first_launch_handled, dict):
+                                    for mint, until in list(first_launch_handled.items()):
+                                        if until <= now_monotonic:
+                                            first_launch_handled.pop(mint, None)
+                                rows = [r for r in rows if not isinstance(r, dict)
+                                        or (
+                                            str(r.get("mint") or "") not in (first_launch_pending or set())
+                                            and str(r.get("mint") or "") not in (first_launch_handled or {})
+                                        )]
                             # Remove already rejected/terminal cycles before
                             # taking task slots or truncating the Pump scan.
                             raw_count = len(rows)
