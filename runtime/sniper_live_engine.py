@@ -2710,6 +2710,105 @@ async def _wait_for_live_exit_wake(wake_event: asyncio.Event, timeout: float) ->
     return True
 
 
+async def zombcash_repeat_buy_worker(supabase_request, state) -> None:
+    """Repeat the fixed-mint direct BUY only after a fully closed direct position."""
+    mint = "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump"
+    while True:
+        try:
+            if (not getattr(supabase_request, "db_available", lambda: True)()
+                    or not live_execution_ready() or not live_execution_enabled()
+                    or not live_buy_enabled()):
+                state["zombcashRepeatBuyStatus"] = "paused_live_gate"
+            else:
+                candidates = await supabase_request(
+                    "POST", "rpc/sniper_zombcash_repeat_buy_candidates", payload={}
+                )
+                if not isinstance(candidates, list):
+                    raise RuntimeError("repeat_buy_candidates_unavailable")
+                submitted = 0
+                for candidate in candidates[:10]:
+                    if not isinstance(candidate, dict):
+                        continue
+                    try:
+                        telegram_id = int(candidate.get("telegram_id") or 0)
+                        position_id = str(candidate.get("position_id") or "")
+                        candidate_mint = str(candidate.get("mint") or "")
+                        if telegram_id <= 0 or not position_id or candidate_mint != mint:
+                            continue
+                        settings = await supabase_request(
+                            "POST", "rpc/sniper_user_settings_get",
+                            payload={"p_telegram_id": telegram_id},
+                        )
+                        if (not isinstance(settings, dict)
+                                or settings.get("buy_zombcash") is not True
+                                or settings.get("mode") != "live"
+                                or settings.get("enabled") is not True
+                                or settings.get("live_armed") is not True):
+                            continue
+                        amount = float(settings.get("max_trade_sol") or 0)
+                        if not math.isfinite(amount) or amount <= 0:
+                            continue
+                        client_order_id = str(uuid.uuid4())
+                        claimed = await supabase_request(
+                            "POST", "rpc/sniper_zombcash_repeat_buy_claim",
+                            payload={
+                                "p_telegram_id": telegram_id,
+                                "p_position_id": position_id,
+                                "p_mint": mint,
+                                "p_client_order_id": client_order_id,
+                            },
+                        )
+                        if claimed is not True:
+                            continue
+                        try:
+                            result = await submit_live_order(
+                                telegram_id=telegram_id,
+                                client_order_id=client_order_id,
+                                mint=mint,
+                                side="buy",
+                                amount=amount,
+                                supabase_request=supabase_request,
+                                pool="zombcash_direct",
+                                source_attribution={
+                                    "source_keys": ["zombcash_direct"],
+                                    "source_details": {"zombcash_direct": {"mint": mint}},
+                                    "execution_route": "pump",
+                                    "source_status": "repeat_after_confirmed_close",
+                                    "candidate_feed": "zombcash_repeat_buy_worker",
+                                    "previous_position_id": position_id,
+                                },
+                            )
+                            status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+                            await supabase_request(
+                                "POST", "rpc/sniper_zombcash_repeat_buy_finish",
+                                payload={
+                                    "p_position_id": position_id,
+                                    "p_state": "submitted" if status in {"confirmed","submitted","unknown","broadcasting"} else "failed",
+                                    "p_error_code": None if status in {"confirmed","submitted","unknown","broadcasting"} else str((result or {}).get("errorCode") or "repeat_buy_failed"),
+                                },
+                            )
+                            submitted += 1
+                            log.info("[Sniper][ZOMBCASH] repeat BUY submitted telegram_id=%s previous_position=%s status=%s", telegram_id, position_id, status)
+                        except Exception as exc:
+                            await supabase_request(
+                                "POST", "rpc/sniper_zombcash_repeat_buy_finish",
+                                payload={"p_position_id": position_id, "p_state": "failed", "p_error_code": type(exc).__name__},
+                            )
+                            log.warning("[Sniper][ZOMBCASH] repeat BUY failed telegram_id=%s (%s)", telegram_id, type(exc).__name__)
+                    except Exception as exc:
+                        log.warning("[Sniper][ZOMBCASH] repeat cycle candidate failed (%s)", type(exc).__name__)
+                state["zombcashRepeatBuyStatus"] = "active"
+                state["zombcashRepeatBuyLastSubmitted"] = submitted
+                state["zombcashRepeatBuyLastAt"] = int(time.time() * 1000)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state["zombcashRepeatBuyStatus"] = "error"
+            state["zombcashRepeatBuyLastError"] = type(exc).__name__
+            log.warning("[Sniper][ZOMBCASH] repeat BUY worker failed (%s)", type(exc).__name__)
+        await asyncio.sleep(5)
+
+
 async def live_exit_worker(supabase_request, state) -> None:
     stale_probe_schedule: dict[str, float] = {}
     wake_event = state.get("_liveExitWakeEvent")

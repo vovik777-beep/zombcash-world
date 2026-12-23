@@ -14,7 +14,7 @@ from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
-from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker
+from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
@@ -1889,6 +1889,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_live_exit_task"] = asyncio.create_task(
             live_exit_worker(supabase_request, FEED_STATE)
         )
+        application["sniper_zombcash_repeat_buy_task"] = asyncio.create_task(
+            zombcash_repeat_buy_worker(supabase_request, FEED_STATE)
+        )
         application["sniper_live_parked_recovery_task"] = asyncio.create_task(
             parked_position_recovery_worker(supabase_request, FEED_STATE)
         )
@@ -1925,6 +1928,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         live_entry_task = application.get("sniper_live_entry_task")
         bitquery_metrics_task = application.get("sniper_bitquery_metrics_task")
         live_exit_task = application.get("sniper_live_exit_task")
+        zombcash_repeat_buy_task = application.get("sniper_zombcash_repeat_buy_task")
         parked_recovery_task = application.get("sniper_live_parked_recovery_task")
         await _cancel_and_await_tasks((
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
@@ -1932,7 +1936,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,
             publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task,
-            live_entry_task, bitquery_metrics_task, live_exit_task, parked_recovery_task,
+            live_entry_task, bitquery_metrics_task, live_exit_task, zombcash_repeat_buy_task, parked_recovery_task,
         ))
 
     async def list_launches(request: web.Request) -> web.Response:
