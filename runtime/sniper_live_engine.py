@@ -2411,6 +2411,9 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     launch_enabled=launch_enabled,
                 )
                 state["firstLaunchWorkerLastResult"] = result
+                state["firstLaunchWorkerBuyOrdersAttempted"] = int(
+                    state.get("firstLaunchWorkerBuyOrdersAttempted", 0)
+                ) + sum(int(result.get(key, 0) or 0) for key in ("submitted", "confirmed", "unknown", "failed"))
                 for counter, result_key in (
                     ("firstLaunchWorkerBuyChecked", "checked"),
                     ("firstLaunchWorkerBuySubmitted", "submitted"),
