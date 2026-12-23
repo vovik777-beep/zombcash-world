@@ -78,14 +78,14 @@ BEGIN
           AND t.event_at <= pg_catalog.clock_timestamp()
         GROUP BY t.signature
       ) dev_signature_buys
-    ), 0) <= 3.0
+    ), 0) < 17.0
 $old$;
 
   v_new := $new$
     -- Prefer the creator's SOL spend captured directly from the create event.
     -- If the provider omitted it, retain the existing bounded trade-history fallback.
     AND (
-      (l.creator_buy_sol > 0 AND l.creator_buy_sol <= 3.0)
+      (l.creator_buy_sol > 0 AND l.creator_buy_sol < 17.0)
       OR (
         l.creator_buy_sol IS NULL
         AND coalesce((
@@ -102,7 +102,7 @@ $old$;
               AND t.event_at <= pg_catalog.clock_timestamp()
             GROUP BY t.signature
           ) dev_signature_buys
-        ), 0) <= 3.0
+        ), 0) < 17.0
       )
     )
 $new$;
