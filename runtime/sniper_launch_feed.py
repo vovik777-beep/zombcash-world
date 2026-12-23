@@ -552,14 +552,19 @@ def _normalize_launch_event(payload, source="pumpportal"):
     # Keep token quantity (initialBuy) separate from the creator's SOL spend.
     # Only explicit SOL-denominated fields are accepted; never infer SOL from token units.
     creator_buy_sol = None
-    for key in (
+    explicit_sol_keys = (
         "creatorBuySol", "creatorBuySOL", "creator_buy_sol",
         "initialBuySol", "initialBuySOL", "initial_buy_sol",
-        "devBuySol", "devBuySOL", "dev_buy_sol", "solAmount",
-    ):
+        "devBuySol", "devBuySOL", "dev_buy_sol",
+    )
+    for key in explicit_sol_keys:
         if key in payload and payload.get(key) not in (None, ""):
             creator_buy_sol = _safe_number(payload.get(key))
             break
+    # PumpDev's generic solAmount is SOL-denominated only for native-SOL quotes.
+    # Do not mistake a non-SOL quote amount for SOL spend.
+    if creator_buy_sol is None and payload.get("quoteMint") == PUMPDEV_SOL_MINT:
+        creator_buy_sol = _safe_number(payload.get("solAmount"))
     if creator_buy_sol is not None and creator_buy_sol <= 0:
         creator_buy_sol = None
 
