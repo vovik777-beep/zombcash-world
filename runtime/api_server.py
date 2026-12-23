@@ -3672,6 +3672,7 @@ async def _sniper_wallet_sol_snapshot(telegram_id):
             if isinstance(lamports, bool) or not isinstance(lamports, int) or lamports < 0:
                 raise RuntimeError("solana_balance_invalid")
             return {
+                "publicKey": public_key,
                 "lamports": lamports,
                 "sol": lamports / 1_000_000_000,
                 "commitment": "confirmed",
@@ -3690,7 +3691,7 @@ async def _sniper_wallet_sol_snapshot(telegram_id):
             }
         log.warning("Live dashboard SOL balance unavailable (%s)", type(exc).__name__)
         return {
-            "lamports": None, "sol": None, "commitment": "confirmed",
+            "publicKey": None, "lamports": None, "sol": None, "commitment": "confirmed",
             "updatedAt": None, "freshness": "unavailable",
             "staleAgeSeconds": None,
         }
