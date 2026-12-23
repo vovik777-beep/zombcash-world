@@ -144,10 +144,17 @@ class SniperLaunchFeedTests(unittest.TestCase):
 
     def test_reads_explicit_sol_amount_without_reusing_it_as_token_quantity(self):
         event = _normalize_launch_event({
-            "txType": "create", "mint": MINT, "solAmount": 0.196,
+            "txType": "create", "mint": MINT, "quoteMint": "So11111111111111111111111111111111111111112", "solAmount": 0.196,
         }, source="pumpdev")
         self.assertEqual(event["creatorBuySol"], 0.196)
         self.assertIsNone(event["initialBuy"])
+
+    def test_does_not_treat_non_sol_quote_amount_as_sol_spend(self):
+        event = _normalize_launch_event({
+            "txType": "create", "mint": MINT,
+            "quoteMint": "USDC_MINT", "solAmount": 0.196,
+        }, source="pumpdev")
+        self.assertIsNone(event["creatorBuySol"])
 
     def test_rejects_invalid_mint_and_non_launch_events(self):
         self.assertIsNone(_normalize_launch_event({"txType": "create", "mint": "bad"}))
