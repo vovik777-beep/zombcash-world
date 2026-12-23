@@ -2794,9 +2794,9 @@ async def zombcash_repeat_buy_worker(supabase_request, state) -> None:
                                 "POST", "rpc/sniper_zombcash_repeat_buy_finish",
                                 payload={"p_position_id": position_id, "p_state": "failed", "p_error_code": type(exc).__name__},
                             )
-                            log.warning("[Sniper][ZOMBCASH] repeat BUY failed telegram_id=%s (%s)", telegram_id, type(exc).__name__)
+                            log.warning("[Sniper][ZOMBCASH] repeat BUY failed telegram_id=%s error_type=%s error=%s", telegram_id, type(exc).__name__, str(exc)[:180])
                     except Exception as exc:
-                        log.warning("[Sniper][ZOMBCASH] repeat cycle candidate failed (%s)", type(exc).__name__)
+                        log.warning("[Sniper][ZOMBCASH] repeat cycle candidate failed error_type=%s error=%s", type(exc).__name__, str(exc)[:180])
                 state["zombcashRepeatBuyStatus"] = "active"
                 state["zombcashRepeatBuyLastSubmitted"] = submitted
                 state["zombcashRepeatBuyLastAt"] = int(time.time() * 1000)
@@ -2805,7 +2805,7 @@ async def zombcash_repeat_buy_worker(supabase_request, state) -> None:
         except Exception as exc:
             state["zombcashRepeatBuyStatus"] = "error"
             state["zombcashRepeatBuyLastError"] = type(exc).__name__
-            log.warning("[Sniper][ZOMBCASH] repeat BUY worker failed (%s)", type(exc).__name__)
+            log.warning("[Sniper][ZOMBCASH] repeat BUY worker failed error_type=%s error=%s", type(exc).__name__, str(exc)[:180])
         await asyncio.sleep(5)
 
 
