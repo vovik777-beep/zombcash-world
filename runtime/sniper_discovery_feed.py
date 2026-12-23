@@ -724,7 +724,7 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
                 rows_to_store, stored = [], 0
             feed_state["gmgnFastStatus"] = "collecting" if stats.get("gmgn_telegram") != "error" else "unavailable"
             feed_state["gmgnFastLastAt"] = int(time.time() * 1000)
-            feed_state["gmgnFastMetrics"] = {**stats, "new_subscriptions": queued,
+            feed_state["gmgnFastMetrics"] = {**stats, "alerts": len(bucket), "new_subscriptions": queued,
                 "stored": len(rows_to_store), "market_pairs": sum(bool(row.get("pair_address")) for row in rows_to_store)}
             if queued or rows_to_store:
                 log.info("[Discovery GMGN] alerts=%s queued=%s stored=%s pairs=%s",
