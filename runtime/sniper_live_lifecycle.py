@@ -673,7 +673,7 @@ async def submit_live_order(
         raise ValueError("invalid_trade_side")
     if side == "buy" and not live_buy_enabled():
         raise LiveExecutionDisabled("live_buys_temporarily_disabled")
-    if side == "buy" and pool not in {"auto", "pump", "jupiter", "boost_listing"}:
+    if side == "buy" and pool not in {"auto", "pump", "jupiter", "boost_listing", "zombcash_direct"}:
         raise LiveExecutionDisabled("live_buy_route_not_verified")
     try:
         numeric_amount = float(amount)
@@ -686,6 +686,9 @@ async def submit_live_order(
     # all fail-closed checks still run before order preparation.
     dex_buy = side == "buy" and pool == "jupiter"
     boost_listing_buy = side == "buy" and pool == "boost_listing"
+    zombcash_direct_buy = side == "buy" and pool == "zombcash_direct"
+    if zombcash_direct_buy and mint != "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
+        raise LiveExecutionDisabled("zombcash_direct_mint_mismatch")
     alternate_route_mayhem_status = None
     if boost_listing_buy:
         # Preserve the dedicated Boost/Listing membership authorization, while
@@ -710,6 +713,12 @@ async def submit_live_order(
         )
         if authorized is not True:
             raise LiveExecutionDisabled("dex_entry_not_authorized")
+        curve_state = None
+    elif side == "buy" and zombcash_direct_buy:
+        settings = await supabase_request(
+            "POST", "rpc/sniper_user_settings_get",
+            payload={"p_telegram_id": telegram_id},
+        )
         curve_state = None
     elif side == "buy":
         settings, curve_state = await asyncio.gather(
@@ -748,7 +757,7 @@ async def submit_live_order(
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
     # before order preparation. Unknown state fails closed; sells are untouched.
-    if side == "buy" and not dex_buy and not boost_listing_buy:
+    if side == "buy" and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)
@@ -795,7 +804,7 @@ async def submit_live_order(
     amount_unit = "sol" if side == "buy" else "token"
     prepared = await supabase_request(
         "POST",
-        "rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare"),
+        "rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare")),
         payload={
             "p_telegram_id": telegram_id,
             "p_client_order_id": normalized_order_id,
@@ -1026,7 +1035,7 @@ async def submit_live_order(
             amount=numeric_amount,
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
-            pool=("jupiter" if boost_listing_buy else pool),
+            pool=("jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)),
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
             **({"require_reference_price": False} if boost_listing_buy else {}),
         )
