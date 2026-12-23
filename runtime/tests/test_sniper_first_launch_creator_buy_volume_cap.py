@@ -15,7 +15,7 @@ class FirstLaunchCreatorBuyVolumeCapTests(unittest.TestCase):
         self.assertIn("t.trader=l.creator", sql)
         self.assertIn("sum(dev_signature_buys.signature_sol)", sql)
         self.assertIn("GROUP BY t.signature", sql)
-        self.assertIn("< 3::numeric", sql)
+        self.assertIn("<= 3::numeric", sql)
 
     def test_fails_closed_for_missing_creator_buy_amount(self):
         sql = MIGRATION.read_text(encoding="utf-8")
