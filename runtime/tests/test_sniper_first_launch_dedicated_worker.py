@@ -32,7 +32,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
             "execution_route": "pump",
         }
         queue = asyncio.Queue()
-        queue.put_nowait((event, "shrine", int(event_at.timestamp() * 1000)))
+        queue.put_nowait((event, "shrine", int(event_at.timestamp() * 1000), "pumpdev"))
         state = {}
         request = AsyncMock()
         request.db_available = lambda: True
@@ -46,8 +46,10 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
 
         request.priority_context = priority_context
         processed = asyncio.Event()
+        processed_rows = []
 
         async def process_candidates(*args, **kwargs):
+            processed_rows.extend(kwargs.get("prefetched_rows") or [])
             processed.set()
             return {
                 "checked": 1, "submitted": 1, "confirmed": 0,
@@ -74,6 +76,15 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1], "rpc/sniper_first_launch_event_candidates")
         self.assertEqual(kwargs["payload"]["p_source"], "shrine")
         self.assertEqual(priorities, ["buy", "buy"])
+        self.assertEqual(processed_rows[0]["source_keys"], ["launch:pumpdev", "trade:shrine"])
+        self.assertEqual(
+            processed_rows[0]["source_details"]["first_launch_event"]["launch_source"],
+            "pumpdev",
+        )
+        self.assertEqual(
+            processed_rows[0]["source_details"]["first_launch_event"]["trade_source"],
+            "shrine",
+        )
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["firstLaunchWorkerCandidates"], 1)
         self.assertEqual(state["firstLaunchWorkerEvents"], 1)
