@@ -261,5 +261,6 @@ SELECT pg_catalog.jsonb_build_object(
 FROM page_meta;
 $history$;
 
+REVOKE ALL ON FUNCTION public.sniper_live_dashboard_history(bigint, integer, timestamptz, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_dashboard_history(bigint, integer, timestamptz, text) TO service_role;
 NOTIFY pgrst, 'reload schema';
