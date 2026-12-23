@@ -2344,16 +2344,21 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 signature = str(event.get("signature") or "").strip()
                 if not mint or not signature or str(event.get("side") or "").lower() != "buy":
                     continue
+                launch_source = (
+                    str(item[3] or "").strip()
+                    if len(item) > 3
+                    else str(event.get("launchSource") or source or "").strip()
+                )
                 events_by_key.setdefault(
                     (mint, signature),
-                    (event, str(source or event.get("source") or ""), queued_at_ms),
+                    (event, str(source or event.get("source") or ""), queued_at_ms, launch_source),
                 )
             if not events_by_key:
                 continue
 
             matched = []
             rpc_no_candidate_events = 0
-            for (mint, signature), (event, source, queued_at_ms) in events_by_key.items():
+            for (mint, signature), (event, source, queued_at_ms, launch_source) in events_by_key.items():
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
                 event_payload = dict(event)
@@ -2373,15 +2378,26 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                         continue
                     candidate = dict(row)
                     candidate["_candidate_feed"] = "sniper_first_launch_event_candidates"
-                    candidate["source_keys"] = [f"launch:{source}", f"trade:{source}"]
-                    candidate["source_details"] = {"first_launch_event": {"signature": signature}}
+                    candidate["source_keys"] = [
+                        f"launch:{launch_source or source}",
+                        f"trade:{source}",
+                    ]
+                    candidate["source_details"] = {
+                        "first_launch_event": {
+                            "signature": signature,
+                            "launch_source": launch_source or source,
+                            "trade_source": source,
+                        }
+                    }
                     matched.append((candidate, queued_at_ms))
                     event_matched = True
                 if not event_matched:
                     rpc_no_candidate_events += 1
                 log.info(
-                    "[Sniper][FirstLaunch] direct_event mint=%s candidate=%s query_ms=%s",
-                    mint, sum(1 for row, _queued_at_ms in matched if row.get("mint") == mint), query_ms,
+                    "[Sniper][FirstLaunch] direct_event mint=%s launch_source=%s trade_source=%s candidate=%s query_ms=%s",
+                    mint, launch_source or source,
+                    source, sum(1 for row, _queued_at_ms in matched if row.get("mint") == mint),
+                    query_ms,
                 )
 
             state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
