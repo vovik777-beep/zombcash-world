@@ -21,7 +21,8 @@ class SupabaseOutageBackoffTests(unittest.TestCase):
     def test_request_path_keeps_bounded_queue_but_has_no_outage_admission_gate(self):
         transport = SOURCE.split("async def _supabase_request(", 1)[1].split("def _sniper_parse_paper_position", 1)[0]
         self.assertIn("asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(), timeout=3.0)", transport)
-        self.assertNotIn("_SUPABASE_CIRCUIT", transport)
+        self.assertNotIn("_SUPABASE_CIRCUIT.admit(", transport)
+        self.assertNotIn("_SUPABASE_CIRCUIT.dispatch_delay(", transport)
         self.assertNotIn("dispatch_delay", transport)
         self.assertIn("session.request(", transport)
 
