@@ -3688,7 +3688,7 @@ async def sniper_live_dashboard_stream(request):
                 encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
                 digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
                 if digest != last_digest or degraded:
-                    await response.write(("event: snapshot\\ndata: " + encoded + "\\n\\n").encode("utf-8"))
+                    await response.write(("event: snapshot\ndata: " + encoded + "\n\n").encode("utf-8"))
                     last_digest = digest
                 degraded = snapshot.get("dataFreshness") == "stale"
             except (ConnectionError, asyncio.CancelledError):
@@ -3696,7 +3696,7 @@ async def sniper_live_dashboard_stream(request):
             except Exception as exc:
                 if not degraded:
                     log.warning("Live dashboard snapshot unavailable (%s)", type(exc).__name__)
-                    await response.write(b"event: degraded\\ndata: {}\\n\\n")
+                    await response.write(b"event: degraded\ndata: {}\n\n")
                     degraded = True
             await response.write(b": keep-alive\n\n")
             # Reuse the same account cache as REST. No new Realtime subscription
