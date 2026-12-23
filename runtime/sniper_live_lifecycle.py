@@ -1026,6 +1026,7 @@ async def submit_live_order(
         secret = None
         return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
 
+    requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
     try:
         result = await executor(
             public_key=str(wallet["publicKey"]),
@@ -1035,7 +1036,7 @@ async def submit_live_order(
             amount=numeric_amount,
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=float(execution_fee),
-            pool=("jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)),
+            pool=requested_execution_pool,
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
             **({"require_reference_price": False} if boost_listing_buy else {}),
         )
@@ -1077,6 +1078,31 @@ async def submit_live_order(
         result = {"status": "unknown", "errorCode": "invalid_execution_result"}
     result_status = str(result.get("status") or "unknown")
     signature = str(result.get("signature") or "") or None
+
+    # Persist the route that the executor actually used, not the strategy's
+    # requested route. The Jupiter executor explicitly tags its successful path;
+    # when a Jupiter-designated BUY returns without that tag, the only permitted
+    # success path is the explicit pre-broadcast PumpPortal no-route fallback.
+    if side == "buy" and isinstance(source_attribution, dict):
+        actual_route = result.get("executionRoute")
+        if actual_route not in {"jupiter", "pumpportal_fallback"}:
+            if requested_execution_pool in {"jupiter", "zombcash_direct"}:
+                actual_route = "pumpportal_fallback"
+            elif str(source_attribution.get("candidate_feed") or "") == "sniper_first_launch_event_candidates":
+                actual_route = "first_launch_pumpportal"
+            else:
+                actual_route = "pumpportal"
+        updated_attribution = dict(source_attribution)
+        updated_attribution["execution_route"] = actual_route
+        try:
+            stored_route = await supabase_request(
+                "POST", "rpc/sniper_live_order_set_source_attribution",
+                payload={"p_order_id": order_id, "p_source_attribution": updated_attribution},
+            )
+            if stored_route is not True:
+                log.warning("Live BUY route attribution update rejected order_id=%s route=%s", order_id, actual_route)
+        except Exception as exc:
+            log.warning("Live BUY route attribution update failed order_id=%s error=%s", order_id, type(exc).__name__)
     slot = result.get("slot") if isinstance(result.get("slot"), int) and not isinstance(result.get("slot"), bool) else None
     error_code = str(result.get("errorCode") or "")[:100] or None
 
