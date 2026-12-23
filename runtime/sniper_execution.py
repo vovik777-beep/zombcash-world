@@ -2575,12 +2575,15 @@ async def execute_pumpportal_local_trade(
         # execution outcomes must never trigger a second BUY via fallback.
         direct_zombcash = pool == "zombcash_direct"
         try:
-            return await execute_jupiter_local_trade(
+            jupiter_result = await execute_jupiter_local_trade(
                 public_key=public_key, secret_key_base58=secret_key_base58, mint=mint, side=side,
                 amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                 pool="jupiter", entry_reference_price_sol=entry_reference_price_sol,
                 require_reference_price=require_reference_price,
             )
+            if isinstance(jupiter_result, dict):
+                jupiter_result["executionRoute"] = "jupiter"
+            return jupiter_result
         except LiveExecutionError as exc:
             code = str(exc)
             if not _jupiter_buy_error_allows_pumpportal_fallback(code):
