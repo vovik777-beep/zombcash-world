@@ -2066,7 +2066,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         "lastQueueToCandidateMs": FEED_STATE.get("firstLaunchWorkerLastQueueToCandidateMs"),
                     },
                     "discoveryFunnel": {
-                        "counterScope": "process_lifetime",
+                        "counterScope": "latest_sweep_or_runtime_snapshot",
+                        "sourceBreakdown": FEED_STATE.get("discoverySources", {}),
                         "gmgnAlerts": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("alerts", 0)),
                         "gmgnSubscriptionsQueued": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("new_subscriptions", 0)),
                         "gmgnStored": int((FEED_STATE.get("gmgnFastMetrics") or {}).get("stored", 0)),
