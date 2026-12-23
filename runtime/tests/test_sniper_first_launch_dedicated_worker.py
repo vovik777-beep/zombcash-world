@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -85,6 +86,21 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(request.await_count, 2)
         self.assertEqual(state["firstLaunchWorkerDeadlockRetries"], 1)
+
+    async def test_first_launch_rpc_uses_buy_priority(self):
+        request = AsyncMock(return_value=[])
+        priorities = []
+
+        @asynccontextmanager
+        async def priority_context(name):
+            priorities.append(name)
+            yield
+
+        request.priority_context = priority_context
+        await _first_launch_event_rpc(request, {"side": "buy"}, "shrine", {})
+
+        self.assertEqual(priorities, ["buy"])
+        self.assertEqual(request.await_count, 1)
 
     async def test_first_launch_rpc_does_not_retry_validation_errors(self):
         request = AsyncMock(side_effect=RuntimeError("invalid_first_launch_trade_event"))
