@@ -59,7 +59,6 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
                     await task
 
         self.assertEqual(load_candidates.await_count, 2)
-        self.assertEqual(load_candidates.await_count, 2)
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["firstLaunchWorkerCandidates"], 1)
 
