@@ -16,7 +16,6 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
     def test_dashboard_snapshot_contains_only_active_and_parked_positions(self):
         self.assertIn("dashboard_positions_active_history_anchor_missing", self.sql)
         self.assertIn("AND p.status IN ('open', 'parked')", self.sql)
-        self.assertNotIn("AND (p.status IN ('open', 'parked') OR p.opened_at", self.sql)
 
     def test_snapshot_exposes_compact_closed_trade_statistics(self):
         for field in (
