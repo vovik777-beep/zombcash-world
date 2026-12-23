@@ -2247,11 +2247,11 @@ async def _wait_for_live_entry_wake(wake_event: asyncio.Event, timeout: float) -
 
 
 async def first_launch_event_worker(supabase_request, state, event_queue, launch_enabled=None) -> None:
-    """Process first-BUY events on an isolated lane, independent of the shared entry sweep.
+    """Process first BUYs through a dedicated, event-scoped SQL candidate RPC.
 
-    The feed enqueues before its persistence workers run. A short bounded handoff
-    gives the existing capture/trade batch writers time to make the event visible
-    to the authoritative SQL candidate and order-prepare safety checks.
+    The RPC persists the raw trade and first-launch signal atomically, then
+    applies the authoritative three-second/five-global-BUY candidate gate.
+    No broad discovery MUX or enrichment queue is involved.
     """
     while True:
         first = await event_queue.get()
@@ -2265,7 +2265,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 batch.append(await asyncio.wait_for(event_queue.get(), timeout=remaining))
             except asyncio.TimeoutError:
                 break
-        started_ms = int(time.time() * 1000)
+        started = time.monotonic()
         queued_mints = {
             str(item[0].get("mint") or "").strip()
             for item in batch
@@ -2288,85 +2288,65 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 state["firstLaunchWorkerGateSkips"] = int(state.get("firstLaunchWorkerGateSkips", 0)) + len(batch)
                 continue
 
-            events_by_mint = {}
+            events_by_key = {}
             for item in batch:
-                if not isinstance(item, (tuple, list)) or not item:
+                if not isinstance(item, (tuple, list)) or len(item) < 2:
                     continue
-                event = item[0]
+                event, source = item[0], item[1]
                 if not isinstance(event, dict):
                     continue
                 mint = str(event.get("mint") or "").strip()
                 signature = str(event.get("signature") or "").strip()
-                if not mint or not signature:
+                if not mint or not signature or str(event.get("side") or "").lower() != "buy":
                     continue
-                events_by_mint.setdefault(mint, event)
-            if not events_by_mint:
-                continue
-
-            # Do not wait for the general worker or its DEX/Boost tasks. The
-            # first read is immediate; one bounded retry covers async DB batch
-            # persistence without waiting for both persistence acknowledgements.
-            rows = None
-            for attempt in range(2):
-                if attempt:
-                    await asyncio.sleep(0.28)
-                rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
-                if isinstance(rows, list) and any(
-                    isinstance(row, dict) and str(row.get("mint") or "") in events_by_mint
-                    for row in rows
-                ):
-                    break
-            if not isinstance(rows, list):
-                state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
-                log.warning("[Sniper][FirstLaunch] dedicated candidate query unavailable")
+                events_by_key.setdefault((mint, signature), (event, str(source or event.get("source") or "")))
+            if not events_by_key:
                 continue
 
             matched = []
-            for mint, event in events_by_mint.items():
-                event_at = event.get("eventAt") or event.get("timestamp") or event.get("blockTime")
-                try:
-                    event_seconds = float(event_at)
-                    if event_seconds > 1_000_000_000_000:
-                        event_seconds /= 1000.0
-                except (TypeError, ValueError):
-                    event_seconds = None
-                trader = str(event.get("trader") or event.get("user") or "").strip()
-                candidates = []
+            for (mint, signature), (event, source) in events_by_key.items():
+                if launch_enabled is not None and not launch_enabled.is_set():
+                    break
+                event_payload = dict(event)
+                event_payload["source"] = source
+                query_started = time.monotonic()
+                rows = await supabase_request(
+                    "POST",
+                    "rpc/sniper_first_launch_event_candidates",
+                    payload={"p_event": event_payload, "p_source": source},
+                )
+                query_ms = int((time.monotonic() - query_started) * 1000)
+                if not isinstance(rows, list):
+                    state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
+                    log.warning("[Sniper][FirstLaunch] direct candidate RPC unavailable mint=%s query_ms=%s", mint, query_ms)
+                    continue
                 for row in rows:
                     if not isinstance(row, dict) or str(row.get("mint") or "") != mint:
                         continue
-                    if str(row.get("execution_route") or "pump") != "pump":
-                        continue
-                    entry_at = _parse_datetime(row.get("entry_at"))
-                    if event_seconds is not None and entry_at is not None:
-                        if abs(entry_at.timestamp() - event_seconds) > 2.0:
-                            continue
-                    row_trader = str(row.get("entry_trader") or "").strip()
-                    if trader and row_trader and trader != row_trader:
-                        continue
-                    candidates.append(row)
-                if candidates:
-                    candidates.sort(key=lambda row: _parse_datetime(row.get("entry_at")) or datetime.max.replace(tzinfo=timezone.utc))
-                    matched.append(candidates[0])
+                    candidate = dict(row)
+                    candidate["_candidate_feed"] = "sniper_first_launch_event_candidates"
+                    candidate["source_keys"] = [f"launch:{source}", f"trade:{source}"]
+                    candidate["source_details"] = {"first_launch_event": {"signature": signature}}
+                    matched.append(candidate)
+                log.info(
+                    "[Sniper][FirstLaunch] direct_event mint=%s candidate=%s query_ms=%s",
+                    mint, sum(1 for row in matched if row.get("mint") == mint), query_ms,
+                )
 
-            state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_mint)
+            state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
             state["firstLaunchWorkerCandidates"] = int(state.get("firstLaunchWorkerCandidates", 0)) + len(matched)
             if not matched:
-                state["firstLaunchWorkerNoCandidate"] = int(state.get("firstLaunchWorkerNoCandidate", 0)) + len(events_by_mint)
-                log.info("[Sniper][FirstLaunch] event batch=%s candidate=0 query_ms=%s", len(events_by_mint), int(time.time() * 1000) - started_ms)
+                state["firstLaunchWorkerNoCandidate"] = int(state.get("firstLaunchWorkerNoCandidate", 0)) + len(events_by_key)
                 continue
 
             for row in matched:
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
                 mint = str(row.get("mint") or "")
-                candidate_started = int(time.time() * 1000)
-                queued_at_ms = next((
-                    int(item[2]) for item in batch
-                    if isinstance(item, (tuple, list)) and len(item) > 2
-                    and isinstance(item[0], dict) and str(item[0].get("mint") or "") == mint
-                ), started_ms)
-                log.info("[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s", mint, candidate_started - queued_at_ms)
+                log.info(
+                    "[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s",
+                    mint, int((time.monotonic() - started) * 1000),
+                )
                 result = await _run_priority_live_entry_candidates(
                     supabase_request,
                     include_dex=False,
