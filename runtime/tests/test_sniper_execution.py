@@ -84,7 +84,7 @@ class DexBuyEconomicsTests(unittest.TestCase):
         self.assertEqual(minimum, 970000)
 
     def test_regular_dex_quote_still_requires_reference_price(self):
-        with self.assertRaisesRegex(LiveExecutionError, "jupiter_dex_buy_price_or_fee_rejected"):
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_reference_price_rejected"):
             _validate_dex_buy_economics(
                 self._quote(), mint=MINT, amount=0.002, decimals=6,
                 max_slippage_bps=300, entry_reference_price_sol=None,
@@ -110,7 +110,7 @@ class DexBuyEconomicsTests(unittest.TestCase):
     def test_missing_fee_amount_with_declared_payer_fails_closed(self):
         quote = self._quote()
         quote.pop("prioritizationFeeLamports")
-        with self.assertRaisesRegex(LiveExecutionError, "jupiter_dex_buy_price_or_fee_rejected"):
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_(?:signature_fee_exceeded|priority_fee_exceeded|rent_fee_exceeded)"):
             _validate_dex_buy_economics(
                 quote, mint=MINT, amount=0.002, decimals=6,
                 max_slippage_bps=300, entry_reference_price_sol=None,
@@ -120,7 +120,7 @@ class DexBuyEconomicsTests(unittest.TestCase):
     def test_boost_listing_still_enforces_fee_ceiling(self):
         quote = self._quote()
         quote["signatureFeeLamports"] = "50001"
-        with self.assertRaisesRegex(LiveExecutionError, "jupiter_dex_buy_price_or_fee_rejected"):
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_(?:signature_fee_exceeded|priority_fee_exceeded|rent_fee_exceeded)"):
             _validate_dex_buy_economics(
                 quote, mint=MINT, amount=0.002, decimals=6,
                 max_slippage_bps=300, entry_reference_price_sol=None,
