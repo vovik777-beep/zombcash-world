@@ -2541,6 +2541,18 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         raise LiveExecutionError("pump_buy_cost_over_cap")
 
 
+def _jupiter_buy_error_allows_pumpportal_fallback(error_code: str) -> bool:
+    """Only explicit pre-broadcast no-route responses may use the PumpPortal fallback."""
+    allowed_suffixes = {
+        "no_route",
+        "token_not_tradable",
+        "insufficient_liquidity",
+        "unsupported_token",
+    }
+    match = re.fullmatch(r"jupiter_order_http_(?:400|404)_([a-z0-9_]+)", str(error_code or ""))
+    return bool(match and match.group(1) in allowed_suffixes)
+
+
 async def execute_pumpportal_local_trade(
     *,
     public_key: str,
@@ -2571,17 +2583,7 @@ async def execute_pumpportal_local_trade(
             )
         except LiveExecutionError as exc:
             code = str(exc)
-            fallback_codes = (
-                "jupiter_order_http_400_no_route",
-                "jupiter_order_http_400_token_not_tradable",
-                "jupiter_order_http_400_insufficient_liquidity",
-                "jupiter_order_http_400_unsupported_token",
-                "jupiter_order_http_404_no_route",
-                "jupiter_order_http_404_token_not_tradable",
-                "jupiter_order_http_404_insufficient_liquidity",
-                "jupiter_order_http_404_unsupported_token",
-            )
-            if code not in fallback_codes:
+            if not _jupiter_buy_error_allows_pumpportal_fallback(code):
                 raise
             log.warning(
                 "Jupiter BUY has no route; using PumpPortal fallback mint=%s reason=%s",
