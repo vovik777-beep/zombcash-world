@@ -91,6 +91,32 @@ class DexBuyEconomicsTests(unittest.TestCase):
                 public_key=WALLET,
             )
 
+    def test_optional_zero_fee_fields_may_be_omitted_by_jupiter(self):
+        quote = self._quote()
+        for field, payer in (
+            ("signatureFeeLamports", "signatureFeePayer"),
+            ("prioritizationFeeLamports", "prioritizationFeePayer"),
+            ("rentFeeLamports", "rentFeePayer"),
+        ):
+            quote.pop(field)
+            quote.pop(payer)
+        minimum = _validate_dex_buy_economics(
+            quote, mint=MINT, amount=0.002, decimals=6,
+            max_slippage_bps=300, entry_reference_price_sol=None,
+            public_key=WALLET, require_reference_price=False,
+        )
+        self.assertEqual(minimum, 970000)
+
+    def test_missing_fee_amount_with_declared_payer_fails_closed(self):
+        quote = self._quote()
+        quote.pop("prioritizationFeeLamports")
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_dex_buy_price_or_fee_rejected"):
+            _validate_dex_buy_economics(
+                quote, mint=MINT, amount=0.002, decimals=6,
+                max_slippage_bps=300, entry_reference_price_sol=None,
+                public_key=WALLET, require_reference_price=False,
+            )
+
     def test_boost_listing_still_enforces_fee_ceiling(self):
         quote = self._quote()
         quote["signatureFeeLamports"] = "50001"
