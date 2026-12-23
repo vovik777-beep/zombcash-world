@@ -147,6 +147,7 @@ class SniperLaunchFeedTests(unittest.TestCase):
             "txType": "create", "mint": MINT, "solAmount": 0.196,
         }, source="pumpdev")
         self.assertEqual(event["creatorBuySol"], 0.196)
+        self.assertIsNone(event["initialBuy"])
 
     def test_rejects_invalid_mint_and_non_launch_events(self):
         self.assertIsNone(_normalize_launch_event({"txType": "create", "mint": "bad"}))
