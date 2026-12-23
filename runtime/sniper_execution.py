@@ -2563,9 +2563,15 @@ async def execute_pumpportal_local_trade(
             require_reference_price=require_reference_price,
         )
     if side == "buy":
-        if pool not in {"auto", "pump"}:
+        if pool == "zombcash_direct":
+            # The fixed-mint direct lane deliberately uses PumpPortal's
+            # automatic pool selection so it still works after migration.
+            # Ordinary Pump entries remain pinned to the validated Pump curve.
+            pool = "auto"
+        elif pool in {"auto", "pump"}:
+            pool = "pump"
+        else:
             raise LiveExecutionDisabled("live_buy_route_not_verified")
-        pool = "pump"
     if side == "sell" and (pool == "shrine" or pool.startswith("shrine:")):
         shrine_result = await execute_shrine_local_trade(
             public_key=public_key,
