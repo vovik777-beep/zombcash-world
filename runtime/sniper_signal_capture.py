@@ -101,7 +101,18 @@ class SignalCapturePolicy:
             return False
         mint = str(event.get("mint") or "")
         signature = str(event.get("signature") or "")
-        if not signature or not self.first_buy_window_open(mint):
+        launch = self.launches.get(mint)
+        trader = str(event.get("trader") or "")
+        try:
+            event_at = int(event.get("eventAt"))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        deadline = self.first_buy_window_until.get(mint, 0)
+        first_buy_at = deadline - FIRST_BUY_CAPTURE_WINDOW_MS if deadline else 0
+        if (not signature or not MINT_RE.fullmatch(mint) or not MINT_RE.fullmatch(trader)
+                or not launch or trader == str(launch.get("creator") or "")
+                or not self.first_buy_window_open(mint)
+                or not first_buy_at <= event_at <= deadline):
             return False
         signatures = self.first_window_signatures.get(mint)
         if signatures is None:
