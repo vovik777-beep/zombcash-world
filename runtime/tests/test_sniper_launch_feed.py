@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from sniper_launch_feed import (
     _drain_pumpportal_session_tasks,
+    _cancel_and_await_tasks,
     _run_trade_history_pruner,
     _pumpportal_reconnect_delay,
     _event_time_ms,
@@ -80,6 +81,24 @@ class TradeHistoryRetentionTests(unittest.IsolatedAsyncioTestCase):
             self.fail("cancelled worker must not sleep or retry")
         with self.assertRaises(asyncio.CancelledError):
             await _run_trade_history_pruner(rpc, sleep=sleep)
+
+
+class ApplicationTaskCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancels_and_awaits_parked_recovery_worker(self):
+        shutdown_finished = asyncio.Event()
+
+        async def parked_recovery_worker():
+            try:
+                await asyncio.sleep(30)
+            finally:
+                shutdown_finished.set()
+
+        task = asyncio.create_task(parked_recovery_worker())
+        await asyncio.sleep(0)
+        await _cancel_and_await_tasks((task,))
+
+        self.assertTrue(task.cancelled())
+        self.assertTrue(shutdown_finished.is_set())
 
 
 class PumpPortalSessionCleanupTests(unittest.IsolatedAsyncioTestCase):
