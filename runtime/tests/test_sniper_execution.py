@@ -84,7 +84,7 @@ class DexBuyEconomicsTests(unittest.TestCase):
         self.assertEqual(minimum, 970000)
 
     def test_regular_dex_quote_still_requires_reference_price(self):
-        with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_(?:signature_fee_exceeded|priority_fee_exceeded|rent_fee_exceeded)"):
+        with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_reference_price_rejected"):
             _validate_dex_buy_economics(
                 self._quote(), mint=MINT, amount=0.002, decimals=6,
                 max_slippage_bps=300, entry_reference_price_sol=None,
