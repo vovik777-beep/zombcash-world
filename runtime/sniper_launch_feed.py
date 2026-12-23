@@ -2056,6 +2056,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         "queryErrors": int(FEED_STATE.get("firstLaunchWorkerQueryErrors", 0)),
                         "gateSkips": int(FEED_STATE.get("firstLaunchWorkerGateSkips", 0)),
                         "buyChecked": int(FEED_STATE.get("firstLaunchWorkerBuyChecked", 0)),
+                        "buyOrdersAttempted": int(FEED_STATE.get("firstLaunchWorkerBuyOrdersAttempted", 0)),
                         "buySubmitted": int(FEED_STATE.get("firstLaunchWorkerBuySubmitted", 0)),
                         "buyConfirmed": int(FEED_STATE.get("firstLaunchWorkerBuyConfirmed", 0)),
                         "buyUnknown": int(FEED_STATE.get("firstLaunchWorkerBuyUnknown", 0)),
