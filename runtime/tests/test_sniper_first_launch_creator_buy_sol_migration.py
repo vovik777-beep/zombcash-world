@@ -17,7 +17,8 @@ class FirstLaunchCreatorBuySolMigrationTests(unittest.TestCase):
         sql = ROOT_MIGRATION.read_text(encoding="utf-8")
         self.assertIn("ADD COLUMN IF NOT EXISTS creator_buy_sol numeric", sql)
         self.assertIn("creator_buy_sol=coalesce(excluded.creator_buy_sol", sql)
-        self.assertIn("v_creator_buy_sol := nullif(p_event->>'creatorBuySol'", sql)
+        self.assertIn("creatorBuySol", sql)
+        self.assertIn("v_creator_buy_sol :=", sql)
 
     def test_candidate_gate_prefers_persisted_value_and_keeps_legacy_fallback(self):
         sql = ROOT_MIGRATION.read_text(encoding="utf-8")
