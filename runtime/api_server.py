@@ -3512,8 +3512,8 @@ async def sniper_live_manual_close(request):
         payload = await request.json()
     except Exception:
         return web.json_response({"error": "Expected JSON"}, status=400)
-    if not isinstance(payload, dict) or payload.get("confirmation") != "CLOSE LIVE POSITION":
-        return web.json_response({"error": "Explicit manual-close confirmation is required."}, status=400)
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "Expected a JSON object"}, status=400)
     position_id = str(payload.get("positionId") or "").strip()
     if not position_id:
         return web.json_response({"error": "A positionId is required."}, status=400)
