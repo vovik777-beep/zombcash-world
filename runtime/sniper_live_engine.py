@@ -2390,6 +2390,15 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             pending_mints = state.get("_firstLaunchQueuedMints")
             if isinstance(pending_mints, set):
                 pending_mints.difference_update(queued_mints)
+            handled_mints = state.setdefault("_firstLaunchHandledMints", {})
+            if isinstance(handled_mints, dict):
+                expiry = time.monotonic() + 15.0
+                for mint in queued_mints:
+                    handled_mints[mint] = expiry
+                now_monotonic = time.monotonic()
+                for mint, until in list(handled_mints.items()):
+                    if until <= now_monotonic:
+                        handled_mints.pop(mint, None)
             for _ in batch:
                 event_queue.task_done()
 
@@ -2455,9 +2464,19 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             # The dedicated First Launch worker owns queued mints;
                             # keep the shared sweep from racing its event-triggered path.
                             first_launch_pending = state.get("_firstLaunchQueuedMints")
-                            if isinstance(first_launch_pending, set) and first_launch_pending:
+                            first_launch_handled = state.get("_firstLaunchHandledMints")
+                            if ((isinstance(first_launch_pending, set) and first_launch_pending)
+                                    or isinstance(first_launch_handled, dict)):
+                                now_monotonic = time.monotonic()
+                                if isinstance(first_launch_handled, dict):
+                                    for mint, until in list(first_launch_handled.items()):
+                                        if until <= now_monotonic:
+                                            first_launch_handled.pop(mint, None)
                                 rows = [r for r in rows if not isinstance(r, dict)
-                                        or str(r.get("mint") or "") not in first_launch_pending]
+                                        or (
+                                            str(r.get("mint") or "") not in (first_launch_pending or set())
+                                            and str(r.get("mint") or "") not in (first_launch_handled or {})
+                                        )]
                             # Remove already rejected/terminal cycles before
                             # taking task slots or truncating the Pump scan.
                             raw_count = len(rows)
