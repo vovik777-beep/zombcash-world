@@ -17,7 +17,7 @@ FUNCTIONS = {
 class LiveDashboardSolBalanceTests(unittest.TestCase):
     def test_dashboard_snapshot_embeds_separate_sol_balance_snapshot(self):
         source = ast.get_source_segment(API, FUNCTIONS["_sniper_dashboard_snapshot"])
-        self.assertIn('"_sniper_wallet_sol_snapshot"', source)
+        self.assertIn("_sniper_wallet_sol_snapshot(", source)
         self.assertIn('"walletBalance": wallet_balance', source)
 
     def test_sol_balance_reader_is_owner_scoped_and_confirmed(self):
