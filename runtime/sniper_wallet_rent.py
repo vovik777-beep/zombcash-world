@@ -347,7 +347,13 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     tracked_mints = {row.get("mint") for row in ledger_rows
                      if isinstance(row, dict) and isinstance(row.get("mint"), str)}
     inventory = _account_inventory(results, eligible, tracked_mints)
-    all_items = _safe_items(results, set(eligible))
+    try:
+        all_items = _safe_items(results, set(eligible))
+    except ReclaimRejected:
+        # Keep the read-only inventory visible, but never authorize a partial scan.
+        all_items = []
+        inventory["hasUnknown"] = True
+        inventory["counts"]["unknown"] += 1
     # If any account could not be fully decoded, the inventory is incomplete:
     # expose the report but prohibit this preview from authorizing any close.
     if inventory["hasUnknown"]:
@@ -357,7 +363,9 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     if not items:
         return {"ok": True, "wallet": WALLET, "accounts": 0, "totalAccounts": 0,
                 "grossLamports": 0, "totalGrossLamports": 0, "feeLamports": 0,
-                "netLamports": 0, "canExecute": False, "request": _public_status(db.get("request"))}, None
+                "netLamports": 0, "canExecute": False, "inventory": inventory,
+                "reason": "inventory_incomplete" if inventory["hasUnknown"] else "no_eligible_empty_accounts",
+                "request": _public_status(db.get("request"))}, None
     quote, bundle = await _quote_batch(items, db["wallet_id"])
     response = {"ok": True, "wallet": WALLET, "accounts": len(items), "totalAccounts": len(all_items),
                 **quote, "totalGrossLamports": total, "inventory": inventory,
