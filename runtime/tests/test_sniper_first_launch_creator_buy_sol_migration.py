@@ -22,7 +22,8 @@ class FirstLaunchCreatorBuySolMigrationTests(unittest.TestCase):
 
     def test_candidate_gate_prefers_persisted_value_and_keeps_legacy_fallback(self):
         sql = ROOT_MIGRATION.read_text(encoding="utf-8")
-        self.assertIn("l.creator_buy_sol > 0 AND l.creator_buy_sol <= 3.0", sql)
+        self.assertIn("l.creator_buy_sol > 0 AND l.creator_buy_sol < 17.0", sql)
+        self.assertIn("), 0) < 17.0", sql)
         self.assertIn("l.creator_buy_sol IS NULL", sql)
         self.assertIn("sum(dev_signature_buys.signature_sol)", sql)
 
