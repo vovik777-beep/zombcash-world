@@ -2246,6 +2246,27 @@ async def _wait_for_live_entry_wake(wake_event: asyncio.Event, timeout: float) -
     return True
 
 
+async def _first_launch_event_rpc(supabase_request, event_payload, source, state):
+    """Retry one PostgreSQL deadlock for this idempotent first-buy RPC only."""
+    for attempt in range(2):
+        try:
+            return await supabase_request(
+                "POST",
+                "rpc/sniper_first_launch_event_candidates",
+                payload={"p_event": event_payload, "p_source": source},
+            )
+        except RuntimeError as exc:
+            if str(exc) != "first_launch_rpc_retryable_deadlock" or attempt:
+                raise
+            state["firstLaunchWorkerDeadlockRetries"] = int(
+                state.get("firstLaunchWorkerDeadlockRetries", 0)
+            ) + 1
+            log.warning(
+                "[Sniper][FirstLaunch] retrying idempotent RPC after PostgreSQL deadlock"
+            )
+            await asyncio.sleep(0.05)
+
+
 async def first_launch_event_worker(supabase_request, state, event_queue, launch_enabled=None) -> None:
     """Process first BUYs through a dedicated, event-scoped SQL candidate RPC.
 
@@ -2310,10 +2331,8 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 event_payload = dict(event)
                 event_payload["source"] = source
                 query_started = time.monotonic()
-                rows = await supabase_request(
-                    "POST",
-                    "rpc/sniper_first_launch_event_candidates",
-                    payload={"p_event": event_payload, "p_source": source},
+                rows = await _first_launch_event_rpc(
+                    supabase_request, event_payload, source, state
                 )
                 query_ms = int((time.monotonic() - query_started) * 1000)
                 if not isinstance(rows, list):
