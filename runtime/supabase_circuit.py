@@ -5,8 +5,8 @@ import time
 
 
 class SupabaseCircuit:
-    def __init__(self, *, clock=time.monotonic, initial_delay=60.0,
-                 max_delay=600.0, confirmation_delay=15.0, ramp_seconds=30.0):
+    def __init__(self, *, clock=time.monotonic, initial_delay=3.0,
+                 max_delay=300.0, confirmation_delay=15.0, ramp_seconds=30.0):
         self.clock = clock
         self.initial_delay = initial_delay
         self.max_delay = max_delay
@@ -60,7 +60,7 @@ class SupabaseCircuit:
         now = self.clock()
         if not ok:
             self.good_probes = 0
-            self.delay = min(self.max_delay, self.delay * 2)
+            self.delay = min(self.max_delay, max(30.0, self.delay * 2))
             self.due = now + self.delay
             self.reason = reason or "probe_failed"
             self.state = "open"
