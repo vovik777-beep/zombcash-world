@@ -72,6 +72,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(state["firstLaunchWorkerLastQueueToCandidateMs"])
         self.assertEqual(state["firstLaunchEntryQueueDepth"], 0)
         self.assertEqual(state["firstLaunchWorkerBuyChecked"], 1)
+        self.assertEqual(state["firstLaunchWorkerBuyOrdersAttempted"], 1)
         self.assertEqual(state["firstLaunchWorkerBuySubmitted"], 1)
         self.assertEqual(state["firstLaunchWorkerBuyConfirmed"], 0)
 
