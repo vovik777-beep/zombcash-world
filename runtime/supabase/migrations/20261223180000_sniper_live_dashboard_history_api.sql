@@ -25,12 +25,14 @@ $old$;
       AND p.status IN ('open', 'parked')
 $new$);
 
-  v_old := $old$), 'orders',$old$;
+  v_old := $old$), '[]'::jsonb),
+  'orders',$old$;
   IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
     RAISE EXCEPTION 'dashboard_closed_stats_anchor_missing';
   END IF;
   v_definition := pg_catalog.replace(v_definition, v_old, $new$
-  ), 'closedStats', (
+  ), '[]'::jsonb),
+  'closedStats', (
     SELECT pg_catalog.jsonb_build_object(
       'closedCount', count(*),
       'valuedCount', count(*) FILTER (
