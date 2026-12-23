@@ -549,6 +549,20 @@ def _normalize_launch_event(payload, source="pumpportal"):
     mint = str(payload.get("mint") or "").strip()
     if not MINT_RE.fullmatch(mint):
         return None
+    # Keep token quantity (initialBuy) separate from the creator's SOL spend.
+    # Only explicit SOL-denominated fields are accepted; never infer SOL from token units.
+    creator_buy_sol = None
+    for key in (
+        "creatorBuySol", "creatorBuySOL", "creator_buy_sol",
+        "initialBuySol", "initialBuySOL", "initial_buy_sol",
+        "devBuySol", "devBuySOL", "dev_buy_sol", "solAmount",
+    ):
+        if key in payload and payload.get(key) not in (None, ""):
+            creator_buy_sol = _safe_number(payload.get(key))
+            break
+    if creator_buy_sol is not None and creator_buy_sol <= 0:
+        creator_buy_sol = None
+
     return {
         "mint": mint,
         "source": str(source or "pumpportal")[:32],
@@ -560,6 +574,7 @@ def _normalize_launch_event(payload, source="pumpportal"):
         "pool": str(payload.get("pool") or payload.get("poolKey") or "")[:64] or None,
         "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "is_mayhem", "mayhem", "mayhemMode", "mayhem_mode")),
         "initialBuy": _safe_number(payload.get("initialBuy") or payload.get("solAmount")),
+        "creatorBuySol": creator_buy_sol,
         "marketCapSol": _safe_number(payload.get("marketCapSol")),
         "vSolInBondingCurve": _safe_number(payload.get("vSolInBondingCurve")),
         "vTokensInBondingCurve": _safe_number(payload.get("vTokensInBondingCurve")),
