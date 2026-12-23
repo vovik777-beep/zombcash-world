@@ -2792,7 +2792,7 @@ async def zombcash_repeat_buy_worker(supabase_request, state) -> None:
                         except Exception as exc:
                             await supabase_request(
                                 "POST", "rpc/sniper_zombcash_repeat_buy_finish",
-                                payload={"p_position_id": position_id, "p_state": "failed", "p_error_code": type(exc).__name__},
+                                payload={"p_position_id": position_id, "p_state": "failed", "p_error_code": (f"{type(exc).__name__}:{str(exc)}"[:120])},
                             )
                             log.warning("[Sniper][ZOMBCASH] repeat BUY failed telegram_id=%s error_type=%s error=%s", telegram_id, type(exc).__name__, str(exc)[:180])
                     except Exception as exc:
