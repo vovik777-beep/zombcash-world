@@ -761,9 +761,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if not capture.enabled:
             return True
         mint = str(event.get("mint") or "")
-        signal = capture.first_buy(event)
+        first_launch_trade_source = str(source or "").lower() in {"pumpdev", "pumpportal", "shrine"}
+        signal = capture.first_buy(event) if first_launch_trade_source else None
         first_window_buy = (
             signal is None
+            and first_launch_trade_source
             and str(event.get("side") or "").lower() == "buy"
             and capture.claim_first_window_buy(event)
         )
