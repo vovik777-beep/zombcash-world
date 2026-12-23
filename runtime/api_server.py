@@ -3512,8 +3512,8 @@ async def sniper_live_manual_close(request):
         payload = await request.json()
     except Exception:
         return web.json_response({"error": "Expected JSON"}, status=400)
-    if not isinstance(payload, dict) or payload.get("confirmation") != "CLOSE LIVE POSITION":
-        return web.json_response({"error": "Explicit manual-close confirmation is required."}, status=400)
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "Expected a JSON object"}, status=400)
     position_id = str(payload.get("positionId") or "").strip()
     if not position_id:
         return web.json_response({"error": "A positionId is required."}, status=400)
@@ -3672,6 +3672,7 @@ async def _sniper_wallet_sol_snapshot(telegram_id):
             if isinstance(lamports, bool) or not isinstance(lamports, int) or lamports < 0:
                 raise RuntimeError("solana_balance_invalid")
             return {
+                "publicKey": public_key,
                 "lamports": lamports,
                 "sol": lamports / 1_000_000_000,
                 "commitment": "confirmed",
@@ -3690,7 +3691,7 @@ async def _sniper_wallet_sol_snapshot(telegram_id):
             }
         log.warning("Live dashboard SOL balance unavailable (%s)", type(exc).__name__)
         return {
-            "lamports": None, "sol": None, "commitment": "confirmed",
+            "publicKey": None, "lamports": None, "sol": None, "commitment": "confirmed",
             "updatedAt": None, "freshness": "unavailable",
             "staleAgeSeconds": None,
         }
