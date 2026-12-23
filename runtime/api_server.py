@@ -2616,7 +2616,10 @@ def _supabase_live_prepare_gate_error(path, status, raw):
     """Expose only known, authoritative order-preparation risk gates.
     Other failures stay generic; never return arbitrary server error bodies.
     """
-    if path != "rpc/sniper_live_order_prepare" or status != 400:
+    if path not in {
+        "rpc/sniper_live_order_prepare",
+        "rpc/sniper_live_zombcash_direct_order_prepare",
+    } or status != 400:
         return None
     try:
         body = json.loads(raw)
@@ -2625,7 +2628,7 @@ def _supabase_live_prepare_gate_error(path, status, raw):
     if not isinstance(body, dict) or body.get("code") != "P0001":
         return None
     message = body.get("message")
-    if message in ("live_max_open_positions_reached", "live_daily_loss_limit_reached"):
+    if isinstance(message, str) and re.fullmatch(r"[a-z0-9_]{1,80}", message):
         return message
     return None
 
