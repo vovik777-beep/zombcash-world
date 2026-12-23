@@ -2352,6 +2352,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 continue
 
             matched = []
+            rpc_no_candidate_events = 0
             for (mint, signature), (event, source, queued_at_ms) in events_by_key.items():
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
@@ -2366,6 +2367,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
                     log.warning("[Sniper][FirstLaunch] direct candidate RPC unavailable mint=%s query_ms=%s", mint, query_ms)
                     continue
+                event_matched = False
                 for row in rows:
                     if not isinstance(row, dict) or str(row.get("mint") or "") != mint:
                         continue
@@ -2374,6 +2376,9 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     candidate["source_keys"] = [f"launch:{source}", f"trade:{source}"]
                     candidate["source_details"] = {"first_launch_event": {"signature": signature}}
                     matched.append((candidate, queued_at_ms))
+                    event_matched = True
+                if not event_matched:
+                    rpc_no_candidate_events += 1
                 log.info(
                     "[Sniper][FirstLaunch] direct_event mint=%s candidate=%s query_ms=%s",
                     mint, sum(1 for row, _queued_at_ms in matched if row.get("mint") == mint), query_ms,
@@ -2381,8 +2386,10 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
 
             state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
             state["firstLaunchWorkerCandidates"] = int(state.get("firstLaunchWorkerCandidates", 0)) + len(matched)
+            state["firstLaunchWorkerNoCandidate"] = int(
+                state.get("firstLaunchWorkerNoCandidate", 0)
+            ) + rpc_no_candidate_events
             if not matched:
-                state["firstLaunchWorkerNoCandidate"] = int(state.get("firstLaunchWorkerNoCandidate", 0)) + len(events_by_key)
                 continue
 
             for row, queued_at_ms in matched:
