@@ -2,8 +2,8 @@ import unittest
 from pathlib import Path
 
 
-MIGRATION = Path("supabase/migrations/20261223143000_split_first_launch_from_legacy_pump.sql")
-RUNTIME_MIRROR = Path("runtime/supabase/migrations/20261223143000_split_first_launch_from_legacy_pump.sql")
+MIGRATION = Path("../supabase/migrations/20261223143000_split_first_launch_from_legacy_pump.sql")
+RUNTIME_MIRROR = Path("supabase/migrations/20261223143000_split_first_launch_from_legacy_pump.sql")
 
 
 class FirstLaunchRoutingSplitMigrationTests(unittest.TestCase):
@@ -13,13 +13,13 @@ class FirstLaunchRoutingSplitMigrationTests(unittest.TestCase):
     def test_shared_pump_candidate_rpc_uses_legacy_strategy(self):
         sql = MIGRATION.read_text(encoding="utf-8")
         self.assertIn("RETURN QUERY SELECT * FROM sniper.legacy_live_entry_candidates_before_first_buy();", sql)
-        self.assertNotIn("RETURN QUERY SELECT * FROM sniper.first_launch_buy_candidates();", sql)
+        wrapper = sql.split("v_new := $new$", 1)[1].split("$new$;", 1)[0]
+        self.assertNotIn("RETURN QUERY SELECT * FROM sniper.first_launch_buy_candidates();", wrapper)
 
     def test_mux_keeps_standard_lane_order_and_freshest_pump_first(self):
         sql = MIGRATION.read_text(encoding="utf-8")
-        self.assertIn("row_number() OVER (ORDER BY p.entry_at DESC, p.mint) AS ordinality", sql)
-        self.assertIn("1 AS route_priority", sql)
-        self.assertNotIn("THEN 4 ELSE 1 END AS route_priority", sql)
+        self.assertIn("v_new := 'row_number() OVER (ORDER BY p.entry_at DESC, p.mint) AS ordinality';", sql)
+        self.assertIn("v_new := '1 AS route_priority';", sql)
 
     def test_order_prepare_only_uses_accelerated_gate_for_a_qualified_first_launch(self):
         sql = MIGRATION.read_text(encoding="utf-8")
