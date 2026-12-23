@@ -3707,6 +3707,141 @@ async def _sniper_wallet_sol_snapshot(telegram_id):
     return {**balance, "freshness": "fresh", "staleAgeSeconds": 0}
 
 
+
+
+_SNIPER_WALLET_TOKEN_CACHE = {}
+_SNIPER_WALLET_TOKEN_INFLIGHT = {}
+_SNIPER_WALLET_TOKEN_CACHE_TTL_SECONDS = 10.0
+_SNIPER_WALLET_TOKEN_STALE_MAX_SECONDS = 180.0
+
+
+async def _sniper_wallet_token_snapshot(telegram_id):
+    """Return confirmed SPL and Token-2022 balances with a separate bounded cache."""
+    key = int(telegram_id)
+    now = time.monotonic()
+    cached = _SNIPER_WALLET_TOKEN_CACHE.get(key)
+    cached_age = max(0.0, now - cached[0]) if cached is not None else None
+    if cached is not None and cached_age < _SNIPER_WALLET_TOKEN_CACHE_TTL_SECONDS:
+        return {**cached[1], "freshness": "fresh", "staleAgeSeconds": 0}
+
+    task = _SNIPER_WALLET_TOKEN_INFLIGHT.get(key)
+    if task is None or task.done():
+        async def fetch_balances():
+            wallet = await _supabase_request(
+                "POST", "rpc/sniper_wallet_get",
+                payload={"p_telegram_id": key},
+            )
+            public_key = wallet.get("publicKey") if isinstance(wallet, dict) else None
+            if not public_key:
+                raise RuntimeError("managed_wallet_unavailable")
+            rpc_url = os.getenv("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com").strip()
+            if not rpc_url.startswith("https://"):
+                raise RuntimeError("solana_rpc_not_configured")
+            token_programs = (
+                "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+            )
+            timeout = ClientTimeout(total=12, connect=3)
+            async with ClientSession(timeout=timeout) as session:
+                async def rpc_call(program_id, request_id):
+                    async with session.post(
+                        rpc_url,
+                        json={
+                            "jsonrpc": "2.0", "id": request_id,
+                            "method": "getTokenAccountsByOwner",
+                            "params": [
+                                public_key, {"programId": program_id},
+                                {"encoding": "jsonParsed", "commitment": "confirmed"},
+                            ],
+                        },
+                        headers={"Content-Type": "application/json"},
+                    ) as response:
+                        if response.status != 200:
+                            raise RuntimeError("solana_token_rpc_non_200")
+                        payload = await response.json(content_type=None)
+                    if not isinstance(payload, dict) or payload.get("error"):
+                        raise RuntimeError("solana_token_rpc_error")
+                    result = payload.get("result")
+                    if not isinstance(result, dict) or not isinstance(result.get("value"), list):
+                        raise RuntimeError("solana_token_accounts_invalid")
+                    return result["value"]
+
+                account_groups = await asyncio.gather(*[
+                    rpc_call(program_id, index + 1)
+                    for index, program_id in enumerate(token_programs)
+                ])
+
+            totals = {}
+            for accounts in account_groups:
+                for account in accounts:
+                    info = (((account or {}).get("account") or {}).get("data") or {}).get("parsed", {}).get("info", {})
+                    mint = str(info.get("mint") or "")
+                    token_amount = info.get("tokenAmount") if isinstance(info, dict) else None
+                    if not mint or not isinstance(token_amount, dict):
+                        continue
+                    raw_amount = token_amount.get("amount")
+                    decimals = token_amount.get("decimals")
+                    if not isinstance(raw_amount, str) or not raw_amount.isdigit():
+                        continue
+                    if isinstance(decimals, bool) or not isinstance(decimals, int) or not 0 <= decimals <= 18:
+                        continue
+                    amount_int = int(raw_amount)
+                    if amount_int <= 0:
+                        continue
+                    item = totals.setdefault(mint, {"raw": 0, "decimals": decimals, "accounts": 0})
+                    if item["decimals"] != decimals:
+                        log.warning("Token mint returned inconsistent decimals in Live dashboard")
+                        continue
+                    item["raw"] += amount_int
+                    item["accounts"] += 1
+
+            tokens = []
+            for mint, item in totals.items():
+                decimals = item["decimals"]
+                raw = str(item["raw"])
+                if decimals:
+                    padded = raw.zfill(decimals + 1)
+                    amount = padded[:-decimals] + "." + padded[-decimals:]
+                    amount = amount.rstrip("0").rstrip(".")
+                else:
+                    amount = raw
+                tokens.append({
+                    "mint": mint, "amount": amount or "0", "rawAmount": raw,
+                    "decimals": decimals, "accounts": item["accounts"],
+                })
+            tokens.sort(key=lambda item: item["mint"])
+            return {
+                "tokens": tokens, "tokenCount": len(tokens),
+                "commitment": "confirmed",
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
+            }
+
+        task = asyncio.create_task(fetch_balances())
+        _SNIPER_WALLET_TOKEN_INFLIGHT[key] = task
+
+    try:
+        balances = await asyncio.shield(task)
+    except Exception as exc:
+        if cached is not None and cached_age <= _SNIPER_WALLET_TOKEN_STALE_MAX_SECONDS:
+            return {**cached[1], "freshness": "stale", "staleAgeSeconds": int(cached_age)}
+        log.warning("Live dashboard SPL balances unavailable (%s)", type(exc).__name__)
+        return {
+            "tokens": [], "tokenCount": 0, "commitment": "confirmed",
+            "updatedAt": None, "freshness": "unavailable", "staleAgeSeconds": None,
+        }
+    finally:
+        if _SNIPER_WALLET_TOKEN_INFLIGHT.get(key) is task and task.done():
+            _SNIPER_WALLET_TOKEN_INFLIGHT.pop(key, None)
+
+    _SNIPER_WALLET_TOKEN_CACHE[key] = (time.monotonic(), balances)
+    if len(_SNIPER_WALLET_TOKEN_CACHE) > 512:
+        cutoff = time.monotonic() - _SNIPER_WALLET_TOKEN_STALE_MAX_SECONDS
+        for cached_key, (cached_at, _) in list(_SNIPER_WALLET_TOKEN_CACHE.items()):
+            if cached_at < cutoff:
+                _SNIPER_WALLET_TOKEN_CACHE.pop(cached_key, None)
+    return {**balances, "freshness": "fresh", "staleAgeSeconds": 0}
+
+
 async def _sniper_dashboard_snapshot(telegram_id):
     """Share fresh snapshots and serve a clearly marked stale copy during short DB outages."""
     key = int(telegram_id)
@@ -3738,10 +3873,14 @@ async def _sniper_dashboard_snapshot(telegram_id):
 
     if not isinstance(snapshot, dict):
         raise RuntimeError("Live dashboard snapshot is unavailable")
-    wallet_balance = await _sniper_wallet_sol_snapshot(key)
+    wallet_balance, wallet_token_balances = await asyncio.gather(
+        _sniper_wallet_sol_snapshot(key),
+        _sniper_wallet_token_snapshot(key),
+    )
     fresh_snapshot = {
         **snapshot,
         "walletBalance": wallet_balance,
+        "walletTokenBalances": wallet_token_balances,
         "dataFreshness": "fresh",
         "staleAgeSeconds": 0,
     }
