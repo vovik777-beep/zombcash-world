@@ -49,9 +49,9 @@ $new$);
       'closedInvestedSol', coalesce(sum(coalesce(p.initial_invested_sol, p.invested_sol, 0)) FILTER (
         WHERE p.quote_valuation_pending IS NOT TRUE AND p.net_pnl_sol IS NOT NULL
       ), 0),
-      'cashReconciledCount', count(*) FILTER (WHERE cf.complete),
-      'cashPnlSol', coalesce(sum(cf.net_sol) FILTER (WHERE cf.complete), 0),
-      'cashBuyDebitSol', coalesce(sum(cf.buy_debit_sol) FILTER (WHERE cf.complete), 0),
+      'cashReconciledCount', count(*) FILTER (WHERE cf.complete AND p.quote_valuation_pending IS NOT TRUE AND p.net_pnl_sol IS NOT NULL),
+      'cashPnlSol', coalesce(sum(cf.net_sol) FILTER (WHERE cf.complete AND p.quote_valuation_pending IS NOT TRUE AND p.net_pnl_sol IS NOT NULL), 0),
+      'cashBuyDebitSol', coalesce(sum(cf.buy_debit_sol) FILTER (WHERE cf.complete AND p.quote_valuation_pending IS NOT TRUE AND p.net_pnl_sol IS NOT NULL), 0),
       'lastHourPnlSol', coalesce(sum(p.net_pnl_sol) FILTER (
         WHERE p.quote_valuation_pending IS NOT TRUE
           AND p.net_pnl_sol IS NOT NULL
@@ -91,7 +91,6 @@ $new$);
             WHERE sp.source_attribution ->> 'source_status' IN ('attributed', 'attributed_partial')
               AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text ~* '(telegram|social|twitter|discord|gmgn)'
-              AND coalesce(sp.source_attribution -> 'source_keys', '[]'::jsonb)::text !~* '(smart.?money|wallet.?copy|profitable.?wallet)'
               AND coalesce(sp.source_attribution ->> 'execution_route', '') NOT IN ('pump', 'jupiter', 'boost_listing')
           ),
           'UNKNOWN', count(*) FILTER (
