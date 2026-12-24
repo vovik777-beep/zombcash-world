@@ -600,6 +600,11 @@ async def process_live_entry_candidates(
                 str(row.get("execution_route") or "pump")[:24],
                 str(row.get("max_trade_sol") or "")[:32],
             )
+    if vertical_deferred or vertical_emergency_exit:
+        log.warning(
+            "[Sniper][VerticalGuard] BUY/entry sweep vertical_deferred=%s vertical_emergency_exit=%s",
+            vertical_deferred, vertical_emergency_exit,
+        )
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
@@ -1678,11 +1683,14 @@ def _staged_exit_target_quantity(row: dict, quantity: Decimal, stage: int) -> De
     return amount.quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
 
 
-def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, stale_schedule):
+def _live_exit_priority(row, current, flash_dump_mints, vertical_emergency_mints, exit_stages, staged, stale_schedule):
     """Risk exits then fresh opportunities, then round-robin stale recovery."""
     if not isinstance(row, dict):
         return (5, 0.0)
-    if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
+    mint = str(row.get("mint") or "")
+    if mint in vertical_emergency_mints:
+        return (0, 0.0)
+    if row.get("execution_route") != "jupiter" and mint in flash_dump_mints:
         return (0, 0.0)
     if _live_mark_is_fresh(row, current):
         try:
@@ -1765,13 +1773,46 @@ async def process_live_exit_positions(
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     stale_schedule = stale_probe_schedule if stale_probe_schedule is not None else {}
     active_ids = {str(row.get("position_id") or "") for row in rows if isinstance(row, dict)}
+    vertical_emergency_mints: set[str] = set()
+    vertical_guard_errors = 0
+    for position in rows:
+        if not isinstance(position, dict) or float(position.get("quantity") or 0) <= 0:
+            continue
+        position_mint = str(position.get("mint") or "")
+        if not position_mint or position_mint == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
+            continue
+        try:
+            priority_context = getattr(supabase_request, "priority_context", None)
+            if callable(priority_context):
+                # Guard reads belong to the SELL lane: do not let background
+                # polling or BUY traffic queue ahead of emergency evaluation.
+                async with priority_context("sell"):
+                    guard_rows = await supabase_request(
+                        "POST", "rpc/sniper_live_vertical_reversal_guard",
+                        payload={"p_mint": position_mint, "p_source_details": {}},
+                    )
+            else:
+                guard_rows = await supabase_request(
+                    "POST", "rpc/sniper_live_vertical_reversal_guard",
+                    payload={"p_mint": position_mint, "p_source_details": {}},
+                )
+            guard_row = guard_rows[0] if isinstance(guard_rows, list) and guard_rows else guard_rows
+            if isinstance(guard_row, dict) and guard_row.get("action") == "emergency_exit":
+                vertical_emergency_mints.add(position_mint)
+                log.error("[Sniper][VerticalGuard] EMERGENCY EXIT queued mint=%s reason=%s",
+                          position_mint, guard_row.get("reason") or "vertical_reversal")
+        except Exception as guard_exc:
+            vertical_guard_errors += 1
+            log.warning("[Sniper][VerticalGuard] exit evaluation unavailable mint=%s error=%s",
+                        position_mint, type(guard_exc).__name__)
     for position_id in list(stale_schedule):
         if position_id not in active_ids:
             stale_schedule.pop(position_id, None)
     ordered_rows = sorted(rows, key=lambda row: _live_exit_priority(
-        row, current, flash_dump_mints, exit_stages, staged_exit_state_available, stale_schedule,
+        row, current, flash_dump_mints, vertical_emergency_mints, exit_stages, staged_exit_state_available, stale_schedule,
     ))
     checked = triggered = stale = errors = stale_probes = stale_deferred = changed_signal = 0
+    vertical_emergency_exit = len(vertical_emergency_mints)
     started_at = time.monotonic()
     for row in ordered_rows[:max(1, min(int(limit), 100))]:
         if not isinstance(row, dict):
@@ -1811,7 +1852,9 @@ async def process_live_exit_positions(
             reason = None
             # A flash-dump signal is an explicit exit trigger and does not depend
             # on a current valuation mark.
-            if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
+            if str(row.get("mint") or "") in vertical_emergency_mints:
+                reason = "vertical_reversal"
+            elif row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
                 reason = "flash_dump"
             elif mark_is_fresh:
                 reason = _live_price_exit_reason(
@@ -1909,7 +1952,7 @@ async def process_live_exit_positions(
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
                 continue
-            if not mark_is_fresh and reason != "flash_dump":
+            if not mark_is_fresh and reason not in {"flash_dump", "vertical_reversal"}:
                 if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
                     stale_deferred += 1
                     continue
@@ -1988,6 +2031,33 @@ async def process_live_exit_positions(
                             "[Sniper] Exit signal expired before SELL mint=%s reason=stagnant idle_seconds=%s",
                             mint, idle_seconds,
                         )
+                        continue
+                elif reason == "vertical_reversal":
+                    # Re-evaluate the tape under the per-mint SELL lock. The
+                    # emergency action must still be present immediately before
+                    # handing it to the existing priority SELL executor.
+                    try:
+                        priority_context = getattr(supabase_request, "priority_context", None)
+                        if callable(priority_context):
+                            async with priority_context("sell"):
+                                fresh_guard_rows = await supabase_request(
+                                    "POST", "rpc/sniper_live_vertical_reversal_guard",
+                                    payload={"p_mint": mint, "p_source_details": {}},
+                                )
+                        else:
+                            fresh_guard_rows = await supabase_request(
+                                "POST", "rpc/sniper_live_vertical_reversal_guard",
+                                payload={"p_mint": mint, "p_source_details": {}},
+                            )
+                    except Exception as guard_exc:
+                        log.warning("[Sniper][VerticalGuard] emergency revalidation failed; SELL held mint=%s error=%s",
+                                    mint, type(guard_exc).__name__)
+                        changed_signal += 1
+                        continue
+                    fresh_guard = fresh_guard_rows[0] if isinstance(fresh_guard_rows, list) and fresh_guard_rows else fresh_guard_rows
+                    if not isinstance(fresh_guard, dict) or fresh_guard.get("action") != "emergency_exit":
+                        changed_signal += 1
+                        log.info("[Sniper][VerticalGuard] emergency signal expired before SELL mint=%s", mint)
                         continue
                 elif reason == "flash_dump":
                     # Flash-dump is computed by a DB RPC and may reverse while
@@ -2086,7 +2156,7 @@ async def process_live_exit_positions(
                         target_quantity = fresh_quantity
                 result = await _run_priority_live_sell(
                     supabase_request,
-                    emergency=(reason == "flash_dump"),
+                    emergency=(reason in {"flash_dump", "vertical_reversal"}),
                     telegram_id=telegram_id,
                     position_id=position_id,
                     mint=mint,
@@ -2170,7 +2240,9 @@ async def process_live_exit_positions(
             )
     return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors,
             "stale_probes": stale_probes, "stale_deferred": stale_deferred,
-            "changed_signal": changed_signal,
+            "changed_signal": changed_signal, "vertical_deferred": 0,
+            "vertical_emergency_exit": vertical_emergency_exit,
+            "vertical_guard_errors": vertical_guard_errors,
             "sweep_ms": round((time.monotonic() - started_at) * 1000)}
 
 
@@ -2917,8 +2989,9 @@ async def live_exit_worker(supabase_request, state) -> None:
                     now_monotonic = time.monotonic()
                     if result["triggered"] or now_monotonic - last_log_at >= 30.0:
                         log.info(
-                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s stale_probes=%s stale_deferred=%s changed_signal=%s sweep_ms=%s",
+                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s vertical_deferred=%s vertical_emergency_exit=%s vertical_guard_errors=%s unknown_sell_candidates=%s stale_probes=%s stale_deferred=%s changed_signal=%s sweep_ms=%s",
                             result["checked"], result["triggered"], result["stale"], result["errors"],
+                            result.get("vertical_deferred", 0), result.get("vertical_emergency_exit", 0), result.get("vertical_guard_errors", 0),
                             len(state.get("liveUnknownSellOrders") or []),
                             result.get("stale_probes", 0), result.get("stale_deferred", 0),
                             result.get("changed_signal", 0), result.get("sweep_ms", 0),
