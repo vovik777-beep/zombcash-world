@@ -645,9 +645,20 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 await sleep(2)
                 continue
 
+            missing = await _live_database_missing_checks(
+                supabase_request, tuple(dict.fromkeys(LIVE_ENTRY_DATABASE_CHECKS + LIVE_EXIT_DATABASE_CHECKS)),
+            )
+            if missing:
+                state["preLaunchEntryWorkerStatus"] = "database_gate_blocked"
+                state["preLaunchEntryMissingChecks"] = missing
+                await sleep(5)
+                continue
+            state["preLaunchEntryMissingChecks"] = []
+            # Claim only the candidate we can hand off now. Claiming 100 and
+            # confirming them serially leaves the remaining claims idle and stale.
             targets = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_ready_targets",
-                payload={"p_limit": 100},
+                payload={"p_limit": 1},
             )
             if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
@@ -678,6 +689,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "block0_fee_sol": None,
                     "block0_fee_status": "awaiting_confirmed_transaction",
                 }
+                telegram_id = None
                 try:
                         telegram_id = int(target.get("telegram_id"))
                         amount = float(target.get("max_trade_sol"))
@@ -719,7 +731,13 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 except Exception as exc:
                     detail = str(exc).lower()
                     if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
+                        await sleep(0.25)
                         continue
+                    if detail == "mayhem_token_excluded" and telegram_id is not None:
+                        # No order exists: retire this user's confirmed Mayhem claim.
+                        await supabase_request("POST", "rpc/sniper_pre_launch_claim_complete",
+                            payload={"p_create_id": int(target.get("create_id")),
+                                     "p_telegram_id": telegram_id, "p_order_id": None})
                     failed += 1
                     log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
                                 mint[:64], type(exc).__name__)
@@ -729,7 +747,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             state["preLaunchEntryFailed"] = failed
             state["preLaunchEntryLastAt"] = int(time.time() * 1000)
             state["preLaunchEntryWorkerStatus"] = "ready"
-            await sleep(1)
+            # No intentional pause after a completed handoff; the next claim
+            # still passes the canonical account/slot/risk and idempotency gates.
+            await sleep(0.05 if submitted or confirmed else 0.25)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

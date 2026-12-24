@@ -36,6 +36,7 @@ from sniper_execution import (
     _get_pump_curve_mayhem_status,
 )
 from sniper_live_transaction import extract_live_fill
+from pre_launch_entry import pump_curve_block_reason
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
@@ -797,24 +798,13 @@ async def submit_live_order(
         if lp_status == LP_UNLOCKED:
             raise LiveExecutionDisabled("live_lp_unlocked")
 
-    # Pre-Launch checks only technical executability: a verified Pump-owned,
-    # open curve with SOL quote and non-zero reserves. No token-quality,
-    # Mayhem-policy, LP, momentum or reserve-size strategy filters apply.
+    # Final technical verification of the same shared Pre-Launch gate.
+    # Mayhem exclusions must not be bypassed by the dedicated entry route.
     if side == "buy" and pre_launch_entry:
-        if not isinstance(curve_state, dict) or not isinstance(curve_state.get("complete"), bool):
-            raise LiveExecutionDisabled("pump_curve_reserves_unverified")
-        if curve_state["complete"]:
-            raise LiveExecutionDisabled("pump_curve_already_completed")
-        if curve_state.get("quote_mint") not in {
-            "11111111111111111111111111111111",
-            "So11111111111111111111111111111111111111112",
-        }:
-            raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
-        try:
-            if int(curve_state.get("real_token_reserves") or 0) <= 0 or int(curve_state.get("real_quote_reserves") or 0) <= 0:
-                raise LiveExecutionDisabled("pump_curve_reserves_unverified")
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
+        expected_curve = (source_attribution or {}).get("bonding_curve") if isinstance(source_attribution, dict) else None
+        reason = pump_curve_block_reason(curve_state, expected_curve or "")
+        if reason is not None:
+            raise LiveExecutionDisabled(reason)
         pool = "pump"
 
     # Last-mile Pump curve quality gate for ordinary strategies only.

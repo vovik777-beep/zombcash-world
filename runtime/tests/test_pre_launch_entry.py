@@ -1,10 +1,9 @@
 import unittest
 from types import SimpleNamespace
 
-from pre_launch_shredstream import pump_curve_execution_ready
-
 from pre_launch_entry import (
     PreLaunchCreate,
+    pump_curve_execution_ready, pump_curve_block_reason, confirmed_pump_create_curve, PUMP_PROGRAM_ID,
     build_source_attribution,
     parse_pre_launch_create,
     pre_launch_enabled,
@@ -59,6 +58,10 @@ class PreLaunchEntryTests(unittest.TestCase):
             "complete": False,
             "real_token_reserves": 10,
             "real_quote_reserves": 20,
+            "virtual_token_reserves": 100,
+            "virtual_quote_reserves": 100,
+            "quote_mint": "11111111111111111111111111111111",
+            "is_mayhem_mode": False,
         }
         self.assertTrue(pump_curve_execution_ready(ready, "Curve111"))
         self.assertFalse(pump_curve_execution_ready(ready, "DifferentCurve"))
@@ -66,6 +69,10 @@ class PreLaunchEntryTests(unittest.TestCase):
         self.assertFalse(pump_curve_execution_ready({**ready, "real_token_reserves": 0}, "Curve111"))
         self.assertFalse(pump_curve_execution_ready({**ready, "real_quote_reserves": 0}, "Curve111"))
         self.assertFalse(pump_curve_execution_ready(None, "Curve111"))
+        self.assertEqual(pump_curve_block_reason({**ready, "is_mayhem_mode": True}, "Curve111"), "mayhem_token_excluded")
+        self.assertEqual(pump_curve_block_reason({**ready, "is_mayhem_mode": None}, "Curve111"), "mayhem_status_unverified")
+        self.assertFalse(pump_curve_execution_ready({**ready, "quote_mint": "USDC"}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "virtual_quote_reserves": 0}, "Curve111"))
 
     def test_attribution_carries_creation_identity_and_unknown_block0_cost(self):
         create = parse_pre_launch_create(event())
