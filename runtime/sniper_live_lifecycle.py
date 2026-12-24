@@ -876,6 +876,16 @@ async def submit_live_order(
             "source_status": str(source_attribution.get("source_status") or "unattributed")[:48],
             "candidate_feed": str(source_attribution.get("candidate_feed") or "unknown")[:64],
         }
+        # Preserve bounded, explicit Pre-Launch provenance through order -> position.
+        if source_attribution.get("strategy") == "pre_launch_entry":
+            for key in (
+                "strategy", "entry_mode", "event_type", "event_source",
+                "creation_signature", "creation_slot", "mint", "bonding_curve",
+                "creator", "block0_applicable", "block0_fee_sol", "block0_fee_status",
+            ):
+                value = source_attribution.get(key)
+                if value is None or isinstance(value, (str, int, float, bool)):
+                    attribution[key] = value
         max_payload_bytes = 12 * 1024
         truncated = False
         for source in sorted(details, key=lambda item: str(item)):
