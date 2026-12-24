@@ -61,7 +61,8 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
         except Exception as exc:
             state["preLaunchFreeFeedWorkerErrors"] = int(state.get("preLaunchFreeFeedWorkerErrors", 0)) + 1
             state["preLaunchFreeFeedLastError"] = type(exc).__name__
-            detail = str(exc).replace("\\n", " ")[:160]\n            log.warning("[Sniper][PreLaunch] isolated CREATE worker failed (%s): %s", type(exc).__name__, detail or "no detail")
+            detail = str(exc).replace("\\n", " ")[:160]
+            log.warning("[Sniper][PreLaunch] isolated CREATE worker failed (%s): %s", type(exc).__name__, detail or "no detail")
         finally:
             queue.task_done()
             state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
