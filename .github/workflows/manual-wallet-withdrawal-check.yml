@@ -26,4 +26,4 @@ jobs:
         run: python -c "import sniper_wallet_withdrawal; print('withdrawal module import OK')"
       - name: Run withdrawal safety tests
         working-directory: runtime
-        run: python -m unittest tests.test_sniper_wallet_withdrawal -v
+        run: python -m unittest discover -s tests -p 'test_sniper_wallet_withdrawal.py' -v
