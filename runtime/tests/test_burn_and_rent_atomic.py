@@ -126,6 +126,7 @@ def test_combined_confirmation_rechecks_quote_and_sends_only_one_mock_transactio
     quote={"rentLamports":2039280,"closeAccounts":1,"rentQuoteId":"approved"}
     sent=[]; updates=[]
     async def rpc(method,args,**kwargs):
+        if method=="getTokenAccountsByOwner": return {"value":[row(A,1000000)]}
         if method=="sendTransaction": sent.append(args); return "sig"
         if method=="getSignatureStatuses": return {"value":[{"err":None,"confirmationStatus":"confirmed"}]}
         raise AssertionError(method)
