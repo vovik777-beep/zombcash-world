@@ -1327,6 +1327,32 @@ class WalletTokenBalanceExactAmountTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(execution.LiveExecutionError, "solana_token_balance_parse_failed"):
                 await execution.get_wallet_token_balance(WALLET, MINT)
 
+    async def test_rejects_mismatched_owner_or_mint_in_filtered_rpc_result(self):
+        import sniper_execution as execution
+        rpc_result = {"value": [{
+            "account": {"data": {"parsed": {"info": {
+                "owner": "11111111111111111111111111111111", "mint": MINT,
+                "tokenAmount": {"amount": "100", "decimals": 6},
+            }}}}
+        }]}
+        with patch.object(execution, "_solana_rpc_call", new=AsyncMock(return_value=rpc_result)):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "solana_token_balance_parse_failed"):
+                await execution.get_wallet_token_balance(WALLET, MINT)
+
+    async def test_rejects_non_integer_or_boolean_decimals(self):
+        import sniper_execution as execution
+        for decimals in ("6", 6.0, True, -1, 19):
+            rpc_result = {"value": [{
+                "account": {"data": {"parsed": {"info": {
+                    "owner": WALLET, "mint": MINT,
+                    "tokenAmount": {"amount": "100", "decimals": decimals},
+                }}}}
+            }]}
+            with self.subTest(decimals=decimals):
+                with patch.object(execution, "_solana_rpc_call", new=AsyncMock(return_value=rpc_result)):
+                    with self.assertRaisesRegex(execution.LiveExecutionError, "solana_token_balance_parse_failed"):
+                        await execution.get_wallet_token_balance(WALLET, MINT)
+
 
 class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_on_first_provider_is_logged_and_falls_through(self):
