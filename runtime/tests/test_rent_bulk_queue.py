@@ -209,3 +209,22 @@ def test_expiry_requires_well_formed_absence_finalized_height_and_unchanged_acco
         result,actions=await scenario({"value":[None]},200,None,False)
         assert result["status"]=="skipped" and actions[-1]=="abandon_expired"
     asyncio.run(run())
+
+
+
+def test_database_expiry_guard_is_block_height_only():
+    migration = SRC.parents[1] / "supabase" / "migrations" / "20261224182826_rent_reclaim_blockheight_expiry.sql"
+    sql = migration.read_text()
+    assert "interval '20 minutes'" not in sql
+    assert "p_action='abandon_expired' AND r.status='signed' AND r.signature=p_signature" in sql
+    assert "r.last_valid_block_height IS NOT NULL AND p_block_height>r.last_valid_block_height" in sql
+
+
+def test_send_wait_is_bounded_and_durable_before_broadcast():
+    tree = ast.parse(SRC.read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_execute_close_bundle")
+    text = ast.unparse(node)
+    assert 'timeout_seconds=8' in text
+    assert 'asyncio.wait_for(_reconcile(telegram_id, req, row), timeout=6)' in text
+    assert text.index("'sign'") < text.index("'sendTransaction'")
+    assert 'rent_confirmation_pending_do_not_resend' in text
