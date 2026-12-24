@@ -1331,7 +1331,7 @@ class WalletTokenBalanceExactAmountTests(unittest.IsolatedAsyncioTestCase):
         import sniper_execution as execution
         rpc_result = {"value": [{
             "account": {"data": {"parsed": {"info": {
-                "owner": "11111111111111111111111111111111", "mint": MINT,
+                "owner": "22222222222222222222222222222222", "mint": MINT,
                 "tokenAmount": {"amount": "100", "decimals": 6},
             }}}}
         }]}
