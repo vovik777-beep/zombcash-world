@@ -298,6 +298,16 @@ _VERTICAL_GUARD_INFLIGHT: dict[tuple[int, str, str], asyncio.Task] = {}
 _VERTICAL_GUARD_CACHE_TTL_SECONDS = 1.25
 
 
+def _vertical_guard_candidate_source_details(row: dict) -> dict:
+    """Attach the exact candidate entry anchor without mutating source attribution."""
+    details = dict(row.get("source_details")) if isinstance(row.get("source_details"), dict) else {}
+    details["_candidate_entry"] = {
+        "event_at": row.get("entry_at"),
+        "price_sol": row.get("entry_price_sol"),
+    }
+    return details
+
+
 async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=None, source_details=None) -> str:
     """Single-flight identical per-mint/source checks; never queue duplicate RPCs."""
     mint = str(mint or "")
@@ -483,7 +493,9 @@ async def process_live_entry_candidates(
                         )
                         LP_GUARD.record_entry_skip(LP_UNLOCKED)
                         continue
-            vertical_action = await _live_vertical_reversal_guard(supabase_request, mint, live_state, row.get("source_details"))
+            vertical_action = await _live_vertical_reversal_guard(
+                supabase_request, mint, live_state, _vertical_guard_candidate_source_details(row)
+            )
             if vertical_action == "defer_buy":
                 vertical_deferred += 1
                 log.warning("[Sniper][VerticalGuard] DEFER BUY mint=%s reason=post_spike_reversal", mint)
