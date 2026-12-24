@@ -40,7 +40,11 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.environment = patch.dict(os.environ, {"HELIUS_RPC_URL":"https://helius.invalid",
             "QUICKNODE_RPC_URL":"https://quicknode.invalid", "QUICKNODE_AUTH_TOKEN":"test",
-            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid",\n            "ALCHEMY_SOLANA_RPC_URL":"https://alchemy.invalid"}, clear=True)
+            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid",
+            "ALCHEMY_SOLANA_RPC_URL":"https://alchemy.invalid",
+            "CHAINSTACK_SOLANA_RPC_URL":"https://chainstack.invalid",
+            "SOLANATRACKER_SOLANA_RPC_URL":"https://solanatracker.invalid",
+            "ONFINALITY_SOLANA_RPC_URL":"https://onfinality.invalid"}, clear=True)
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.ns = load_functions()
@@ -102,9 +106,23 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_public_foundation_is_read_only(self):
         send = self.ns["_rpc_providers"](broadcast=True)
-        read = self.ns["_rpc_providers"](reserve_first=True)
+        read = self.ns["_rpc_providers"]()
         self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
-        self.assertEqual([x[2] for x in read],["alchemy","quicknode","publicnode","solana_public"])
+        self.assertEqual([x[2] for x in read],["chainstack","alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
+        reserve_read = self.ns["_rpc_providers"](reserve_first=True)
+        self.assertEqual([x[2] for x in reserve_read[:2]], ["publicnode", "quicknode"])
+        self.assertNotIn("chainstack", [x[2] for x in send])
+        self.assertNotIn("solanatracker", [x[2] for x in send])
+        self.assertNotIn("onfinality", [x[2] for x in send])
+
+    def test_paid_read_providers_are_never_broadcast(self):
+        send = self.ns["_rpc_providers"](broadcast=True)
+        read = self.ns["_rpc_providers"]()
+        read_names = [item[2] for item in read]
+        send_names = [item[2] for item in send]
+        self.assertEqual(read_names[:4], ["chainstack", "alchemy", "solanatracker", "onfinality"])
+        for provider in ("chainstack", "alchemy", "solanatracker", "onfinality"):
+            self.assertNotIn(provider, send_names)
 
     async def test_disabled_paper_route_does_not_dispatch_handler(self):
         tree = ast.parse((ROOT/"api_server.py").read_text())
