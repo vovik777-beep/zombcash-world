@@ -50,10 +50,17 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
     helius = explicit_primary or os.getenv("HELIUS_RPC_URL", "").strip()
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+    alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
     publicnode = os.getenv("PUBLICNODE_SOLANA_RPC_URL", _PUBLICNODE_RPC).strip()
     if broadcast:
-        candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
-                      (publicnode, {}, "publicnode")]
+        # Alchemy's Solana endpoint documents standard sendTransaction support.
+        # Keep it optional and separate from read-only provider candidates.
+        candidates = [
+            (helius, {}, "helius"),
+            (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+            (alchemy, {}, "alchemy"),
+            (publicnode, {}, "publicnode"),
+        ]
     else:
         chainstack = os.getenv("CHAINSTACK_SOLANA_RPC_URL", "").strip()
         alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
@@ -66,7 +73,7 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
                       (publicnode, {}, "publicnode")]
     if reserve_first:
         if broadcast:
-            candidates = [candidates[2], candidates[1], candidates[0]]
+            candidates = [candidates[3], candidates[2], candidates[1], candidates[0]]
         else:
             # Preserve the reserve-first read mode: PublicNode, then QuickNode,
             # followed by the additional paid read-only providers.
@@ -197,36 +204,78 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
         raise LiveExecutionError("signed_transaction_signature_mismatch")
     ambiguous = False
     last_provider = "none"
-    # At most three attempts with the same signature; no public foundation
-    # endpoint, no re-signing, and no retry on a definitive program error.
+    attempted = 0
+    # Retry only the identical signed payload. Provider-level diagnostics must
+    # never include endpoint URLs, credentials, transaction bytes or signatures.
     for url, headers, name in _rpc_providers(broadcast=True):
         if name in exclude:
             continue
+        attempted += 1
         last_provider = name
+        started = time.monotonic()
         try:
             status, body, retry_after = await _rpc_response_once(
                 session, url, headers, payload, deadline=4.0)
-        except Exception:
+        except Exception as exc:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            reason = "timeout" if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) else "transport_error"
+            log.warning(
+                "Solana broadcast attempt provider=%s attempt=%d outcome=ambiguous reason=%s error_type=%s elapsed_ms=%d",
+                name, attempted, reason, type(exc).__name__, elapsed_ms,
+            )
             _cooldown_provider(name)
             ambiguous = True
             continue
+
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        rpc_error = body.get("error") if isinstance(body, dict) else None
+        rpc_code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
+        if isinstance(rpc_code, (str, int)) and not isinstance(rpc_code, bool):
+            rpc_code = str(rpc_code)[:24]
+        else:
+            rpc_code = None
+
         if _rpc_outage(status, body):
+            log.warning(
+                "Solana broadcast attempt provider=%s attempt=%d outcome=provider_unavailable http=%s rpc_code=%s elapsed_ms=%d",
+                name, attempted, status, rpc_code, elapsed_ms,
+            )
             _cooldown_provider(name, status, body, retry_after)
             ambiguous = True
             continue
         if status == 200 and isinstance(body, dict) and not body.get("error"):
             if body.get("result") == signature:
+                log.info(
+                    "Solana broadcast attempt provider=%s attempt=%d outcome=accepted http=200 elapsed_ms=%d",
+                    name, attempted, elapsed_ms,
+                )
                 return status, body, name
             # A mismatched signature is unsafe; do not mark terminal success.
+            log.error(
+                "Solana broadcast attempt provider=%s attempt=%d outcome=signature_mismatch http=200 elapsed_ms=%d",
+                name, attempted, elapsed_ms,
+            )
             ambiguous = True
             continue
         if not isinstance(body, dict):
+            log.warning(
+                "Solana broadcast attempt provider=%s attempt=%d outcome=ambiguous reason=invalid_response http=%s elapsed_ms=%d",
+                name, attempted, status, elapsed_ms,
+            )
             ambiguous = True
             _cooldown_provider(name, status, body, retry_after)
             continue
+        log.warning(
+            "Solana broadcast attempt provider=%s attempt=%d outcome=rejected http=%s rpc_code=%s ambiguous_before=%s elapsed_ms=%d",
+            name, attempted, status, rpc_code, ambiguous, elapsed_ms,
+        )
         if ambiguous:
             return 503, None, name
         return status, body, name
+    log.warning(
+        "Solana broadcast exhausted attempts=%d last_provider=%s outcome=unknown ambiguous=%s",
+        attempted, last_provider, ambiguous,
+    )
     return 503, None, last_provider
 
 
