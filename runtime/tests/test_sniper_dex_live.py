@@ -327,7 +327,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         now = datetime.now(timezone.utc).isoformat()
         dex_row = {"execution_route":"jupiter", "telegram_id":1, "mint":MINT, "launch_at":now, "entry_at":now, "max_trade_sol":.002}
         pump_row = {"execution_route":"pump", "telegram_id":1, "mint":str(Keypair().pubkey()), "launch_at":now, "entry_at":now, "max_trade_sol":.002}
-        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None):
+        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None, live_state=None):
             nonlocal calls
             if include_dex:
                 self.assertEqual(limit, 1)
