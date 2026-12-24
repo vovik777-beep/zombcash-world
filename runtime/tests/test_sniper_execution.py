@@ -1423,11 +1423,20 @@ class AlchemyReadRpcFailoverTests(unittest.TestCase):
             providers = _rpc_providers(broadcast=True)
         self.assertFalse(any(name == "alchemy" for _, _, name in providers))
 
-    def test_alchemy_is_last_independent_read_fallback_before_foundation_rpc(self):
-        env = {"ALCHEMY_SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/test-key"}
+    def test_alchemy_replaces_helius_in_read_failover_but_helius_remains_execution_only(self):
+        env = {
+            "ALCHEMY_SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/test-key",
+            "HELIUS_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=test-helius",
+        }
         with patch.dict(os.environ, env, clear=True), \
              patch("sniper_execution._PROVIDER_COOLDOWN_UNTIL", {}), \
              patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0):
-            providers = _rpc_providers(reserve_first=True)
-        names = [name for _, _, name in providers]
-        self.assertLess(names.index("alchemy"), names.index("solana_public"))
+            read_providers = _rpc_providers(reserve_first=True)
+            execution_providers = _rpc_providers(broadcast=True)
+        read_names = [name for _, _, name in read_providers]
+        execution_names = [name for _, _, name in execution_providers]
+        self.assertIn("alchemy", read_names)
+        self.assertNotIn("helius", read_names)
+        self.assertIn("helius", execution_names)
+        self.assertNotIn("alchemy", execution_names)
+        self.assertLess(read_names.index("alchemy"), read_names.index("solana_public"))
