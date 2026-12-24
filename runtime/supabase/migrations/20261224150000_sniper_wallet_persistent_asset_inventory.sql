@@ -67,8 +67,10 @@ BEGIN
     RAISE EXCEPTION 'rent_managed_wallet_not_allowlisted';
   END IF;
 
-  IF jsonb_typeof(p_accounts) <> 'array'
-     OR jsonb_array_length(p_accounts) > 1000 THEN
+  IF jsonb_typeof(p_accounts) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'wallet_asset_inventory_invalid_snapshot';
+  END IF;
+  IF jsonb_array_length(p_accounts) > 1000 THEN
     RAISE EXCEPTION 'wallet_asset_inventory_invalid_snapshot';
   END IF;
 
@@ -83,10 +85,18 @@ BEGIN
        OR x.amount IS NULL OR x.amount !~ '^[0-9]+$'
        OR x.decimals IS NULL OR x.decimals < 0 OR x.decimals > 18
        OR x.lamports IS NULL OR x.lamports < 0
+       OR x.status IS NULL
        OR x.status NOT IN ('safe_empty_canonical_ata','parked_non_sol_asset',
                            'untracked_mint','tracked_not_reclaimable')
+       OR x.bucket IS NULL
        OR x.bucket NOT IN ('SAFE TO CLOSE','PARKED NON-SOL ASSETS',
                            'UNTRACKED NON-SOL ASSETS','PROTECTED / NOT RECLAIMABLE')
+       OR x.bucket <> CASE x.status
+            WHEN 'safe_empty_canonical_ata' THEN 'SAFE TO CLOSE'
+            WHEN 'parked_non_sol_asset' THEN 'PARKED NON-SOL ASSETS'
+            WHEN 'untracked_mint' THEN 'UNTRACKED NON-SOL ASSETS'
+            WHEN 'tracked_not_reclaimable' THEN 'PROTECTED / NOT RECLAIMABLE'
+          END
        OR coalesce(x.safeToClose,false) <> (x.status = 'safe_empty_canonical_ata')
        OR (coalesce(x.safeToClose,false) AND x.amount <> '0')
   ) THEN
