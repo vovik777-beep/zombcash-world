@@ -2576,7 +2576,7 @@ class _DisabledSupabaseCircuit:
 _SUPABASE_CIRCUIT = _DisabledSupabaseCircuit()
 _SUPABASE_SESSION = None
 # Keep bounded concurrency and SELL priority; only the outage circuit is disabled.
-_SUPABASE_REQUEST_GATE = PriorityRequestGate(2)
+_SUPABASE_REQUEST_GATE = PriorityRequestGate(3)
 
 
 async def _start_supabase_session(application):
