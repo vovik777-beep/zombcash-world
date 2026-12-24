@@ -59,7 +59,13 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
                       (publicnode, {}, "publicnode")]
     else:
         alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
-        candidates = [(alchemy, {}, "alchemy"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+        solanatracker = os.getenv("SOLANATRACKER_SOLANA_RPC_URL", "").strip()
+        onfinality = os.getenv("ONFINALITY_SOLANA_RPC_URL", "").strip()
+        # Third-party keyed endpoints are configured only through secret env vars.
+        # All three are read-only here and excluded from signed transaction broadcasts.
+        candidates = [(alchemy, {}, "alchemy"), (solanatracker, {}, "solanatracker"),
+                      (onfinality, {}, "onfinality"),
+                      (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
                       (publicnode, {}, "publicnode")]
     if reserve_first and broadcast:
         candidates = [candidates[2], candidates[1], candidates[0]]

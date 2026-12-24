@@ -40,7 +40,10 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.environment = patch.dict(os.environ, {"HELIUS_RPC_URL":"https://helius.invalid",
             "QUICKNODE_RPC_URL":"https://quicknode.invalid", "QUICKNODE_AUTH_TOKEN":"test",
-            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid"}, clear=True)
+            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid",
+            "ALCHEMY_SOLANA_RPC_URL":"https://alchemy.invalid",
+            "SOLANATRACKER_SOLANA_RPC_URL":"https://solanatracker.invalid",
+            "ONFINALITY_SOLANA_RPC_URL":"https://onfinality.invalid"}, clear=True)
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.ns = load_functions()
@@ -104,7 +107,9 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         send = self.ns["_rpc_providers"](broadcast=True)
         read = self.ns["_rpc_providers"](reserve_first=True)
         self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
-        self.assertEqual([x[2] for x in read],["publicnode","quicknode","helius","solana_public"])
+        self.assertEqual([x[2] for x in read],["alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
+        self.assertNotIn("solanatracker", [x[2] for x in send])
+        self.assertNotIn("onfinality", [x[2] for x in send])
 
     async def test_disabled_paper_route_does_not_dispatch_handler(self):
         tree = ast.parse((ROOT/"api_server.py").read_text())
