@@ -2496,6 +2496,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                         prefetched_rows=[row],
                         limit=1,
                         launch_enabled=launch_enabled,
+                        live_state=state,
                     )
                 state["firstLaunchWorkerLastResult"] = result
                 state["firstLaunchWorkerBuyOrdersAttempted"] = int(
