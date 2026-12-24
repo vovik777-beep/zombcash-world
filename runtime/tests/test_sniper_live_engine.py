@@ -33,12 +33,34 @@ from sniper_live_engine import (
     manual_close_live_position,
     process_live_entry_candidates,
     process_live_exit_positions,
+    _pre_launch_creator_is_holder,
 )
 
 
 MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
+
+
+class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_creator_positive_balance_is_required(self):
+        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "0.0001"})) as lookup:
+            self.assertTrue(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
+            lookup.assert_awaited_once_with("Creator111", PUMPFUN_MINT)
+
+    async def test_zero_balance_is_not_a_holder(self):
+        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "0"})):
+            self.assertFalse(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
+
+    async def test_missing_creator_fails_closed_without_rpc(self):
+        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock()) as lookup:
+            self.assertFalse(await _pre_launch_creator_is_holder("", PUMPFUN_MINT))
+            lookup.assert_not_awaited()
+
+    async def test_inconclusive_holder_lookup_propagates_for_fail_closed_buy(self):
+        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(side_effect=RuntimeError("rpc unavailable"))):
+            with self.assertRaisesRegex(RuntimeError, "rpc unavailable"):
+                await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
