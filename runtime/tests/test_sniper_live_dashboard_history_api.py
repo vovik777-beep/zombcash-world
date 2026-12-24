@@ -63,8 +63,13 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, history_sql)
         self.assertIn("from sniper.positions p", history_sql)
+        self.assertIn("join wallet w on w.id = p.wallet_id", history_sql)
         self.assertIn("p.wallet_cash_net_sol", history_sql)
         self.assertIn("p.wallet_cash_pnl_pct", history_sql)
+        self.assertIn("p.history_token_name", history_sql)
+        self.assertIn("p.history_entry_strategy", history_sql)
+        self.assertIn("p.history_dex_idle_exit_seconds", history_sql)
+        self.assertIn("sniper_position_history_metadata_refresh", self.cash_sql)
 
     def test_cash_reconciliation_is_persisted_and_event_driven(self):
         for field in (
