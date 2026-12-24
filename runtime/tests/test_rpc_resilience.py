@@ -41,6 +41,7 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.environment = patch.dict(os.environ, {"HELIUS_RPC_URL":"https://helius.invalid",
             "QUICKNODE_RPC_URL":"https://quicknode.invalid", "QUICKNODE_AUTH_TOKEN":"test",
             "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid",
+            "CHAINSTACK_SOLANA_RPC_URL":"https://chainstack.invalid",
             "ALCHEMY_SOLANA_RPC_URL":"https://alchemy.invalid",
             "SOLANATRACKER_SOLANA_RPC_URL":"https://solanatracker.invalid",
             "ONFINALITY_SOLANA_RPC_URL":"https://onfinality.invalid"}, clear=True)
@@ -107,7 +108,8 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         send = self.ns["_rpc_providers"](broadcast=True)
         read = self.ns["_rpc_providers"](reserve_first=True)
         self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
-        self.assertEqual([x[2] for x in read],["alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
+        self.assertEqual([x[2] for x in read],["chainstack","alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
+        self.assertNotIn("chainstack", [x[2] for x in send])
         self.assertNotIn("solanatracker", [x[2] for x in send])
         self.assertNotIn("onfinality", [x[2] for x in send])
 
@@ -136,8 +138,8 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         read = self.ns["_rpc_providers"]()
         read_names = [item[2] for item in read]
         send_names = [item[2] for item in send]
-        self.assertEqual(read_names[:3], ["alchemy", "solanatracker", "onfinality"])
-        for provider in ("alchemy", "solanatracker", "onfinality"):
+        self.assertEqual(read_names[:4], ["chainstack", "alchemy", "solanatracker", "onfinality"])
+        for provider in ("chainstack", "alchemy", "solanatracker", "onfinality"):
             self.assertNotIn(provider, send_names)
 
 
