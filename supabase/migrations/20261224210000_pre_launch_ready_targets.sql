@@ -111,6 +111,18 @@ BEGIN
     WHERE e.status IN ('curve_ready','queued')
       AND e.received_at >= clock_timestamp()-interval '10 minutes'
       AND u.max_trade_sol > 0
+      -- Exclude completed claims and leases still owned by another worker.
+      -- This avoids a permanently full first page starving later Live users.
+      AND NOT EXISTS (
+        SELECT 1
+        FROM sniper.pre_launch_create_claims existing
+        WHERE existing.create_id=e.id
+          AND existing.telegram_id=u.telegram_id
+          AND (
+            existing.completed_at IS NOT NULL
+            OR existing.claimed_at >= clock_timestamp()-interval '30 seconds'
+          )
+      )
     ORDER BY e.received_at, e.id, u.telegram_id
     LIMIT greatest(1,least(coalesce(p_limit,20),100))
   ), claimed AS (
