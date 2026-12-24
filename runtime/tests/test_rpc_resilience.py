@@ -109,6 +109,8 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         read = self.ns["_rpc_providers"](reserve_first=True)
         self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
         self.assertEqual([x[2] for x in read],["chainstack","alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
+        reserve_read = self.ns["_rpc_providers"](reserve_first=True)
+        self.assertEqual([x[2] for x in reserve_read[:2]], ["publicnode", "quicknode"])
         self.assertNotIn("chainstack", [x[2] for x in send])
         self.assertNotIn("solanatracker", [x[2] for x in send])
         self.assertNotIn("onfinality", [x[2] for x in send])
