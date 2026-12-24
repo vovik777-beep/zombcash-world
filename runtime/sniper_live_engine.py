@@ -1201,6 +1201,7 @@ async def _submit_live_sell_in_chunks(
     submit_order: Callable[..., Awaitable[dict]],
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     allow_manual_exit: bool = False,
+    exit_reason: str = "unspecified",
     expected_exit_sol: Decimal | None = None,
     target_quantity: Decimal | None = None,
     prefer_jupiter: bool = False,
@@ -1221,6 +1222,7 @@ async def _submit_live_sell_in_chunks(
             amount=float(adapter_target),
             supabase_request=supabase_request,
             allow_manual_exit=allow_manual_exit,
+            exit_reason=exit_reason,
         )
         if not isinstance(result, dict):
             return {"status": "unknown", "closed": False, "errorCode": "invalid_execution_result"}
@@ -1284,6 +1286,7 @@ async def _submit_live_sell_in_chunks(
             amount=float(chunk),
             supabase_request=supabase_request,
             allow_manual_exit=allow_manual_exit,
+            exit_reason=exit_reason,
             pool=pool,
             preflight_verified=True,
         )
@@ -1472,6 +1475,7 @@ async def manual_close_live_position(
             submit_order=submit_order,
             simulator=simulate_sell,
             allow_manual_exit=True,
+            exit_reason="manual",
             expected_exit_sol=Decimal(str(position.get("expected_exit_sol") or "0")),
         )
 
@@ -2234,6 +2238,7 @@ async def process_live_exit_positions(
                     initial_quantity=fresh_quantity,
                     submit_order=submit_order,
                     simulator=simulate_sell,
+                    exit_reason=reason,
                     expected_exit_sol=expected_exit_sol if _live_mark_is_fresh(fresh_row, fresh_now) else Decimal("0"),
                     target_quantity=target_quantity,
                     **({"prefer_jupiter": True} if fresh_row.get("execution_route") in {"jupiter", "boost_listing"} else {}),
@@ -2393,6 +2398,7 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                             submit_order=submit_live_order,
                             simulator=simulate_pumpportal_sell,
                             allow_manual_exit=True,
+                            exit_reason="parked_recovery",
                         )
                         status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
                         if status == "confirmed":
