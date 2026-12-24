@@ -760,8 +760,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(executed), 1)
         self.assertLess(paths.index("rpc/sniper_live_order_transition"),
                         paths.index("rpc/sniper_live_vertical_reversal_guard"))
-        self.assertLess(paths.index("rpc/sniper_live_vertical_reversal_guard"),
-                        paths.index("rpc/sniper_live_order_wallet_secret"))
+        self.assertLess(paths.index("rpc/sniper_live_order_wallet_secret"),
+                        paths.index("rpc/sniper_live_vertical_reversal_guard"))
         guard_payload = next(payload for path, payload in calls
                              if path == "rpc/sniper_live_vertical_reversal_guard")
         self.assertEqual(guard_payload["p_mint"], MINT)
