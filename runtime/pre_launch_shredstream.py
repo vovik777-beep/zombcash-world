@@ -67,7 +67,9 @@ def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bo
         return False
     try:
         token_reserves = int(curve_state.get("real_token_reserves") or 0)
-        quote_reserves = int(curve_state.get("virtual_quote_reserves") or 0)
+        # Match the canonical BUY executor: it requires real SOL quote reserves,
+        # not merely virtual reserves used for curve pricing.
+        quote_reserves = int(curve_state.get("real_quote_reserves") or 0)
     except (TypeError, ValueError, OverflowError):
         return False
     return token_reserves > 0 and quote_reserves > 0
