@@ -21,6 +21,7 @@ from sniper_live_engine import (
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
     _submit_live_sell_in_chunks,
+    _verified_retryable_exit_balance,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
     _select_live_entry_candidates,
@@ -42,6 +43,82 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_signed_failed_sell_retry_requires_chain_failed_or_proven_absence(self):
+        import sniper_live_engine as engine
+        signature = "1" * 88
+        calls = []
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload))
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "failed",
+                    "signature": signature,
+                }
+            raise AssertionError(path)
+
+        balance = AsyncMock(return_value={"amount": "12.5", "rawAmount": "12500000", "decimals": 6})
+        with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+            "confirmationStatus": "confirmed", "err": None,
+        })), patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            allowed = await _verified_retryable_exit_balance(request, "order-1", MINT)
+        self.assertFalse(allowed)
+        balance.assert_not_awaited()
+
+        with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+            "confirmationStatus": "confirmed", "err": {"InstructionError": [0, "Custom"]},
+        })), patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            allowed = await _verified_retryable_exit_balance(request, "order-1", MINT)
+        self.assertTrue(allowed)
+        balance.assert_awaited_once()
+
+    async def test_signed_failed_sell_retry_holds_processed_or_rpc_inconclusive(self):
+        import sniper_live_engine as engine
+        signature = "1" * 88
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "failed",
+                    "signature": signature,
+                }
+            raise AssertionError(path)
+
+        balance = AsyncMock(return_value={"amount": "12.5", "decimals": 6})
+        with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+            "confirmationStatus": "processed", "err": None,
+        })), patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            self.assertFalse(await _verified_retryable_exit_balance(request, "order-2", MINT))
+        balance.assert_not_awaited()
+
+        with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value=None)), \\
+             patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(side_effect=RuntimeError("quorum unavailable"))), \\
+             patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            self.assertFalse(await _verified_retryable_exit_balance(request, "order-2", MINT))
+        balance.assert_not_awaited()
+
+    async def test_retry_preflight_fails_closed_when_signature_field_missing(self):
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "failed",
+                }
+            raise AssertionError(path)
+
+        balance = AsyncMock(return_value={"amount": "12.5", "decimals": 6})
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            self.assertFalse(await _verified_retryable_exit_balance(request, "order-3", MINT))
+        balance.assert_not_awaited()
+
     def setUp(self):
         self.vertical_guard_patch = patch("sniper_live_engine._live_vertical_reversal_guard", new=AsyncMock(return_value="allow"))
         self.vertical_guard_patch.start()
@@ -1256,7 +1333,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                     "created_at": (NOW - timedelta(minutes=10)).isoformat(),
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed"}
+                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed", "signature": None}
             if path == "rpc/sniper_live_order_transition":
                 return {"status": "failed"}
             if path == "rpc/sniper_live_exit_retry_allowed":
@@ -1315,7 +1392,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed"}
+                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed", "signature": None}
             if path == "rpc/sniper_user_settings_get":
                 return {"max_slippage_bps": 300}
             if path == "rpc/sniper_wallet_get":
@@ -1365,7 +1442,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed"}
+                return {"publicKey": "11111111111111111111111111111111", "orderStatus": "failed", "signature": None}
             if path == "rpc/sniper_live_order_transition":
                 return {"status": "failed"}
             if path == "rpc/sniper_user_settings_get":
