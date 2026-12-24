@@ -126,6 +126,34 @@ def test_api_restart_during_signed_request_and_lost_response():
     asyncio.run(run())
 
 
+def test_server_disconnect_after_broadcast_recovers_durable_cursor_without_resend():
+    ns,calls,data=harness()
+    async def run():
+        q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
+        body={"bulkPlanId":q["bulkPlanId"],"batchIndex":0}
+        data["mode"]="pending"
+        original=ns["_execute_close_bundle"]
+        async def disconnect_after_send(user,req,request_id,preview,bundle):
+            await original(user,req,request_id,preview,bundle)
+            raise ConnectionError("simulated server disconnect after send")
+        ns["_execute_close_bundle"]=disconnect_after_send
+        try:
+            await ns["_rent_bulk_step"](1,body,None)
+        except ConnectionError:
+            pass
+        else:
+            raise AssertionError("simulated disconnect did not interrupt the request")
+        assert len(calls)==1
+        # The server process disappears; only the fsynced plan and DB receipt remain.
+        ns["_BULK_PLANS"].clear()
+        ns["rent_status"]=lambda user,req: asyncio.sleep(0,result={"request":{**data["last"],"status":"confirmed"}})
+        recovered=await ns["_rent_bulk_step"](1,body,None)
+        assert recovered["bulk"]["nextBatch"]==1
+        assert recovered["bulk"]["successfulBatches"]==1
+        assert len(calls)==1  # Recovery reconciles; it never broadcasts again.
+    asyncio.run(run())
+
+
 def test_proven_expiry_defers_batch_and_continues_next_batch():
     ns,calls,data=harness()
     async def run():
