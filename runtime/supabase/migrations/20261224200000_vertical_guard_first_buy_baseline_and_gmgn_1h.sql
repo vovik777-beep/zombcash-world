@@ -43,7 +43,7 @@ AS $function$
     SELECT coalesce(i.price_sol, (
       SELECT t.price_sol
         FROM sniper.token_trades t
-       WHERE t.mint=p_mint AND t.side='buy' AND t.price_sol>0
+       WHERE t.mint=p_mint AND t.side='buy' AND t.signature IS NOT NULL AND t.price_sol>0
          AND i.event_at IS NOT NULL
          AND t.event_at<=i.event_at
          AND t.event_at>=i.event_at-interval '180 seconds'
