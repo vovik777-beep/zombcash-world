@@ -230,7 +230,8 @@ class WalletRentBulkRecoveryTests(unittest.TestCase):
         with (patch.object(rent, "_get_plan", return_value=plan),
               patch.object(rent, "rent_status", new=AsyncMock(return_value={"request": receipt})),
               patch.object(rent, "_save_plan")):
-                123, {"bulkPlanId": plan_id, "batchIndex": 0}, AsyncMock()))
+                result = asyncio.run(rent._rent_bulk_step(
+                    123, {"bulkPlanId": plan_id, "batchIndex": 0}, AsyncMock()))
         self.assertEqual(result["bulk"]["status"], "complete")
         self.assertEqual(result["bulk"]["confirmedAccounts"], 16)
         self.assertEqual(plan["index"], 1)
