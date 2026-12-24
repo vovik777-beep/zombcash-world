@@ -253,6 +253,8 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     last_result = None
     successful_response = False
     attempted = 0
+    inconclusive_empty_responses = 0
+    inconclusive_empty_providers = []
     if not providers:
         log.warning("Solana RPC failover exhausted method=%s attempted=0 reason=no_eligible_providers", method)
     async with ClientSession(timeout=timeout) as session:
@@ -287,6 +289,8 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     and all(item is None for item in last_result["value"])
                 )
                 if last_result is None or empty_history or (method == "getSignaturesForAddress" and last_result == []):
+                    inconclusive_empty_responses += 1
+                    inconclusive_empty_providers.append(provider_name)
                     log.info(
                         "Solana RPC attempt provider=%s method=%s outcome=empty_inconclusive elapsed_ms=%d",
                         provider_name, method, elapsed_ms,
@@ -310,6 +314,15 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
         "Solana RPC failover exhausted method=%s attempted=%d successful_response=%s",
         method, attempted, successful_response,
     )
+    # A single provider returning null/empty cannot establish transaction absence:
+    # another provider may be lagging, pruned, or unavailable. Require two
+    # independent providers to agree before callers may treat absence as evidence.
+    if method in {"getSignatureStatuses", "getTransaction"} and inconclusive_empty_responses < 2:
+        log.warning(
+            "Solana RPC absence quorum not met method=%s empty_responses=%d providers=%s",
+            method, inconclusive_empty_responses, ",".join(inconclusive_empty_providers) or "none",
+        )
+        raise LiveExecutionError("solana_rpc_absence_quorum_not_met")
     if successful_response:
         return last_result
     raise LiveExecutionError("solana_rpc_request_inconclusive")
