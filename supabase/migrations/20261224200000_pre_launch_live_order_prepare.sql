@@ -31,7 +31,7 @@ BEGIN
     (s.discovery_sources #>> '{pre_launch_entry,enabled}') = 'true',
     false
   ) INTO v_enabled
-  FROM sniper.sniper_smart_money_source_settings s
+  FROM public.sniper_smart_money_source_settings s
   WHERE s.singleton = true
   FOR SHARE;
   IF NOT coalesce(v_enabled,false) THEN
