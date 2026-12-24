@@ -49,5 +49,22 @@ REVOKE ALL ON FUNCTION public.sniper_pre_launch_ready_targets(integer)
 GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_ready_targets(integer)
   TO service_role;
 
+
+CREATE OR REPLACE FUNCTION public.sniper_live_order_source_attribution_get(p_order_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+  SELECT COALESCE(o.source_attribution, '{}'::jsonb)
+  FROM sniper.live_orders o
+  WHERE o.id = p_order_id;
+$function$;
+
+REVOKE ALL ON FUNCTION public.sniper_live_order_source_attribution_get(uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_live_order_source_attribution_get(uuid)
+  TO service_role;
+
 NOTIFY pgrst, 'reload schema';
 COMMIT;
