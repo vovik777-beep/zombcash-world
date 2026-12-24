@@ -652,6 +652,7 @@ async def submit_live_order(
     entry_reference_price_sol=None,
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
+    pre_launch_entry: bool = False,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -741,7 +742,7 @@ async def submit_live_order(
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
         raise LiveExecutionDisabled("live_trading_not_armed")
 
-    if side == "buy" and (boost_listing_buy or dex_buy) and settings.get("exclude_mayhem", True):
+    if side == "buy" and not pre_launch_entry and (boost_listing_buy or dex_buy) and settings.get("exclude_mayhem", True):
         if alternate_route_mayhem_status is None:
             raise LiveExecutionDisabled("mayhem_status_unverified")
         if alternate_route_mayhem_status:
@@ -757,7 +758,7 @@ async def submit_live_order(
     # Last-mile Pump curve quality gate. The same authoritative on-chain read
     # verifies Mayhem status, curve completion and real SOL reserves immediately
     # before order preparation. Unknown state fails closed; sells are untouched.
-    if side == "buy" and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
+    if side == "buy" and not pre_launch_entry and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)
@@ -802,9 +803,11 @@ async def submit_live_order(
         raise LiveExecutionError("invalid_stored_slippage")
 
     amount_unit = "sol" if side == "buy" else "token"
+    if pre_launch_entry and (side != "buy" or dex_buy or boost_listing_buy or zombcash_direct_buy):
+        raise LiveExecutionError("invalid_pre_launch_execution_route")
     prepared = await supabase_request(
         "POST",
-        "rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare")),
+        "rpc/sniper_live_pre_launch_order_prepare" if pre_launch_entry else ("rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare"))),
         payload={
             "p_telegram_id": telegram_id,
             "p_client_order_id": normalized_order_id,
@@ -812,6 +815,7 @@ async def submit_live_order(
             "p_side": side,
             "p_amount": numeric_amount,
             "p_amount_unit": amount_unit,
+            **({"p_amount": numeric_amount} if pre_launch_entry else {}),
         },
     )
     if not isinstance(prepared, dict) or not prepared.get("orderId"):
