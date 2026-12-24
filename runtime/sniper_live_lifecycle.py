@@ -715,6 +715,12 @@ async def submit_live_order(
         if authorized is not True:
             raise LiveExecutionDisabled("dex_entry_not_authorized")
         curve_state = None
+    elif side == "buy" and pre_launch_entry:
+        settings, curve_state = await asyncio.gather(
+            supabase_request("POST", "rpc/sniper_user_settings_get",
+                             payload={"p_telegram_id": telegram_id}),
+            _get_pump_curve_state(mint, force_refresh=True),
+        )
     elif side == "buy" and zombcash_direct_buy:
         settings = await supabase_request(
             "POST", "rpc/sniper_user_settings_get",
@@ -755,9 +761,27 @@ async def submit_live_order(
         if lp_status == LP_UNLOCKED:
             raise LiveExecutionDisabled("live_lp_unlocked")
 
-    # Last-mile Pump curve quality gate. The same authoritative on-chain read
-    # verifies Mayhem status, curve completion and real SOL reserves immediately
-    # before order preparation. Unknown state fails closed; sells are untouched.
+    # Pre-Launch checks only technical executability: a verified Pump-owned,
+    # open curve with SOL quote and non-zero reserves. No token-quality,
+    # Mayhem-policy, LP, momentum or reserve-size strategy filters apply.
+    if side == "buy" and pre_launch_entry:
+        if not isinstance(curve_state, dict) or not isinstance(curve_state.get("complete"), bool):
+            raise LiveExecutionDisabled("pump_curve_reserves_unverified")
+        if curve_state["complete"]:
+            raise LiveExecutionDisabled("pump_curve_already_completed")
+        if curve_state.get("quote_mint") not in {
+            "11111111111111111111111111111111",
+            "So11111111111111111111111111111111111111112",
+        }:
+            raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
+        try:
+            if int(curve_state.get("real_token_reserves") or 0) <= 0 or int(curve_state.get("real_quote_reserves") or 0) <= 0:
+                raise LiveExecutionDisabled("pump_curve_reserves_unverified")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
+        pool = "pump"
+
+    # Last-mile Pump curve quality gate for ordinary strategies only.
     if side == "buy" and not pre_launch_entry and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
         if (
             not isinstance(curve_state, dict)
@@ -805,19 +829,26 @@ async def submit_live_order(
     amount_unit = "sol" if side == "buy" else "token"
     if pre_launch_entry and (side != "buy" or dex_buy or boost_listing_buy or zombcash_direct_buy):
         raise LiveExecutionError("invalid_pre_launch_execution_route")
-    prepared = await supabase_request(
-        "POST",
-        "rpc/sniper_live_pre_launch_order_prepare" if pre_launch_entry else ("rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare"))),
-        payload={
-            "p_telegram_id": telegram_id,
-            "p_client_order_id": normalized_order_id,
-            "p_mint": mint,
-            "p_side": side,
-            "p_amount": numeric_amount,
-            "p_amount_unit": amount_unit,
-            **({"p_amount": numeric_amount} if pre_launch_entry else {}),
-        },
+    prepare_rpc = (
+        "rpc/sniper_live_pre_launch_order_prepare" if pre_launch_entry else
+        ("rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else
+         ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else
+          ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare")))
     )
+    prepare_payload = {
+        "p_telegram_id": telegram_id,
+        "p_client_order_id": normalized_order_id,
+        "p_mint": mint,
+        "p_amount": numeric_amount,
+    } if pre_launch_entry else {
+        "p_telegram_id": telegram_id,
+        "p_client_order_id": normalized_order_id,
+        "p_mint": mint,
+        "p_side": side,
+        "p_amount": numeric_amount,
+        "p_amount_unit": amount_unit,
+    }
+    prepared = await supabase_request("POST", prepare_rpc, payload=prepare_payload)
     if not isinstance(prepared, dict) or not prepared.get("orderId"):
         raise LiveExecutionError("live_order_prepare_unavailable")
 
