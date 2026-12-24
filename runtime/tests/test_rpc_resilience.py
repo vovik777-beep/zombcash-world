@@ -166,7 +166,8 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([url.rsplit("/", 1)[-1] for url, _ in calls],
                          ["helius.invalid", "quicknode.invalid", "alchemy.invalid"])
         self.assertTrue(all(payload is self.payload for _, payload in calls))
-\n    async def test_read_rpc_health_probe_checks_each_provider_without_broadcast(self):
+
+    async def test_read_rpc_health_probe_checks_each_provider_without_broadcast(self):
         ns = self.ns
         calls = []
         class FakeSession:
