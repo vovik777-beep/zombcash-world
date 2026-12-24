@@ -64,8 +64,14 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
                       (solanatracker, {}, "solanatracker"), (onfinality, {}, "onfinality"),
                       (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
                       (publicnode, {}, "publicnode")]
-    if reserve_first and broadcast:
-        candidates = [candidates[2], candidates[1], candidates[0]]
+    if reserve_first:
+        if broadcast:
+            candidates = [candidates[2], candidates[1], candidates[0]]
+        else:
+            # Preserve the reserve-first read mode: PublicNode, then QuickNode,
+            # followed by the additional paid read-only providers.
+            candidates = [candidates[5], candidates[4], candidates[0],
+                          candidates[1], candidates[2], candidates[3]]
     if not broadcast:
         candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
     result = []
