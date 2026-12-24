@@ -164,7 +164,7 @@ BEGIN
     'status',v_order.status,'signature',v_order.signature,'createdAt',v_order.created_at
   );
 END;
-$function$
+$function$;
 
 
 CREATE OR REPLACE FUNCTION public.sniper_live_pre_launch_order_prepare(
