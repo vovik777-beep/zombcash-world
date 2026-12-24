@@ -1052,6 +1052,46 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE.update({"connected": False, "lastError": None})
             log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
 
+    async def _pre_launch_free_feed_create(launch, source):
+        """Bridge existing free CREATE feeds into the verified Pre-Launch inbox."""
+        settings = await _pre_launch_settings_loader()
+        branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+        if not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True:
+            return False
+        mint = str((launch or {}).get("mint") or "").strip()
+        signature = str((launch or {}).get("signature") or "").strip()
+        if not mint or not signature:
+            FEED_STATE["preLaunchFreeFeedMissingIdentity"] = int(FEED_STATE.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
+            return False
+        status = None
+        for attempt in range(4):
+            try:
+                status = await fetch_signature_status(signature)
+            except Exception:
+                status = None
+            if isinstance(status, dict) and status.get("confirmationStatus") in {"confirmed", "finalized"}:
+                break
+            if attempt < 3:
+                await asyncio.sleep(0.35)
+        slot = status.get("slot") if isinstance(status, dict) else None
+        if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0:
+            FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
+            return False
+        create = PreLaunchCreate(
+            mint=mint, signature=signature, creation_slot=slot,
+            bonding_curve=str((launch or {}).get("bondingCurve") or ""),
+            creator=str((launch or {}).get("creator") or ""),
+        )
+        envelope = {
+            "create": create,
+            "received_at_ms": int(time.time() * 1000),
+            "source_attribution": build_source_attribution(create, event_source=source),
+        }
+        await _pre_launch_create_observed(envelope)
+        FEED_STATE["preLaunchFreeFeedCreatesSeen"] = int(FEED_STATE.get("preLaunchFreeFeedCreatesSeen", 0)) + 1
+        FEED_STATE["preLaunchFreeFeedLastSource"] = source
+        return True
+
     async def pumpdev_trade_worker() -> None:
         """Discover new Pump.fun tokens only while Auto Sniper is enabled; then capture their trades."""
         nonlocal active_pumpdev_ws
@@ -1851,45 +1891,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["preLaunchShredLastPersistedMint"] = create.mint
 
 
-        async def _pre_launch_free_feed_create(launch, source):
-            """Bridge existing free CREATE feeds into the verified Pre-Launch inbox."""
-            settings = await _pre_launch_settings_loader()
-            branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
-            if not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True:
-                return False
-            mint = str((launch or {}).get("mint") or "").strip()
-            signature = str((launch or {}).get("signature") or "").strip()
-            if not mint or not signature:
-                FEED_STATE["preLaunchFreeFeedMissingIdentity"] = int(FEED_STATE.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
-                return False
-            status = None
-            for attempt in range(4):
-                try:
-                    status = await fetch_signature_status(signature)
-                except Exception:
-                    status = None
-                if isinstance(status, dict) and status.get("confirmationStatus") in {"confirmed", "finalized"}:
-                    break
-                if attempt < 3:
-                    await asyncio.sleep(0.35)
-            slot = status.get("slot") if isinstance(status, dict) else None
-            if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0:
-                FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
-                return False
-            create = PreLaunchCreate(
-                mint=mint, signature=signature, creation_slot=slot,
-                bonding_curve=str((launch or {}).get("bondingCurve") or ""),
-                creator=str((launch or {}).get("creator") or ""),
-            )
-            envelope = {
-                "create": create,
-                "received_at_ms": int(time.time() * 1000),
-                "source_attribution": build_source_attribution(create, event_source=source),
-            }
-            await _pre_launch_create_observed(envelope)
-            FEED_STATE["preLaunchFreeFeedCreatesSeen"] = int(FEED_STATE.get("preLaunchFreeFeedCreatesSeen", 0)) + 1
-            FEED_STATE["preLaunchFreeFeedLastSource"] = source
-            return True
+
 
         application["pre_launch_shredstream_task"] = asyncio.create_task(
             pre_launch_shredstream_worker(
