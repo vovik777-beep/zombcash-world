@@ -59,7 +59,11 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
                       (publicnode, {}, "publicnode")]
     else:
         alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
-        candidates = [(alchemy, {}, "alchemy"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+        getblock = os.getenv("GETBLOCK_SOLANA_RPC_URL", "").strip()
+        # GetBlock is a paid read-only provider. Its issued endpoint URL carries
+        # access credentials; never log or expose it. It is excluded from broadcasts.
+        candidates = [(alchemy, {}, "alchemy"), (getblock, {}, "getblock"),
+                      (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
                       (publicnode, {}, "publicnode")]
     if reserve_first and broadcast:
         candidates = [candidates[2], candidates[1], candidates[0]]
