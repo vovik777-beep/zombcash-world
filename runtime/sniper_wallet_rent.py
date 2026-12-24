@@ -725,6 +725,18 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
 
 
 
+def _bulk_request_deferrable(request):
+    if not isinstance(request, dict):
+        return False
+    status, error = request.get("status"), request.get("error")
+    if status == "skipped":
+        # No signature means the durable ledger confirms nothing was broadcast.
+        return error == EXPIRED_ERROR or not request.get("signature")
+    # A finalized on-chain execution error is terminal; the old signature is
+    # never replayed, and a fresh full scan may reconsider still-empty accounts.
+    return status == "failed" and error == "confirmed_chain_failure"
+
+
 def _bulk_state(plan, status, *, error=None, request=None):
     total_batches = len(plan["batches"])
     deferred = plan.get("deferred", [])
@@ -799,7 +811,7 @@ async def _rent_bulk_step(telegram_id, body, req):
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
-            if request.get("status") == "skipped" and request.get("error") == EXPIRED_ERROR:
+            if _bulk_request_deferrable(request):
                 # The exact signed transaction is proven expired and absent;
                 # it is safe to defer this batch and continue with independent
                 # batches. A later fresh wallet scan will rediscover any still-
@@ -856,8 +868,7 @@ async def _rent_bulk_step(telegram_id, body, req):
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
-        if (request and request.get("status") == "skipped"
-                and request.get("error") == EXPIRED_ERROR):
+        if _bulk_request_deferrable(request):
             # A failed/expired batch is deferred, not allowed to stall the
             # remainder of the approved plan. The next full inventory scan
             # re-evaluates it from current on-chain state.
