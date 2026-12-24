@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import inspect
+import json
 import re
 import math
 import os
@@ -292,21 +293,52 @@ def clear_mayhem_refusals(user: int) -> None:
             _MAYHEM_REFUSALS.pop(key, None)
 
 
+_VERTICAL_GUARD_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
+_VERTICAL_GUARD_INFLIGHT: dict[tuple[str, str], asyncio.Task] = {}
+_VERTICAL_GUARD_CACHE_TTL_SECONDS = 1.25
+
+
 async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=None, source_details=None) -> str:
-    """Return allow/defer_buy/emergency_exit from the bounded tape-risk RPC."""
-    if str(mint) == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
+    """Single-flight identical per-mint/source checks; never queue duplicate RPCs."""
+    mint = str(mint or "")
+    if mint == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
         return "allow"
-    result = await supabase_request(
-        "POST", "rpc/sniper_live_vertical_reversal_guard",
-        payload={"p_mint": str(mint), "p_source_details": source_details if isinstance(source_details, dict) else {}},
-    )
-    row = result[0] if isinstance(result, list) and result else result
-    action = str(row.get("action") or "defer_buy") if isinstance(row, dict) else "defer_buy"
+    details = source_details if isinstance(source_details, dict) else {}
+    cache_key = (mint, json.dumps(details, sort_keys=True, separators=(",", ":"), default=str))
+    now = time.monotonic()
+    cached = _VERTICAL_GUARD_CACHE.get(cache_key)
+    if cached and now - cached[0] <= _VERTICAL_GUARD_CACHE_TTL_SECONDS:
+        action = cached[1]
+    else:
+        task = _VERTICAL_GUARD_INFLIGHT.get(cache_key)
+        if task is None:
+            async def _request_guard():
+                result = await supabase_request(
+                    "POST", "rpc/sniper_live_vertical_reversal_guard",
+                    payload={"p_mint": mint, "p_source_details": details},
+                )
+                row = result[0] if isinstance(result, list) and result else result
+                return str(row.get("action") or "defer_buy") if isinstance(row, dict) else "defer_buy"
+            task = asyncio.create_task(_request_guard(), name="sniper-vertical-guard")
+            _VERTICAL_GUARD_INFLIGHT[cache_key] = task
+        try:
+            action = await task
+            if action not in {"allow", "defer_buy", "emergency_exit"}:
+                action = "defer_buy"
+            _VERTICAL_GUARD_CACHE[cache_key] = (time.monotonic(), action)
+            if len(_VERTICAL_GUARD_CACHE) > 2048:
+                cutoff = time.monotonic() - _VERTICAL_GUARD_CACHE_TTL_SECONDS
+                for key, value in list(_VERTICAL_GUARD_CACHE.items()):
+                    if value[0] < cutoff:
+                        _VERTICAL_GUARD_CACHE.pop(key, None)
+        finally:
+            if _VERTICAL_GUARD_INFLIGHT.get(cache_key) is task and task.done():
+                _VERTICAL_GUARD_INFLIGHT.pop(cache_key, None)
     if action == "emergency_exit" and isinstance(live_state, dict):
         wake = live_state.get("_liveExitWakeEvent")
         if isinstance(wake, asyncio.Event):
             wake.set()
-    return action if action in {"allow", "defer_buy", "emergency_exit"} else "defer_buy"
+    return action
 
 
 async def process_live_entry_candidates(
@@ -2475,29 +2507,16 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     mint, queue_latency_ms if queue_latency_ms is not None else -1,
                     int((time.monotonic() - started) * 1000),
                 )
-                priority_context = getattr(supabase_request, "priority_context", None)
-                if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
-                    # Keep every Supabase read/prepare/write in this one candidate's
-                    # BUY path ahead of background discovery refreshes. The shared
-                    # gate still ranks emergency SELL and SELL above BUY.
-                    async with priority_context("buy"):
-                        result = await _run_priority_live_entry_candidates(
-                            supabase_request,
-                            include_dex=False,
-                            prefetched_rows=[row],
-                            limit=1,
-                            launch_enabled=launch_enabled,
-                            live_state=state,
-                        )
-                else:
-                    result = await _run_priority_live_entry_candidates(
-                        supabase_request,
-                        include_dex=False,
-                        prefetched_rows=[row],
-                        limit=1,
-                        launch_enabled=launch_enabled,
-                        live_state=state,
-                    )
+                # _run_priority_live_entry_candidates owns the single BUY priority
+                # lease. Do not acquire the same non-reentrant lease around it.
+                result = await _run_priority_live_entry_candidates(
+                    supabase_request,
+                    include_dex=False,
+                    prefetched_rows=[row],
+                    limit=1,
+                    launch_enabled=launch_enabled,
+                    live_state=state,
+                )
                 state["firstLaunchWorkerLastResult"] = result
                 state["firstLaunchWorkerBuyOrdersAttempted"] = int(
                     state.get("firstLaunchWorkerBuyOrdersAttempted", 0)
