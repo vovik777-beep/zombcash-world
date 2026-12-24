@@ -32,6 +32,9 @@ class VerticalGuardLateEntryMigrationTests(unittest.TestCase):
         self.assertIn("i.event_at-interval '180 seconds'", sql)
         self.assertIn("Boost/Listing candidates may not carry an execution price", sql)
         self.assertIn("entry_price_4x_from_first_independent_buy", sql)
+        self.assertIn("candidate_entry.event_at IS NOT NULL AS has_candidate", sql)
+        self.assertIn("decision.has_candidate", sql)
+        self.assertIn("decision.has_open AND decision.tape_triggered THEN 'emergency_exit'", sql)
 
     def test_existing_tape_exit_protection_and_zombcash_bypass_remain(self):
         sql = GUARD_MIGRATION.read_text(encoding="utf-8")
