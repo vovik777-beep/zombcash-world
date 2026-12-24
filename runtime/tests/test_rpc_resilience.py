@@ -14,7 +14,7 @@ from aiohttp import web
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = {"_rpc_providers", "_rpc_outage", "_cooldown_provider", "_rpc_response_once",
-         "_send_signed_rpc", "_simulate_signed_rpc", "LiveExecutionError"}
+         "_send_signed_rpc", "_simulate_signed_rpc", "probe_read_rpc_providers", "LiveExecutionError"}
 
 
 class SyntheticTx:
@@ -30,6 +30,7 @@ def load_functions():
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in NAMES]
     ns = dict(os=os, time=time, asyncio=asyncio, base64=base64,
               log=logging.getLogger(__name__), VersionedTransaction=SyntheticTx,
+              ClientSession=None, ClientTimeout=lambda **kwargs: kwargs,
               _QUICKNODE_COOLDOWN_UNTIL=0., _PROVIDER_COOLDOWN_UNTIL={},
               _PUBLICNODE_RPC="https://solana-rpc.publicnode.com")
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ROOT/"sniper_execution.py"), "exec"), ns)
@@ -123,6 +124,26 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_names[:4], ["chainstack", "alchemy", "solanatracker", "onfinality"])
         for provider in ("chainstack", "alchemy", "solanatracker", "onfinality"):
             self.assertNotIn(provider, send_names)
+
+    async def test_read_rpc_health_probe_checks_each_provider_without_broadcast(self):
+        ns = self.ns
+        calls = []
+        class FakeSession:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+        ns["ClientSession"] = lambda **kwargs: FakeSession()
+        async def fake_call(session, url, headers, payload, **kwargs):
+            calls.append((url, payload["method"]))
+            return 200, {"result": {"solana-core": "test-version"}}, None
+        ns["_rpc_response_once"] = fake_call
+        outcomes = await ns["probe_read_rpc_providers"]()
+        self.assertEqual(set(outcomes), {"chainstack", "alchemy", "solanatracker", "onfinality", "quicknode", "publicnode", "solana_public"})
+        self.assertTrue(all(value == "healthy" for value in outcomes.values()))
+        self.assertEqual(len(calls), 7)
+        self.assertTrue(all(method == "getVersion" for _, method in calls))
+        self.assertFalse(any("helius.invalid" in url for url, _ in calls))
 
     async def test_disabled_paper_route_does_not_dispatch_handler(self):
         tree = ast.parse((ROOT/"api_server.py").read_text())
