@@ -53,12 +53,16 @@ SHRINE_LAUNCH_PREEMPT_QUIET_SECONDS = 5
 SHRINE_MARKET_STALE_SECONDS = 60
 
 
-def shrine_market_stream_stale(now, last_fresh_trade, active_count, subscriptions_since_fresh):
-    """Detect a live transport that has stopped producing timely market trades."""
+def shrine_market_stream_stale(now, last_fresh_trade, stale_active_count):
+    """Detect silence only when several subscriptions have outlived their quiet TTL.
+
+    Subscription churn alone is not evidence of a dead market stream: new launches
+    and 30-second quiet rotations can keep the subscription counter moving while
+    a healthy socket simply has no trades to deliver.
+    """
     return (
         now - last_fresh_trade >= SHRINE_MARKET_STALE_SECONDS
-        and active_count > 0
-        and (active_count >= 4 or subscriptions_since_fresh >= 8)
+        and stale_active_count >= 4
     )
 
 
@@ -1396,7 +1400,6 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     dispatcher = asyncio.create_task(subscribe_dispatcher())
                     backoff = 15
                     last_fresh_trade_mono = time.monotonic()
-                    subscriptions_at_fresh = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
                     stale_market_reconnect = False
 
                     async def stale_market_watchdog():
@@ -1405,16 +1408,24 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             await asyncio.sleep(5)
                             if not launch_enabled.is_set() or ws.closed:
                                 return
-                            sent = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
+                            now_mono = time.monotonic()
+                            stale_active_count = sum(
+                                1 for subscribed_at in active.values()
+                                if now_mono - subscribed_at >= SHRINE_MARKET_STALE_SECONDS
+                            )
                             if shrine_market_stream_stale(
-                                time.monotonic(), last_fresh_trade_mono, len(active),
-                                max(0, sent - subscriptions_at_fresh),
+                                now_mono, last_fresh_trade_mono, stale_active_count,
                             ):
                                 stale_market_reconnect = True
                                 feed_state["shrineTradeStaleReconnects"] = int(
                                     feed_state.get("shrineTradeStaleReconnects", 0) or 0
                                 ) + 1
-                                log.warning("[Sniper] Shrine market stream stale despite active subscriptions; reconnecting its socket")
+                                log.warning(
+                                    "[Sniper] Shrine market stream stale; reconnecting socket "
+                                    "active=%s stale_active=%s no_fresh_trade_s=%.1f",
+                                    len(active), stale_active_count,
+                                    now_mono - last_fresh_trade_mono,
+                                )
                                 await ws.close()
                                 return
 
@@ -1514,7 +1525,6 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         # not evidence that the current market feed is alive.
                                         if -2000 <= lag_ms <= 5000:
                                             last_fresh_trade_mono = received_mono
-                                            subscriptions_at_fresh = int(feed_state.get("shrineTradeSubscriptionsSent", 0) or 0)
                                 except (TypeError, ValueError, OverflowError):
                                     pass
                             freshness_key = shrine_ingress_freshness_key(lag_ms)
