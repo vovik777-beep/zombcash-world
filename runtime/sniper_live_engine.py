@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 
 
 from sniper_execution import (
-    _solana_rpc_call, classify_signature_status, fetch_signature_status,
+    _get_pump_curve_mayhem_status, _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
@@ -664,6 +664,25 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 if not mint or not signature or not isinstance(slot, int):
                     continue
                 base_attribution = target.get("attribution") if isinstance(target.get("attribution"), dict) else {}
+                # Mayhem protection is per-wallet and defaults ON. Unknown RPC
+                # status fails closed: never submit a Pre-Launch BUY without verification.
+                exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
+                if exclude_mayhem:
+                    mayhem_status = await _get_pump_curve_mayhem_status(mint)
+                    if mayhem_status is True:
+                        state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
+                        await supabase_request(
+                            "POST", "rpc/sniper_pre_launch_claim_complete",
+                            payload={"p_create_id": int(target.get("create_id")),
+                                      "p_telegram_id": int(target.get("telegram_id")),
+                                      "p_order_id": None},
+                        )
+                        log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
+                        continue
+                    if mayhem_status is None:
+                        state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
+                        log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
+                        continue
                 attribution = {
                     **base_attribution,
                     "strategy": "pre_launch_entry",
