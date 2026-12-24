@@ -15,7 +15,11 @@ AS $function$
            lag(t.event_at) OVER (ORDER BY t.event_at DESC,t.id DESC) AS previous_at
       FROM sniper.token_trades t
      WHERE t.mint=p_mint AND t.side IN ('buy','sell') AND t.price_sol>0
-       AND t.event_at>=pg_catalog.now()-interval '60 seconds'
+       AND t.event_at>=greatest(
+         coalesce((SELECT max(p.opened_at) FROM sniper.positions p
+                    WHERE p.mint=p_mint AND p.status='open' AND p.quantity>0),
+                  pg_catalog.now()-interval '60 seconds'),
+         pg_catalog.now()-interval '60 seconds')
        AND t.event_at<=pg_catalog.now()
   ), stats AS (
     SELECT (array_agg(price_sol ORDER BY event_at ASC,id ASC))[1] AS first_price,
