@@ -600,6 +600,11 @@ async def process_live_entry_candidates(
                 str(row.get("execution_route") or "pump")[:24],
                 str(row.get("max_trade_sol") or "")[:32],
             )
+    if vertical_deferred or vertical_emergency_exit:
+        log.warning(
+            "[Sniper][VerticalGuard] BUY/entry sweep vertical_deferred=%s vertical_emergency_exit=%s",
+            vertical_deferred, vertical_emergency_exit,
+        )
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
