@@ -139,16 +139,29 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     )
                     rejected += int(isinstance(result, dict) and result.get("ok") is True)
                     continue
+                curve_state = await _get_pump_curve_state(mint, force_refresh=True)
+                expected_curve = str(row.get("bonding_curve") or "")
+                if (
+                    not isinstance(curve_state, dict)
+                    or not curve_state.get("address")
+                    or (expected_curve and curve_state.get("address") != expected_curve)
+                    or curve_state.get("complete") is not False
+                    or int(curve_state.get("real_token_reserves") or 0) <= 0
+                    or int(curve_state.get("virtual_quote_reserves") or 0) <= 0
+                ):
+                    inconclusive += 1
+                    continue
                 result = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_confirm",
                     payload={
                         "p_mint": mint, "p_creation_signature": signature,
-                        "p_creation_slot": creation_slot, "p_status": "confirmed",
+                        "p_creation_slot": creation_slot, "p_status": "curve_ready",
                         "p_confirmation_slot": transaction.get("slot"),
                         "p_error": None,
                     },
                 )
                 confirmed += int(isinstance(result, dict) and result.get("ok") is True)
+
             state["preLaunchConfirmConfirmed"] = confirmed
             state["preLaunchConfirmRejected"] = rejected
             state["preLaunchConfirmInconclusive"] = inconclusive
