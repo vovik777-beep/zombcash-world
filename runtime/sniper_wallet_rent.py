@@ -39,7 +39,6 @@ RESERVE_LAMPORTS = 5_000_000
 # The exact snapshot and its progress survive API restarts on FadeHost /data.
 # The authenticated client still drives each step; GET/status never signs.
 BULK_PLAN_TTL = 45 * 60
-SIGNED_EXPIRY_SECONDS = 20 * 60
 _BULK_PLANS = {}
 EXPIRED_ERROR = "expired_signature_absent_accounts_unchanged"
 PLAN_DIR = Path(os.environ.get("SNIPER_RENT_PLAN_DIR", "/data/sniper-rent-plans-v1"))
@@ -179,13 +178,9 @@ async def _control(req, telegram_id, action, **fields):
 def _public_status(row):
     if not isinstance(row, dict) or not row.get("request_id"):
         return None
-    retry_after = None
-    if row.get("status") == "signed":
-        try:
-            updated = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
-            retry_after = max(0, int(SIGNED_EXPIRY_SECONDS - (datetime.now(timezone.utc)-updated).total_seconds()) + 1)
-        except (KeyError, TypeError, ValueError):
-            pass
+    # Recheck signed requests frequently; expiry is decided by Solana block height,
+    # never by a local wall-clock delay.
+    retry_after = 3 if row.get("status") == "signed" else None
     return {
         "requestId": str(row["request_id"]),
         "status": row.get("status"),
@@ -548,18 +543,24 @@ async def _reconcile(telegram_id, req, row):
         return _public_status(row)
     status = values[0]
     if status is None:
-        # Never infer expiry from a timeout. Require expiry on-chain, both
-        # history lookups absent, unchanged accounts, and the DB age guard.
+        # Never infer expiry from a timeout. Require on-chain blockhash expiry,
+        # both history lookups absent, and unchanged accounts.
         try:
-            age = (datetime.now(timezone.utc)-datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))).total_seconds()
             last_height = row.get("last_valid_block_height")
-            if age >= SIGNED_EXPIRY_SECONDS and type(last_height) is int:
+            if type(last_height) is int:
+                # A Solana transaction is expired by block height, not elapsed
+                # wall-clock time. Once finalized height passes lastValidBlockHeight,
+                # independently verify history absence and unchanged close targets.
                 height = await _rent_rpc("getBlockHeight", [{"commitment": "finalized"}])
                 if type(height) is int and height > last_height:
                     probe = await _rent_rpc("getTransaction", [sig, {"encoding": "json", "commitment": "confirmed",
                                                                "maxSupportedTransactionVersion": 0}])
                     if probe is None:
-                        for item, account in zip(row["items"], await _accounts(row["items"])):
+                        items = row.get("items")
+                        accounts = await _accounts(items) if isinstance(items, list) else None
+                        if not isinstance(accounts, list) or len(accounts) != len(items):
+                            return _public_status(row)
+                        for item, account in zip(items, accounts):
                             _verified_account(item, account, burn=False)
                         released = await _control(req, telegram_id, "abandon_expired", request_id=request_id,
                                                   signature=sig, block_height=height)
