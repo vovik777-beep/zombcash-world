@@ -31,11 +31,11 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
                    token: str, state: dict) -> None:
     """Blocking SDK stream isolated from asyncio; only CREATE events are queued."""
     try:
-        from sol_parser import EventType, EventTypeFilter, ShredStreamClient, ShredStreamConfig
+        from sol_parser import EventType, IncludeOnlyFilter, ShredStreamClient, ShredStreamConfig
         config = ShredStreamConfig.low_latency()
         config.auth_token = token
         client = ShredStreamClient.new_with_config(endpoint, config)
-        wanted = EventTypeFilter(include_only=[EventType.PUMP_FUN_CREATE, EventType.PUMP_FUN_CREATE_V2])
+        wanted = IncludeOnlyFilter([EventType.PUMP_FUN_CREATE, EventType.PUMP_FUN_CREATE_V2])
         state["preLaunchShredStatus"] = "connecting"
         for event in client.iter_dex_events(wanted):
             if stop.is_set():
