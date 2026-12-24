@@ -32,6 +32,7 @@ DECLARE
            FROM mark_tape latest
            CROSS JOIN mark_stats stats
           WHERE latest.rn=1
+            AND p.mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump'
             AND latest.received_at>=pg_catalog.now()-interval '10 seconds'
             AND latest.p3 IS NOT NULL
             AND latest.price_sol<latest.p1
@@ -119,6 +120,7 @@ BEGIN
   IF pg_catalog.strpos(v_definition,'reversals.down_ticks>=3')=0
      OR pg_catalog.strpos(v_definition,'t.rn<=6')=0
      OR pg_catalog.strpos(v_definition,'stats.peak_price>=stats.first_price*2.0')=0
+     OR pg_catalog.strpos(v_definition,'p.mint <> ''6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump''')=0
      OR pg_catalog.strpos(v_definition,'latest.price_sol<=stats.peak_price*0.9975')>0
      OR pg_catalog.strpos(v_definition,'WHERE flow.sell_sol>=10.0')=0
      OR pg_catalog.strpos(v_definition,'max(m.price_sol)*0.90')=0 THEN
