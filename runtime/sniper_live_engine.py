@@ -322,7 +322,7 @@ async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=
             task = asyncio.create_task(_request_guard(), name="sniper-vertical-guard")
             _VERTICAL_GUARD_INFLIGHT[cache_key] = task
         try:
-            action = await task
+            action = await asyncio.shield(task)
             if action not in {"allow", "defer_buy", "emergency_exit"}:
                 action = "defer_buy"
             _VERTICAL_GUARD_CACHE[cache_key] = (time.monotonic(), action)
