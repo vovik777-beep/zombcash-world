@@ -6,7 +6,7 @@ SOURCE = (Path(__file__).resolve().parents[1] / "api_server.py").read_text(encod
 
 class SupabaseOutageBackoffTests(unittest.TestCase):
     def test_pool_concurrency_remains_bounded_for_the_shared_small_database(self):
-        self.assertIn("_SUPABASE_REQUEST_GATE = PriorityRequestGate(2)", SOURCE)
+        self.assertIn("_SUPABASE_REQUEST_GATE = PriorityRequestGate(3)", SOURCE)
 
     def test_circuit_breaker_is_fully_disabled(self):
         self.assertIn('class _DisabledSupabaseCircuit:', SOURCE)
