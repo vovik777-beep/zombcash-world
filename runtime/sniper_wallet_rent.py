@@ -752,6 +752,7 @@ def _advance_bulk(plan, request):
     plan["last"] = request
     plan["pending_id"] = None
     plan["attempt"] = 0
+    plan["blocked"] = None
     _save_plan(plan)
     return _bulk_state(plan,"complete" if plan["index"]==len(plan["batches"]) else "running")
 
@@ -768,8 +769,6 @@ async def _rent_bulk_step(telegram_id, body, req):
     async with plan["lock"]:
         if time.time()>=plan["expires"]:
             raise ReclaimRejected("rent_bulk_plan_expired_recalculate")
-        if plan["blocked"]:
-            return _bulk_state(plan,"blocked",error=plan["blocked"])
         if plan["index"]==len(plan["batches"]):
             return _bulk_state(plan,"complete")
         if index < plan["index"]:
@@ -799,12 +798,19 @@ async def _rent_bulk_step(telegram_id, body, req):
                 # fee was spent. Retain the original per-batch fee ceiling.
                 plan["attempt"] = 1
                 plan["pending_id"] = None
+                plan["blocked"] = None
                 plan["last"] = request
                 _save_plan(plan)
                 return _bulk_state(plan,"retry",request=request)
             plan["blocked"]="rent_bulk_batch_not_confirmed"
             _save_plan(plan)
             return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
+        # A previous delayed/confirmed response may have marked the local bulk
+        # plan blocked before rent_status reconciled the durable ledger. Always
+        # reconcile the exact pending request before honoring a recoverable
+        # confirmation-timeout block. This path never signs or broadcasts.
+        if plan["blocked"]:
+            return _bulk_state(plan,"blocked",error=plan["blocked"])
         # First recheck wallet and prior operation. All account eligibility is
         # independently enforced by the existing claim function inside the DB.
         db=await _control(req,telegram_id,"status")
