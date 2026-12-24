@@ -106,7 +106,7 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_public_foundation_is_read_only(self):
         send = self.ns["_rpc_providers"](broadcast=True)
-        read = self.ns["_rpc_providers"](reserve_first=True)
+        read = self.ns["_rpc_providers"]()
         self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
         self.assertEqual([x[2] for x in read],["chainstack","alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
         reserve_read = self.ns["_rpc_providers"](reserve_first=True)
