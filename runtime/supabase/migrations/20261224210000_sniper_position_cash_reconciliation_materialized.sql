@@ -243,7 +243,8 @@ CREATE TRIGGER sniper_position_cash_reconciliation_archived_order
 DROP TRIGGER IF EXISTS sniper_position_cash_reconciliation_wallet_tx
   ON sniper.wallet_transactions;
 CREATE TRIGGER sniper_position_cash_reconciliation_wallet_tx
-  AFTER INSERT OR UPDATE OR DELETE ON sniper.wallet_transactions
+  AFTER INSERT OR UPDATE OF wallet_id, telegram_id, signature, net_lamports, accounting_status OR DELETE
+  ON sniper.wallet_transactions
   FOR EACH ROW
   EXECUTE FUNCTION public.sniper_position_cash_reconciliation_wallet_tx_trigger();
 
@@ -402,21 +403,11 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path TO ''
 AS $history$
-WITH wallet AS (
-  SELECT w.id
-  FROM sniper.wallets w
-  WHERE w.telegram_id = p_telegram_id
-    AND w.chain = 'solana'
-    AND w.status = 'active'
-  ORDER BY w.created_at DESC
-  LIMIT 1
-),
-page_rows AS MATERIALIZED (
+WITH page_rows AS MATERIALIZED (
   SELECT p.*,
          coalesce(p.closed_at, p.opened_at) AS sort_at
   FROM sniper.positions p
   WHERE p.telegram_id = p_telegram_id
-    AND p.wallet_id = (SELECT id FROM wallet)
     AND p.status = 'closed'
     AND (
       p_before_closed_at IS NULL
