@@ -1,5 +1,12 @@
 # Manual managed-wallet withdrawals
 
+> **Disabled by default:** the runtime requires `SNIPER_WALLET_WITHDRAWAL_ENABLED=true`
+> before exposing or executing withdrawals. Keep it unset/false until the source wallet
+> and destination wallet are independently verified. The current database migration
+> configures `2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA` as the source, while prior
+> operator context identified that address as the intended receiving wallet. Do not
+> enable this feature until that direction is resolved.
+
 The withdrawal allow-list and reserve are stored in the Supabase table `sniper.wallet_withdrawal_config`; no FadeHost withdrawal environment variables are required. The active database row is provisioned by migration `20261217192348_sniper_wallet_withdrawal_database_config` with:
 
 - Source managed wallet: `2W8h4sKW7CXc3E3ErfQmjMJD2G8Jxzfe9ZmtXqqQgDuA`

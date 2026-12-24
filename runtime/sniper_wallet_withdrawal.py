@@ -233,6 +233,10 @@ async def _build_signed_withdrawal(public_key: str, secret: str, kind: str, mint
 
 
 async def handle_withdrawal(telegram_id: int, body: dict, supabase_request, *, preview: bool = False) -> dict:
+    # Fail closed for every withdrawal entry point, including parked-token preview.
+    # Re-enable only after the configured source and destination wallets are verified.
+    if os.getenv("SNIPER_WALLET_WITHDRAWAL_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise WithdrawalError("withdrawal_feature_disabled_pending_wallet_verification")
     if not isinstance(body, dict) or (not preview and body.get("confirmation") != "WITHDRAW ASSET"):
         raise WithdrawalError("explicit_withdrawal_confirmation_required")
     config = await supabase_request(
