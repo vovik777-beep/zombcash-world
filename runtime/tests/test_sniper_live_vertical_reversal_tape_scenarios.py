@@ -1,52 +1,112 @@
 import unittest
 
 
-def vertical_tape_risk(prices, *, received_age_seconds=0.0, minimum_ticks=13):
-    """Deterministic fixture model of the SQL tape guard, prices newest-last."""
-    if received_age_seconds > 10 or len(prices) < minimum_ticks:
+def vertical_tape_risk(
+    prices,
+    *,
+    event_times=None,
+    received_age_seconds=0.0,
+):
+    """Reference model of the two-argument Production RPC tape predicate.
+
+    Prices and event_times are chronological (oldest first). This mirrors the
+    SQL guard's 4x run-up, latest-six down-tick count, timestamp-normalized
+    slope fade, 3-second fade window, and 10-second receipt freshness check.
+    It is deliberately a pure offline model; it does not call Production.
+    """
+    if not prices or received_age_seconds > 10:
         return False
+    if event_times is None:
+        event_times = list(range(len(prices)))
+    if len(event_times) != len(prices):
+        raise ValueError("event_times and prices must have equal lengths")
+    if len(prices) < 2 or prices[0] <= 0:
+        return False
+
     first_price = prices[0]
     peak_price = max(prices)
-    if first_price <= 0 or peak_price < first_price * 4.0:
+    if peak_price < first_price * 4.0:
         return False
-    transitions = [
-        (prices[i] / prices[i - 1]) - 1.0
-        for i in range(1, len(prices))
-    ]
+
+    transitions = []
+    for index in range(1, len(prices)):
+        elapsed = max(float(event_times[index]) - float(event_times[index - 1]), 0.05)
+        change_per_second = (prices[index] / prices[index - 1] - 1.0) / elapsed
+        transitions.append(change_per_second)
+
+    # SQL rn <= 6 counts the six newest rows, each compared with its older row.
     down_ticks = sum(delta < 0 for delta in transitions[-6:])
-    # SQL orders newest first: rn 5..12 are older context; rn 1..4 recent.
-    # Here transitions are chronological, so slice the equivalent ranges.
+
+    # SQL rn 5..12 and rn 1..4, translated to chronological transitions.
     prior = transitions[-12:-4]
     recent = transitions[-4:]
-    prior_slope = sum(prior) / len(prior) if prior else 0.0
-    recent_slope = sum(recent) / len(recent) if recent else 0.0
+    prior_slope = sum(prior) / len(prior) if prior else None
+    recent_slope = sum(recent) / len(recent) if recent else None
     recent_non_rising = sum(delta <= 0 for delta in recent)
-    return down_ticks >= 3 or (
-        prior_slope > 0
+    recent_span = (
+        float(event_times[-1]) - float(event_times[-4])
+        if len(event_times) >= 4
+        else 0.0
+    )
+
+    grind_fade = (
+        prior_slope is not None
+        and recent_slope is not None
+        and prior_slope > 0
         and recent_slope <= prior_slope * 0.25
         and recent_non_rising >= 2
+        and recent_span >= 3.0
     )
+    return down_ticks >= 3 or grind_fade
 
 
 class VerticalGuardHistoricalTapeScenarios(unittest.TestCase):
     def test_interleaved_down_ticks_after_four_x_impulse_trigger(self):
-        prices = [1.0, 1.3, 1.8, 2.5, 3.2, 4.1, 4.0, 4.05, 3.98, 4.02, 3.95, 3.9, 3.92]
+        prices = [
+            1.0, 1.3, 1.8, 2.5, 3.2, 4.1, 4.0,
+            4.05, 3.98, 4.02, 3.95, 3.9, 3.92,
+        ]
         self.assertTrue(vertical_tape_risk(prices))
 
-    def test_slow_grind_fade_after_four_x_impulse_triggers(self):
-        prices = [1.0, 1.5, 2.0, 2.7, 3.4, 3.8, 3.9, 3.95, 3.98, 4.00, 4.005, 4.004, 4.004]
+    def test_slow_grind_fade_after_four_x_impulse_triggers_by_slope(self):
+        prices = [
+            1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0,
+            4.05, 4.10, 4.15, 4.20, 4.20, 4.20, 4.2001,
+        ]
         self.assertTrue(vertical_tape_risk(prices))
 
-    def test_ordinary_pause_without_prior_four_x_impulse_does_not_trigger(self):
-        prices = [1.0, 1.3, 1.8, 2.2, 2.5, 2.8, 2.9, 2.91, 2.91, 2.92, 2.91, 2.91, 2.91]
+    def test_ordinary_pause_without_four_x_impulse_does_not_trigger(self):
+        prices = [
+            1.0, 1.3, 1.8, 2.2, 2.5, 2.8, 2.9,
+            2.91, 2.91, 2.92, 2.91, 2.91, 2.91,
+        ]
+        self.assertFalse(vertical_tape_risk(prices))
+
+    def test_continuing_impulse_without_reversal_does_not_trigger(self):
+        prices = [
+            1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0,
+            4.2, 4.4, 4.6, 4.8, 5.0, 5.2,
+        ]
         self.assertFalse(vertical_tape_risk(prices))
 
     def test_stale_tape_does_not_trigger(self):
-        prices = [1.0, 1.5, 2.0, 2.7, 3.4, 3.8, 3.9, 4.1, 4.0, 4.05, 3.98, 4.02, 3.95]
+        prices = [
+            1.0, 1.3, 1.8, 2.5, 3.2, 4.1, 4.0,
+            4.05, 3.98, 4.02, 3.95, 3.9, 3.92,
+        ]
         self.assertFalse(vertical_tape_risk(prices, received_age_seconds=11))
 
-    def test_incomplete_tape_does_not_trigger(self):
-        self.assertFalse(vertical_tape_risk([1.0, 2.0, 3.0, 4.0]))
+    def test_two_down_ticks_are_not_enough(self):
+        prices = [1.0, 2.0, 3.0, 4.0, 3.9, 3.8]
+        self.assertFalse(vertical_tape_risk(prices))
+
+    def test_grind_fade_requires_three_second_recent_window(self):
+        prices = [
+            1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0,
+            4.05, 4.10, 4.15, 4.20, 4.20, 4.20, 4.2001,
+        ]
+        event_times = [i * 0.5 for i in range(len(prices))]
+        self.assertFalse(vertical_tape_risk(prices, event_times=event_times))
 
 
 if __name__ == "__main__":
