@@ -429,7 +429,7 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     if not isinstance(eligible, list):
         raise ReclaimRejected("rent_ledger_unavailable")
     results = await asyncio.gather(*[
-        _rpc("getTokenAccountsByOwner", [WALLET, {"programId": program},
+        _rent_rpc("getTokenAccountsByOwner", [WALLET, {"programId": program},
              {"encoding": "jsonParsed", "commitment": "confirmed"}])
         for program in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM)
     ])
