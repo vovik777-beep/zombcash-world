@@ -2037,10 +2037,18 @@ async def process_live_exit_positions(
                     # emergency action must still be present immediately before
                     # handing it to the existing priority SELL executor.
                     try:
-                        fresh_guard_rows = await supabase_request(
-                            "POST", "rpc/sniper_live_vertical_reversal_guard",
-                            payload={"p_mint": mint, "p_source_details": {}},
-                        )
+                        priority_context = getattr(supabase_request, "priority_context", None)
+                        if callable(priority_context):
+                            async with priority_context("sell"):
+                                fresh_guard_rows = await supabase_request(
+                                    "POST", "rpc/sniper_live_vertical_reversal_guard",
+                                    payload={"p_mint": mint, "p_source_details": {}},
+                                )
+                        else:
+                            fresh_guard_rows = await supabase_request(
+                                "POST", "rpc/sniper_live_vertical_reversal_guard",
+                                payload={"p_mint": mint, "p_source_details": {}},
+                            )
                     except Exception as guard_exc:
                         log.warning("[Sniper][VerticalGuard] emergency revalidation failed; SELL held mint=%s error=%s",
                                     mint, type(guard_exc).__name__)
