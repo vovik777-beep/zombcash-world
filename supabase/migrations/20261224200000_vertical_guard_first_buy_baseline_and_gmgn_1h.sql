@@ -65,6 +65,7 @@ AS $function$
       FROM sniper.first_launch_buys f
      WHERE f.mint=p_mint
        AND f.event_at>=pg_catalog.now()-interval '3 hours'
+       AND f.signature IS NOT NULL
        AND f.trader IS NOT NULL AND f.creator IS NOT NULL
        AND f.trader<>f.creator AND f.price_sol>0
     UNION ALL
@@ -74,6 +75,7 @@ AS $function$
      WHERE t.mint=p_mint AND t.side='buy'
        AND t.event_at>=pg_catalog.now()-interval '3 hours'
        AND t.event_at<=pg_catalog.now()
+       AND t.signature IS NOT NULL
        AND t.trader IS NOT NULL AND t.trader<>lc.creator
        AND t.price_sol>0
   ), first_buy AS (
