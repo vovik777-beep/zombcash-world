@@ -358,11 +358,12 @@ $old$;
   END IF;
   v_definition := pg_catalog.replace(v_definition, v_old, $new$
       'walletCashReconciled', CASE WHEN p.status='closed' THEN p.wallet_cash_reconciled ELSE NULL END,
-      'walletBuyDebitSol', p.wallet_cash_buy_debit_sol,
-      'walletSellCreditSol', p.wallet_cash_sell_credit_sol,
-      'walletPnlSol', p.wallet_cash_net_sol,
-      'walletPnlPct', p.wallet_cash_pnl_pct,
-      'walletCashFillCount', p.wallet_cash_fill_count, 'walletCashMatchedCount', p.wallet_cash_matched_count,
+      'walletBuyDebitSol', CASE WHEN p.status='closed' THEN p.wallet_cash_buy_debit_sol ELSE NULL END,
+      'walletSellCreditSol', CASE WHEN p.status='closed' THEN p.wallet_cash_sell_credit_sol ELSE NULL END,
+      'walletPnlSol', CASE WHEN p.status='closed' THEN p.wallet_cash_net_sol ELSE NULL END,
+      'walletPnlPct', CASE WHEN p.status='closed' THEN p.wallet_cash_pnl_pct ELSE NULL END,
+      'walletCashFillCount', CASE WHEN p.status='closed' THEN p.wallet_cash_fill_count ELSE NULL END,
+      'walletCashMatchedCount', CASE WHEN p.status='closed' THEN p.wallet_cash_matched_count ELSE NULL END,
 $new$);
 
   v_old := $old$
