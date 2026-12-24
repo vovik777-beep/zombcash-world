@@ -160,7 +160,12 @@ AS $function$
 DECLARE
   v_position_id uuid;
 BEGIN
-  IF TG_OP <> 'INSERT' THEN
+  IF TG_OP = 'DELETE'
+     OR (TG_OP = 'UPDATE' AND (
+       OLD.wallet_id IS DISTINCT FROM NEW.wallet_id
+       OR OLD.telegram_id IS DISTINCT FROM NEW.telegram_id
+       OR OLD.signature IS DISTINCT FROM NEW.signature
+     )) THEN
     FOR v_position_id IN
       SELECT DISTINCT f.position_id
       FROM sniper.live_order_fills f
@@ -477,8 +482,11 @@ last_item AS (
   LIMIT 1
 ),
 page_meta AS (
-  SELECT count(*) > LEAST(GREATEST(coalesce(p_limit, 30), 1), 100) AS has_more
-  FROM page_rows
+  SELECT EXISTS (
+    SELECT 1
+    FROM page_rows
+    OFFSET LEAST(GREATEST(coalesce(p_limit, 30), 1), 100)
+  ) AS has_more
 )
 SELECT pg_catalog.jsonb_build_object(
   'items', coalesce((
