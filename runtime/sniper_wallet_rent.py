@@ -61,6 +61,24 @@ def _rpc_error_detail(body, http_status):
 
 async def _rent_rpc(method: str, params: list, *, timeout_seconds: int = 12):
     """Rent-only RPC transport preserving provider errors without exposing URL/keys."""
+    # All read/simulation RPC calls use the shared multi-provider transport.
+    # A single provider returning HTML/empty/truncated JSON must not break rent
+    # preview when another configured Solana RPC is healthy. Broadcast remains
+    # on this dedicated path and keeps its existing signed-transaction guards.
+    if method != "sendTransaction":
+        try:
+            from sniper_execution import _solana_rpc_call
+            return await asyncio.wait_for(
+                _solana_rpc_call(method, params), timeout=timeout_seconds
+            )
+        except Exception as exc:
+            detail = " ".join(str(exc).split())[:180]
+            log.warning("Rent RPC read failover exhausted method=%s type=%s detail=%s",
+                        method, type(exc).__name__, detail)
+            raise ReclaimRejected(
+                f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}"
+            ) from exc
+
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=timeout_seconds, connect=5)
     try:
