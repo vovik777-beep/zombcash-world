@@ -543,8 +543,8 @@ async def _reconcile(telegram_id, req, row):
         return _public_status(row)
     status = values[0]
     if status is None:
-        # Never infer expiry from a timeout. Require expiry on-chain, both
-        # history lookups absent, unchanged accounts, and the DB age guard.
+        # Never infer expiry from a timeout. Require on-chain blockhash expiry,
+        # both history lookups absent, and unchanged accounts.
         try:
             last_height = row.get("last_valid_block_height")
             if type(last_height) is int:
