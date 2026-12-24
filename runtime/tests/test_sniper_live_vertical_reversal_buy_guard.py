@@ -2,28 +2,35 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
-from sniper_live_engine import (
-    _live_vertical_reversal_guard,
-    _vertical_guard_candidate_source_details,
-    process_live_entry_candidates,
-)
+from sniper_live_engine import _live_vertical_reversal_guard, process_live_entry_candidates
 
 ZOMBCASH_MINT = "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump"
 
 
 class LiveVerticalReversalBuyGuardTests(unittest.IsolatedAsyncioTestCase):
-    async def test_candidate_entry_price_and_time_are_attached_to_guard_context(self):
+    async def test_candidate_entry_price_and_time_are_sent_to_guard_rpc(self):
+        request = AsyncMock(return_value={"action": "defer_buy"})
+        submit = AsyncMock(return_value={"status": "confirmed"})
         row = {
+            "telegram_id": 7,
+            "mint": "examplepump",
+            "launch_at": "2026-12-24T13:59:00+00:00",
             "entry_at": "2026-12-24T14:00:00+00:00",
             "entry_price_sol": "0.00000054",
+            "max_trade_sol": 0.002,
+            "execution_route": "boost_listing",
             "source_details": {"discovery_source_details": {"telegram:gmgn": {"metrics": {"price_change_5m_pct": 50.81}}}},
         }
-        details = _vertical_guard_candidate_source_details(row)
+        await process_live_entry_candidates(request, submit_order=submit, prefetched_rows=[row])
+        request.assert_awaited_once()
+        self.assertEqual(request.await_args.args[1], "rpc/sniper_live_vertical_reversal_guard")
+        details = request.await_args.kwargs["payload"]["p_source_details"]
         self.assertEqual(details["_candidate_entry"], {
             "event_at": row["entry_at"],
             "price_sol": row["entry_price_sol"],
         })
         self.assertEqual(details["discovery_source_details"], row["source_details"]["discovery_source_details"])
+        submit.assert_not_awaited()
 
     async def test_candidate_is_deferred(self):
         request = AsyncMock(return_value=[{"action": "defer_buy"}])
