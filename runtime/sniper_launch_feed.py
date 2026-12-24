@@ -18,7 +18,7 @@ from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
-from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status
+from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
 from pre_launch_entry import PreLaunchCreate, build_source_attribution
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
@@ -1891,6 +1891,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         FEED_STATE.setdefault("_liveExitWakeEvent", asyncio.Event())
         FEED_STATE.setdefault("_liveEntryWakeEvent", asyncio.Event())
         application["sniper_feed_state"] = FEED_STATE
+        application["sniper_rpc_health_probe_task"] = asyncio.create_task(
+            probe_read_rpc_providers(), name="sniper-read-rpc-health-probe"
+        )
         application["sniper_launch_feed_set_enabled"] = set_enabled
         application["sniper_launch_enabled"] = launch_enabled
         restored = await _restore_launch_monitoring_opt_in(supabase_request, launch_enabled)
