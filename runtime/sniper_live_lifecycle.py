@@ -278,6 +278,27 @@ async def _apply_confirmed_fill(
             "p_accounting_status": "confirmed",
         },
     )
+    # Persist confirmed CREATE-slot classification for post-trade analysis.
+    # This updates only Pre-Launch attribution and never changes fill amounts.
+    if side == "buy" and isinstance(fill.get("creationSlot"), int):
+        try:
+            await supabase_request(
+                "POST", "rpc/sniper_live_order_update_pre_launch_fill_attribution",
+                payload={
+                    "p_order_id": order_id,
+                    "p_fill_attribution": {
+                        "block0_applicable": fill.get("block0Applicable"),
+                        "block0_fee_sol": fill.get("block0FeeSol"),
+                        "block0_fee_status": fill.get("block0FeeStatus"),
+                        "confirmed_transaction_slot": fill.get("slot"),
+                    },
+                },
+            )
+        except Exception as exc:
+            log.warning(
+                "[Sniper][PreLaunch] fill attribution update deferred order=%s reason=%s",
+                order_id, type(exc).__name__,
+            )
     fill_payload = {
         'p_order_id': order_id,
         'p_token_amount': fill['tokenAmount'],
