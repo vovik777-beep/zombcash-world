@@ -1942,7 +1942,7 @@ async def process_live_exit_positions(
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
                 continue
-            if not mark_is_fresh and reason != "flash_dump":
+            if not mark_is_fresh and reason not in {"flash_dump", "vertical_reversal"}:
                 if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
                     stale_deferred += 1
                     continue
