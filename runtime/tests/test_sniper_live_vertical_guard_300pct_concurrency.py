@@ -26,7 +26,7 @@ class VerticalGuard300PctAndConcurrencyTests(unittest.TestCase):
 
     def test_first_launch_does_not_double_acquire_buy_priority_lease(self):
         engine = ENGINE.read_text(encoding="utf-8")
-        self.assertIn("Do not acquire the same non-reentrant lease around it.", engine)
+        self.assertIn("Sync priority contexts are acquired inside the helper.", engine)
         self.assertIn('if callable(priority_context) and inspect.iscoroutinefunction(priority_context):', engine)
 
 
