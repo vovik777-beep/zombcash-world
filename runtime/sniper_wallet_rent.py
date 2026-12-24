@@ -677,8 +677,11 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
                 result = await _reconcile(telegram_id, req, row)
                 if result and result.get("status") != "signed":
                     return {"ok": result.get("status") == "confirmed", "request": result}
-            except Exception:
-                break
+            except Exception as exc:
+                detail = " ".join(str(exc).split())[:240]
+                log.warning(
+                    "Rent reconciliation attempt failed request_id=%s signature=%s attempt=%s error_type=%s error=%s",
+                    request_id, signature, attempt + 1, type(exc).__name__, detail)
             if attempt < 7:
                 await asyncio.sleep(1)
         return {"ok": False, "request": _public_status(row),
