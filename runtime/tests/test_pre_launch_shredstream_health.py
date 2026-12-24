@@ -43,8 +43,9 @@ class ShredStreamHealthTests(unittest.TestCase):
         with patch.dict("sys.modules", {"sol_parser": fake_module}):
             shred._stream_thread(output, threading.Event(), "https://example.invalid", "token", state)
 
-        self.assertTrue(state["preLaunchShredConnected"])
+        self.assertFalse(state["preLaunchShredConnected"])
         self.assertEqual(state["preLaunchShredStatus"], "stream_ended")
+        self.assertIn("preLaunchShredConnectedAt", state)
         self.assertEqual(state["preLaunchShredEventsReceived"], 1)
         self.assertEqual(output.qsize(), 1)
 
