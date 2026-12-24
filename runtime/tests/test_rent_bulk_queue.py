@@ -192,7 +192,7 @@ def test_expiry_requires_well_formed_absence_finalized_height_and_unchanged_acco
             actions.append(action)
             assert action=="abandon_expired" and kwargs["block_height"]>100
             return {"ok":True}
-        namespace={"datetime":datetime,"timezone":timezone,"SIGNED_EXPIRY_SECONDS":1200,"EXPIRED_ERROR":"expired_signature_absent_accounts_unchanged","_rpc":rpc,"_accounts":accounts,"_verified_account":verify,"_control":control}
+        namespace={"datetime":datetime,"timezone":timezone,"SIGNED_EXPIRY_SECONDS":1200,"EXPIRED_ERROR":"expired_signature_absent_accounts_unchanged","_rent_rpc":rpc,"_accounts":accounts,"_verified_account":verify,"_control":control}
         wanted={"_public_status","_reconcile"}
         nodes=[n for n in src.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
         exec(compile(ast.Module(body=nodes,type_ignores=[]),"<reconcile mock>","exec"),namespace)
