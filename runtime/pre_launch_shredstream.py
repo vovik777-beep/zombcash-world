@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from pre_launch_entry import build_source_attribution, parse_pre_launch_create
-from sniper_execution import fetch_confirmed_transaction, fetch_signature_status
+from sniper_execution import fetch_confirmed_transaction, fetch_signature_status, _get_pump_curve_state
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
 QUEUE_MAXSIZE = 256
@@ -57,10 +57,20 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
 
 
 async def pre_launch_confirmation_worker(supabase_request, state: dict,
-                                           *, sleep=asyncio.sleep) -> None:
+                                           settings_loader=None, *, sleep=asyncio.sleep) -> None:
     """Confirm persisted CREATE signatures; never creates or submits BUY orders."""
     while True:
         try:
+            settings = await settings_loader() if callable(settings_loader) else {}
+            enabled = (
+                isinstance(settings, dict)
+                and isinstance(settings.get("pre_launch_entry"), dict)
+                and settings["pre_launch_entry"].get("enabled") is True
+            )
+            if not enabled:
+                state["preLaunchConfirmStatus"] = "disabled"
+                await sleep(2)
+                continue
             rows = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_create_pending",
                 payload={"p_limit": 100},
