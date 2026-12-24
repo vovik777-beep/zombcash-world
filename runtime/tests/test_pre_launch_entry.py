@@ -23,9 +23,9 @@ def event(kind="PumpFunCreate", mint="Mint111", signature="sig-create", slot=123
 class PreLaunchEntryTests(unittest.TestCase):
     def test_switch_is_fail_closed(self):
         self.assertFalse(pre_launch_enabled({}))
-        self.assertFalse(pre_launch_enabled({"pre_launch_entry_enabled": 1}))
-        self.assertTrue(pre_launch_enabled({"pre_launch_entry_enabled": True}))
-        self.assertFalse(pre_launch_enabled({"pre_launch_entry_enabled": False}))
+        self.assertFalse(pre_launch_enabled({"pre_launch_entry": {"enabled": 1}}))
+        self.assertTrue(pre_launch_enabled({"pre_launch_entry": {"enabled": True}}))
+        self.assertFalse(pre_launch_enabled({"pre_launch_entry": {"enabled": False}}))
 
     def test_accepts_create_and_create_v2_only(self):
         self.assertEqual(parse_pre_launch_create(event()).creation_slot, 123)
@@ -58,13 +58,13 @@ class PreLaunchEntryTests(unittest.TestCase):
             "address": "Curve111",
             "complete": False,
             "real_token_reserves": 10,
-            "virtual_quote_reserves": 20,
+            "real_quote_reserves": 20,
         }
         self.assertTrue(pump_curve_execution_ready(ready, "Curve111"))
         self.assertFalse(pump_curve_execution_ready(ready, "DifferentCurve"))
         self.assertFalse(pump_curve_execution_ready({**ready, "complete": True}, "Curve111"))
         self.assertFalse(pump_curve_execution_ready({**ready, "real_token_reserves": 0}, "Curve111"))
-        self.assertFalse(pump_curve_execution_ready({**ready, "virtual_quote_reserves": 0}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "real_quote_reserves": 0}, "Curve111"))
         self.assertFalse(pump_curve_execution_ready(None, "Curve111"))
 
     def test_attribution_carries_creation_identity_and_unknown_block0_cost(self):
