@@ -483,14 +483,15 @@ async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
             info = account["account"]["data"]["parsed"]["info"]
             token_amount = info["tokenAmount"]
             if info.get("owner") != public_key or info.get("mint") != mint:
-                continue
-            decimals = int(token_amount["decimals"])
+                raise ValueError("token_account_owner_or_mint_mismatch")
+            decimals = token_amount["decimals"]
+            if (not isinstance(decimals, int) or isinstance(decimals, bool)
+                    or not 0 <= decimals <= 18):
+                raise ValueError("invalid_token_decimals")
             raw_text = token_amount["amount"]
-            if not isinstance(raw_text, str) or not re.fullmatch(r"\d+", raw_text):
+            if not isinstance(raw_text, str) or not re.fullmatch(r"[0-9]+", raw_text):
                 raise ValueError("invalid_raw_token_amount")
             raw_amount = int(raw_text)
-            if raw_amount < 0 or not 0 <= decimals <= 18:
-                raise ValueError("invalid_token_amount")
             total_raw += raw_amount
             decimals_seen.add(decimals)
         except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
