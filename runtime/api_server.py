@@ -4765,8 +4765,14 @@ async def _sniper_wallet_rent_action(request, action):
     except ReclaimRejected as exc:
         return web.json_response({"ok": False, "error": str(exc)}, status=409, headers=headers)
     except Exception as exc:
-        log.warning("Manual wallet rent %s failed (%s)", action, type(exc).__name__)
-        return web.json_response({"ok": False, "error": "rent_service_unavailable_check_status"}, status=503, headers=headers)
+        # Keep credentials, RPC URLs and request payloads out of logs. The
+        # exception class plus action is enough to correlate the failure with
+        # rent-module diagnostics without masking it as a generic status error.
+        log.warning("Manual wallet rent action failed action=%s error_type=%s",
+                    action, type(exc).__name__)
+        code = ("rent_service_unavailable_check_status:" + type(exc).__name__
+                if action == "status" else "rent_service_unavailable:" + type(exc).__name__)
+        return web.json_response({"ok": False, "error": code}, status=503, headers=headers)
 
 
 async def sniper_wallet_balance(request):
