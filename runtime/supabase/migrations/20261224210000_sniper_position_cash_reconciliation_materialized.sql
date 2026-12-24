@@ -106,17 +106,18 @@ SECURITY DEFINER
 SET search_path TO ''
 AS $function$
 BEGIN
-  IF TG_OP <> 'INSERT' THEN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM public.sniper_position_cash_reconciliation_refresh(NEW.position_id);
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
     PERFORM public.sniper_position_cash_reconciliation_refresh(OLD.position_id);
-  END IF;
-  IF TG_OP <> 'DELETE'
-     AND (TG_OP = 'INSERT' OR NEW.position_id IS DISTINCT FROM OLD.position_id) THEN
-    PERFORM public.sniper_position_cash_reconciliation_refresh(NEW.position_id);
-  ELSIF TG_OP = 'UPDATE' THEN
-    PERFORM public.sniper_position_cash_reconciliation_refresh(NEW.position_id);
+    RETURN OLD;
   END IF;
 
-  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  IF OLD.position_id IS DISTINCT FROM NEW.position_id THEN
+    PERFORM public.sniper_position_cash_reconciliation_refresh(OLD.position_id);
+  END IF;
+  PERFORM public.sniper_position_cash_reconciliation_refresh(NEW.position_id);
   RETURN NEW;
 END;
 $function$;
@@ -362,7 +363,15 @@ $new$);
     LEFT JOIN cash_flow cf ON cf.position_id = p.id
 $old$;
   IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
-    RAISE EXCEPTION 'dashboard_cash_join_anchor_missing';
+    RAISE EXCEPTION 'dashboard_closed_stats_cash_join_anchor_missing';
+  END IF;
+  v_definition := pg_catalog.replace(v_definition, v_old, '');
+
+  v_old := $old$
+    LEFT JOIN cash_flow cf ON cf.position_id=p.id
+$old$;
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'dashboard_positions_cash_join_anchor_missing';
   END IF;
   v_definition := pg_catalog.replace(v_definition, v_old, '');
 
