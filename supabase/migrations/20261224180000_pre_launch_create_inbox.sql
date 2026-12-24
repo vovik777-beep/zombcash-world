@@ -85,4 +85,54 @@ $function$;
 REVOKE ALL ON FUNCTION public.sniper_pre_launch_create_upsert(text,text,bigint,text,text,text,bigint,jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_create_upsert(text,text,bigint,text,text,text,bigint,jsonb) TO service_role;
 
+
+CREATE OR REPLACE FUNCTION public.sniper_pre_launch_create_pending(p_limit integer DEFAULT 100)
+RETURNS TABLE(mint text, creation_signature text, creation_slot bigint)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+  SELECT e.mint, e.creation_signature, e.creation_slot
+  FROM sniper.pre_launch_create_events e
+  WHERE e.status='observed'
+    AND e.received_at >= clock_timestamp()-interval '10 minutes'
+  ORDER BY e.received_at, e.id
+  LIMIT greatest(1,least(coalesce(p_limit,100),200));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.sniper_pre_launch_create_confirm(
+  p_mint text, p_creation_signature text, p_creation_slot bigint,
+  p_status text, p_confirmation_slot bigint DEFAULT NULL,
+  p_error text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE v_status text;
+BEGIN
+  IF p_status NOT IN ('confirmed','rejected') THEN
+    RAISE EXCEPTION 'invalid_pre_launch_confirmation_status';
+  END IF;
+  IF p_status='confirmed' AND (p_confirmation_slot IS NULL OR p_confirmation_slot <> p_creation_slot) THEN
+    RAISE EXCEPTION 'pre_launch_confirmation_slot_mismatch';
+  END IF;
+  UPDATE sniper.pre_launch_create_events e
+  SET status=p_status,
+      confirmed_at=CASE WHEN p_status='confirmed' THEN clock_timestamp() ELSE NULL END,
+      confirmation_slot=p_confirmation_slot,
+      confirmation_error=left(coalesce(p_error,''),160),
+      updated_at=clock_timestamp()
+  WHERE e.mint=p_mint AND e.creation_signature=p_creation_signature
+    AND e.creation_slot=p_creation_slot AND e.status='observed'
+  RETURNING e.status INTO v_status;
+  RETURN jsonb_build_object('ok',v_status IS NOT NULL,'status',v_status);
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.sniper_pre_launch_create_pending(integer) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sniper_pre_launch_create_confirm(text,text,bigint,text,bigint,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_create_pending(integer) TO service_role;
+GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_create_confirm(text,text,bigint,text,bigint,text) TO service_role;
+
 COMMIT;
