@@ -138,12 +138,22 @@ def test_proven_expiry_defers_batch_and_continues_next_batch():
         assert deferred["bulk"]["status"]=="running"
         assert deferred["bulk"]["nextBatch"]==1
         assert deferred["bulk"]["deferredBatches"]==1
+        assert deferred["bulk"]["deferredAccounts"]==16
+        assert deferred["bulk"]["successfulBatches"]==0
+        assert deferred["bulk"]["waitingBatches"]==0
+        assert deferred["bulk"]["failedBatches"]==1
+        assert deferred["bulk"]["remainingBatches"]==1
         assert len(calls)==1  # The expired signed transaction was never replayed.
         data["mode"]="confirmed"
         next_result=await ns["_rent_bulk_step"](1,{"bulkPlanId":q["bulkPlanId"],"batchIndex":1},None)
         assert next_result["bulk"]["status"]=="complete"
         assert next_result["bulk"]["nextBatch"]==2
         assert next_result["bulk"]["deferredBatches"]==1
+        assert next_result["bulk"]["successfulBatches"]==1
+        assert next_result["bulk"]["successfulAccounts"]==1
+        assert next_result["bulk"]["failedBatches"]==1
+        assert next_result["bulk"]["waitingBatches"]==0
+        assert next_result["bulk"]["remainingBatches"]==0
         assert len(calls)==2
         assert set(calls[0][1]).isdisjoint(set(calls[1][1]))
     asyncio.run(run())
