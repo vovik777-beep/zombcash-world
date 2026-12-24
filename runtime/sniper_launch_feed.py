@@ -588,6 +588,7 @@ def _normalize_launch_event(payload, source="pumpportal"):
         "name": str(payload.get("name") or "")[:96],
         "symbol": str(payload.get("symbol") or "TOKEN")[:24],
         "creator": str(payload.get("traderPublicKey") or payload.get("creator") or "")[:64] or None,
+        "bondingCurve": str(payload.get("bondingCurve") or payload.get("bonding_curve") or "")[:64] or None,
         "uri": str(payload.get("uri") or "")[:512] or None,
         "pool": str(payload.get("pool") or payload.get("poolKey") or "")[:64] or None,
         "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "is_mayhem", "mayhem", "mayhemMode", "mayhem_mode")),
@@ -1877,7 +1878,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 return False
             create = PreLaunchCreate(
                 mint=mint, signature=signature, creation_slot=slot,
-                bonding_curve=str((launch or {}).get("pool") or ""),
+                bonding_curve=str((launch or {}).get("bondingCurve") or ""),
                 creator=str((launch or {}).get("creator") or ""),
             )
             envelope = {
