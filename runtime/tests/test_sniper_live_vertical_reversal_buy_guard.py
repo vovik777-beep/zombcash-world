@@ -2,12 +2,29 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
-from sniper_live_engine import _live_vertical_reversal_guard, process_live_entry_candidates
+from sniper_live_engine import (
+    _live_vertical_reversal_guard,
+    _vertical_guard_candidate_source_details,
+    process_live_entry_candidates,
+)
 
 ZOMBCASH_MINT = "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump"
 
 
 class LiveVerticalReversalBuyGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_candidate_entry_price_and_time_are_attached_to_guard_context(self):
+        row = {
+            "entry_at": "2026-12-24T14:00:00+00:00",
+            "entry_price_sol": "0.00000054",
+            "source_details": {"discovery_source_details": {"telegram:gmgn": {"metrics": {"price_change_5m_pct": 50.81}}}},
+        }
+        details = _vertical_guard_candidate_source_details(row)
+        self.assertEqual(details["_candidate_entry"], {
+            "event_at": row["entry_at"],
+            "price_sol": row["entry_price_sol"],
+        })
+        self.assertEqual(details["discovery_source_details"], row["source_details"]["discovery_source_details"])
+
     async def test_candidate_is_deferred(self):
         request = AsyncMock(return_value=[{"action": "defer_buy"}])
         self.assertEqual(await _live_vertical_reversal_guard(request, "mint-a", source_details={"gmgn_signal":{"metrics":{"price_change_5m_pct":417}}}), "defer_buy")
