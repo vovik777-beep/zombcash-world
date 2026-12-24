@@ -9,19 +9,21 @@ ZOMBCASH_MINT = "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump"
 
 class LiveVerticalReversalBuyGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_candidate_entry_price_and_time_are_sent_to_guard_rpc(self):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
         request = AsyncMock(return_value={"action": "defer_buy"})
         submit = AsyncMock(return_value={"status": "confirmed"})
         row = {
             "telegram_id": 7,
             "mint": "examplepump",
-            "launch_at": "2026-12-24T13:59:00+00:00",
-            "entry_at": "2026-12-24T14:00:00+00:00",
+            "launch_at": now,
+            "entry_at": now,
             "entry_price_sol": "0.00000054",
             "max_trade_sol": 0.002,
             "execution_route": "boost_listing",
             "source_details": {"discovery_source_details": {"telegram:gmgn": {"metrics": {"price_change_5m_pct": 50.81}}}},
         }
-        await process_live_entry_candidates(request, submit_order=submit, prefetched_rows=[row])
+        await process_live_entry_candidates(request, submit_order=submit, include_dex=True, prefetched_rows=[row])
         request.assert_awaited_once()
         self.assertEqual(request.await_args.args[1], "rpc/sniper_live_vertical_reversal_guard")
         details = request.await_args.kwargs["payload"]["p_source_details"]
