@@ -1154,12 +1154,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return False
         return _enqueue_pre_launch_free_feed(pre_launch_free_create_queue, launch, source, FEED_STATE)
 
-    async def pre_launch_free_feed_worker():
-        await _run_pre_launch_free_feed_worker(
-            pre_launch_free_create_queue, _persist_pre_launch_free_feed_create,
-            FEED_STATE, _pre_launch_settings_loader,
-        )
-
     async def pumpdev_trade_worker() -> None:
         """Discover new Pump.fun tokens only while Auto Sniper is enabled; then capture their trades."""
         nonlocal active_pumpdev_ws
@@ -1978,7 +1972,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             name="sniper-pre-launch-entry",
         )
         application["pre_launch_free_feed_task"] = asyncio.create_task(
-            pre_launch_free_feed_worker(), name="sniper-pre-launch-free-feed"
+            _run_pre_launch_free_feed_worker(
+                pre_launch_free_create_queue, _persist_pre_launch_free_feed_create,
+                FEED_STATE, _pre_launch_settings_loader,
+            ),
+            name="sniper-pre-launch-free-feed",
         )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
