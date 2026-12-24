@@ -18,6 +18,8 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 
+from aiohttp import ClientSession, ClientTimeout
+
 from solders.hash import Hash
 from solders.keypair import Keypair
 from solders.message import Message
@@ -28,7 +30,7 @@ from sniper_rent_reclaim import (
     WALLET, MAX_BATCH, MAX_FEE, ReclaimRejected, _accounts, _instructions,
     _verified_account,
 )
-from sniper_wallet_withdrawal import _rpc, TOKEN_PROGRAM, TOKEN_2022_PROGRAM
+from sniper_wallet_withdrawal import _rpc_url, TOKEN_PROGRAM, TOKEN_2022_PROGRAM
 from sniper_wallet_reconciliation import wallet_transaction_delta
 
 log = logging.getLogger("zombcash.wallet_rent")
@@ -41,6 +43,44 @@ SIGNED_EXPIRY_SECONDS = 20 * 60
 _BULK_PLANS = {}
 EXPIRED_ERROR = "expired_signature_absent_accounts_unchanged"
 PLAN_DIR = Path(os.environ.get("SNIPER_RENT_PLAN_DIR", "/data/sniper-rent-plans-v1"))
+
+
+def _rpc_error_detail(body, http_status):
+    """Return bounded, non-secret JSON-RPC error detail for rent diagnostics."""
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        code = error.get("code")
+        message = error.get("message")
+        detail = f"rpc_code={code} rpc_message={message}"
+    elif http_status != 200:
+        detail = f"http_status={http_status}"
+    else:
+        detail = "invalid_jsonrpc_response"
+    return " ".join(str(detail).split())[:240]
+
+
+async def _rent_rpc(method: str, params: list, *, timeout_seconds: int = 12):
+    """Rent-only RPC transport preserving provider errors without exposing URL/keys."""
+    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    timeout = ClientTimeout(total=timeout_seconds, connect=5)
+    try:
+        async with ClientSession(timeout=timeout) as session:
+            async with session.post(_rpc_url(), json=payload) as response:
+                body = await response.json(content_type=None)
+                if response.status != 200 or not isinstance(body, dict) or body.get("error"):
+                    detail = _rpc_error_detail(body, response.status)
+                    raise ReclaimRejected(f"rent_rpc_{method.lower()}_failed:{detail}")
+                if "result" not in body:
+                    raise ReclaimRejected(f"rent_rpc_{method.lower()}_missing_result")
+                return body["result"]
+    except ReclaimRejected:
+        raise
+    except Exception as exc:
+        # Keep the provider/transport exception class and a bounded message.
+        detail = " ".join(str(exc).split())[:180]
+        log.warning("Rent RPC transport failure method=%s type=%s detail=%s",
+                    method, type(exc).__name__, detail)
+        raise ReclaimRejected(f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}") from exc
 
 
 def _plan_path(plan_id):
@@ -246,7 +286,7 @@ def _preview_hash(items, fee):
 
 
 async def _quote_batch(items, wallet_id):
-    recent = await _rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
+    recent = await _rent_rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
     blockhash = Hash.from_string(recent["value"]["blockhash"])
     last_valid_height = recent["value"].get("lastValidBlockHeight")
     if type(last_valid_height) is not int or last_valid_height <= 0:

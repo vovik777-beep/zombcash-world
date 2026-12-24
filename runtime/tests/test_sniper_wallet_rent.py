@@ -124,6 +124,15 @@ class WalletRentSafetyTests(unittest.TestCase):
         changed=[dict(items[0],rent=items[0]["rent"]+1)]
         self.assertNotEqual(rent._preview_hash(items,5000),rent._preview_hash(changed,5000))
 
+    def test_rpc_error_detail_preserves_provider_code_and_message(self):
+        detail = rent._rpc_error_detail(
+            {"error":{"code":-32002,"message":"Transaction simulation failed"}},
+            200)
+        self.assertIn("-32002", detail)
+        self.assertIn("Transaction simulation failed", detail)
+        self.assertEqual(rent._rpc_error_detail({}, 429), "http_status=429")
+        self.assertEqual(rent._rpc_error_detail({"result":None}, 200), "invalid_jsonrpc_response")
+
     def test_send_transaction_ack_must_match_local_signature(self):
         expected = "5" * 64
         self.assertEqual(rent._validate_send_signature(expected, expected), expected)
