@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from typing import Any
 
 
@@ -253,6 +254,61 @@ def _token_amount(entry: dict) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
+@lru_cache(maxsize=32)
+def _pump_user_volume_accumulator_address(wallet_public_key: str) -> str | None:
+    """Derive this wallet's Pump.fun user volume accumulator PDA."""
+    try:
+        from solders.pubkey import Pubkey
+
+        wallet = Pubkey.from_string(wallet_public_key)
+        program = Pubkey.from_string(PUMP_BONDING_PROGRAM_ID)
+        address, _ = Pubkey.find_program_address(
+            [b"user_volume_accumulator", bytes(wallet)],
+            program,
+        )
+        return str(address)
+    except (ImportError, TypeError, ValueError):
+        return None
+
+
+def _pump_pda_rent_state(
+    account_keys: list[str],
+    pre_balances: list[int],
+    post_balances: list[int],
+    wallet_public_key: str,
+) -> dict | None:
+    """Return exact PDA rent delta and remaining lock from transaction metadata.
+
+    Positive delta means rent was locked; negative delta means rent was returned.
+    If the PDA is absent from the transaction, its current locked amount is
+    unknown rather than assumed to be zero.
+    """
+    address = _pump_user_volume_accumulator_address(wallet_public_key)
+    if address is None:
+        return {"address": None, "delta_lamports": 0, "locked_lamports": None}
+    index = None
+    for candidate_index, key in enumerate(account_keys):
+        if key == address:
+            if index is not None:
+                return None
+            index = candidate_index
+    if index is None:
+        return {"address": address, "delta_lamports": 0, "locked_lamports": None}
+    if index >= len(pre_balances) or index >= len(post_balances):
+        return None
+    before, after = pre_balances[index], post_balances[index]
+    if (
+        not isinstance(before, int) or isinstance(before, bool) or before < 0
+        or not isinstance(after, int) or isinstance(after, bool) or after < 0
+    ):
+        return None
+    return {
+        "address": address,
+        "delta_lamports": after - before,
+        "locked_lamports": after,
+    }
+
+
 def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, side: str) -> dict | None:
     """Extract a wallet-owned token delta and SOL trade delta from a confirmed tx.
 
@@ -362,12 +418,24 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     token_accounts_lamport_delta += wsol_lamport_delta - wsol_token_delta_lamports
 
     wallet_delta = post_balances[wallet_index] - pre_balances[wallet_index]
+    pump_pda_rent = _pump_pda_rent_state(
+        account_keys, pre_balances, post_balances, wallet_public_key,
+    )
+    if pump_pda_rent is None:
+        return None
+    # The PDA is a rent-exempt wallet asset, not swap spend or proceeds.
+    # Remove only its observed lamport delta: deposits are not BUY cost, and
+    # rent returned on close is not SELL proceeds. An unchanged PDA remains
+    # visible as locked rent without changing this fill.
     # Native SOL proceeds/spend are reflected in the wallet delta. When a swap
     # settles in wrapped SOL instead, the wallet delta can contain only the
     # network fee while the quote movement lives in the WSOL token balance.
     # Prefer the native-SOL calculation when it has the expected direction;
     # fall back to the confirmed WSOL token delta only when native SOL does not.
-    trade_delta_lamports = wallet_delta + token_accounts_lamport_delta + fee_lamports
+    trade_delta_lamports = (
+        wallet_delta + token_accounts_lamport_delta + fee_lamports
+        + pump_pda_rent["delta_lamports"]
+    )
     if side == "buy" and trade_delta_lamports >= 0 and wsol_token_delta_lamports < 0:
         trade_delta_lamports = wsol_token_delta_lamports
     elif side == "sell" and trade_delta_lamports <= 0 and wsol_token_delta_lamports > 0:
@@ -459,6 +527,10 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
         "feeLamports": fee_lamports,
         "walletNetLamports": wallet_delta,
         "tokenAccountLamportsDelta": token_accounts_lamport_delta,
+        "pumpPdaAddress": pump_pda_rent["address"],
+        "pumpPdaRentDeltaLamports": pump_pda_rent["delta_lamports"],
+        "pumpPdaRentDeltaSol": str(Decimal(pump_pda_rent["delta_lamports"]) / LAMPORTS_PER_SOL),
+        "pumpPdaRentLockedLamports": pump_pda_rent["locked_lamports"],
         "slot": slot,
         "blockTime": block_time,
     }
