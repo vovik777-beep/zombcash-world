@@ -46,14 +46,19 @@ class ShrineMarketWatchdogTests(unittest.TestCase):
                            (-5001, "FutureTimestamp"), (15000, "Fresh15"), (15001, "Late15")]:
             self.assertEqual(shrine_ingress_freshness_key(value), "shrineTrade" + key)
 
-    def test_stale_stream_with_active_subscriptions(self):
-        self.assertTrue(shrine_market_stream_stale(160, 100, 4, 0))
-        self.assertTrue(shrine_market_stream_stale(161, 100, 1, 8))
+    def test_stale_stream_with_four_long_lived_subscriptions(self):
+        self.assertTrue(shrine_market_stream_stale(160, 100, 4))
+        self.assertFalse(shrine_market_stream_stale(160, 100, 3))
 
-    def test_fresh_or_quiet_stream_is_not_reconnected(self):
-        self.assertFalse(shrine_market_stream_stale(159, 100, 50, 50))
-        self.assertFalse(shrine_market_stream_stale(200, 100, 0, 20))
-        self.assertFalse(shrine_market_stream_stale(200, 100, 2, 3))
+    def test_subscription_churn_does_not_mark_quiet_socket_stale(self):
+        # A healthy socket may send many new subscriptions while its current
+        # tokens are quiet; recently-created subscriptions must not trigger a reset.
+        self.assertFalse(shrine_market_stream_stale(160, 100, 0))
+        self.assertFalse(shrine_market_stream_stale(160, 100, 1))
+
+    def test_fresh_or_empty_stream_is_not_reconnected(self):
+        self.assertFalse(shrine_market_stream_stale(159, 100, 4))
+        self.assertFalse(shrine_market_stream_stale(200, 100, 0))
 
 
 class ShrineSubscriptionErrorDiagnosticsTests(unittest.TestCase):
