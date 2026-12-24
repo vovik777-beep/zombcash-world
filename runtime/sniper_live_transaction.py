@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from typing import Any
 
 
@@ -253,6 +254,7 @@ def _token_amount(entry: dict) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
+@lru_cache(maxsize=32)
 def _pump_user_volume_accumulator_address(wallet_public_key: str) -> str | None:
     """Derive this wallet's Pump.fun user volume accumulator PDA."""
     try:
