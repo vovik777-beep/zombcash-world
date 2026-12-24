@@ -45,7 +45,7 @@ def _shrine_record_db_pause(feed_state, count=1):
 
 SHRINE_QUOTE_FAILURE_COOLDOWN = 5.0
 
-SHRINE_SOCKET_SHARDS = 2
+SHRINE_SOCKET_SHARDS = 1
 SHRINE_LAUNCH_CACHE_LIMIT = 2048
 SHRINE_LAUNCH_SUBSCRIPTION_RESERVE = 1
 SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS = 30
@@ -63,7 +63,7 @@ def shrine_market_stream_stale(now, last_fresh_trade, active_count, subscription
 
 
 def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
-    """Stable mint partition: each mint is subscribed on exactly one Shrine socket."""
+    """Route every mint through the single Free-tier Shrine socket."""
     return zlib.crc32(str(mint or "").encode("utf-8")) % max(1, int(shard_count))
 
 
@@ -718,7 +718,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         "shrineTradeLastError": None,
                     })
                     log.info("[Sniper] Shrine free trade stream connected")
-                    # Use the same two free sockets, not a new paid stream. Each
+                    # Use the single Free socket, not a second connection or a paid stream. The
                     # shard consumes only its own launches to learn quote/supply
                     # before the first trade and subscribes without mint lookup.
                     max_active = SHRINE_MAX_ACTIVE_SUBSCRIPTIONS
