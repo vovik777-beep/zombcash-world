@@ -29,7 +29,8 @@ def load_functions():
     tree = ast.parse((ROOT / "sniper_execution.py").read_text())
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in NAMES]
     ns = dict(os=os, time=time, asyncio=asyncio, base64=base64,
-              log=logging.getLogger(__name__), VersionedTransaction=SyntheticTx,\n              ClientSession=None, ClientTimeout=lambda **kwargs: kwargs,
+              log=logging.getLogger(__name__), VersionedTransaction=SyntheticTx,
+              ClientSession=None, ClientTimeout=lambda **kwargs: kwargs,
               _QUICKNODE_COOLDOWN_UNTIL=0., _PROVIDER_COOLDOWN_UNTIL={},
               _PUBLICNODE_RPC="https://solana-rpc.publicnode.com")
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ROOT/"sniper_execution.py"), "exec"), ns)
