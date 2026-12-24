@@ -30,6 +30,9 @@ class VerticalGuardExitWorkerIntegrationTests(unittest.TestCase):
         self.assertIn("vertical_deferred=%s vertical_emergency_exit=%s", ENGINE)
         self.assertIn("vertical_guard_errors=%s", ENGINE)
 
+    def test_vertical_emergency_bypasses_unrelated_stale_mark_probe_budget(self):
+        self.assertIn('if not mark_is_fresh and reason not in {"flash_dump", "vertical_reversal"}:', ENGINE)
+
     def test_exact_zombcash_mint_remains_excluded_from_vertical_guard(self):
         self.assertIn("6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump", ENGINE)
 
