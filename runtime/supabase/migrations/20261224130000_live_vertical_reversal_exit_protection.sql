@@ -17,6 +17,7 @@ DECLARE
        EXISTS (
          WITH mark_tape AS (
            SELECT m.price_sol, m.observed_at, m.id,
+                  row_number() OVER (ORDER BY m.observed_at DESC,m.id DESC) AS rn,
                   lag(m.price_sol,1) OVER (ORDER BY m.observed_at DESC,m.id DESC) AS p1,
                   lag(m.price_sol,2) OVER (ORDER BY m.observed_at DESC,m.id DESC) AS p2,
                   lag(m.price_sol,3) OVER (ORDER BY m.observed_at DESC,m.id DESC) AS p3
@@ -33,7 +34,8 @@ DECLARE
          SELECT 1
            FROM mark_tape latest
            CROSS JOIN mark_stats stats
-          WHERE latest.p3 IS NOT NULL
+          WHERE latest.rn=1
+            AND latest.p3 IS NOT NULL
             AND latest.price_sol<latest.p1
             AND latest.p1<latest.p2
             AND latest.p2<latest.p3
@@ -58,6 +60,7 @@ BEGIN
   v_definition := pg_catalog.replace(v_definition,v_needle,v_insert||v_needle);
 
   IF pg_catalog.strpos(v_definition,'stats.peak_price>=stats.first_price*2.0')=0
+     OR pg_catalog.strpos(v_definition,'latest.rn=1')=0
      OR pg_catalog.strpos(v_definition,'latest.price_sol<latest.p1')=0
      OR pg_catalog.strpos(v_definition,'latest.price_sol<=stats.peak_price*0.9975')=0
      OR pg_catalog.strpos(v_definition,'WHERE flow.sell_sol>=10.0')=0
