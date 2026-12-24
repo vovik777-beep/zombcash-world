@@ -14,7 +14,7 @@ BEGIN
     'sniper.first_launch_buy_candidates()'::regprocedure
   ) INTO v_definition;
 
-  IF pg_catalog.position(v_new IN v_definition) > 0 THEN
+  IF pg_catalog.strpos(v_definition, v_new) > 0 THEN
     -- Already applied (including the direct Production adjustment).
     NULL;
   ELSIF length(v_definition) - length(replace(v_definition, v_old, '')) = length(v_old) THEN
