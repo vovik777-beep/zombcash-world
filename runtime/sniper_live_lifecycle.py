@@ -686,6 +686,8 @@ async def submit_live_order(
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
     entry_reference_price_sol=None,
+    entry_event_at=None,
+    vertical_guard_wake_event: asyncio.Event | None = None,
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
     pre_launch_entry: bool = False,
@@ -1080,6 +1082,67 @@ async def submit_live_order(
                 return await _fail_prepared_order_result(supabase_request, order_id, code)
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
+
+    # Shared last-mile BUY phase guard. This deliberately runs inside the
+    # common Live lifecycle (not in a strategy or provider adapter), after
+    # wallet/route checks and immediately before the durable broadcast claim.
+    # It bypasses the explicitly exempt fixed ZOMBCASH mint, matching the
+    # existing SQL guard contract; every other BUY route is checked here.
+    if side == "buy" and mint != "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
+        guard_details = {}
+        if isinstance(source_attribution, dict):
+            raw_details = source_attribution.get("source_details")
+            if isinstance(raw_details, dict):
+                guard_details = dict(raw_details)
+        if entry_reference_price_sol is not None or entry_event_at is not None:
+            guard_details["_candidate_entry"] = {
+                "event_at": entry_event_at,
+                "price_sol": entry_reference_price_sol,
+            }
+        try:
+            guard_result = await supabase_request(
+                "POST", "rpc/sniper_live_vertical_reversal_guard",
+                payload={"p_mint": mint, "p_source_details": guard_details},
+            )
+            guard_row = guard_result[0] if isinstance(guard_result, list) and guard_result else guard_result
+            if not isinstance(guard_row, dict) or guard_row.get("action") not in {"allow", "defer_buy", "emergency_exit"}:
+                raise LiveExecutionDisabled("vertical_guard_final_check_unavailable")
+            guard_action = str(guard_row.get("action"))
+            guard_reason = str(guard_row.get("reason") or "unspecified")[:100]
+            if guard_action != "allow":
+                if guard_action == "emergency_exit" and isinstance(vertical_guard_wake_event, asyncio.Event):
+                    vertical_guard_wake_event.set()
+                log.warning(
+                    "[Sniper][VerticalGuard] final_buy_block action=%s mint=%s route=%s reason=%s",
+                    guard_action, mint, pool, guard_reason,
+                )
+                await _transition(
+                    supabase_request, order_id, "failed",
+                    error_code=("vertical_guard_emergency_exit:" if guard_action == "emergency_exit" else "vertical_guard_defer_buy:") + guard_reason,
+                )
+                return {
+                    "orderId": order_id, "status": "failed",
+                    "errorCode": "vertical_guard_" + guard_action,
+                }
+            log.info(
+                "[Sniper][VerticalGuard] final_buy_allow mint=%s route=%s",
+                mint, pool,
+            )
+        except LiveExecutionDisabled:
+            raise
+        except Exception as exc:
+            log.warning(
+                "[Sniper][VerticalGuard] final_buy_check_unavailable mint=%s error_type=%s",
+                mint, type(exc).__name__,
+            )
+            await _transition(
+                supabase_request, order_id, "failed",
+                error_code="vertical_guard_final_check_unavailable",
+            )
+            return {
+                "orderId": order_id, "status": "failed",
+                "errorCode": "vertical_guard_final_check_unavailable",
+            }
 
     # Retrieve the Vault secret only after all balance and (for SELL) route
     # preflight checks pass. Never fetch signing material for a rejected order.
