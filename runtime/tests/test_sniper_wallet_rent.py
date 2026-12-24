@@ -1,4 +1,5 @@
 """Safety regressions: no on-chain writes or real keys in tests."""
+import asyncio
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -18,6 +19,18 @@ def row(amount="0", *, state="initialized", mint=None):
 
 
 class WalletRentSafetyTests(unittest.TestCase):
+    def test_public_preview_omits_per_account_inventory(self):
+        response = {"ok": True, "inventory": {
+            "counts": {"total": 1, "safeToClose": 1},
+            "accounts": [{"address": "token-account-secret", "mint": "mint-secret"}],
+            "safeAccounts": [{"address": "token-account-secret"}],
+            "hasUnknown": False}}
+        with patch.object(rent, "_build_close_preview",
+                          new=AsyncMock(return_value=(response, None))):
+            public = asyncio.run(rent.rent_preview(123, AsyncMock()))
+        self.assertIn("counts", public["inventory"])
+        self.assertNotIn("accounts", public["inventory"])
+        self.assertNotIn("safeAccounts", public["inventory"])
     def test_inventory_separates_untracked_and_tracked_token_balances(self):
         empty, mint_empty = row()
         funded, mint_funded = row("250")

@@ -429,6 +429,13 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
 
 async def rent_preview(telegram_id, req):
     response, _ = await _build_close_preview(telegram_id, req, include_bulk=True)
+    # The browser needs aggregate counts and the opaque preview/plan identifiers,
+    # never per-account mint IDs or token-account addresses. Keep detailed
+    # inventory server-side for validation and execution.
+    inventory = response.get("inventory")
+    if isinstance(inventory, dict):
+        inventory.pop("accounts", None)
+        inventory.pop("safeAccounts", None)
     return response
 
 
