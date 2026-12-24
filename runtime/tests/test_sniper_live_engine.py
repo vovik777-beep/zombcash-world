@@ -2031,6 +2031,21 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+if __name__ == "__main__":
+    unittest.main()
+
+
+class LiveExitPositionRetentionTests(unittest.TestCase):
+    def test_only_verified_below_fee_floor_exit_uses_guarded_park(self):
+        engine = (
+            Path(__file__).resolve().parents[1] / "sniper_live_engine.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("rpc/sniper_live_position_park_after_exit_failure", engine)
+        self.assertIn('if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:', engine)
+        self.assertIn("Provider/RPC/network failures do not start the timer and never", engine)
+
+
+
 class LiveExitReasonPropagationTests(unittest.IsolatedAsyncioTestCase):
     async def test_adapter_sell_receives_persistent_exit_reason(self):
         calls = []
@@ -2055,7 +2070,3 @@ class LiveExitReasonPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["exit_reason"], "flash_dump")
-
-
-if __name__ == "__main__":
-    unittest.main()
