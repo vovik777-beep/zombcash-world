@@ -17,8 +17,10 @@ class LiveVerticalReversalExitProtectionTests(unittest.TestCase):
 
     def test_exits_on_three_consecutive_lower_marks_after_small_retrace(self):
         self.assertIn("lag(m.price_sol,3)", MIGRATION)
-        self.assertIn("row_number() OVER (ORDER BY m.observed_at DESC,m.id DESC) AS rn", MIGRATION)
+        self.assertIn("row_number() OVER (ORDER BY m.event_at DESC,m.id DESC) AS rn", MIGRATION)
         self.assertIn("latest.rn=1", MIGRATION)
+        self.assertIn("FROM sniper.token_trades m", MIGRATION)
+        self.assertIn("latest.received_at>=pg_catalog.now()-interval '10 seconds'", MIGRATION)
         self.assertIn("latest.price_sol<latest.p1", MIGRATION)
         self.assertIn("latest.p1<latest.p2", MIGRATION)
         self.assertIn("latest.p2<latest.p3", MIGRATION)
