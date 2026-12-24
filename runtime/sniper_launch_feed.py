@@ -1814,13 +1814,28 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return current if isinstance(current, dict) else {}
 
         async def _pre_launch_create_observed(envelope):
-            # Observation-only handoff for now; never submit BUY from raw Shreds.
-            pending = FEED_STATE.setdefault("_preLaunchCreateEvents", {})
+            # Persist the raw CREATE identity before exposing it to any later worker.
+            # This callback is observation-only; it never submits BUY orders.
             create = envelope["create"]
-            pending[f"{create.mint}:{create.signature}"] = envelope
-            while len(pending) > 512:
-                pending.pop(next(iter(pending)), None)
-            FEED_STATE["preLaunchShredPendingCreates"] = len(pending)
+            attribution = envelope.get("source_attribution") or {}
+            result = await supabase_request(
+                "POST", "rpc/sniper_pre_launch_create_upsert",
+                payload={
+                    "p_mint": create.mint,
+                    "p_creation_signature": create.signature,
+                    "p_creation_slot": create.creation_slot,
+                    "p_bonding_curve": create.bonding_curve or None,
+                    "p_creator": create.creator or None,
+                    "p_event_source": "shredstream",
+                    "p_received_at_ms": envelope.get("received_at_ms"),
+                    "p_attribution": attribution,
+                },
+            )
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                FEED_STATE["preLaunchShredPersistErrors"] = int(FEED_STATE.get("preLaunchShredPersistErrors", 0)) + 1
+                raise RuntimeError("pre_launch_create_persist_failed")
+            FEED_STATE["preLaunchShredPersisted"] = int(FEED_STATE.get("preLaunchShredPersisted", 0)) + 1
+            FEED_STATE["preLaunchShredLastPersistedMint"] = create.mint
 
         application["pre_launch_shredstream_task"] = asyncio.create_task(
             pre_launch_shredstream_worker(
