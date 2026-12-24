@@ -25,7 +25,8 @@ AS $function$
          nullif(n.node->>'observed_at','')::timestamptz,
          nullif(n.node->>'source_message_at','')::timestamptz,
          nullif(n.node->>'timestamp','')::timestamptz
-       ) >= pg_catalog.now()-interval '30 minutes'
+       ) BETWEEN pg_catalog.now()-interval '30 minutes'
+         AND pg_catalog.now()+interval '5 seconds'
     ) AS triggered
   ), candidate_entry AS (
     SELECT
