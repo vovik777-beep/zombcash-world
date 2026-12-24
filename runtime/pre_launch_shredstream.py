@@ -56,6 +56,23 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
         state["preLaunchShredConnected"] = False
 
 
+def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bool:
+    """Technical Pump curve readiness only; deliberately no token-quality scoring."""
+    if not isinstance(curve_state, dict):
+        return False
+    address = str(curve_state.get("address") or "")
+    if not address or (expected_curve and address != expected_curve):
+        return False
+    if curve_state.get("complete") is not False:
+        return False
+    try:
+        token_reserves = int(curve_state.get("real_token_reserves") or 0)
+        quote_reserves = int(curve_state.get("virtual_quote_reserves") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return token_reserves > 0 and quote_reserves > 0
+
+
 async def pre_launch_confirmation_worker(supabase_request, state: dict,
                                            settings_loader=None, *, sleep=asyncio.sleep) -> None:
     """Confirm persisted CREATE signatures; never creates or submits BUY orders."""
@@ -141,14 +158,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     continue
                 curve_state = await _get_pump_curve_state(mint, force_refresh=True)
                 expected_curve = str(row.get("bonding_curve") or "")
-                if (
-                    not isinstance(curve_state, dict)
-                    or not curve_state.get("address")
-                    or (expected_curve and curve_state.get("address") != expected_curve)
-                    or curve_state.get("complete") is not False
-                    or int(curve_state.get("real_token_reserves") or 0) <= 0
-                    or int(curve_state.get("virtual_quote_reserves") or 0) <= 0
-                ):
+                if not pump_curve_execution_ready(curve_state, expected_curve):
                     inconclusive += 1
                     continue
                 result = await supabase_request(
