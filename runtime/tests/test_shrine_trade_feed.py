@@ -723,15 +723,12 @@ if __name__ == "__main__":
 
 
 class ShrineSocketShardingTests(unittest.TestCase):
-    def test_mint_is_stably_assigned_to_one_of_two_socket_shards(self):
-        self.assertEqual(shrine_socket_shard_index(MINT), shrine_socket_shard_index(MINT))
-        self.assertIn(shrine_socket_shard_index(MINT), (0, 1))
-
-    def test_shard_distribution_uses_both_sockets(self):
+    def test_all_mints_are_routed_to_the_single_free_socket(self):
         mints = [
             "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump",
             "7P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump",
             "8P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump",
             "9P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump",
         ]
-        self.assertEqual({shrine_socket_shard_index(mint) for mint in mints}, {0, 1})
+        self.assertEqual({shrine_socket_shard_index(mint) for mint in mints}, {0})
+        self.assertEqual(shrine_socket_shard_index(MINT, shard_count=1), 0)
