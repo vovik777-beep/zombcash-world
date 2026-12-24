@@ -20,9 +20,13 @@ class VerticalReversalInterleavedTicksTests(unittest.TestCase):
         self.assertIn("t.price_sol<t.previous_price", MIGRATION)
         self.assertIn("reversals.down_ticks>=3", MIGRATION)
         self.assertIn("Small BUY", MIGRATION)
+        self.assertIn("grind.gentle_up_ticks>=6", MIGRATION)
+        self.assertIn("fade.fading_ticks>=2", MIGRATION)
+        self.assertIn("upper(coalesce(p.token_symbol,'')) <> 'ZOMBCASH'", MIGRATION)
 
     def test_has_no_minimum_pullback_gate(self):
-        self.assertNotIn("latest.price_sol<=stats.peak_price*0.9975", MIGRATION)
+        updated_block = MIGRATION.split("v_new text := $new$", 1)[1]
+        self.assertNotIn("latest.price_sol<=stats.peak_price*0.9975", updated_block)
 
     def test_preserves_existing_flash_dump_and_ten_percent_drawdown_guards(self):
         self.assertIn("WHERE flow.sell_sol>=10.0", MIGRATION)
