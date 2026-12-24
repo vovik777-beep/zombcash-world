@@ -286,12 +286,14 @@ def _pump_pda_rent_state(
     address = _pump_user_volume_accumulator_address(wallet_public_key)
     if address is None:
         return {"address": None, "delta_lamports": 0, "locked_lamports": None}
-    indexes = [index for index, key in enumerate(account_keys) if key == address]
-    if not indexes:
+    index = None
+    for candidate_index, key in enumerate(account_keys):
+        if key == address:
+            if index is not None:
+                return None
+            index = candidate_index
+    if index is None:
         return {"address": address, "delta_lamports": 0, "locked_lamports": None}
-    if len(indexes) != 1:
-        return None
-    index = indexes[0]
     if index >= len(pre_balances) or index >= len(post_balances):
         return None
     before, after = pre_balances[index], post_balances[index]
