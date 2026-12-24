@@ -37,7 +37,7 @@ def harness():
         "BULK_PLAN_TTL":2700,"_BULK_PLANS":{},"WALLET":owner,"_control":control,"_is_active":lambda _:False,
         "_accounts":accounts,"_verified_account":lambda item,account,burn:None,
         "_quote_batch":quote,"_execute_close_bundle":execute,"rent_status":status}
-    wanted={"_plan_path","_get_plan","_save_plan","_prune_plans","_register_bulk_plan","_bulk_state","_advance_bulk","_rent_bulk_step"}
+    wanted={"_plan_path","_get_plan","_save_plan","_prune_plans","_register_bulk_plan","_bulk_state","_bulk_request_deferrable","_advance_bulk","_rent_bulk_step"}
     nodes=[n for n in ast.parse(SRC.read_text()).body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
     exec(compile(ast.Module(body=nodes,type_ignores=[]),"<mock queue>","exec"),ns)
     return ns,calls,data
