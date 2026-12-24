@@ -1001,16 +1001,16 @@ async def submit_live_order(
 
     if side == "buy":
         try:
-            configured_reserve_sol = float(os.getenv("SNIPER_LIVE_RESERVE_SOL", "0.1"))
+            configured_reserve_sol = float(os.getenv("SNIPER_LIVE_RESERVE_SOL", "0.05"))
         except (TypeError, ValueError):
             configured_reserve_sol = -1
         if not math.isfinite(configured_reserve_sol) or not 0 <= configured_reserve_sol <= 1:
             return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_reserve_configuration")
         # Hard floor: never allow environment configuration to reduce the
-        # operator's 0.1 SOL safety reserve. Check balance after accounting
+        # operator's 0.05 SOL safety reserve. Check balance after accounting
         # for this BUY amount and execution fee; SELL exits keep their own
         # minimal fee-only requirement below.
-        reserve_sol = max(0.1, configured_reserve_sol)
+        reserve_sol = max(0.05, configured_reserve_sol)
         required_sol = numeric_amount + execution_fee + reserve_sol
     else:
         # Sells still need native SOL for the network fee and priority fee.
