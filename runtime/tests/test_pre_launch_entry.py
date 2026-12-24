@@ -1,6 +1,8 @@
 import unittest
 from types import SimpleNamespace
 
+from pre_launch_shredstream import pump_curve_execution_ready
+
 from pre_launch_entry import (
     PreLaunchCreate,
     build_source_attribution,
@@ -50,6 +52,20 @@ class PreLaunchEntryTests(unittest.TestCase):
             candidate = dict(base)
             candidate[key] = False if isinstance(candidate[key], bool) else ""
             self.assertFalse(technical_execution_ready(**candidate), key)
+
+    def test_curve_readiness_is_technical_and_fail_closed(self):
+        ready = {
+            "address": "Curve111",
+            "complete": False,
+            "real_token_reserves": 10,
+            "virtual_quote_reserves": 20,
+        }
+        self.assertTrue(pump_curve_execution_ready(ready, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready(ready, "DifferentCurve"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "complete": True}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "real_token_reserves": 0}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "virtual_quote_reserves": 0}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready(None, "Curve111"))
 
     def test_attribution_carries_creation_identity_and_unknown_block0_cost(self):
         create = parse_pre_launch_create(event())
