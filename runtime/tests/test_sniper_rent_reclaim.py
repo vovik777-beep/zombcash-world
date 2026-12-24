@@ -45,6 +45,26 @@ class ReclaimTests(unittest.TestCase):
         with self.assertRaises(ReclaimRejected):_verified_account(item,account,burn=False)
 
 class AsyncReclaimTests(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_account_recheck_uses_shared_rpc_pool(self):
+        from sniper_rent_reclaim import _accounts
+        item, account = fixture()
+        expected = {"value": [account]}
+        with patch("sniper_execution._solana_rpc_call",
+                   new=AsyncMock(return_value=expected)) as rpc:
+            result = await _accounts([item])
+        self.assertEqual(result, [account])
+        rpc.assert_awaited_once()
+        self.assertEqual(rpc.call_args.args[0], "getMultipleAccounts")
+
+    async def test_batch_account_recheck_fails_closed_when_rpc_pool_exhausted(self):
+        from sniper_rent_reclaim import _accounts
+        item, _ = fixture()
+        with patch("sniper_execution._solana_rpc_call",
+                   new=AsyncMock(side_effect=RuntimeError("provider pool exhausted"))):
+            with self.assertRaisesRegex(ReclaimRejected,
+                                        "rent_account_snapshot_rpc_unavailable"):
+                await _accounts([item])
+
     async def test_protected_position_never_fetches_signer(self):
         item,_=fixture()
         batch={"batch_no":1,"kind":"close","items":[item]}

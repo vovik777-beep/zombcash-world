@@ -177,7 +177,22 @@ def _instructions(items: list[dict], *, burn: bool) -> list[Instruction]:
 
 
 async def _accounts(items):
-    result=await _rpc("getMultipleAccounts",[[i["address"] for i in items],{"encoding":"jsonParsed","commitment":"confirmed"}])
+    # This is the second, per-batch account verification used immediately
+    # before signing. Keep it on the same resilient read-only RPC pool as the
+    # Rent preview; do not fall back to the legacy single-provider withdrawal RPC.
+    try:
+        from sniper_execution import _solana_rpc_call
+        result = await _solana_rpc_call(
+            "getMultipleAccounts",
+            [[i["address"] for i in items],
+             {"encoding": "jsonParsed", "commitment": "confirmed"}],
+        )
+    except Exception as exc:
+        log.warning("Rent account recheck RPC exhausted type=%s",
+                    type(exc).__name__)
+        raise ReclaimRejected(
+            "rent_account_snapshot_rpc_unavailable:" + type(exc).__name__
+        ) from exc
     values=result.get("value") if isinstance(result,dict) else None
     if not isinstance(values,list) or len(values)!=len(items):
         raise ReclaimRejected("account_snapshot_unavailable")
