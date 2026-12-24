@@ -41,7 +41,7 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_select_live_entry_candidates", "process_live_entry_candidates",
             "LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS", "_LIVE_DB_HEALTH_CACHE",
             "_LIVE_DB_HEALTH_INFLIGHT", "_LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS",
-            "_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS", "get_live_database_health", "_live_vertical_reversal_guard",
+            "_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS", "get_live_database_health",
         }, {"_live_vertical_reversal_guard": allow_vertical_guard, "submit_live_order": unused, "is_pumpfun_mint": lambda _: True, "log": logging.getLogger(__name__)})
         now = datetime.now(timezone.utc)
         self.row = {"telegram_id": 1, "mint": "examplepump", "launch_at": (now-timedelta(seconds=5)).isoformat(),
