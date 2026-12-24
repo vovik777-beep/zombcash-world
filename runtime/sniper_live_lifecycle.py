@@ -219,12 +219,27 @@ def _entry_fill_price_drift_bps(reference_price_sol, fill):
 async def _apply_confirmed_fill(
     supabase_request, *, order_id, telegram_id, wallet_id, wallet_public_key,
     mint, side, signature, chain_slot, transaction_fetcher,
-    entry_reference_price_sol=None,
+    entry_reference_price_sol=None, creation_slot=None,
 ):
     transaction = await transaction_fetcher(signature)
     if not transaction:
         return False
-    fill = extract_live_fill(transaction, wallet_public_key=wallet_public_key, mint=mint, side=side)
+    if creation_slot is None:
+        try:
+            order_source = await supabase_request(
+                "POST", "rpc/sniper_live_order_source_attribution_get",
+                payload={"p_order_id": order_id},
+            )
+            if isinstance(order_source, dict):
+                candidate_slot = order_source.get("creation_slot")
+                if isinstance(candidate_slot, int) and not isinstance(candidate_slot, bool) and candidate_slot >= 0:
+                    creation_slot = candidate_slot
+        except Exception:
+            creation_slot = None
+    fill = extract_live_fill(
+        transaction, wallet_public_key=wallet_public_key, mint=mint,
+        side=side, creation_slot=creation_slot,
+    )
     if not fill:
         reason = _fill_rejection_reason(
             transaction, wallet_public_key=wallet_public_key, mint=mint, side=side,
@@ -1189,6 +1204,7 @@ async def submit_live_order(
                 mint=mint, side=side, signature=signature, chain_slot=slot,
                 transaction_fetcher=transaction_fetcher,
                 entry_reference_price_sol=entry_reference_price_sol,
+                creation_slot=(source_attribution or {}).get("creation_slot") if isinstance(source_attribution, dict) else None,
             )
         except Exception as exc:
             log.warning("Confirmed Live fill not yet applied (%s)", type(exc).__name__)
