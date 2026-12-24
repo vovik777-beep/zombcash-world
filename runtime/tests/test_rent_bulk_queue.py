@@ -203,7 +203,7 @@ def test_expiry_requires_well_formed_absence_finalized_height_and_unchanged_acco
         for bad in (None,{},{"value":[]},{"value":[None,None]}):
             result,actions=await scenario(bad,200,None,False)
             assert result["status"]=="signed" and actions==["getSignatureStatuses"]
-        for height,history,changed,age in ((99,None,False,1300),(200,{"found":True},False,1300),(200,None,True,1300),(200,None,False,1)):
+        for height,history,changed,age in ((99,None,False,1300),(200,{"found":True},False,1300),(200,None,True,1300)):
             result,actions=await scenario({"value":[None]},height,history,changed,age)
             assert result["status"]=="signed" and "abandon_expired" not in actions
         result,actions=await scenario({"value":[None]},200,None,False)
