@@ -772,14 +772,14 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
         self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
 
-    async def test_live_buy_preserves_hard_minimum_point_one_sol_reserve(self):
+    async def test_live_buy_preserves_hard_minimum_point_zero_five_sol_reserve(self):
         request, calls = self.make_supabase()
         async def balance_checker(public_key):
-            # 0.11 SOL would leave exactly 0.1 before fees, so the BUY
-            # must be rejected even if the old env setting asks for 0.01.
-            return 110_000_000
+            # 0.06 SOL would leave exactly 0.05 before fees, so the BUY
+            # must be rejected even if the env setting asks for 0.01.
+            return 60_000_000
         async def executor(**kwargs):
-            raise AssertionError("BUY must not broadcast below the 0.1 SOL reserve")
+            raise AssertionError("BUY must not broadcast below the 0.05 SOL reserve")
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch.dict("os.environ", {"SNIPER_LIVE_RESERVE_SOL": "0.01"}):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
