@@ -689,6 +689,7 @@ async def submit_live_order(
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
     pre_launch_entry: bool = False,
+    exit_reason: str | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -898,6 +899,32 @@ async def submit_live_order(
             "signature": prepared.get("signature"),
             "reused": True,
         }
+
+    if side == "sell":
+        allowed_exit_reasons = {
+            "stop", "take_profit", "profit_lock", "take_profit_stage_1",
+            "take_profit_stage_2", "trailing_profit_exit", "flash_dump",
+            "stagnant", "dex_stagnant", "expired_unknown_sell_recovery",
+            "manual", "parked_recovery", "unspecified",
+        }
+        normalized_exit_reason = str(exit_reason or "unspecified").strip().lower()
+        if normalized_exit_reason not in allowed_exit_reasons:
+            return await _fail_prepared_order_result(
+                supabase_request, order_id, "invalid_live_exit_reason"
+            )
+        try:
+            stored_exit_reason = await supabase_request(
+                "POST", "rpc/sniper_live_order_set_exit_reason",
+                payload={"p_order_id": order_id, "p_exit_reason": normalized_exit_reason},
+            )
+            if stored_exit_reason is not True:
+                return await _fail_prepared_order_result(
+                    supabase_request, order_id, "live_exit_reason_persist_failed"
+                )
+        except Exception:
+            return await _fail_prepared_order_result(
+                supabase_request, order_id, "live_exit_reason_persist_failed"
+            )
 
     if side == "buy" and isinstance(source_attribution, dict):
         raw_keys = source_attribution.get("source_keys")
