@@ -1782,10 +1782,20 @@ async def process_live_exit_positions(
         if not position_mint or position_mint == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
             continue
         try:
-            guard_rows = await supabase_request(
-                "POST", "rpc/sniper_live_vertical_reversal_guard",
-                payload={"p_mint": position_mint, "p_source_details": {}},
-            )
+            priority_context = getattr(supabase_request, "priority_context", None)
+            if callable(priority_context):
+                # Guard reads belong to the SELL lane: do not let background
+                # polling or BUY traffic queue ahead of emergency evaluation.
+                async with priority_context("sell"):
+                    guard_rows = await supabase_request(
+                        "POST", "rpc/sniper_live_vertical_reversal_guard",
+                        payload={"p_mint": position_mint, "p_source_details": {}},
+                    )
+            else:
+                guard_rows = await supabase_request(
+                    "POST", "rpc/sniper_live_vertical_reversal_guard",
+                    payload={"p_mint": position_mint, "p_source_details": {}},
+                )
             guard_row = guard_rows[0] if isinstance(guard_rows, list) and guard_rows else guard_rows
             if isinstance(guard_row, dict) and guard_row.get("action") == "emergency_exit":
                 vertical_emergency_mints.add(position_mint)
