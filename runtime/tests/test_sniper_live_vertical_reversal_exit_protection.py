@@ -22,7 +22,8 @@ class VerticalReversalInterleavedTicksTests(unittest.TestCase):
         self.assertIn("Small BUY", MIGRATION)
         self.assertIn("grind.gentle_up_ticks>=6", MIGRATION)
         self.assertIn("fade.fading_ticks>=2", MIGRATION)
-        self.assertIn("p.mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump'", MIGRATION)
+        updated_block = MIGRATION.split("v_new text := $new$", 1)[1].split("$new$;", 1)[0]
+        self.assertIn("p.mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump'", updated_block)
 
     def test_has_no_minimum_pullback_gate(self):
         updated_block = MIGRATION.split("v_new text := $new$", 1)[1].split("$new$;", 1)[0]
