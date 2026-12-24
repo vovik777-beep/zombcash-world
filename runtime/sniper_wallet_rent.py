@@ -588,11 +588,22 @@ async def _reconcile(telegram_id, req, row):
 
 
 async def rent_status(telegram_id, req):
-    db = await _control(req, telegram_id, "status")
+    try:
+        db = await _control(req, telegram_id, "status")
+    except Exception as exc:
+        log.warning("Rent status ledger lookup failed error_type=%s",
+                    type(exc).__name__)
+        raise ReclaimRejected(
+            "rent_status_ledger_unavailable:" + type(exc).__name__) from exc
     row = db.get("request")
     try:
         status = await _reconcile(telegram_id, req, row) if isinstance(row, dict) else None
-    except Exception:
+    except Exception as exc:
+        log.warning("Rent status reconciliation failed request_id=%s error_type=%s",
+                    str(row.get("request_id", ""))[:64] if isinstance(row, dict) else "none",
+                    type(exc).__name__)
+        # Status remains readable even when the optional on-chain reconciliation
+        # is temporarily unavailable; never convert that into a fake expiry.
         status = _public_status(row)
     return {"ok": True, "request": status}
 
