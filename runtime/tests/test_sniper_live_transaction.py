@@ -478,6 +478,24 @@ class LiveTransactionFillTests(unittest.TestCase):
         })
         self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
+    def test_pre_launch_block0_transfer_is_included_in_confirmed_sol_cost(self):
+        tx = make_tx(side="buy")
+        # Model an additional 0.01 SOL protocol transfer in the same confirmed
+        # transaction (e.g. Block0 surcharge). It is reflected in the wallet's
+        # actual lamport delta, not added later from a guessed percentage.
+        tx["meta"]["postBalances"][0] -= 10_000_000
+        fill = extract_live_fill(
+            tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=123,
+        )
+        self.assertIsNotNone(fill)
+        self.assertTrue(fill["block0Applicable"])
+        self.assertEqual(Decimal(fill["solAmount"]), Decimal("1.01"))
+        self.assertEqual(fill["block0FeeSol"], None)
+        self.assertEqual(
+            fill["block0FeeStatus"],
+            "included_in_confirmed_trade_cost_not_separately_decoded",
+        )
+
     def test_pre_launch_block0_is_identified_from_confirmed_slot(self):
         tx = make_tx(side="buy")
         fill = extract_live_fill(
