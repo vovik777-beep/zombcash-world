@@ -2507,9 +2507,10 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     mint, queue_latency_ms if queue_latency_ms is not None else -1,
                     int((time.monotonic() - started) * 1000),
                 )
-                # The helper acquires sync priority contexts itself. Async context
-                # factories need one explicit awaited lease; never wrap a sync lease
-                # around the helper (that used to acquire the same lease twice).
+                # Sync priority contexts are acquired inside the helper. Async
+                # context factories are acquired here because the helper deliberately
+                # supports only synchronous factories. This guarantees one lease per
+                # candidate processing operation without nested acquisition.
                 priority_context = getattr(supabase_request, "priority_context", None)
                 if callable(priority_context) and inspect.iscoroutinefunction(priority_context):
                     async with await priority_context("buy"):
