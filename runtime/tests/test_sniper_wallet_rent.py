@@ -58,6 +58,28 @@ class WalletRentSafetyTests(unittest.TestCase):
         self.assertFalse(inventory["accounts"][2]["safeToClose"])
         self.assertEqual(len(inventory["safeAccounts"]), 1)
 
+    def test_untracked_empty_mint_can_be_reclaimed_without_trade_position(self):
+        empty, mint = row()
+        candidates = rent._untracked_mints_from_snapshot([{"value":[empty]}], set())
+        items = rent._safe_items([{"value":[empty]}], candidates)
+        inventory = rent._account_inventory(
+            [{"value":[empty]}], candidates, set(), safe_items=items)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["mint"], mint)
+        self.assertTrue(inventory["accounts"][0]["safeToClose"])
+        self.assertEqual(inventory["accounts"][0]["bucket"], "SAFE TO CLOSE")
+        self.assertEqual(inventory["counts"]["untracked"], 0)
+
+    def test_untracked_nonempty_mint_is_never_reclaimable(self):
+        funded, mint = row("1")
+        candidates = rent._untracked_mints_from_snapshot([{"value":[funded]}], set())
+        items = rent._safe_items([{"value":[funded]}], candidates)
+        inventory = rent._account_inventory(
+            [{"value":[funded]}], candidates, set(), safe_items=items)
+        self.assertEqual(items, [])
+        self.assertFalse(inventory["accounts"][0]["safeToClose"])
+        self.assertEqual(inventory["accounts"][0]["bucket"], "UNTRACKED NON-SOL ASSETS")
+
     def test_inventory_marks_malformed_account_unknown(self):
         inventory = rent._account_inventory([{"value":[{}]}], set(), set())
         self.assertTrue(inventory["hasUnknown"])

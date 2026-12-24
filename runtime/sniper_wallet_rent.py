@@ -214,6 +214,32 @@ def _safe_items(results, eligible):
                   key=lambda item: (-item["rent"], item["mint"], item["address"]))
 
 
+def _untracked_mints_from_snapshot(results, tracked_mints):
+    """Allow empty untracked mints into close-only verification, never into trades.
+
+    _safe_items still requires one canonical, initialized, zero-balance ATA
+    and blocks a mint if any sibling account is non-empty or unsupported.
+    """
+    tracked = set(tracked_mints)
+    candidates = set()
+    for result in results:
+        values = result.get("value") if isinstance(result, dict) else None
+        if not isinstance(values, list):
+            raise ReclaimRejected("token_account_snapshot_unavailable")
+        for row in values:
+            try:
+                info = row["account"]["data"]["parsed"]["info"]
+                mint = info["mint"]
+                amount = info["tokenAmount"]["amount"]
+            except (KeyError, TypeError, AttributeError) as exc:
+                raise ReclaimRejected("token_account_snapshot_incomplete") from exc
+            if not isinstance(mint, str) or not isinstance(amount, str) or not amount.isdigit():
+                raise ReclaimRejected("token_account_snapshot_incomplete")
+            if mint not in tracked:
+                candidates.add(mint)
+    return candidates
+
+
 def _preview_hash(items, fee):
     return hashlib.sha256(json.dumps({"wallet": WALLET, "items": items, "fee": fee},
                                      sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -382,10 +408,14 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
                          for row in ledger_rows
                          if isinstance(row, dict) and isinstance(row.get("mint"), str)}
     try:
-        all_items = _safe_items(results, set(eligible))
-        # The inventory marks an address safe only when it appears in this
-        # independently verified close-only candidate set.
-        inventory = _account_inventory(results, eligible, tracked_mints,
+        # Mints absent from every trade position are not fabricated into
+        # the trade ledger. Their zero-balance token accounts may still be
+        # reclaimed after the same canonical ATA / owner / program / duplicate
+        # checks. Any non-zero or sibling account blocks that mint in _safe_items.
+        reclaim_eligible = set(eligible) | _untracked_mints_from_snapshot(results, tracked_mints)
+        all_items = _safe_items(results, reclaim_eligible)
+        # Only exact addresses accepted by the close-only verifier become safe.
+        inventory = _account_inventory(results, reclaim_eligible, tracked_mints,
                                        safe_items=all_items,
                                        position_statuses=position_statuses)
         # Count only accounts that passed the exact same canonical-ATA and
