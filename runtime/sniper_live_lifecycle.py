@@ -1083,9 +1083,35 @@ async def submit_live_order(
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
 
+    # Retrieve the Vault secret only after all balance and (for SELL) route
+    # preflight checks pass. Never fetch signing material for a rejected order.
+    secret = await supabase_request(
+        "POST",
+        "rpc/sniper_live_order_wallet_secret",
+        payload={"p_order_id": order_id},
+    )
+    if not isinstance(secret, str) or not secret:
+        # Do not mark an order failed if another worker already claimed it.
+        return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
+
+    # This durable transition is the retry lock. Do not call the executor unless
+    # the database has acknowledged that the order entered broadcasting.
+    try:
+        await _transition(supabase_request, order_id, "broadcasting")
+    except Exception:
+        secret = None
+        raise
+
+    # A different in-flight DB request may have tripped the circuit while
+    # the durable claim was being acknowledged. Leave the claim for the
+    # reconciler; never sign/broadcast while the database is unavailable.
+    if not getattr(supabase_request, "db_available", lambda: True)():
+        secret = None
+        return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
+
     # Shared last-mile BUY phase guard. This deliberately runs inside the
     # common Live lifecycle (not in a strategy or provider adapter), after
-    # wallet/route checks and immediately before the durable broadcast claim.
+    # wallet/route checks and immediately before provider execution/broadcast.
     # It bypasses the explicitly exempt fixed ZOMBCASH mint, matching the
     # existing SQL guard contract; every other BUY route is checked here.
     if side == "buy" and mint != "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
@@ -1116,6 +1142,7 @@ async def submit_live_order(
                     "[Sniper][VerticalGuard] final_buy_block action=%s mint=%s route=%s reason=%s",
                     guard_action, mint, pool, guard_reason,
                 )
+                secret = None
                 await _transition(
                     supabase_request, order_id, "failed",
                     error_code=("vertical_guard_emergency_exit:" if guard_action == "emergency_exit" else "vertical_guard_defer_buy:") + guard_reason,
@@ -1133,6 +1160,7 @@ async def submit_live_order(
                 "[Sniper][VerticalGuard] final_buy_check_unavailable mint=%s error_type=%s",
                 mint, type(exc).__name__,
             )
+            secret = None
             try:
                 await _transition(
                     supabase_request, order_id, "failed",
@@ -1147,32 +1175,6 @@ async def submit_live_order(
                 "orderId": order_id, "status": "failed",
                 "errorCode": "vertical_guard_final_check_unavailable",
             }
-
-    # Retrieve the Vault secret only after all balance and (for SELL) route
-    # preflight checks pass. Never fetch signing material for a rejected order.
-    secret = await supabase_request(
-        "POST",
-        "rpc/sniper_live_order_wallet_secret",
-        payload={"p_order_id": order_id},
-    )
-    if not isinstance(secret, str) or not secret:
-        # Do not mark an order failed if another worker already claimed it.
-        return await _fail_prepared_order_result(supabase_request, order_id, "wallet_secret_unavailable")
-
-    # This durable transition is the retry lock. Do not call the executor unless
-    # the database has acknowledged that the order entered broadcasting.
-    try:
-        await _transition(supabase_request, order_id, "broadcasting")
-    except Exception:
-        secret = None
-        raise
-
-    # A different in-flight DB request may have tripped the circuit while
-    # the durable claim was being acknowledged. Leave the claim for the
-    # reconciler; never sign/broadcast while the database is unavailable.
-    if not getattr(supabase_request, "db_available", lambda: True)():
-        secret = None
-        return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
 
     requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
     try:
