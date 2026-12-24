@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
+from pre_launch_shredstream import pre_launch_shredstream_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker
@@ -1807,6 +1808,26 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_launch_feed_task"] = asyncio.create_task(worker())
         application["sniper_discovery_source_settings_task"] = asyncio.create_task(
             discovery_source_settings_worker(supabase_request, FEED_STATE)
+        )
+        async def _pre_launch_settings_loader():
+            current = FEED_STATE.get("discoverySourceSettings")
+            return current if isinstance(current, dict) else {}
+
+        async def _pre_launch_create_observed(envelope):
+            # Observation-only handoff for now; never submit BUY from raw Shreds.
+            pending = FEED_STATE.setdefault("_preLaunchCreateEvents", {})
+            create = envelope["create"]
+            pending[f"{create.mint}:{create.signature}"] = envelope
+            while len(pending) > 512:
+                pending.pop(next(iter(pending)), None)
+            FEED_STATE["preLaunchShredPendingCreates"] = len(pending)
+
+        application["pre_launch_shredstream_task"] = asyncio.create_task(
+            pre_launch_shredstream_worker(
+                _pre_launch_settings_loader, FEED_STATE,
+                on_create=_pre_launch_create_observed,
+            ),
+            name="sniper-pre-launch-shredstream",
         )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
