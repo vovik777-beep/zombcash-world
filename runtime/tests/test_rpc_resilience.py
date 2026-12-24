@@ -131,6 +131,15 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('live_entry_worker(supabase_request, FEED_STATE, launch_enabled)',source)
         self.assertIn('live_exit_worker(supabase_request, FEED_STATE)',source)
 
+    def test_paid_read_providers_are_never_broadcast(self):
+        send = self.ns["_rpc_providers"](broadcast=True)
+        read = self.ns["_rpc_providers"]()
+        read_names = [item[2] for item in read]
+        send_names = [item[2] for item in send]
+        self.assertEqual(read_names[:3], ["alchemy", "solanatracker", "onfinality"])
+        for provider in ("alchemy", "solanatracker", "onfinality"):
+            self.assertNotIn(provider, send_names)
+
 
 if __name__ == "__main__":
     unittest.main()
