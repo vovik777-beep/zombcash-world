@@ -726,11 +726,22 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
 
 
 def _bulk_state(plan, status, *, error=None, request=None):
+    total_batches = len(plan["batches"])
+    deferred = plan.get("deferred", [])
+    deferred_accounts = sum(int(item.get("accountCount", 0)) for item in deferred)
+    waiting_batches = 1 if plan.get("pending_id") else 0
+    failed_batches = len(deferred) + (1 if plan.get("blocked") and not waiting_batches else 0)
+    successful_batches = max(0, int(plan["index"]) - len(deferred))
+    remaining_batches = max(0, total_batches - int(plan["index"]) - waiting_batches)
     return {"ok":status in ("running","complete","retry"),"bulk":{
-        "status":status,"nextBatch":plan["index"],"totalBatches":len(plan["batches"]),
-        "confirmedAccounts":plan["confirmed"],"totalAccounts":plan["accounts"],
+        "status":status,"nextBatch":plan["index"],"totalBatches":total_batches,
+        "confirmedAccounts":plan["confirmed"],"successfulBatches":successful_batches,
+        "successfulAccounts":plan["confirmed"],"waitingBatches":waiting_batches,
+        "failedBatches":failed_batches,"deferredBatches":len(deferred),
+        "deferredAccounts":deferred_accounts,"remainingBatches":remaining_batches,
+        "totalAccounts":plan["accounts"],
         "netLamports":plan["net"],"feeLamports":plan["fee"],"grossLamports":plan["gross"],
-        "error":error,"deferredBatches":len(plan.get("deferred", [])),"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
+        "error":error,"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
 
 
 def _advance_bulk(plan, request):
@@ -796,6 +807,7 @@ async def _rent_bulk_step(telegram_id, body, req):
                 plan.setdefault("deferred", []).append({
                     "batchIndex": plan["index"],
                     "requestId": plan["pending_id"],
+                    "accountCount": len(plan["batches"][plan["index"]]),
                     "reason": request.get("error"),
                 })
                 plan["last"] = request
@@ -852,6 +864,7 @@ async def _rent_bulk_step(telegram_id, body, req):
             plan.setdefault("deferred", []).append({
                 "batchIndex": plan["index"],
                 "requestId": request_id,
+                "accountCount": len(plan["batches"][plan["index"]]),
                 "reason": request.get("error"),
             })
             plan["last"] = request
