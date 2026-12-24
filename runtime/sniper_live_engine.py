@@ -292,13 +292,13 @@ def clear_mayhem_refusals(user: int) -> None:
             _MAYHEM_REFUSALS.pop(key, None)
 
 
-async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=None) -> str:
+async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=None, source_details=None) -> str:
     """Return allow/defer_buy/emergency_exit from the bounded tape-risk RPC."""
     if str(mint) == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
         return "allow"
     result = await supabase_request(
         "POST", "rpc/sniper_live_vertical_reversal_guard",
-        payload={"p_mint": str(mint)},
+        payload={"p_mint": str(mint), "p_source_details": source_details if isinstance(source_details, dict) else {}},
     )
     row = result[0] if isinstance(result, list) and result else result
     action = str(row.get("action") or "defer_buy") if isinstance(row, dict) else "defer_buy"
@@ -451,7 +451,7 @@ async def process_live_entry_candidates(
                         )
                         LP_GUARD.record_entry_skip(LP_UNLOCKED)
                         continue
-            vertical_action = await _live_vertical_reversal_guard(supabase_request, mint, live_state)
+            vertical_action = await _live_vertical_reversal_guard(supabase_request, mint, live_state, row.get("source_details"))
             if vertical_action == "defer_buy":
                 vertical_deferred += 1
                 log.warning("[Sniper][VerticalGuard] DEFER BUY mint=%s reason=post_spike_reversal", mint)
