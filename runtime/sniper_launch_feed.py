@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
-from pre_launch_shredstream import pre_launch_shredstream_worker
+from pre_launch_shredstream import pre_launch_shredstream_worker, pre_launch_confirmation_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker
@@ -1843,6 +1843,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 on_create=_pre_launch_create_observed,
             ),
             name="sniper-pre-launch-shredstream",
+        )
+        application["pre_launch_confirmation_task"] = asyncio.create_task(
+            pre_launch_confirmation_worker(supabase_request, FEED_STATE),
+            name="sniper-pre-launch-confirmation",
         )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
