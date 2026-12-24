@@ -40,7 +40,8 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.environment = patch.dict(os.environ, {"HELIUS_RPC_URL":"https://helius.invalid",
             "QUICKNODE_RPC_URL":"https://quicknode.invalid", "QUICKNODE_AUTH_TOKEN":"test",
-            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid",\n            "ALCHEMY_SOLANA_RPC_URL":"https://alchemy.invalid",
+            "PUBLICNODE_SOLANA_RPC_URL":"https://publicnode.invalid",
+            "ALCHEMY_SOLANA_RPC_URL":"https://alchemy.invalid",
             "CHAINSTACK_SOLANA_RPC_URL":"https://chainstack.invalid",
             "SOLANATRACKER_SOLANA_RPC_URL":"https://solanatracker.invalid",
             "ONFINALITY_SOLANA_RPC_URL":"https://onfinality.invalid"}, clear=True)
