@@ -14,7 +14,11 @@ ALTER TABLE sniper.positions
   ADD COLUMN IF NOT EXISTS wallet_cash_sell_credit_sol numeric,
   ADD COLUMN IF NOT EXISTS wallet_cash_net_sol numeric,
   ADD COLUMN IF NOT EXISTS wallet_cash_pnl_pct numeric,
-  ADD COLUMN IF NOT EXISTS wallet_cash_reconciled_at timestamptz;
+  ADD COLUMN IF NOT EXISTS wallet_cash_reconciled_at timestamptz,
+  ADD COLUMN IF NOT EXISTS history_token_name text,
+  ADD COLUMN IF NOT EXISTS history_token_symbol text,
+  ADD COLUMN IF NOT EXISTS history_entry_strategy text,
+  ADD COLUMN IF NOT EXISTS history_dex_idle_exit_seconds integer;
 
 CREATE OR REPLACE FUNCTION public.sniper_position_cash_reconciliation_refresh(
   p_position_id uuid
@@ -52,6 +56,10 @@ BEGIN
     v_fill_count, v_matched_count, v_buy_count, v_sell_count, v_quote_count,
     v_buy_debit_sol, v_sell_credit_sol, v_net_sol
   FROM sniper.live_order_fills f
+  JOIN sniper.positions pos
+    ON pos.id = f.position_id
+   AND pos.telegram_id = f.telegram_id
+   AND pos.wallet_id = f.wallet_id
   LEFT JOIN sniper.live_orders o
     ON o.id = f.order_id
    AND o.telegram_id = f.telegram_id
@@ -190,6 +198,10 @@ BEGIN
   FOR v_position_id IN
     SELECT DISTINCT f.position_id
     FROM sniper.live_order_fills f
+    JOIN sniper.positions p
+      ON p.id = f.position_id
+     AND p.telegram_id = f.telegram_id
+     AND p.wallet_id = f.wallet_id
     WHERE f.order_id = v_order_id
   LOOP
     PERFORM public.sniper_position_cash_reconciliation_refresh(v_position_id);
@@ -219,6 +231,10 @@ BEGIN
     FOR v_position_id IN
       SELECT DISTINCT f.position_id
       FROM sniper.live_order_fills f
+      JOIN sniper.positions p
+        ON p.id = f.position_id
+       AND p.telegram_id = f.telegram_id
+       AND p.wallet_id = f.wallet_id
       LEFT JOIN sniper.live_orders o
         ON o.id = f.order_id
        AND o.telegram_id = f.telegram_id
@@ -241,6 +257,10 @@ BEGIN
     FOR v_position_id IN
       SELECT DISTINCT f.position_id
       FROM sniper.live_order_fills f
+      JOIN sniper.positions p
+        ON p.id = f.position_id
+       AND p.telegram_id = f.telegram_id
+       AND p.wallet_id = f.wallet_id
       LEFT JOIN sniper.live_orders o
         ON o.id = f.order_id
        AND o.telegram_id = f.telegram_id
@@ -299,6 +319,119 @@ CREATE TRIGGER sniper_position_cash_reconciliation_wallet_tx
   FOR EACH ROW
   EXECUTE FUNCTION public.sniper_position_cash_reconciliation_wallet_tx_trigger();
 
+-- Persist display metadata that the old History RPC enriched at read time.
+-- Refresh it only on writes; History itself remains a table projection.
+CREATE OR REPLACE FUNCTION public.sniper_position_history_metadata_refresh(p_position_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $history_metadata$
+BEGIN
+  UPDATE sniper.positions p
+     SET history_token_name = (
+           SELECT coalesce(l.token_name, l.token_symbol) FROM sniper.launches l
+           WHERE l.mint = p.mint ORDER BY l.event_at DESC NULLS LAST LIMIT 1
+         ),
+         history_token_symbol = (
+           SELECT l.token_symbol FROM sniper.launches l
+           WHERE l.mint = p.mint ORDER BY l.event_at DESC NULLS LAST LIMIT 1
+         ),
+         history_entry_strategy = CASE
+           WHEN p.source_attribution ->> 'execution_route' = 'jupiter' THEN 'dex'
+           WHEN p.source_attribution ->> 'execution_route' = 'pump' THEN 'pump'
+           WHEN p.source_attribution ->> 'execution_route' = 'boost_listing' THEN 'boost_listing'
+           WHEN EXISTS (SELECT 1 FROM sniper.dex_entry_orders dr
+                        WHERE dr.order_id = p.entry_order_id AND dr.telegram_id = p.telegram_id) THEN 'dex'
+           ELSE NULL
+         END,
+         history_dex_idle_exit_seconds = CASE
+           WHEN EXISTS (SELECT 1 FROM sniper.dex_entry_orders dr
+                        WHERE dr.order_id = p.entry_order_id AND dr.telegram_id = p.telegram_id)
+           THEN (SELECT coalesce(ds.idle_exit_seconds, 60)
+                 FROM sniper.dex_live_settings ds WHERE ds.telegram_id = p.telegram_id)
+           ELSE NULL
+         END
+   WHERE p.id = p_position_id;
+END;
+$history_metadata$;
+
+REVOKE ALL ON FUNCTION public.sniper_position_history_metadata_refresh(uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_position_history_metadata_refresh(uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.sniper_position_history_metadata_position_trigger()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
+AS $function$
+BEGIN
+  PERFORM public.sniper_position_history_metadata_refresh(NEW.id);
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.sniper_position_history_metadata_dex_trigger()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
+AS $function$
+DECLARE
+  v_order_id uuid;
+  v_telegram_id bigint;
+  v_position_id uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    v_order_id := OLD.order_id; v_telegram_id := OLD.telegram_id;
+  ELSE
+    v_order_id := NEW.order_id; v_telegram_id := NEW.telegram_id;
+  END IF;
+  FOR v_position_id IN
+    SELECT p.id FROM sniper.positions p
+    WHERE p.entry_order_id = v_order_id AND p.telegram_id = v_telegram_id
+  LOOP
+    PERFORM public.sniper_position_history_metadata_refresh(v_position_id);
+  END LOOP;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.sniper_position_history_metadata_launch_trigger()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
+AS $function$
+DECLARE
+  v_mint text;
+  v_position_id uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN v_mint := OLD.mint; ELSE v_mint := NEW.mint; END IF;
+  FOR v_position_id IN SELECT p.id FROM sniper.positions p WHERE p.mint = v_mint
+  LOOP
+    PERFORM public.sniper_position_history_metadata_refresh(v_position_id);
+  END LOOP;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.sniper_position_history_metadata_position_trigger()
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sniper_position_history_metadata_dex_trigger()
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sniper_position_history_metadata_launch_trigger()
+  FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS sniper_position_history_metadata_position ON sniper.positions;
+CREATE TRIGGER sniper_position_history_metadata_position
+  AFTER INSERT OR UPDATE OF mint, entry_order_id, source_attribution ON sniper.positions
+  FOR EACH ROW EXECUTE FUNCTION public.sniper_position_history_metadata_position_trigger();
+
+DROP TRIGGER IF EXISTS sniper_position_history_metadata_dex_entry ON sniper.dex_entry_orders;
+CREATE TRIGGER sniper_position_history_metadata_dex_entry
+  AFTER INSERT OR UPDATE OR DELETE ON sniper.dex_entry_orders
+  FOR EACH ROW EXECUTE FUNCTION public.sniper_position_history_metadata_dex_trigger();
+
+DROP TRIGGER IF EXISTS sniper_position_history_metadata_launch ON sniper.launches;
+CREATE TRIGGER sniper_position_history_metadata_launch
+  AFTER INSERT OR UPDATE OF token_name, token_symbol OR DELETE ON sniper.launches
+  FOR EACH ROW EXECUTE FUNCTION public.sniper_position_history_metadata_launch_trigger();
+
 -- One-time backfill: calculate once during migration, not during Dashboard or
 -- History reads. All positions are included so older closed trades remain exact.
 WITH cash AS (
@@ -313,6 +446,10 @@ WITH cash AS (
     coalesce(sum(wt.net_lamports::numeric) FILTER (WHERE f.side = 'sell'), 0) / 1000000000 AS sell_credit_sol,
     coalesce(sum(wt.net_lamports::numeric), 0) / 1000000000 AS net_sol
   FROM sniper.live_order_fills f
+  JOIN sniper.positions pos
+    ON pos.id = f.position_id
+   AND pos.telegram_id = f.telegram_id
+   AND pos.wallet_id = f.wallet_id
   LEFT JOIN sniper.live_orders o
     ON o.id = f.order_id
    AND o.telegram_id = f.telegram_id
@@ -359,6 +496,16 @@ UPDATE sniper.positions p
 UPDATE sniper.positions
    SET wallet_cash_reconciled_at = pg_catalog.now()
  WHERE wallet_cash_reconciled_at IS NULL;
+
+DO $history_metadata_backfill$
+DECLARE
+  v_position_id uuid;
+BEGIN
+  FOR v_position_id IN SELECT id FROM sniper.positions LOOP
+    PERFORM public.sniper_position_history_metadata_refresh(v_position_id);
+  END LOOP;
+END;
+$history_metadata_backfill$;
 
 -- Replace only the repeated wallet-cash CTE and its consumers in the existing
 -- snapshot. Quote-receipt accounting and all other snapshot fields stay intact.
@@ -455,10 +602,16 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path TO ''
 AS $history$
-WITH page_rows AS MATERIALIZED (
+WITH wallet AS (
+  SELECT w.id FROM sniper.wallets w
+  WHERE w.telegram_id = p_telegram_id AND w.chain = 'solana' AND w.status = 'active'
+  ORDER BY w.created_at DESC LIMIT 1
+),
+page_rows AS MATERIALIZED (
   SELECT p.*,
          coalesce(p.closed_at, p.opened_at) AS sort_at
   FROM sniper.positions p
+  JOIN wallet w ON w.id = p.wallet_id
   WHERE p.telegram_id = p_telegram_id
     AND p.status = 'closed'
     AND (
@@ -480,18 +633,19 @@ page_items AS (
     pg_catalog.jsonb_build_object(
       'id', p.id,
       'mint', p.mint,
-      'symbol', coalesce(p.token_symbol, ''),
-      'name', coalesce(p.token_symbol, p.mint),
+      'symbol', coalesce(p.token_symbol, p.history_token_symbol, ''),
+      'name', coalesce(p.history_token_name, p.token_symbol, p.mint),
       'status', p.status,
       'entryPrice', p.entry_price,
       'sourceAttribution', coalesce(p.source_attribution, '{}'::jsonb),
-      'entryStrategy', CASE
+      'entryStrategy', coalesce(p.history_entry_strategy, CASE
         WHEN p.source_attribution ->> 'execution_route' = 'jupiter' THEN 'dex'
         WHEN p.source_attribution ->> 'execution_route' = 'pump' THEN 'pump'
         WHEN p.source_attribution ->> 'execution_route' = 'boost_listing' THEN 'boost_listing'
         ELSE NULL
-      END,
+      END),
       'lastMovementAt', p.last_movement_at,
+      'dexIdleExitSeconds', p.history_dex_idle_exit_seconds,
       'quantity', p.quantity,
       'investedSol', p.invested_sol,
       'initialInvestedSol', p.initial_invested_sol,
