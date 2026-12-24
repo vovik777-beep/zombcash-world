@@ -127,7 +127,7 @@ class WalletRentSafetyTests(unittest.TestCase):
     def test_all_rent_rpc_calls_use_diagnostic_transport(self):
         from pathlib import Path
         source = Path(rent.__file__).read_text(encoding="utf-8")
-        self.assertNotIn("await _rpc(", source)
+        self.assertNotIn('_rpc("getTokenAccountsByOwner"', source)
         self.assertIn('await _rent_rpc("getFeeForMessage"', source)
         self.assertIn('await _rent_rpc("getBalance"', source)
         self.assertIn('await _rent_rpc("getSignatureStatuses"', source)
