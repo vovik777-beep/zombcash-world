@@ -24,6 +24,48 @@ from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, 
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
 
+
+PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 256
+PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS = 5.0
+
+def _enqueue_pre_launch_free_feed(queue, launch, source, state):
+    mint = str((launch or {}).get("mint") or "").strip()
+    signature = str((launch or {}).get("signature") or "").strip()
+    if not mint or not signature:
+        state["preLaunchFreeFeedMissingIdentity"] = int(state.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
+        return False
+    try:
+        queue.put_nowait((dict(launch), str(source)))
+    except asyncio.QueueFull:
+        state["preLaunchFreeFeedQueueDrops"] = int(state.get("preLaunchFreeFeedQueueDrops", 0)) + 1
+        state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+        return False
+    state["preLaunchFreeFeedQueued"] = int(state.get("preLaunchFreeFeedQueued", 0)) + 1
+    state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+    return True
+
+async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loader):
+    while True:
+        item = await queue.get()
+        try:
+            settings = await settings_loader()
+            branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+            if not isinstance(branch, dict) or branch.get("enabled") is not True:
+                state["preLaunchFreeFeedDisabledDrops"] = int(state.get("preLaunchFreeFeedDisabledDrops", 0)) + 1
+                continue
+            launch, source = item
+            await asyncio.wait_for(handler(launch, source), timeout=PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS)
+            state["preLaunchFreeFeedHandled"] = int(state.get("preLaunchFreeFeedHandled", 0)) + 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state["preLaunchFreeFeedWorkerErrors"] = int(state.get("preLaunchFreeFeedWorkerErrors", 0)) + 1
+            state["preLaunchFreeFeedLastError"] = type(exc).__name__
+            log.warning("[Sniper][PreLaunch] isolated CREATE worker failed (%s)", type(exc).__name__)
+        finally:
+            queue.task_done()
+            state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -705,6 +747,7 @@ def _normalize_pumpportal_trade_event(payload):
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
+    pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
     shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(2)]
     # Dedicated high-priority DEX queue: DEX signals must not be dropped behind
     # a burst of Pump launch notifications.
@@ -1052,12 +1095,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE.update({"connected": False, "lastError": None})
             log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
 
-    async def _pre_launch_free_feed_create(launch, source):
-        """Bridge existing free CREATE feeds into the verified Pre-Launch inbox."""
-        settings = FEED_STATE.get("discoverySourceSettings")
-        branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
-        if not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True:
-            return False
+    async def _persist_pre_launch_free_feed_create(launch, source):
+        """Persist a free-feed CREATE; called only by isolated queue worker."""
         mint = str((launch or {}).get("mint") or "").strip()
         signature = str((launch or {}).get("signature") or "").strip()
         if not mint or not signature:
@@ -1107,6 +1146,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         FEED_STATE["preLaunchFreeFeedCreatesSeen"] = int(FEED_STATE.get("preLaunchFreeFeedCreatesSeen", 0)) + 1
         FEED_STATE["preLaunchFreeFeedLastSource"] = source
         return True
+
+    def _pre_launch_free_feed_create(launch, source):
+        settings = FEED_STATE.get("discoverySourceSettings")
+        branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+        if not isinstance(branch, dict) or branch.get("enabled") is not True:
+            return False
+        return _enqueue_pre_launch_free_feed(pre_launch_free_create_queue, launch, source, FEED_STATE)
 
     async def pumpdev_trade_worker() -> None:
         """Discover new Pump.fun tokens only while Auto Sniper is enabled; then capture their trades."""
@@ -1260,11 +1306,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if event.get("txType") == "create":
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     if launch:
-                                        try:
-                                            await _pre_launch_free_feed_create(launch, "pumpdev")
-                                        except Exception as exc:
-                                            FEED_STATE["preLaunchFreeFeedLastError"] = type(exc).__name__
-                                            log.warning("[Sniper] Pre-Launch PumpDev fallback capture failed (%s)", type(exc).__name__)
+                                        _pre_launch_free_feed_create(launch, "pumpdev")
                                     mint = str(event.get("mint") or "").strip()
                                     if capture.enabled and not capture.register_launch(launch):
                                         continue
@@ -1364,11 +1406,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if tx_type == "create_pool":
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     if launch:
-                                        try:
-                                            await _pre_launch_free_feed_create(launch, "pumpdev")
-                                        except Exception as exc:
-                                            FEED_STATE["preLaunchFreeFeedLastError"] = type(exc).__name__
-                                            log.warning("[Sniper][PreLaunch] PumpDev CREATE_POOL bridge failed (%s)", type(exc).__name__)
+                                        _pre_launch_free_feed_create(launch, "pumpdev")
                                     log.info("[Sniper] PumpDev lifecycle event routed to Pre-Launch only txType=%s mint=%s",
                                              tx_type, str(event.get("mint") or "")[:64])
                                     continue
@@ -1598,11 +1636,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 launch = _normalize_launch_event(payload, source="pumpportal")
                                 if not launch:
                                     continue
-                                try:
-                                    await _pre_launch_free_feed_create(launch, "pumpportal")
-                                except Exception as exc:
-                                    FEED_STATE["preLaunchFreeFeedLastError"] = type(exc).__name__
-                                    log.warning("[Sniper] Pre-Launch PumpPortal fallback capture failed (%s)", type(exc).__name__)
+                                _pre_launch_free_feed_create(launch, "pumpportal")
                                 mint = launch["mint"]
                                 if capture.enabled and not capture.register_launch(launch):
                                     continue
@@ -1937,6 +1971,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             ),
             name="sniper-pre-launch-entry",
         )
+        application["pre_launch_free_feed_task"] = asyncio.create_task(
+            _run_pre_launch_free_feed_worker(
+                pre_launch_free_create_queue, _persist_pre_launch_free_feed_create,
+                FEED_STATE, _pre_launch_settings_loader,
+            ),
+            name="sniper-pre-launch-free-feed",
+        )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         else:
@@ -2037,6 +2078,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         pre_launch_shred_task = application.get("pre_launch_shredstream_task")
         pre_launch_confirmation_task = application.get("pre_launch_confirmation_task")
         pre_launch_entry_task = application.get("pre_launch_entry_task")
+        pre_launch_free_feed_task = application.get("pre_launch_free_feed_task")
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -2065,7 +2107,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         await _cancel_and_await_tasks((
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
             first_buy_task, first_launch_entry_task, pre_launch_shred_task,
-            pre_launch_confirmation_task, pre_launch_entry_task,
+            pre_launch_confirmation_task, pre_launch_entry_task, pre_launch_free_feed_task,
             position_subscription_task, trade_batch_task, launch_batch_task,
             task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,

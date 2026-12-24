@@ -23,6 +23,8 @@ from sniper_launch_feed import (
     _safe_number,
     _dexscreener_pair_activity,
     _mark_first_launch_persisted,
+    _enqueue_pre_launch_free_feed,
+    _run_pre_launch_free_feed_worker,
 )
 
 
@@ -579,3 +581,56 @@ class FirstLaunchEventWakeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_handler_does_not_block_other_event_loop_tasks(self):
+        queue = asyncio.Queue(maxsize=2)
+        state = {}
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        async def slow_handler(launch, source):
+            entered.set()
+            await release.wait()
+        async def settings():
+            return {"pre_launch_entry": {"enabled": True}}
+        started = asyncio.get_running_loop().time()
+        self.assertTrue(_enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "sig"}, "pumpdev", state))
+        self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
+        worker = asyncio.create_task(_run_pre_launch_free_feed_worker(queue, slow_handler, state, settings))
+        await asyncio.wait_for(entered.wait(), 0.2)
+        unrelated_task_progress = asyncio.Event()
+        async def unrelated_task():
+            unrelated_task_progress.set()
+        await asyncio.wait_for(unrelated_task(), 0.05)
+        self.assertTrue(unrelated_task_progress.is_set())
+        worker.cancel()
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+
+    async def test_queue_full_is_nonblocking_and_counted(self):
+        queue = asyncio.Queue(maxsize=1)
+        queue.put_nowait(({}, "occupied"))
+        state = {}
+        started = asyncio.get_running_loop().time()
+        accepted = _enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "sig"}, "pumpportal", state)
+        self.assertFalse(accepted)
+        self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
+        self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 1)
+
+    async def test_disabled_branch_drops_without_calling_handler(self):
+        queue = asyncio.Queue()
+        queue.put_nowait(({"mint": MINT, "signature": "sig"}, "pumpdev"))
+        state = {}
+        called = []
+        async def handler(*args):
+            called.append(args)
+        async def settings():
+            return {"pre_launch_entry": {"enabled": False}}
+        worker = asyncio.create_task(_run_pre_launch_free_feed_worker(queue, handler, state, settings))
+        await asyncio.wait_for(queue.join(), 0.2)
+        worker.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+        self.assertEqual(called, [])
+        self.assertEqual(state["preLaunchFreeFeedDisabledDrops"], 1)
