@@ -47,7 +47,9 @@ $old$;
        -- post-entry price within 60 seconds, exit when downward price ticks
        -- repeatedly appear among the latest six price changes. Small BUY
        -- ticks may be interleaved; three or more lower ticks are sufficient.
-       -- No minimum pullback from the peak is required.
+       -- No minimum pullback from the peak is required. A gentle post-spike grind
+       -- is also watched: six small upticks in the prior nine transitions followed
+       -- by at least two non-rising newest transitions signal fading momentum.
        EXISTS (
          WITH mark_tape AS (
            SELECT m.price_sol, m.event_at, m.received_at, m.id,
@@ -67,16 +69,36 @@ $old$;
            SELECT count(*) FILTER (WHERE t.price_sol<t.previous_price) AS down_ticks
              FROM mark_tape t
             WHERE t.rn<=6 AND t.previous_price IS NOT NULL
+         ),
+         grind_context AS (
+           -- A slow, orderly climb after the explosive leg: older ticks trend
+           -- upward in small increments, then the newest ticks lose that slope.
+           SELECT count(*) FILTER (
+                    WHERE t.price_sol>t.previous_price
+                      AND (t.price_sol/t.previous_price-1.0)<=0.015
+                  ) AS gentle_up_ticks
+             FROM mark_tape t
+            WHERE t.rn BETWEEN 4 AND 12 AND t.previous_price IS NOT NULL
+         ),
+         grind_fade AS (
+           SELECT count(*) FILTER (WHERE t.price_sol<=t.previous_price) AS fading_ticks
+             FROM mark_tape t
+            WHERE t.rn<=3 AND t.previous_price IS NOT NULL
          )
          SELECT 1
            FROM mark_tape latest
            CROSS JOIN mark_stats stats
            CROSS JOIN recent_reversals reversals
+           CROSS JOIN grind_context grind
+           CROSS JOIN grind_fade fade
           WHERE latest.rn=1
             AND latest.received_at>=pg_catalog.now()-interval '10 seconds'
             AND stats.first_price>0
             AND stats.peak_price>=stats.first_price*2.0
-            AND reversals.down_ticks>=3
+            AND (
+              reversals.down_ticks>=3
+              OR (grind.gentle_up_ticks>=6 AND fade.fading_ticks>=2)
+            )
        )
 $new$;
 BEGIN
