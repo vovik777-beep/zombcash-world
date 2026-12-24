@@ -176,4 +176,137 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public.sniper_live_vertical_reversal_guard(text,jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_vertical_reversal_guard(text,jsonb) TO service_role;
+CREATE OR REPLACE FUNCTION public.sniper_live_flash_dump_mints()
+ RETURNS TABLE(mint text)
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+  SELECT DISTINCT p.mint
+    FROM sniper.positions p
+   WHERE p.status='open' AND p.quantity>0
+     AND (       -- Broad dump: only post-entry sells materially exceed post-entry buys.
+       -- Earlier sell pressure belongs to entry qualification, not an exit signal.
+       EXISTS (
+         SELECT 1
+           FROM (
+             SELECT coalesce(sum(t.sol_amount) FILTER (WHERE t.side='sell'),0) sell_sol,
+                    coalesce(sum(t.sol_amount) FILTER (WHERE t.side='buy'),0) buy_sol
+               FROM sniper.token_trades t
+              WHERE t.mint=p.mint
+                AND t.event_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '15 seconds'),pg_catalog.now()-interval '15 seconds')
+                AND t.event_at<=pg_catalog.now()
+                AND t.received_at>=pg_catalog.now()-interval '20 seconds'
+           ) flow
+          WHERE flow.sell_sol>=10.0
+       )
+       OR
+
+       -- Vertical-move reversal guard: after a >=100% rise from the first
+       -- post-entry price within 60 seconds, exit when downward price ticks
+       -- repeatedly appear among the latest six price changes. Small BUY
+       -- ticks may be interleaved; three or more lower ticks are sufficient.
+       -- No minimum pullback from the peak is required. A gentle post-spike grind
+       -- is also watched: six small upticks in the prior nine transitions followed
+       -- by at least two non-rising newest transitions signal fading momentum.
+       EXISTS (
+         WITH mark_tape AS (
+           SELECT m.price_sol, m.event_at, m.received_at, m.id,
+                  row_number() OVER (ORDER BY m.event_at DESC,m.id DESC) AS rn,
+                  lag(m.price_sol,1) OVER (ORDER BY m.event_at DESC,m.id DESC) AS previous_price
+             FROM (
+               SELECT t.price_sol,t.event_at,t.received_at,t.id
+                 FROM sniper.token_trades t
+                WHERE t.mint=p.mint AND t.side IN ('buy','sell') AND t.price_sol>0
+                  AND t.event_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '60 seconds'),pg_catalog.now()-interval '60 seconds')
+                  AND t.event_at<=pg_catalog.now()
+               UNION ALL
+               SELECT lm.price_sol,lm.observed_at AS event_at,lm.observed_at AS received_at,
+                      (extract(epoch FROM lm.observed_at)*1000000)::bigint AS id
+                 FROM sniper.live_position_price_marks lm
+                WHERE lm.mint=p.mint
+                  AND lm.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '60 seconds'),pg_catalog.now()-interval '60 seconds')
+                  AND lm.observed_at<=pg_catalog.now()
+             ) m
+         ),
+         mark_stats AS (
+           SELECT (array_agg(m.price_sol ORDER BY m.event_at ASC,m.id ASC))[1] AS first_price,
+                  max(m.price_sol) AS peak_price
+             FROM mark_tape m
+         ),
+         recent_reversals AS (
+           SELECT count(*) FILTER (WHERE t.price_sol<t.previous_price) AS down_ticks
+             FROM mark_tape t
+            WHERE t.rn<=6 AND t.previous_price IS NOT NULL
+         ),
+         grind_context AS (
+           -- A slow, orderly climb after the explosive leg: older ticks trend
+           -- upward in small increments, then the newest ticks lose that slope.
+           SELECT count(*) FILTER (
+                    WHERE t.price_sol>t.previous_price
+                      AND (t.price_sol/t.previous_price-1.0)<=0.015
+                  ) AS gentle_up_ticks
+             FROM mark_tape t
+            WHERE t.rn BETWEEN 4 AND 12 AND t.previous_price IS NOT NULL
+         ),
+         grind_fade AS (
+           SELECT count(*) FILTER (WHERE t.price_sol<=t.previous_price) AS fading_ticks
+             FROM mark_tape t
+            WHERE t.rn<=3 AND t.previous_price IS NOT NULL
+         )
+         SELECT 1
+           FROM mark_tape latest
+           CROSS JOIN mark_stats stats
+           CROSS JOIN recent_reversals reversals
+           CROSS JOIN grind_context grind
+           CROSS JOIN grind_fade fade
+          WHERE latest.rn=1
+            AND p.mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump'
+            AND latest.received_at>=pg_catalog.now()-interval '10 seconds'
+            AND stats.first_price>0
+            AND stats.peak_price>=stats.first_price*2.0
+            AND (
+              reversals.down_ticks>=3
+              OR (grind.gentle_up_ticks>=6 AND fade.fading_ticks>=2)
+            )
+       )
+       OR
+       -- Existing fast mark-based drawdown guard, anchored after entry.
+       EXISTS (
+         SELECT 1
+           FROM LATERAL (
+             SELECT m.price_sol
+               FROM (
+                 SELECT m.price_sol,m.observed_at FROM sniper.paper_price_marks m
+                  WHERE m.mint=p.mint AND m.price_sol>0
+                    AND m.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '15 seconds'),pg_catalog.now()-interval '15 seconds')
+                    AND m.observed_at<=pg_catalog.now()
+                 UNION ALL
+                 SELECT lm.price_sol,lm.observed_at FROM sniper.live_position_price_marks lm
+                  WHERE lm.mint=p.mint AND lm.price_sol>0
+                    AND lm.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '15 seconds'),pg_catalog.now()-interval '15 seconds')
+                    AND lm.observed_at<=pg_catalog.now()
+               ) m
+              ORDER BY m.observed_at DESC LIMIT 1
+           ) current_mark
+          WHERE current_mark.price_sol <= (
+            SELECT max(m.price_sol)*0.90
+              FROM (
+                SELECT m.price_sol,m.observed_at FROM sniper.paper_price_marks m
+                 WHERE m.mint=p.mint AND m.price_sol>0
+                   AND m.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '15 seconds'),pg_catalog.now()-interval '15 seconds')
+                   AND m.observed_at<=pg_catalog.now()
+                UNION ALL
+                SELECT lm.price_sol,lm.observed_at FROM sniper.live_position_price_marks lm
+                 WHERE lm.mint=p.mint AND lm.price_sol>0
+                   AND lm.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '15 seconds'),pg_catalog.now()-interval '15 seconds')
+                   AND lm.observed_at<=pg_catalog.now()
+              ) m
+          )
+       )
+     );
+$function$
+
+REVOKE ALL ON FUNCTION public.sniper_live_flash_dump_mints() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_live_flash_dump_mints() TO service_role;
 COMMIT;
