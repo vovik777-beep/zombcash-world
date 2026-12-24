@@ -18,7 +18,8 @@ from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
-from sniper_execution import live_buy_enabled, live_execution_enabled
+from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status
+from pre_launch_entry import PreLaunchCreate, build_source_attribution
 from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
@@ -1201,6 +1202,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     continue
                                 if event.get("txType") == "create":
                                     launch = _normalize_launch_event(event, source="pumpdev")
+                                    if launch:
+                                        try:
+                                            await _pre_launch_free_feed_create(launch, "pumpdev")
+                                        except Exception as exc:
+                                            FEED_STATE["preLaunchFreeFeedLastError"] = type(exc).__name__
+                                            log.warning("[Sniper] Pre-Launch PumpDev fallback capture failed (%s)", type(exc).__name__)
                                     mint = str(event.get("mint") or "").strip()
                                     if capture.enabled and not capture.register_launch(launch):
                                         continue
@@ -1523,6 +1530,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 launch = _normalize_launch_event(payload, source="pumpportal")
                                 if not launch:
                                     continue
+                                try:
+                                    await _pre_launch_free_feed_create(launch, "pumpportal")
+                                except Exception as exc:
+                                    FEED_STATE["preLaunchFreeFeedLastError"] = type(exc).__name__
+                                    log.warning("[Sniper] Pre-Launch PumpPortal fallback capture failed (%s)", type(exc).__name__)
                                 mint = launch["mint"]
                                 if capture.enabled and not capture.register_launch(launch):
                                     continue
@@ -1826,7 +1838,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "p_creation_slot": create.creation_slot,
                     "p_bonding_curve": create.bonding_curve or None,
                     "p_creator": create.creator or None,
-                    "p_event_source": "shredstream",
+                    "p_event_source": str(attribution.get("event_source") or "shredstream"),
                     "p_received_at_ms": envelope.get("received_at_ms"),
                     "p_attribution": attribution,
                 },
@@ -1836,6 +1848,47 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 raise RuntimeError("pre_launch_create_persist_failed")
             FEED_STATE["preLaunchShredPersisted"] = int(FEED_STATE.get("preLaunchShredPersisted", 0)) + 1
             FEED_STATE["preLaunchShredLastPersistedMint"] = create.mint
+
+
+        async def _pre_launch_free_feed_create(launch, source):
+            """Bridge existing free CREATE feeds into the verified Pre-Launch inbox."""
+            settings = await _pre_launch_settings_loader()
+            branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+            if not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True:
+                return False
+            mint = str((launch or {}).get("mint") or "").strip()
+            signature = str((launch or {}).get("signature") or "").strip()
+            if not mint or not signature:
+                FEED_STATE["preLaunchFreeFeedMissingIdentity"] = int(FEED_STATE.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
+                return False
+            status = None
+            for attempt in range(4):
+                try:
+                    status = await fetch_signature_status(signature)
+                except Exception:
+                    status = None
+                if isinstance(status, dict) and status.get("confirmationStatus") in {"confirmed", "finalized"}:
+                    break
+                if attempt < 3:
+                    await asyncio.sleep(0.35)
+            slot = status.get("slot") if isinstance(status, dict) else None
+            if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0:
+                FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
+                return False
+            create = PreLaunchCreate(
+                mint=mint, signature=signature, creation_slot=slot,
+                bonding_curve=str((launch or {}).get("pool") or ""),
+                creator=str((launch or {}).get("creator") or ""),
+            )
+            envelope = {
+                "create": create,
+                "received_at_ms": int(time.time() * 1000),
+                "source_attribution": build_source_attribution(create, event_source=source),
+            }
+            await _pre_launch_create_observed(envelope)
+            FEED_STATE["preLaunchFreeFeedCreatesSeen"] = int(FEED_STATE.get("preLaunchFreeFeedCreatesSeen", 0)) + 1
+            FEED_STATE["preLaunchFreeFeedLastSource"] = source
+            return True
 
         application["pre_launch_shredstream_task"] = asyncio.create_task(
             pre_launch_shredstream_worker(

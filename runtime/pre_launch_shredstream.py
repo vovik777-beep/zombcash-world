@@ -257,13 +257,13 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 if not token:
                     missing.append("PUMP_SHREDSTREAM_TOKEN")
                 state["preLaunchShredConnected"] = False
-                state["preLaunchShredStatus"] = "missing_credentials"
+                state["preLaunchShredStatus"] = "awaiting_free_feed_fallback"
                 state["preLaunchShredMissingEnv"] = missing
                 if state.get("_preLaunchShredMissingLogged") != tuple(missing):
-                    log.error("[Sniper] Pre-Launch ShredStream missing env: %s", ",".join(missing))
+                    log.info("[Sniper] Raw ShredStream credentials absent; using existing free CREATE feeds (PumpDev/PumpPortal)")
                     state["_preLaunchShredMissingLogged"] = tuple(missing)
                 if time.monotonic() - last_health_log >= 30:
-                    log.error("[Sniper] Pre-Launch ShredStream health status=missing_credentials missing=%s settings_status=%s",
+                    log.info("[Sniper] Pre-Launch health status=awaiting_free_feed_fallback missing_raw_shred_credentials=%s settings_status=%s",
                               ",".join(missing), state.get("discoverySourceSettingsStatus", "unknown"))
                     last_health_log = time.monotonic()
                 await asyncio.sleep(10)
