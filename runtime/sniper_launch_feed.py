@@ -15,7 +15,7 @@ from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from pre_launch_shredstream import pre_launch_shredstream_worker, pre_launch_confirmation_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
-from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker
+from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
@@ -1847,6 +1847,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["pre_launch_confirmation_task"] = asyncio.create_task(
             pre_launch_confirmation_worker(supabase_request, FEED_STATE, _pre_launch_settings_loader),
             name="sniper-pre-launch-confirmation",
+        )
+        application["pre_launch_entry_task"] = asyncio.create_task(
+            pre_launch_entry_worker(
+                supabase_request, FEED_STATE, _pre_launch_settings_loader,
+            ),
+            name="sniper-pre-launch-entry",
         )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
