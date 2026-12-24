@@ -694,7 +694,7 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
                 "sendTransaction",
                 [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
                            "maxRetries": 10, "skipPreflight": False}],
-                timeout_seconds=30)
+                timeout_seconds=8)
             _validate_send_signature(sent_signature, signature)
             log.info("Rent broadcast acknowledged request_id=%s signature=%s", request_id, signature)
         except Exception as exc:
@@ -702,18 +702,15 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
             detail = str(exc).replace("\n", " ")[:240]
             log.warning("Rent broadcast uncertain request_id=%s signature=%s error_type=%s error=%s",
                         request_id, signature, type(exc).__name__, detail)
-        for attempt in range(8):
-            try:
-                result = await _reconcile(telegram_id, req, row)
-                if result and result.get("status") != "signed":
-                    return {"ok": result.get("status") == "confirmed", "request": result}
-            except Exception as exc:
-                detail = " ".join(str(exc).split())[:240]
-                log.warning(
-                    "Rent reconciliation attempt failed request_id=%s signature=%s attempt=%s error_type=%s error=%s",
-                    request_id, signature, attempt + 1, type(exc).__name__, detail)
-            if attempt < 7:
-                await asyncio.sleep(1)
+        # One bounded fast check; the existing status endpoint handles the
+        # subsequent reconciliation. A timeout is never a rejection or resend.
+        try:
+            result = await asyncio.wait_for(_reconcile(telegram_id, req, row), timeout=6)
+            if result and result.get("status") != "signed":
+                return {"ok": result.get("status") == "confirmed", "request": result}
+        except Exception as exc:
+            log.warning("Rent initial reconciliation deferred request_id=%s signature=%s error_type=%s",
+                        request_id, signature, type(exc).__name__)
         return {"ok": False, "request": _public_status(row),
                 "error": "rent_confirmation_pending_do_not_resend"}
     except Exception as exc:
