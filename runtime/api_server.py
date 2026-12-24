@@ -4609,15 +4609,20 @@ async def sniper_wallet_info(request):
             payload={"p_telegram_id": int(telegram_id)},
         )
         withdrawal_config = withdrawal_config if isinstance(withdrawal_config, dict) else {}
+        # Manual withdrawal remains disabled until source/destination ownership is
+        # explicitly re-verified. Keep the API capability off by default.
+        withdrawal_feature_enabled = os.getenv("SNIPER_WALLET_WITHDRAWAL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
         live_status = await _sniper_live_engine_status()
         return web.json_response({
             "ok": True,
             "withdrawal": {
-                "enabled": bool(withdrawal_config.get("enabled") is True
+                "enabled": bool(withdrawal_feature_enabled
+                                and withdrawal_config.get("enabled") is True
                                 and isinstance(wallet, dict)
                                 and wallet.get("publicKey") == withdrawal_config.get("source_wallet")),
                 "destination": withdrawal_config.get("destination")
-                    if withdrawal_config.get("enabled") is True
+                    if withdrawal_feature_enabled
+                    and withdrawal_config.get("enabled") is True
                     and isinstance(wallet, dict)
                     and wallet.get("publicKey") == withdrawal_config.get("source_wallet") else None,
                 "solReserveLamports": withdrawal_config.get("sol_reserve_lamports"),
