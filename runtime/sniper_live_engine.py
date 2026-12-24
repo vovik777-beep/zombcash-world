@@ -510,6 +510,8 @@ async def process_live_entry_candidates(
                 amount=amount,
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
+                entry_event_at=row.get("entry_at"),
+                vertical_guard_wake_event=(live_state.get("_liveExitWakeEvent") if isinstance(live_state, dict) else None),
                 lp_first_status=lp_first_status,
                 source_attribution={
                     "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
