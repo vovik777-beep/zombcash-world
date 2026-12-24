@@ -154,20 +154,22 @@ AS $function$
     SELECT source_spike.triggered AS source_triggered,
            entry_spike.triggered AS entry_triggered,
            coalesce(tape_risk.triggered,false) AS tape_triggered,
+           candidate_entry.event_at IS NOT NULL AS has_candidate,
            open_lot.has_open
-      FROM source_spike CROSS JOIN entry_spike CROSS JOIN tape_risk CROSS JOIN open_lot
+      FROM source_spike CROSS JOIN entry_spike CROSS JOIN candidate_entry
+           CROSS JOIN tape_risk CROSS JOIN open_lot
   )
   SELECT CASE
+           WHEN decision.has_candidate
+             AND (decision.source_triggered OR decision.entry_triggered OR decision.tape_triggered)
+             THEN 'defer_buy'
            WHEN decision.has_open AND decision.tape_triggered THEN 'emergency_exit'
-           WHEN NOT decision.has_open AND decision.source_triggered THEN 'defer_buy'
-           WHEN NOT decision.has_open AND decision.entry_triggered THEN 'defer_buy'
-           WHEN NOT decision.has_open AND decision.tape_triggered THEN 'defer_buy'
            ELSE 'allow' END,
          CASE
+           WHEN decision.has_candidate AND decision.source_triggered THEN 'recent_source_reported_300pct_plus_5m_or_1h_runup'
+           WHEN decision.has_candidate AND decision.entry_triggered THEN 'entry_price_4x_from_first_independent_buy'
+           WHEN decision.has_candidate AND decision.tape_triggered THEN 'pre_entry_vertical_reversal'
            WHEN decision.has_open AND decision.tape_triggered THEN 'post_spike_momentum_fade'
-           WHEN NOT decision.has_open AND decision.source_triggered THEN 'recent_source_reported_300pct_plus_5m_or_1h_runup'
-           WHEN NOT decision.has_open AND decision.entry_triggered THEN 'entry_price_4x_from_first_independent_buy'
-           WHEN NOT decision.has_open AND decision.tape_triggered THEN 'pre_entry_vertical_reversal'
            ELSE 'no_confirmed_vertical_exhaustion' END
     FROM decision
    WHERE p_mint IS NOT NULL AND p_mint <> ''
