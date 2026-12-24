@@ -1215,8 +1215,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         async def submit_order(**kwargs):
             self.assertTrue(kwargs["allow_manual_exit"])
             return {"status": "confirmed", "orderId": "33333333-3333-4333-8333-333333333333"}
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "1000"})), \\
-             patch("sniper_live_engine._run_priority_live_sell", new=AsyncMock(return_value={"status": "confirmed"})) as run:
+        with (
+            patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "1000"})),
+            patch("sniper_live_engine._run_priority_live_sell", new=AsyncMock(return_value={"status": "confirmed"})) as run,
+        ):
             result = await manual_close_live_position(
                 request, telegram_id=7, position_id=position_id, submit_order=submit_order,
             )
@@ -1246,13 +1248,13 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         balance = AsyncMock(return_value={"amount": "1000"})
         with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
             "confirmationStatus": "confirmed", "err": None,
-        })), patch("sniper_live_engine.get_wallet_token_balance", new=balance), \\
-             patch("sniper_live_engine._run_priority_live_sell", new=AsyncMock()) as run:
-            with self.assertRaisesRegex(RuntimeError, "live_exit_signature_or_balance_unverified"):
-                await manual_close_live_position(
-                    request, telegram_id=7, position_id=position_id,
-                    submit_order=AsyncMock(),
-                )
+        })), patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            with patch("sniper_live_engine._run_priority_live_sell", new=AsyncMock()) as run:
+                with self.assertRaisesRegex(RuntimeError, "live_exit_signature_or_balance_unverified"):
+                    await manual_close_live_position(
+                        request, telegram_id=7, position_id=position_id,
+                        submit_order=AsyncMock(),
+                    )
         balance.assert_not_awaited()
         run.assert_not_awaited()
 
