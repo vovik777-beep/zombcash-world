@@ -30,7 +30,7 @@ from sniper_rent_reclaim import (
     WALLET, MAX_BATCH, MAX_FEE, ReclaimRejected, _accounts, _instructions,
     _verified_account,
 )
-from sniper_wallet_withdrawal import _rpc_url, TOKEN_PROGRAM, TOKEN_2022_PROGRAM
+from sniper_wallet_withdrawal import TOKEN_PROGRAM, TOKEN_2022_PROGRAM
 from sniper_wallet_reconciliation import wallet_transaction_delta
 
 log = logging.getLogger("zombcash.wallet_rent")
@@ -78,6 +78,8 @@ async def _rent_rpc(method: str, params: list, *, timeout_seconds: int = 12):
                 f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}"
             ) from exc
 
+    if method == "sendTransaction":
+        raise ReclaimRejected("rent_broadcast_must_use_signed_failover")
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=timeout_seconds, connect=5)
     try:
@@ -98,6 +100,40 @@ async def _rent_rpc(method: str, params: list, *, timeout_seconds: int = 12):
         log.warning("Rent RPC transport failure method=%s type=%s detail=%s",
                     method, type(exc).__name__, detail)
         raise ReclaimRejected(f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}") from exc
+
+
+async def _rent_send_signed_transaction(encoded: str, signature: str) -> str:
+    """Broadcast one durable signed transaction through the approved RPC failover."""
+    from sniper_execution import _send_signed_rpc
+
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
+               "params": [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
+                                    "maxRetries": 10, "skipPreflight": False}]}
+    timeout = ClientTimeout(total=20, connect=5)
+    try:
+        async with ClientSession(timeout=timeout) as session:
+            http_status, body, provider = await _send_signed_rpc(session, payload, signature)
+    except Exception as exc:
+        log.warning("Rent broadcast outcome unknown signature=%s error_type=%s",
+                    signature, type(exc).__name__)
+        raise ReclaimRejected("rent_rpc_sendtransaction_unavailable:BroadcastOutcomeUnknown") from exc
+
+    if http_status != 200 or not isinstance(body, dict):
+        log.warning("Rent broadcast outcome unknown signature=%s http=%s provider=%s",
+                    signature, http_status, provider)
+        raise ReclaimRejected("rent_rpc_sendtransaction_unavailable:BroadcastOutcomeUnknown")
+    error = body.get("error")
+    if error:
+        code = error.get("code") if isinstance(error, dict) else None
+        log.warning("Rent broadcast rejected signature=%s provider=%s rpc_code=%s",
+                    signature, provider, code)
+        raise ReclaimRejected("rent_rpc_sendtransaction_rejected")
+    if body.get("result") != signature:
+        log.warning("Rent broadcast acknowledgement mismatch signature=%s provider=%s",
+                    signature, provider)
+        raise ReclaimRejected("rent_broadcast_signature_mismatch")
+    log.info("Rent broadcast acknowledged signature=%s provider=%s", signature, provider)
+    return signature
 
 
 def _plan_path(plan_id):
@@ -690,11 +726,7 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
         try:
             # Forward this exact signed transaction while its blockhash is valid.
             # Never sign a replacement until on-chain expiry is independently proven.
-            sent_signature = await _rent_rpc(
-                "sendTransaction",
-                [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
-                           "maxRetries": 10, "skipPreflight": False}],
-                timeout_seconds=8)
+            sent_signature = await _rent_send_signed_transaction(encoded, signature)
             _validate_send_signature(sent_signature, signature)
             log.info("Rent broadcast acknowledged request_id=%s signature=%s", request_id, signature)
         except Exception as exc:
