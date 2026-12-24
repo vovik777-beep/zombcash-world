@@ -2288,9 +2288,10 @@ LIVE_DEX_MAX_IN_FLIGHT = 3  # DB order preparation still enforces all six shared
 
 
 async def _run_priority_live_entry_candidates(supabase_request, **kwargs):
-    """Run BUY preparation below SELL while preserving inherited task priority."""
+    """Run BUY preparation below SELL; optionally reuse a caller-owned lease."""
+    priority_already_acquired = bool(kwargs.pop("_priority_already_acquired", False))
     priority_context = getattr(supabase_request, "priority_context", None)
-    if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
+    if not priority_already_acquired and callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
         async with priority_context("buy"):
             return await process_live_entry_candidates(supabase_request, **kwargs)
     return await process_live_entry_candidates(supabase_request, **kwargs)
@@ -2507,16 +2508,18 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     mint, queue_latency_ms if queue_latency_ms is not None else -1,
                     int((time.monotonic() - started) * 1000),
                 )
-                # Sync priority contexts are acquired inside the helper. Async
-                # context factories are acquired here because the helper deliberately
-                # supports only synchronous factories. This guarantees one lease per
-                # candidate processing operation without nested acquisition.
+                # First Launch owns one lease across the candidate operation.
+                # Tell the helper not to acquire the same non-reentrant lease again.
                 priority_context = getattr(supabase_request, "priority_context", None)
-                if callable(priority_context) and inspect.iscoroutinefunction(priority_context):
-                    async with await priority_context("buy"):
+                if callable(priority_context):
+                    context = priority_context("buy")
+                    if inspect.iscoroutinefunction(priority_context):
+                        context = await context
+                    async with context:
                         result = await _run_priority_live_entry_candidates(
                             supabase_request, include_dex=False, prefetched_rows=[row],
                             limit=1, launch_enabled=launch_enabled, live_state=state,
+                            _priority_already_acquired=True,
                         )
                 else:
                     result = await _run_priority_live_entry_candidates(
