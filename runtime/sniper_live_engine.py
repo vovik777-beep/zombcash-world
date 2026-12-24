@@ -585,6 +585,131 @@ async def process_live_entry_candidates(
     }
 
 
+async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
+                                 *, sleep=asyncio.sleep) -> None:
+    """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
+    from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
+
+    while True:
+        try:
+            source_settings = await settings_loader()
+            branch = source_settings.get("pre_launch_entry") if isinstance(source_settings, dict) else None
+            if not isinstance(branch, dict) or branch.get("enabled") is not True:
+                state["preLaunchEntryWorkerStatus"] = "disabled"
+                await sleep(2)
+                continue
+            if not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready():
+                state["preLaunchEntryWorkerStatus"] = "live_execution_not_ready"
+                await sleep(2)
+                continue
+
+            events = await supabase_request(
+                "GET", "pre_launch_create_events",
+                params={
+                    "select": "id,mint,creation_signature,creation_slot,bonding_curve,creator,attribution,received_at",
+                    "status": "eq.curve_ready",
+                    "received_at": "gte." + (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+                    "order": "received_at.asc",
+                    "limit": "20",
+                },
+            )
+            if not isinstance(events, list) or not events:
+                state["preLaunchEntryWorkerStatus"] = "ready"
+                await sleep(1)
+                continue
+
+            users = await supabase_request(
+                "GET", "user_settings",
+                params={
+                    "select": "telegram_id,max_trade_sol,enabled,mode,live_armed",
+                    "enabled": "eq.true",
+                    "mode": "eq.live",
+                    "live_armed": "eq.true",
+                    "limit": "100",
+                },
+            )
+            if not isinstance(users, list) or not users:
+                state["preLaunchEntryWorkerStatus"] = "no_armed_live_users"
+                await sleep(3)
+                continue
+
+            submitted = confirmed = unknown = failed = 0
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                mint = str(event.get("mint") or "")
+                signature = str(event.get("creation_signature") or "")
+                slot = event.get("creation_slot")
+                if not mint or not signature or not isinstance(slot, int):
+                    continue
+                base_attribution = event.get("attribution") if isinstance(event.get("attribution"), dict) else {}
+                attribution = {
+                    **base_attribution,
+                    "strategy": "pre_launch_entry",
+                    "entry_mode": "pre_launch",
+                    "event_type": "CREATE",
+                    "event_source": "shredstream",
+                    "creation_signature": signature,
+                    "creation_slot": slot,
+                    "mint": mint,
+                    "bonding_curve": event.get("bonding_curve"),
+                    "block0_applicable": None,
+                    "block0_fee_sol": None,
+                    "block0_fee_status": "awaiting_confirmed_transaction",
+                }
+                for user in users:
+                    try:
+                        telegram_id = int(user.get("telegram_id"))
+                        amount = float(user.get("max_trade_sol"))
+                        if telegram_id <= 0 or not math.isfinite(amount) or amount <= 0:
+                            continue
+                        client_order_id = str(uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
+                        ))
+                        result = await submit_live_order(
+                            telegram_id=telegram_id,
+                            client_order_id=client_order_id,
+                            mint=mint,
+                            side="buy",
+                            amount=amount,
+                            supabase_request=supabase_request,
+                            pool="pump",
+                            source_attribution=attribution,
+                            pre_launch_entry=True,
+                        )
+                        status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+                        if status in {"prepared", "broadcasting", "submitted"}:
+                            submitted += 1
+                        elif status == "confirmed":
+                            confirmed += 1
+                        elif status in {"failed", "cancelled", "canceled", "expired"}:
+                            failed += 1
+                        else:
+                            unknown += 1
+                    except Exception as exc:
+                        detail = str(exc).lower()
+                        if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
+                            continue
+                        failed += 1
+                        log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
+                                    mint[:64], type(exc).__name__)
+            state["preLaunchEntrySubmitted"] = submitted
+            state["preLaunchEntryConfirmed"] = confirmed
+            state["preLaunchEntryUnknown"] = unknown
+            state["preLaunchEntryFailed"] = failed
+            state["preLaunchEntryLastAt"] = int(time.time() * 1000)
+            state["preLaunchEntryWorkerStatus"] = "ready"
+            await sleep(1)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state["preLaunchEntryWorkerStatus"] = "error"
+            state["preLaunchEntryLastError"] = type(exc).__name__
+            log.warning("[Sniper][PreLaunch] entry worker failed (%s)", type(exc).__name__)
+            await sleep(5)
+
+
 def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int) -> float:
     """Trigger the stop early enough to reserve room for execution drift.
 
