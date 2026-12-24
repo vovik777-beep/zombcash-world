@@ -335,7 +335,7 @@ def _register_bulk_plan(telegram_id, wallet_id, items, fee):
     plan = {"id":plan_id,"telegram_id":int(telegram_id),"wallet_id":str(wallet_id),
         "batches":batches,"fee_cap":fee,"expires":now+BULK_PLAN_TTL,"index":0,
         "accounts":len(items),"gross":gross,"fee":0,"net":0,"confirmed":0,
-        "pending_id":None,"last":None,"blocked":None,"attempt":0,"started":False,"lock":asyncio.Lock()}
+        "pending_id":None,"last":None,"blocked":None,"attempt":0,"deferred":[],"started":False,"lock":asyncio.Lock()}
     _save_plan(plan)
     _BULK_PLANS[plan_id] = plan
     return {"bulkPlanId":plan_id,"bulkBatches":len(batches),"bulkFeeLamports":fee_total,
@@ -730,7 +730,7 @@ def _bulk_state(plan, status, *, error=None, request=None):
         "status":status,"nextBatch":plan["index"],"totalBatches":len(plan["batches"]),
         "confirmedAccounts":plan["confirmed"],"totalAccounts":plan["accounts"],
         "netLamports":plan["net"],"feeLamports":plan["fee"],"grossLamports":plan["gross"],
-        "error":error,"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
+        "error":error,"deferredBatches":len(plan.get("deferred", [])),"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
 
 
 def _advance_bulk(plan, request):
@@ -800,6 +800,26 @@ async def _rent_bulk_step(telegram_id, body, req):
                 plan["last"] = request
                 _save_plan(plan)
                 return _bulk_state(plan,"retry",request=request)
+            if request.get("status") == "skipped" and request.get("error") == EXPIRED_ERROR:
+                # The exact signed transaction is proven expired and absent;
+                # it is safe to defer this batch and continue with independent
+                # batches. A later fresh wallet scan will rediscover any still-
+                # eligible empty ATAs. Never replay the old signed transaction.
+                plan.setdefault("deferred", []).append({
+                    "batchIndex": plan["index"],
+                    "requestId": plan["pending_id"],
+                    "reason": request.get("error"),
+                })
+                plan["last"] = request
+                plan["pending_id"] = None
+                plan["attempt"] = 0
+                plan["index"] += 1
+                plan["blocked"] = None
+                _save_plan(plan)
+                return _bulk_state(
+                    plan, "complete" if plan["index"] == len(plan["batches"]) else "running",
+                    request=request,
+                )
             plan["blocked"]="rent_bulk_batch_not_confirmed"
             _save_plan(plan)
             return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
@@ -836,6 +856,26 @@ async def _rent_bulk_step(telegram_id, body, req):
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
+        if (request and request.get("status") == "skipped"
+                and request.get("error") == EXPIRED_ERROR):
+            # A failed/expired batch is deferred, not allowed to stall the
+            # remainder of the approved plan. The next full inventory scan
+            # re-evaluates it from current on-chain state.
+            plan.setdefault("deferred", []).append({
+                "batchIndex": plan["index"],
+                "requestId": request_id,
+                "reason": request.get("error"),
+            })
+            plan["last"] = request
+            plan["pending_id"] = None
+            plan["attempt"] = 0
+            plan["index"] += 1
+            plan["blocked"] = None
+            _save_plan(plan)
+            return _bulk_state(
+                plan, "complete" if plan["index"] == len(plan["batches"]) else "running",
+                request=request,
+            )
         plan["blocked"]="rent_bulk_batch_not_confirmed"
         _save_plan(plan)
         return _bulk_state(plan,"blocked",request=request,error=plan["blocked"])
