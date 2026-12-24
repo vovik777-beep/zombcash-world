@@ -143,6 +143,23 @@ class WalletRentSafetyTests(unittest.TestCase):
         self.assertIn('await _rent_rpc("getTransaction"', source)
         self.assertIn('await _rent_rpc("simulateTransaction"', source)
 
+    def test_rent_read_rpc_uses_shared_provider_failover(self):
+        expected = {"value": [{"pubkey": "canonical-account"}]}
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value=expected)) as rpc:
+            actual = asyncio.run(rent._rent_rpc(
+                "getTokenAccountsByOwner",
+                [rent.WALLET, {"programId": TOKEN_PROGRAM}, {"encoding": "jsonParsed"}],
+            ))
+        self.assertEqual(actual, expected)
+        rpc.assert_awaited_once()
+
+    def test_rent_read_rpc_fails_closed_after_all_providers_fail(self):
+        with patch("sniper_execution._solana_rpc_call",
+                   new=AsyncMock(side_effect=RuntimeError("all providers invalid JSON"))):
+            with self.assertRaisesRegex(rent.ReclaimRejected,
+                                        "rent_rpc_gettokenaccountsbyowner_unavailable"):
+                asyncio.run(rent._rent_rpc("getTokenAccountsByOwner", []))
+
     def test_rpc_error_detail_preserves_provider_code_and_message(self):
         detail = rent._rpc_error_detail(
             {"error":{"code":-32002,"message":"Transaction simulation failed"}},
