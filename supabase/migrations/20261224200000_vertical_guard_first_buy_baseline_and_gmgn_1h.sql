@@ -28,7 +28,7 @@ AS $function$
        ) BETWEEN pg_catalog.now()-interval '30 minutes'
          AND pg_catalog.now()+interval '5 seconds'
     ) AS triggered
-  ), candidate_entry AS (
+  ), candidate_entry_input AS (
     SELECT
       CASE WHEN pg_catalog.pg_input_is_valid(
         p_source_details #>> '{_candidate_entry,price_sol}', 'numeric'
@@ -36,6 +36,22 @@ AS $function$
       CASE WHEN pg_catalog.pg_input_is_valid(
         p_source_details #>> '{_candidate_entry,event_at}', 'timestamptz'
       ) THEN (p_source_details #>> '{_candidate_entry,event_at}')::timestamptz END AS event_at
+  ), candidate_entry AS (
+    -- Boost/Listing candidates may not carry an execution price. If a recent
+    -- BUY trade exists before the discovery observation, use its price as the
+    -- candidate-side anchor; otherwise the source-metric gate remains active.
+    SELECT coalesce(i.price_sol, (
+      SELECT t.price_sol
+        FROM sniper.token_trades t
+       WHERE t.mint=p_mint AND t.side='buy' AND t.price_sol>0
+         AND i.event_at IS NOT NULL
+         AND t.event_at<=i.event_at
+         AND t.event_at>=i.event_at-interval '180 seconds'
+       ORDER BY t.event_at DESC,t.id DESC
+       LIMIT 1
+    )) AS price_sol,
+    i.event_at
+    FROM candidate_entry_input i
   ), launch_creator AS (
     SELECT l.creator
       FROM sniper.launches l
