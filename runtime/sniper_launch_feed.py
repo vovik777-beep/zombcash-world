@@ -557,7 +557,7 @@ def _normalize_launch_event(payload, source="pumpportal"):
     if not isinstance(payload, dict):
         return None
     event_type = str(payload.get("txType") or payload.get("type") or "").strip().lower()
-    if event_type not in {"create", "new_token", "complete", "migration", "migrate"}:
+    if event_type not in {"create", "create_pool", "new_token", "complete", "migration", "migrate"}:
         return None
     mint = str(payload.get("mint") or "").strip()
     if not MINT_RE.fullmatch(mint):
@@ -1361,7 +1361,18 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     "quoteContextResolved": event.get("quoteContextResolved"),
                                     "at": int(time.time() * 1000),
                                 }
-                                if tx_type in {"complete", "create_pool", "migration", "migrate"}:
+                                if tx_type == "create_pool":
+                                    launch = _normalize_launch_event(event, source="pumpdev")
+                                    if launch:
+                                        try:
+                                            await _pre_launch_free_feed_create(launch, "pumpdev")
+                                        except Exception as exc:
+                                            FEED_STATE["preLaunchFreeFeedLastError"] = type(exc).__name__
+                                            log.warning("[Sniper][PreLaunch] PumpDev CREATE_POOL bridge failed (%s)", type(exc).__name__)
+                                    log.info("[Sniper] PumpDev lifecycle event routed to Pre-Launch only txType=%s mint=%s",
+                                             tx_type, str(event.get("mint") or "")[:64])
+                                    continue
+                                if tx_type in {"complete", "migration", "migrate"}:
                                     log.info("[Sniper] PumpDev lifecycle event ignored for trade storage txType=%s mint=%s",
                                              tx_type, str(event.get("mint") or "")[:64])
                                     continue
