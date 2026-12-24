@@ -67,6 +67,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return DUMMY_KEY_MATERIAL
             if path == "rpc/sniper_live_order_fail_if_prepared":
                 return True
+            if path == "rpc/sniper_live_vertical_reversal_guard":
+                return {"action": "allow", "reason": "test_safe"}
             if path == "rpc/sniper_live_order_transition":
                 return {
                     "orderId": "22222222-2222-4222-8222-222222222222",
@@ -736,6 +738,78 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "live_source_attribution_persist_failed")
         self.assertNotIn("rpc/sniper_live_order_wallet_get", paths)
         self.assertNotIn("rpc/sniper_live_order_wallet_secret", paths)
+
+    async def test_final_vertical_guard_runs_in_shared_buy_lifecycle_before_executor(self):
+        request, calls = self.make_supabase()
+        executed = []
+        async def executor(**kwargs):
+            executed.append(kwargs)
+            return {"status": "confirmed", "signature": "final-guard-allow", "slot": 45}
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok,
+                entry_reference_price_sol="0.001",
+                entry_event_at=datetime.now(timezone.utc).isoformat(),
+                source_attribution={"source_details": {"telegram:gmgn": {"event_id": "evt-final"}}},
+            )
+        paths = [path for path, _ in calls]
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(len(executed), 1)
+        self.assertLess(paths.index("rpc/sniper_live_order_transition"),
+                        paths.index("rpc/sniper_live_vertical_reversal_guard"))
+        self.assertLess(paths.index("rpc/sniper_live_order_wallet_secret"),
+                        paths.index("rpc/sniper_live_vertical_reversal_guard"))
+        guard_payload = next(payload for path, payload in calls
+                             if path == "rpc/sniper_live_vertical_reversal_guard")
+        self.assertEqual(guard_payload["p_mint"], MINT)
+        self.assertEqual(guard_payload["p_source_details"]["_candidate_entry"]["price_sol"], "0.001")
+        self.assertEqual(guard_payload["p_source_details"]["telegram:gmgn"]["event_id"], "evt-final")
+
+    async def test_final_vertical_guard_blocks_buy_and_never_calls_executor(self):
+        request, calls = self.make_supabase()
+        async def blocked_request(method, path, payload=None):
+            if path == "rpc/sniper_live_vertical_reversal_guard":
+                calls.append((path, payload or {}))
+                return {"action": "defer_buy", "reason": "pre_entry_vertical_reversal"}
+            return await request(method, path, payload)
+        async def executor(**kwargs):
+            raise AssertionError("blocked BUY must never reach executor")
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=blocked_request, executor=executor,
+                balance_checker=self.balance_ok,
+                entry_reference_price_sol="0.001",
+                entry_event_at=datetime.now(timezone.utc).isoformat(),
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "vertical_guard_defer_buy")
+        transitions = [payload["p_status"] for path, payload in calls
+                       if path == "rpc/sniper_live_order_transition"]
+        self.assertEqual(transitions, ["broadcasting", "failed"])
+
+    async def test_final_vertical_guard_unavailable_fails_closed(self):
+        request, calls = self.make_supabase()
+        async def unavailable_request(method, path, payload=None):
+            if path == "rpc/sniper_live_vertical_reversal_guard":
+                calls.append((path, payload or {}))
+                raise RuntimeError("guard unavailable")
+            return await request(method, path, payload)
+        async def executor(**kwargs):
+            raise AssertionError("guard outage must block BUY")
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=unavailable_request, executor=executor,
+                balance_checker=self.balance_ok,
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "vertical_guard_final_check_unavailable")
 
     async def test_confirmed_execution_uses_broadcasting_lock_and_two_phase_confirmation(self):
         request, calls = self.make_supabase()
