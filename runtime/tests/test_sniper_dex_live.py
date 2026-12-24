@@ -127,6 +127,11 @@ class DexQuoteTests(unittest.TestCase):
         self.assertEqual(result["quoteMint"],SOL_MINT)
 
 class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.vertical_guard_patch = patch("sniper_live_engine._live_vertical_reversal_guard", new=AsyncMock(return_value="allow"))
+        self.vertical_guard_patch.start()
+        self.addCleanup(self.vertical_guard_patch.stop)
+
     async def test_quote_quality_rejection_gets_one_fresh_quote(self):
         fresh=buy_quote()
         get_order=AsyncMock(return_value=fresh)
