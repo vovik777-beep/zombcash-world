@@ -12,7 +12,7 @@ from typing import Any
 
 
 STRATEGY_KEY = "pre_launch_entry"
-SETTING_KEY = "pre_launch_entry_enabled"
+SETTING_KEY = "pre_launch_entry"
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,8 @@ class PreLaunchCreate:
 
 def pre_launch_enabled(settings: Any) -> bool:
     """Fail closed: missing or malformed setting means OFF."""
-    return isinstance(settings, dict) and settings.get(SETTING_KEY) is True
+    branch = settings.get(SETTING_KEY) if isinstance(settings, dict) else None
+    return isinstance(branch, dict) and branch.get("enabled") is True
 
 
 def parse_pre_launch_create(event: Any) -> PreLaunchCreate | None:
