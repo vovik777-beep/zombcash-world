@@ -179,6 +179,21 @@ class LiveTransactionFillTests(unittest.TestCase):
         tx["meta"]["postBalances"].append(after)
         return tx
 
+    def test_block0_classification_requires_exact_creation_slot(self):
+        tx = make_tx(side="buy")
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=tx["slot"])
+        self.assertIsNotNone(fill)
+        self.assertTrue(fill["block0Applicable"])
+        self.assertEqual(fill["block0FeeSol"], None)
+        self.assertEqual(fill["block0FeeStatus"], "included_in_confirmed_trade_cost_not_separately_decoded")
+
+    def test_block0_classification_is_false_for_later_slot(self):
+        tx = make_tx(side="buy")
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=tx["slot"] - 1)
+        self.assertIsNotNone(fill)
+        self.assertFalse(fill["block0Applicable"])
+        self.assertEqual(fill["block0FeeStatus"], "not_applicable")
+
     def test_buy_excludes_new_pump_pda_rent_and_reports_locked_balance(self):
         rent = 682_375
         tx = make_tx(side="buy")
@@ -462,6 +477,31 @@ class LiveTransactionFillTests(unittest.TestCase):
             "uiTokenAmount": {"amount": "1000000", "decimals": 6, "uiAmountString": "1"},
         })
         self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
+
+    def test_pre_launch_block0_is_identified_from_confirmed_slot(self):
+        tx = make_tx(side="buy")
+        fill = extract_live_fill(
+            tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=123,
+        )
+        self.assertIsNotNone(fill)
+        self.assertTrue(fill["block0Applicable"])
+        self.assertEqual(fill["creationSlot"], 123)
+        self.assertEqual(fill["block0FeeSol"], None)
+        self.assertEqual(
+            fill["block0FeeStatus"],
+            "included_in_confirmed_trade_cost_not_separately_decoded",
+        )
+        self.assertGreater(Decimal(fill["solAmount"]), Decimal("0"))
+
+    def test_pre_launch_block0_not_applicable_after_creation_slot(self):
+        tx = make_tx(side="buy")
+        fill = extract_live_fill(
+            tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=122,
+        )
+        self.assertIsNotNone(fill)
+        self.assertFalse(fill["block0Applicable"])
+        self.assertEqual(fill["block0FeeSol"], None)
+        self.assertEqual(fill["block0FeeStatus"], "not_applicable")
 
     def test_rejects_failed_transaction(self):
         tx = make_tx()

@@ -309,7 +309,7 @@ def _pump_pda_rent_state(
     }
 
 
-def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, side: str) -> dict | None:
+def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, side: str, creation_slot: int | None = None) -> dict | None:
     """Extract a wallet-owned token delta and SOL trade delta from a confirmed tx.
 
     The wallet's native SOL delta is adjusted for the transaction fee and the
@@ -514,9 +514,22 @@ def extract_live_fill(transaction: Any, *, wallet_public_key: str, mint: str, si
     if block_time is not None and (not isinstance(block_time, int) or isinstance(block_time, bool) or block_time < 0):
         block_time = None
 
+    transaction_slot = slot if isinstance(slot, int) and not isinstance(slot, bool) else None
+    block0_applicable = (
+        isinstance(creation_slot, int) and not isinstance(creation_slot, bool)
+        and creation_slot >= 0 and transaction_slot == creation_slot
+    )
+
     return {
         "mint": mint,
         "side": side,
+        "creationSlot": creation_slot if isinstance(creation_slot, int) and not isinstance(creation_slot, bool) and creation_slot >= 0 else None,
+        "block0Applicable": block0_applicable,
+        # The exact Block0 transfer is a protocol-fee component collected in the
+        # paired asset. Do not estimate it from a published percentage: Pump can
+        # change the on-chain rate and routed legs can collect it elsewhere.
+        "block0FeeSol": None,
+        "block0FeeStatus": "included_in_confirmed_trade_cost_not_separately_decoded" if block0_applicable else ("not_applicable" if creation_slot is not None else "creation_slot_unknown"),
         "tokenAmount": str(filled_tokens),
         "solAmount": str(filled_sol),
         "priceSol": str(price_sol),

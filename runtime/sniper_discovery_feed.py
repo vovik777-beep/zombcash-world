@@ -95,6 +95,7 @@ DEFAULT_DISCOVERY_SOURCE_SETTINGS = {
             "solanadexscreeneralerts": True, "solana_whales_tracker": True,
         },
     }},
+    "pre_launch_entry": {"enabled": False, "sources": {}},
 }
 
 

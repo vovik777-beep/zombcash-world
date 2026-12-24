@@ -4134,6 +4134,8 @@ def _sniper_discovery_source_defaults():
                 "solanadexscreeneralerts": True, "solana_whales_tracker": True,
             },
         }},
+        # Independent strategy switch; disabled by default and not coupled to First Launch.
+        "pre_launch_entry": {"enabled": False, "sources": {}},
     }
 
 

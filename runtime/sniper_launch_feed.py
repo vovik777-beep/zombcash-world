@@ -12,9 +12,10 @@ from urllib.parse import urlencode
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
+from pre_launch_shredstream import pre_launch_shredstream_worker, pre_launch_confirmation_worker
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
-from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker
+from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
@@ -1808,6 +1809,51 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["sniper_discovery_source_settings_task"] = asyncio.create_task(
             discovery_source_settings_worker(supabase_request, FEED_STATE)
         )
+        async def _pre_launch_settings_loader():
+            current = FEED_STATE.get("discoverySourceSettings")
+            return current if isinstance(current, dict) else {}
+
+        async def _pre_launch_create_observed(envelope):
+            # Persist the raw CREATE identity before exposing it to any later worker.
+            # This callback is observation-only; it never submits BUY orders.
+            create = envelope["create"]
+            attribution = envelope.get("source_attribution") or {}
+            result = await supabase_request(
+                "POST", "rpc/sniper_pre_launch_create_upsert",
+                payload={
+                    "p_mint": create.mint,
+                    "p_creation_signature": create.signature,
+                    "p_creation_slot": create.creation_slot,
+                    "p_bonding_curve": create.bonding_curve or None,
+                    "p_creator": create.creator or None,
+                    "p_event_source": "shredstream",
+                    "p_received_at_ms": envelope.get("received_at_ms"),
+                    "p_attribution": attribution,
+                },
+            )
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                FEED_STATE["preLaunchShredPersistErrors"] = int(FEED_STATE.get("preLaunchShredPersistErrors", 0)) + 1
+                raise RuntimeError("pre_launch_create_persist_failed")
+            FEED_STATE["preLaunchShredPersisted"] = int(FEED_STATE.get("preLaunchShredPersisted", 0)) + 1
+            FEED_STATE["preLaunchShredLastPersistedMint"] = create.mint
+
+        application["pre_launch_shredstream_task"] = asyncio.create_task(
+            pre_launch_shredstream_worker(
+                _pre_launch_settings_loader, FEED_STATE,
+                on_create=_pre_launch_create_observed,
+            ),
+            name="sniper-pre-launch-shredstream",
+        )
+        application["pre_launch_confirmation_task"] = asyncio.create_task(
+            pre_launch_confirmation_worker(supabase_request, FEED_STATE, _pre_launch_settings_loader),
+            name="sniper-pre-launch-confirmation",
+        )
+        application["pre_launch_entry_task"] = asyncio.create_task(
+            pre_launch_entry_worker(
+                supabase_request, FEED_STATE, _pre_launch_settings_loader,
+            ),
+            name="sniper-pre-launch-entry",
+        )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         else:
@@ -1905,6 +1951,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         retention_task = application.get("sniper_trade_history_pruner_task")
         live_trade_mark_task = application.get("sniper_live_trade_mark_task")
         source_settings_task = application.get("sniper_discovery_source_settings_task")
+        pre_launch_shred_task = application.get("pre_launch_shredstream_task")
+        pre_launch_confirmation_task = application.get("pre_launch_confirmation_task")
+        pre_launch_entry_task = application.get("pre_launch_entry_task")
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -1932,8 +1981,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         parked_recovery_task = application.get("sniper_live_parked_recovery_task")
         await _cancel_and_await_tasks((
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
-            first_buy_task, first_launch_entry_task, position_subscription_task, trade_batch_task,
-            launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task,
+            first_buy_task, first_launch_entry_task, pre_launch_shred_task,
+            pre_launch_confirmation_task, pre_launch_entry_task,
+            position_subscription_task, trade_batch_task, launch_batch_task,
+            task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,
             publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task,
             live_entry_task, bitquery_metrics_task, live_exit_task, zombcash_repeat_buy_task, parked_recovery_task,

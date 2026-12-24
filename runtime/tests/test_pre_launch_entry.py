@@ -1,0 +1,84 @@
+import unittest
+from types import SimpleNamespace
+
+from pre_launch_shredstream import pump_curve_execution_ready
+
+from pre_launch_entry import (
+    PreLaunchCreate,
+    build_source_attribution,
+    parse_pre_launch_create,
+    pre_launch_enabled,
+    technical_execution_ready,
+)
+
+
+def event(kind="PumpFunCreate", mint="Mint111", signature="sig-create", slot=123,
+          bonding_curve="Curve111", creator="Creator111"):
+    metadata = SimpleNamespace(signature=signature, slot=slot)
+    data = SimpleNamespace(metadata=metadata, mint=mint,
+                           bonding_curve=bonding_curve, creator=creator)
+    return SimpleNamespace(type=SimpleNamespace(value=kind), data=data)
+
+
+class PreLaunchEntryTests(unittest.TestCase):
+    def test_switch_is_fail_closed(self):
+        self.assertFalse(pre_launch_enabled({}))
+        self.assertFalse(pre_launch_enabled({"pre_launch_entry": {"enabled": 1}}))
+        self.assertTrue(pre_launch_enabled({"pre_launch_entry": {"enabled": True}}))
+        self.assertFalse(pre_launch_enabled({"pre_launch_entry": {"enabled": False}}))
+
+    def test_accepts_create_and_create_v2_only(self):
+        self.assertEqual(parse_pre_launch_create(event()).creation_slot, 123)
+        self.assertEqual(parse_pre_launch_create(event("PumpFunCreateV2")).mint, "Mint111")
+        self.assertIsNone(parse_pre_launch_create(event("PumpFunBuy")))
+
+    def test_rejects_missing_chain_identity(self):
+        self.assertIsNone(parse_pre_launch_create(event(signature="")))
+        self.assertIsNone(parse_pre_launch_create(event(slot=0)))
+        self.assertIsNone(parse_pre_launch_create(event(mint="")))
+
+    def test_no_token_quality_filters(self):
+        self.assertTrue(technical_execution_ready(
+            mint="Mint111", bonding_curve="Curve111", route_ready=True,
+            quote_fresh=True, wallet_ready=True, live_armed=True,
+            order_state_clear=True,
+        ))
+
+    def test_every_technical_gate_is_required(self):
+        base = dict(mint="Mint111", bonding_curve="Curve111", route_ready=True,
+                    quote_fresh=True, wallet_ready=True, live_armed=True,
+                    order_state_clear=True)
+        for key in base:
+            candidate = dict(base)
+            candidate[key] = False if isinstance(candidate[key], bool) else ""
+            self.assertFalse(technical_execution_ready(**candidate), key)
+
+    def test_curve_readiness_is_technical_and_fail_closed(self):
+        ready = {
+            "address": "Curve111",
+            "complete": False,
+            "real_token_reserves": 10,
+            "real_quote_reserves": 20,
+        }
+        self.assertTrue(pump_curve_execution_ready(ready, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready(ready, "DifferentCurve"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "complete": True}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "real_token_reserves": 0}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready({**ready, "real_quote_reserves": 0}, "Curve111"))
+        self.assertFalse(pump_curve_execution_ready(None, "Curve111"))
+
+    def test_attribution_carries_creation_identity_and_unknown_block0_cost(self):
+        create = parse_pre_launch_create(event())
+        attr = build_source_attribution(create, event_source="shredstream")
+        self.assertEqual(attr["strategy"], "pre_launch_entry")
+        self.assertEqual(attr["creation_slot"], 123)
+        self.assertEqual(attr["creation_signature"], "sig-create")
+        self.assertEqual(attr["event_type"], "CREATE")
+        self.assertEqual(attr["event_source"], "shredstream")
+        self.assertIsNone(attr["block0_applicable"])
+        self.assertIsNone(attr["block0_fee_sol"])
+        self.assertEqual(attr["block0_fee_status"], "awaiting_confirmed_transaction")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -219,12 +219,27 @@ def _entry_fill_price_drift_bps(reference_price_sol, fill):
 async def _apply_confirmed_fill(
     supabase_request, *, order_id, telegram_id, wallet_id, wallet_public_key,
     mint, side, signature, chain_slot, transaction_fetcher,
-    entry_reference_price_sol=None,
+    entry_reference_price_sol=None, creation_slot=None,
 ):
     transaction = await transaction_fetcher(signature)
     if not transaction:
         return False
-    fill = extract_live_fill(transaction, wallet_public_key=wallet_public_key, mint=mint, side=side)
+    if creation_slot is None:
+        try:
+            order_source = await supabase_request(
+                "POST", "rpc/sniper_live_order_source_attribution_get",
+                payload={"p_order_id": order_id},
+            )
+            if isinstance(order_source, dict):
+                candidate_slot = order_source.get("creation_slot")
+                if isinstance(candidate_slot, int) and not isinstance(candidate_slot, bool) and candidate_slot >= 0:
+                    creation_slot = candidate_slot
+        except Exception:
+            creation_slot = None
+    fill = extract_live_fill(
+        transaction, wallet_public_key=wallet_public_key, mint=mint,
+        side=side, creation_slot=creation_slot,
+    )
     if not fill:
         reason = _fill_rejection_reason(
             transaction, wallet_public_key=wallet_public_key, mint=mint, side=side,
@@ -652,6 +667,7 @@ async def submit_live_order(
     entry_reference_price_sol=None,
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
+    pre_launch_entry: bool = False,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
 
@@ -714,6 +730,12 @@ async def submit_live_order(
         if authorized is not True:
             raise LiveExecutionDisabled("dex_entry_not_authorized")
         curve_state = None
+    elif side == "buy" and pre_launch_entry:
+        settings, curve_state = await asyncio.gather(
+            supabase_request("POST", "rpc/sniper_user_settings_get",
+                             payload={"p_telegram_id": telegram_id}),
+            _get_pump_curve_state(mint, force_refresh=True),
+        )
     elif side == "buy" and zombcash_direct_buy:
         settings = await supabase_request(
             "POST", "rpc/sniper_user_settings_get",
@@ -741,7 +763,7 @@ async def submit_live_order(
     if side == "buy" and (settings.get("mode") != "live" or not settings.get("enabled") or not settings.get("live_armed")):
         raise LiveExecutionDisabled("live_trading_not_armed")
 
-    if side == "buy" and (boost_listing_buy or dex_buy) and settings.get("exclude_mayhem", True):
+    if side == "buy" and not pre_launch_entry and (boost_listing_buy or dex_buy) and settings.get("exclude_mayhem", True):
         if alternate_route_mayhem_status is None:
             raise LiveExecutionDisabled("mayhem_status_unverified")
         if alternate_route_mayhem_status:
@@ -754,10 +776,28 @@ async def submit_live_order(
         if lp_status == LP_UNLOCKED:
             raise LiveExecutionDisabled("live_lp_unlocked")
 
-    # Last-mile Pump curve quality gate. The same authoritative on-chain read
-    # verifies Mayhem status, curve completion and real SOL reserves immediately
-    # before order preparation. Unknown state fails closed; sells are untouched.
-    if side == "buy" and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
+    # Pre-Launch checks only technical executability: a verified Pump-owned,
+    # open curve with SOL quote and non-zero reserves. No token-quality,
+    # Mayhem-policy, LP, momentum or reserve-size strategy filters apply.
+    if side == "buy" and pre_launch_entry:
+        if not isinstance(curve_state, dict) or not isinstance(curve_state.get("complete"), bool):
+            raise LiveExecutionDisabled("pump_curve_reserves_unverified")
+        if curve_state["complete"]:
+            raise LiveExecutionDisabled("pump_curve_already_completed")
+        if curve_state.get("quote_mint") not in {
+            "11111111111111111111111111111111",
+            "So11111111111111111111111111111111111111112",
+        }:
+            raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
+        try:
+            if int(curve_state.get("real_token_reserves") or 0) <= 0 or int(curve_state.get("real_quote_reserves") or 0) <= 0:
+                raise LiveExecutionDisabled("pump_curve_reserves_unverified")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
+        pool = "pump"
+
+    # Last-mile Pump curve quality gate for ordinary strategies only.
+    if side == "buy" and not pre_launch_entry and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
         if (
             not isinstance(curve_state, dict)
             or not isinstance(curve_state.get("is_mayhem_mode"), bool)
@@ -802,18 +842,28 @@ async def submit_live_order(
         raise LiveExecutionError("invalid_stored_slippage")
 
     amount_unit = "sol" if side == "buy" else "token"
-    prepared = await supabase_request(
-        "POST",
-        "rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare")),
-        payload={
-            "p_telegram_id": telegram_id,
-            "p_client_order_id": normalized_order_id,
-            "p_mint": mint,
-            "p_side": side,
-            "p_amount": numeric_amount,
-            "p_amount_unit": amount_unit,
-        },
+    if pre_launch_entry and (side != "buy" or dex_buy or boost_listing_buy or zombcash_direct_buy):
+        raise LiveExecutionError("invalid_pre_launch_execution_route")
+    prepare_rpc = (
+        "rpc/sniper_live_pre_launch_order_prepare" if pre_launch_entry else
+        ("rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else
+         ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else
+          ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare")))
     )
+    prepare_payload = {
+        "p_telegram_id": telegram_id,
+        "p_client_order_id": normalized_order_id,
+        "p_mint": mint,
+        "p_amount": numeric_amount,
+    } if pre_launch_entry else {
+        "p_telegram_id": telegram_id,
+        "p_client_order_id": normalized_order_id,
+        "p_mint": mint,
+        "p_side": side,
+        "p_amount": numeric_amount,
+        "p_amount_unit": amount_unit,
+    }
+    prepared = await supabase_request("POST", prepare_rpc, payload=prepare_payload)
     if not isinstance(prepared, dict) or not prepared.get("orderId"):
         raise LiveExecutionError("live_order_prepare_unavailable")
 
@@ -841,6 +891,16 @@ async def submit_live_order(
             "source_status": str(source_attribution.get("source_status") or "unattributed")[:48],
             "candidate_feed": str(source_attribution.get("candidate_feed") or "unknown")[:64],
         }
+        # Preserve bounded, explicit Pre-Launch provenance through order -> position.
+        if source_attribution.get("strategy") == "pre_launch_entry":
+            for key in (
+                "strategy", "entry_mode", "event_type", "event_source",
+                "creation_signature", "creation_slot", "mint", "bonding_curve",
+                "creator", "block0_applicable", "block0_fee_sol", "block0_fee_status",
+            ):
+                value = source_attribution.get(key)
+                if value is None or isinstance(value, (str, int, float, bool)):
+                    attribution[key] = value
         max_payload_bytes = 12 * 1024
         truncated = False
         for source in sorted(details, key=lambda item: str(item)):
@@ -1144,6 +1204,7 @@ async def submit_live_order(
                 mint=mint, side=side, signature=signature, chain_slot=slot,
                 transaction_fetcher=transaction_fetcher,
                 entry_reference_price_sol=entry_reference_price_sol,
+                creation_slot=(source_attribution or {}).get("creation_slot") if isinstance(source_attribution, dict) else None,
             )
         except Exception as exc:
             log.warning("Confirmed Live fill not yet applied (%s)", type(exc).__name__)
