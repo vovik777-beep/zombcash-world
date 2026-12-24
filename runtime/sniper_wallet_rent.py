@@ -59,47 +59,21 @@ def _rpc_error_detail(body, http_status):
 
 
 async def _rent_rpc(method: str, params: list, *, timeout_seconds: int = 12):
-    """Rent-only RPC transport preserving provider errors without exposing URL/keys."""
-    # All read/simulation RPC calls use the shared multi-provider transport.
-    # A single provider returning HTML/empty/truncated JSON must not break rent
-    # preview when another configured Solana RPC is healthy. Broadcast remains
-    # on this dedicated path and keeps its existing signed-transaction guards.
-    if method != "sendTransaction":
-        try:
-            from sniper_execution import _solana_rpc_call
-            return await asyncio.wait_for(
-                _solana_rpc_call(method, params), timeout=timeout_seconds
-            )
-        except Exception as exc:
-            detail = " ".join(str(exc).split())[:180]
-            log.warning("Rent RPC read failover exhausted method=%s type=%s detail=%s",
-                        method, type(exc).__name__, detail)
-            raise ReclaimRejected(
-                f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}"
-            ) from exc
-
+    """Read/simulation RPC only; broadcasts use the durable signed failover below."""
     if method == "sendTransaction":
         raise ReclaimRejected("rent_broadcast_must_use_signed_failover")
-    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    timeout = ClientTimeout(total=timeout_seconds, connect=5)
     try:
-        async with ClientSession(timeout=timeout) as session:
-            async with session.post(_rpc_url(), json=payload) as response:
-                body = await response.json(content_type=None)
-                if response.status != 200 or not isinstance(body, dict) or body.get("error"):
-                    detail = _rpc_error_detail(body, response.status)
-                    raise ReclaimRejected(f"rent_rpc_{method.lower()}_failed:{detail}")
-                if "result" not in body:
-                    raise ReclaimRejected(f"rent_rpc_{method.lower()}_missing_result")
-                return body["result"]
-    except ReclaimRejected:
-        raise
+        from sniper_execution import _solana_rpc_call
+        return await asyncio.wait_for(
+            _solana_rpc_call(method, params), timeout=timeout_seconds
+        )
     except Exception as exc:
-        # Keep the provider/transport exception class and a bounded message.
         detail = " ".join(str(exc).split())[:180]
-        log.warning("Rent RPC transport failure method=%s type=%s detail=%s",
+        log.warning("Rent RPC read failover exhausted method=%s type=%s detail=%s",
                     method, type(exc).__name__, detail)
-        raise ReclaimRejected(f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}") from exc
+        raise ReclaimRejected(
+            f"rent_rpc_{method.lower()}_unavailable:{type(exc).__name__}"
+        ) from exc
 
 
 async def _rent_send_signed_transaction(encoded: str, signature: str) -> str:
