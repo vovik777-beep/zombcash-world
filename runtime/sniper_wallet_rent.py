@@ -725,12 +725,35 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
 
 
 
+def _bulk_request_deferrable(request):
+    if not isinstance(request, dict):
+        return False
+    status, error = request.get("status"), request.get("error")
+    if status == "skipped":
+        # No signature means the durable ledger confirms nothing was broadcast.
+        return error == EXPIRED_ERROR or not request.get("signature")
+    # A finalized on-chain execution error is terminal; the old signature is
+    # never replayed, and a fresh full scan may reconsider still-empty accounts.
+    return status == "failed" and error == "confirmed_chain_failure"
+
+
 def _bulk_state(plan, status, *, error=None, request=None):
+    total_batches = len(plan["batches"])
+    deferred = plan.get("deferred", [])
+    deferred_accounts = sum(int(item.get("accountCount", 0)) for item in deferred)
+    waiting_batches = 1 if plan.get("pending_id") else 0
+    failed_batches = len(deferred) + (1 if plan.get("blocked") and not waiting_batches else 0)
+    successful_batches = max(0, int(plan["index"]) - len(deferred))
+    remaining_batches = max(0, total_batches - int(plan["index"]) - waiting_batches)
     return {"ok":status in ("running","complete","retry"),"bulk":{
-        "status":status,"nextBatch":plan["index"],"totalBatches":len(plan["batches"]),
-        "confirmedAccounts":plan["confirmed"],"totalAccounts":plan["accounts"],
+        "status":status,"nextBatch":plan["index"],"totalBatches":total_batches,
+        "confirmedAccounts":plan["confirmed"],"successfulBatches":successful_batches,
+        "successfulAccounts":plan["confirmed"],"waitingBatches":waiting_batches,
+        "failedBatches":failed_batches,"deferredBatches":len(deferred),
+        "deferredAccounts":deferred_accounts,"remainingBatches":remaining_batches,
+        "totalAccounts":plan["accounts"],
         "netLamports":plan["net"],"feeLamports":plan["fee"],"grossLamports":plan["gross"],
-        "error":error,"deferredBatches":len(plan.get("deferred", [])),"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
+        "error":error,"expiresAt":int(plan["expires"]*1000)}, "request":request or plan["last"],"error":error}
 
 
 def _advance_bulk(plan, request):
@@ -788,7 +811,7 @@ async def _rent_bulk_step(telegram_id, body, req):
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
-            if request.get("status") == "skipped" and request.get("error") == EXPIRED_ERROR:
+            if _bulk_request_deferrable(request):
                 # The exact signed transaction is proven expired and absent;
                 # it is safe to defer this batch and continue with independent
                 # batches. A later fresh wallet scan will rediscover any still-
@@ -796,6 +819,7 @@ async def _rent_bulk_step(telegram_id, body, req):
                 plan.setdefault("deferred", []).append({
                     "batchIndex": plan["index"],
                     "requestId": plan["pending_id"],
+                    "accountCount": len(plan["batches"][plan["index"]]),
                     "reason": request.get("error"),
                 })
                 plan["last"] = request
@@ -844,14 +868,14 @@ async def _rent_bulk_step(telegram_id, body, req):
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
-        if (request and request.get("status") == "skipped"
-                and request.get("error") == EXPIRED_ERROR):
+        if _bulk_request_deferrable(request):
             # A failed/expired batch is deferred, not allowed to stall the
             # remainder of the approved plan. The next full inventory scan
             # re-evaluates it from current on-chain state.
             plan.setdefault("deferred", []).append({
                 "batchIndex": plan["index"],
                 "requestId": request_id,
+                "accountCount": len(plan["batches"][plan["index"]]),
                 "reason": request.get("error"),
             })
             plan["last"] = request

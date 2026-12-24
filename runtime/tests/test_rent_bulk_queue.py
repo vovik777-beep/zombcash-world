@@ -37,7 +37,7 @@ def harness():
         "BULK_PLAN_TTL":2700,"_BULK_PLANS":{},"WALLET":owner,"_control":control,"_is_active":lambda _:False,
         "_accounts":accounts,"_verified_account":lambda item,account,burn:None,
         "_quote_batch":quote,"_execute_close_bundle":execute,"rent_status":status}
-    wanted={"_plan_path","_get_plan","_save_plan","_prune_plans","_register_bulk_plan","_bulk_state","_advance_bulk","_rent_bulk_step"}
+    wanted={"_plan_path","_get_plan","_save_plan","_prune_plans","_register_bulk_plan","_bulk_state","_bulk_request_deferrable","_advance_bulk","_rent_bulk_step"}
     nodes=[n for n in ast.parse(SRC.read_text()).body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
     exec(compile(ast.Module(body=nodes,type_ignores=[]),"<mock queue>","exec"),ns)
     return ns,calls,data
@@ -126,6 +126,34 @@ def test_api_restart_during_signed_request_and_lost_response():
     asyncio.run(run())
 
 
+def test_server_disconnect_after_broadcast_recovers_durable_cursor_without_resend():
+    ns,calls,data=harness()
+    async def run():
+        q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
+        body={"bulkPlanId":q["bulkPlanId"],"batchIndex":0}
+        data["mode"]="pending"
+        original=ns["_execute_close_bundle"]
+        async def disconnect_after_send(user,req,request_id,preview,bundle):
+            await original(user,req,request_id,preview,bundle)
+            raise ConnectionError("simulated server disconnect after send")
+        ns["_execute_close_bundle"]=disconnect_after_send
+        try:
+            await ns["_rent_bulk_step"](1,body,None)
+        except ConnectionError:
+            pass
+        else:
+            raise AssertionError("simulated disconnect did not interrupt the request")
+        assert len(calls)==1
+        # The server process disappears; only the fsynced plan and DB receipt remain.
+        ns["_BULK_PLANS"].clear()
+        ns["rent_status"]=lambda user,req: asyncio.sleep(0,result={"request":{**data["last"],"status":"confirmed"}})
+        recovered=await ns["_rent_bulk_step"](1,body,None)
+        assert recovered["bulk"]["nextBatch"]==1
+        assert recovered["bulk"]["successfulBatches"]==1
+        assert len(calls)==1  # Recovery reconciles; it never broadcasts again.
+    asyncio.run(run())
+
+
 def test_proven_expiry_defers_batch_and_continues_next_batch():
     ns,calls,data=harness()
     async def run():
@@ -138,17 +166,27 @@ def test_proven_expiry_defers_batch_and_continues_next_batch():
         assert deferred["bulk"]["status"]=="running"
         assert deferred["bulk"]["nextBatch"]==1
         assert deferred["bulk"]["deferredBatches"]==1
+        assert deferred["bulk"]["deferredAccounts"]==16
+        assert deferred["bulk"]["successfulBatches"]==0
+        assert deferred["bulk"]["waitingBatches"]==0
+        assert deferred["bulk"]["failedBatches"]==1
+        assert deferred["bulk"]["remainingBatches"]==1
         assert len(calls)==1  # The expired signed transaction was never replayed.
         data["mode"]="confirmed"
         next_result=await ns["_rent_bulk_step"](1,{"bulkPlanId":q["bulkPlanId"],"batchIndex":1},None)
         assert next_result["bulk"]["status"]=="complete"
         assert next_result["bulk"]["nextBatch"]==2
         assert next_result["bulk"]["deferredBatches"]==1
+        assert next_result["bulk"]["successfulBatches"]==1
+        assert next_result["bulk"]["successfulAccounts"]==1
+        assert next_result["bulk"]["failedBatches"]==1
+        assert next_result["bulk"]["waitingBatches"]==0
+        assert next_result["bulk"]["remainingBatches"]==0
         assert len(calls)==2
         assert set(calls[0][1]).isdisjoint(set(calls[1][1]))
     asyncio.run(run())
 
-def test_confirmed_failure_never_retries():
+def test_confirmed_failure_is_deferred_and_next_batch_continues_without_replay():
     ns,calls,data=harness()
     async def run():
         q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
@@ -156,8 +194,17 @@ def test_confirmed_failure_never_retries():
         data["mode"]="pending"
         await ns["_rent_bulk_step"](1,body,None)
         data["last"].update(status="failed",error="confirmed_chain_failure")
-        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="blocked"
-        assert len(calls)==1
+        deferred=await ns["_rent_bulk_step"](1,body,None)
+        assert deferred["bulk"]["status"]=="running"
+        assert deferred["bulk"]["failedBatches"]==1
+        assert deferred["bulk"]["deferredAccounts"]==16
+        assert len(calls)==1  # Never replay the finalized failed signature.
+        data["mode"]="confirmed"
+        done=await ns["_rent_bulk_step"](1,{"bulkPlanId":q["bulkPlanId"],"batchIndex":1},None)
+        assert done["bulk"]["status"]=="complete"
+        assert done["bulk"]["successfulBatches"]==1
+        assert done["bulk"]["failedBatches"]==1
+        assert len(calls)==2
     asyncio.run(run())
 
 
