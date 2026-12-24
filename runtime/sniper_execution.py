@@ -2330,8 +2330,16 @@ async def _broadcast_signed_transaction_via_rpc(
     signed_bytes: bytes, *, signature: str, side: str, mint: str, provider: str,
 ) -> dict:
     """Broadcast a locally signed transaction through our own execution RPC."""
-    rpc_url = os.getenv("HELIUS_RPC_URL", "").strip()
-    if not rpc_url.startswith("https://"):
+    helius_rpc = os.getenv("HELIUS_RPC_URL", "").strip()
+    quicknode_rpc = os.getenv("QUICKNODE_RPC_URL", "").strip()
+    quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
+    alchemy_rpc = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
+    has_private_broadcast_rpc = (
+        helius_rpc.startswith("https://")
+        or (quicknode_rpc.startswith("https://") and bool(quicknode_token))
+        or alchemy_rpc.startswith("https://")
+    )
+    if not has_private_broadcast_rpc:
         raise LiveExecutionDisabled("execution_rpc_not_configured")
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", str(signature or "")):
         raise LiveExecutionError(provider + "_signed_signature_invalid")
