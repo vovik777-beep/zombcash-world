@@ -152,14 +152,6 @@ BEGIN
     RETURN OLD;
   END IF;
 
-  SELECT coalesce(
-    (SELECT o.signature FROM sniper.live_orders o
-      WHERE o.id = NEW.order_id AND o.telegram_id = NEW.telegram_id AND o.wallet_id = NEW.wallet_id),
-    (SELECT a.signature FROM sniper.live_orders_archive a
-      WHERE a.id = NEW.order_id AND a.telegram_id = NEW.telegram_id AND a.wallet_id = NEW.wallet_id)
-  ) INTO v_signature;
-  PERFORM public.sniper_position_cash_reconciliation_lock_signature(NEW.wallet_id, v_signature);
-
   IF TG_OP = 'UPDATE'
      AND (OLD.position_id IS DISTINCT FROM NEW.position_id
        OR OLD.order_id IS DISTINCT FROM NEW.order_id
@@ -174,6 +166,14 @@ BEGIN
     PERFORM public.sniper_position_cash_reconciliation_lock_signature(OLD.wallet_id, v_signature);
     PERFORM public.sniper_position_cash_reconciliation_refresh(OLD.position_id);
   END IF;
+
+  SELECT coalesce(
+    (SELECT o.signature FROM sniper.live_orders o
+      WHERE o.id = NEW.order_id AND o.telegram_id = NEW.telegram_id AND o.wallet_id = NEW.wallet_id),
+    (SELECT a.signature FROM sniper.live_orders_archive a
+      WHERE a.id = NEW.order_id AND a.telegram_id = NEW.telegram_id AND a.wallet_id = NEW.wallet_id)
+  ) INTO v_signature;
+  PERFORM public.sniper_position_cash_reconciliation_lock_signature(NEW.wallet_id, v_signature);
   PERFORM public.sniper_position_cash_reconciliation_refresh(NEW.position_id);
   RETURN NEW;
 END;
@@ -194,13 +194,14 @@ BEGIN
     PERFORM public.sniper_position_cash_reconciliation_lock_signature(OLD.wallet_id, OLD.signature);
   ELSE
     v_order_id := NEW.id;
-    PERFORM public.sniper_position_cash_reconciliation_lock_signature(NEW.wallet_id, NEW.signature);
     IF TG_OP = 'UPDATE' AND (
       OLD.wallet_id IS DISTINCT FROM NEW.wallet_id
+      OR OLD.telegram_id IS DISTINCT FROM NEW.telegram_id
       OR OLD.signature IS DISTINCT FROM NEW.signature
     ) THEN
       PERFORM public.sniper_position_cash_reconciliation_lock_signature(OLD.wallet_id, OLD.signature);
     END IF;
+    PERFORM public.sniper_position_cash_reconciliation_lock_signature(NEW.wallet_id, NEW.signature);
   END IF;
 
   FOR v_position_id IN
@@ -308,7 +309,7 @@ CREATE TRIGGER sniper_position_cash_reconciliation_fill
 DROP TRIGGER IF EXISTS sniper_position_cash_reconciliation_live_order
   ON sniper.live_orders;
 CREATE TRIGGER sniper_position_cash_reconciliation_live_order
-  AFTER UPDATE OF signature, wallet_id, telegram_id OR DELETE ON sniper.live_orders
+  AFTER INSERT OR UPDATE OF signature, wallet_id, telegram_id OR DELETE ON sniper.live_orders
   FOR EACH ROW
   EXECUTE FUNCTION public.sniper_position_cash_reconciliation_order_trigger();
 
@@ -385,6 +386,17 @@ DECLARE
   v_telegram_id bigint;
   v_position_id uuid;
 BEGIN
+  IF TG_OP = 'UPDATE' AND (
+       OLD.order_id IS DISTINCT FROM NEW.order_id
+       OR OLD.telegram_id IS DISTINCT FROM NEW.telegram_id
+     ) THEN
+    FOR v_position_id IN
+      SELECT p.id FROM sniper.positions p
+      WHERE p.entry_order_id = OLD.order_id AND p.telegram_id = OLD.telegram_id
+    LOOP
+      PERFORM public.sniper_position_history_metadata_refresh(v_position_id);
+    END LOOP;
+  END IF;
   IF TG_OP = 'DELETE' THEN
     v_order_id := OLD.order_id; v_telegram_id := OLD.telegram_id;
   ELSE
@@ -427,7 +439,7 @@ REVOKE ALL ON FUNCTION public.sniper_position_history_metadata_launch_trigger()
 
 DROP TRIGGER IF EXISTS sniper_position_history_metadata_position ON sniper.positions;
 CREATE TRIGGER sniper_position_history_metadata_position
-  AFTER INSERT OR UPDATE OF mint, entry_order_id, source_attribution ON sniper.positions
+  AFTER INSERT OR UPDATE OF status, mint, entry_order_id, source_attribution ON sniper.positions
   FOR EACH ROW EXECUTE FUNCTION public.sniper_position_history_metadata_position_trigger();
 
 DROP TRIGGER IF EXISTS sniper_position_history_metadata_dex_entry ON sniper.dex_entry_orders;
