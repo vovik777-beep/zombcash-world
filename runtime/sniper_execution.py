@@ -51,9 +51,20 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
     publicnode = os.getenv("PUBLICNODE_SOLANA_RPC_URL", _PUBLICNODE_RPC).strip()
-    candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
-                  (publicnode, {}, "publicnode")]
-    if reserve_first:
+    if broadcast:
+        candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+                      (publicnode, {}, "publicnode")]
+    else:
+        chainstack = os.getenv("CHAINSTACK_SOLANA_RPC_URL", "").strip()
+        alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
+        solanatracker = os.getenv("SOLANATRACKER_SOLANA_RPC_URL", "").strip()
+        onfinality = os.getenv("ONFINALITY_SOLANA_RPC_URL", "").strip()
+        # Paid keyed endpoints are read-only and never enter the signed relay path.
+        candidates = [(chainstack, {}, "chainstack"), (alchemy, {}, "alchemy"),
+                      (solanatracker, {}, "solanatracker"), (onfinality, {}, "onfinality"),
+                      (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+                      (publicnode, {}, "publicnode")]
+    if reserve_first and broadcast:
         candidates = [candidates[2], candidates[1], candidates[0]]
     if not broadcast:
         candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
