@@ -583,7 +583,7 @@ if __name__ == "__main__":
     unittest.main()
 
 class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_slow_rpc_does_not_block_enqueue_or_sell_path(self):
+    async def test_slow_handler_does_not_block_other_event_loop_tasks(self):
         queue = asyncio.Queue(maxsize=2)
         state = {}
         entered = asyncio.Event()
@@ -598,11 +598,11 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
         worker = asyncio.create_task(_run_pre_launch_free_feed_worker(queue, slow_handler, state, settings))
         await asyncio.wait_for(entered.wait(), 0.2)
-        sell_progress = asyncio.Event()
-        async def sell_coroutine():
-            sell_progress.set()
-        await asyncio.wait_for(sell_coroutine(), 0.05)
-        self.assertTrue(sell_progress.is_set())
+        unrelated_task_progress = asyncio.Event()
+        async def unrelated_task():
+            unrelated_task_progress.set()
+        await asyncio.wait_for(unrelated_task(), 0.05)
+        self.assertTrue(unrelated_task_progress.is_set())
         worker.cancel()
         release.set()
         with self.assertRaises(asyncio.CancelledError):
