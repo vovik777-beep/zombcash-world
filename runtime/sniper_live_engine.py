@@ -301,12 +301,12 @@ async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=
         payload={"p_mint": str(mint)},
     )
     row = result[0] if isinstance(result, list) and result else result
-    action = str(row.get("action") or "allow") if isinstance(row, dict) else "allow"
+    action = str(row.get("action") or "defer_buy") if isinstance(row, dict) else "defer_buy"
     if action == "emergency_exit" and isinstance(live_state, dict):
         wake = live_state.get("_liveExitWakeEvent")
         if isinstance(wake, asyncio.Event):
             wake.set()
-    return action if action in {"allow", "defer_buy", "emergency_exit"} else "allow"
+    return action if action in {"allow", "defer_buy", "emergency_exit"} else "defer_buy"
 
 
 async def process_live_entry_candidates(
