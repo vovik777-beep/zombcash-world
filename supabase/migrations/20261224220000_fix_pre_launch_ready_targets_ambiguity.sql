@@ -46,7 +46,7 @@ BEGIN
   ), claimed AS (
     INSERT INTO sniper.pre_launch_create_claims AS plc(create_id,telegram_id)
     SELECT eligible.create_id,eligible.telegram_id FROM eligible
-    ON CONFLICT (create_id,telegram_id) DO UPDATE
+    ON CONFLICT ON CONSTRAINT pre_launch_create_claims_pkey DO UPDATE
       SET claimed_at=clock_timestamp()
       WHERE plc.completed_at IS NULL
         AND plc.claimed_at < clock_timestamp()-interval '30 seconds'
