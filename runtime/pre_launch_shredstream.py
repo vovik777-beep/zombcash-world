@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from pre_launch_entry import build_source_attribution, parse_pre_launch_create
+from sniper_execution import fetch_confirmed_transaction, fetch_signature_status
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
 QUEUE_MAXSIZE = 256
@@ -53,6 +54,104 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
         log.warning("[Sniper] Pre-Launch ShredStream failed (%s)", type(exc).__name__)
     finally:
         state["preLaunchShredConnected"] = False
+
+
+async def pre_launch_confirmation_worker(supabase_request, state: dict,
+                                           *, sleep=asyncio.sleep) -> None:
+    """Confirm persisted CREATE signatures; never creates or submits BUY orders."""
+    while True:
+        try:
+            rows = await supabase_request(
+                "POST", "rpc/sniper_pre_launch_create_pending",
+                payload={"p_limit": 100},
+            )
+            if not isinstance(rows, list):
+                raise RuntimeError("pre_launch_pending_rpc_invalid")
+            confirmed = rejected = inconclusive = 0
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                mint = str(row.get("mint") or "")
+                signature = str(row.get("creation_signature") or "")
+                creation_slot = row.get("creation_slot")
+                if not mint or not signature or not isinstance(creation_slot, int):
+                    inconclusive += 1
+                    continue
+                status = await fetch_signature_status(signature)
+                if not isinstance(status, dict):
+                    inconclusive += 1
+                    continue
+                if status.get("err") is not None:
+                    result = await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_create_confirm",
+                        payload={
+                            "p_mint": mint, "p_creation_signature": signature,
+                            "p_creation_slot": creation_slot, "p_status": "rejected",
+                            "p_confirmation_slot": status.get("slot"),
+                            "p_error": "signature_status_chain_error",
+                        },
+                    )
+                    rejected += int(isinstance(result, dict) and result.get("ok") is True)
+                    continue
+                if status.get("confirmationStatus") not in {"confirmed", "finalized"}:
+                    inconclusive += 1
+                    continue
+                if status.get("slot") != creation_slot:
+                    # Slot mismatch can be a fork/replay or malformed provider event.
+                    inconclusive += 1
+                    continue
+                transaction = await fetch_confirmed_transaction(signature, attempts=2)
+                if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
+                    inconclusive += 1
+                    continue
+                meta = transaction.get("meta")
+                message = (transaction.get("transaction") or {}).get("message") or {}
+                keys = message.get("accountKeys") or []
+                normalized = [
+                    x if isinstance(x, str) else x.get("pubkey")
+                    for x in keys if isinstance(x, (str, dict))
+                ]
+                loaded = (meta or {}).get("loadedAddresses") or {}
+                if isinstance(loaded, dict):
+                    normalized.extend(
+                        x for group in ("writable", "readonly")
+                        for x in (loaded.get(group) or []) if isinstance(x, str)
+                    )
+                if not isinstance(meta, dict) or meta.get("err") is not None or mint not in normalized:
+                    result = await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_create_confirm",
+                        payload={
+                            "p_mint": mint, "p_creation_signature": signature,
+                            "p_creation_slot": creation_slot, "p_status": "rejected",
+                            "p_confirmation_slot": transaction.get("slot"),
+                            "p_error": "confirmed_transaction_missing_mint_or_failed",
+                        },
+                    )
+                    rejected += int(isinstance(result, dict) and result.get("ok") is True)
+                    continue
+                result = await supabase_request(
+                    "POST", "rpc/sniper_pre_launch_create_confirm",
+                    payload={
+                        "p_mint": mint, "p_creation_signature": signature,
+                        "p_creation_slot": creation_slot, "p_status": "confirmed",
+                        "p_confirmation_slot": transaction.get("slot"),
+                        "p_error": None,
+                    },
+                )
+                confirmed += int(isinstance(result, dict) and result.get("ok") is True)
+            state["preLaunchConfirmConfirmed"] = confirmed
+            state["preLaunchConfirmRejected"] = rejected
+            state["preLaunchConfirmInconclusive"] = inconclusive
+            state["preLaunchConfirmLastAt"] = int(time.time() * 1000)
+            state["preLaunchConfirmStatus"] = "ready"
+            await sleep(1 if rows else 3)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            state["preLaunchConfirmStatus"] = "error"
+            state["preLaunchConfirmLastError"] = type(exc).__name__
+            log.warning("[Sniper] Pre-Launch confirmation worker failed (%s)", type(exc).__name__)
+            await sleep(5)
 
 
 async def pre_launch_shredstream_worker(settings_loader, state: dict,
