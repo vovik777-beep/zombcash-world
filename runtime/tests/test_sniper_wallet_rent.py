@@ -1,5 +1,6 @@
 """Safety regressions: no on-chain writes or real keys in tests."""
 import asyncio
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
