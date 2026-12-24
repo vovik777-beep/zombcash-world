@@ -1449,6 +1449,7 @@ async def manual_close_live_position(
                 "POST", "rpc/sniper_live_exit_retry_allowed",
                 payload={"p_order_id": previous_exit, "p_cooldown_seconds": 300},
             )
+            manual_6024_retry = False
             if retry_allowed is not True:
                 manual_6024_retry = await supabase_request(
                     "POST", "rpc/sniper_live_manual_exit_retry_allowed",
@@ -1457,10 +1458,17 @@ async def manual_close_live_position(
                         "p_position_id": normalized_position_id,
                     },
                 )
-                if manual_6024_retry is not True and not await _verified_expired_unknown_sell_retry(
-                    supabase_request, previous_exit, mint
+                if manual_6024_retry is not True:
+                    if not await _verified_expired_unknown_sell_retry(
+                        supabase_request, previous_exit, mint
+                    ):
+                        raise RuntimeError("live_exit_already_pending_or_cooldown")
+            if retry_allowed is True or manual_6024_retry is True:
+                if not await _verified_retryable_exit_balance(
+                    supabase_request, previous_exit, mint,
+                    retry_gate_authorized=True,
                 ):
-                    raise RuntimeError("live_exit_already_pending_or_cooldown")
+                    raise RuntimeError("live_exit_signature_or_balance_unverified")
 
         log.info(
             "[Sniper] Manual SELL requested position_id=%s mint=%s route=%s quantity=%s",
@@ -1519,36 +1527,101 @@ async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, 
 _EXPIRED_UNKNOWN_SELL_MINT_CHECKS: dict[tuple[int, str], float] = {}
 
 
+async def _signed_sell_chain_status_allows_retry(signature: str, expected_order_status: str) -> bool:
+    """Require chain evidence consistent with the terminal SELL status."""
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", str(signature or "")):
+        return False
+    if expected_order_status not in {"failed", "confirmed"}:
+        return False
+    try:
+        chain_status = await fetch_signature_status(signature)
+        if isinstance(chain_status, dict):
+            classified = classify_signature_status(chain_status)
+            if classified == "failed":
+                return expected_order_status == "failed"
+            if classified == "confirmed":
+                return expected_order_status == "confirmed"
+            # A present but non-terminal status (e.g. processed) is not absence.
+            return False
+
+        # fetch_signature_status returns None only after its RPC absence quorum.
+        # Require a second independent transaction lookup quorum before treating
+        # a signed failed SELL as not landed. RPC errors propagate and fail closed.
+        transaction = await _solana_rpc_call(
+            "getTransaction",
+            [signature, {
+                "encoding": "json",
+                "commitment": "confirmed",
+                "maxSupportedTransactionVersion": 0,
+            }],
+        )
+        if transaction is None:
+            return expected_order_status == "failed"
+        meta = transaction.get("meta") if isinstance(transaction, dict) else None
+        if not isinstance(meta, dict) or "err" not in meta:
+            return False
+        return (
+            expected_order_status == "failed" and meta.get("err") is not None
+        ) or (
+            expected_order_status == "confirmed" and meta.get("err") is None
+        )
+    except Exception as exc:
+        log.warning(
+            "Signed SELL chain verification failed status=%s (%s)",
+            expected_order_status, type(exc).__name__,
+        )
+        return False
+
+
 async def _verified_retryable_exit_balance(
     supabase_request: Callable[..., Awaitable[Any]],
     order_id: str,
     mint: str,
+    *,
+    retry_gate_authorized: bool = False,
 ) -> bool:
-    """Resume a failed SELL, never a confirmed partial fill or pending order."""
+    """Resume only a terminal SELL whose signature agrees with its DB status."""
     try:
-        allowed = await supabase_request(
-            "POST", "rpc/sniper_live_exit_retry_allowed",
-            payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
-        )
-        if allowed is not True:
-            log.info(
-                "[Sniper] Live exit retry gate blocked order=%s mint=%s",
-                order_id, mint,
+        if not retry_gate_authorized:
+            allowed = await supabase_request(
+                "POST", "rpc/sniper_live_exit_retry_allowed",
+                payload={"p_order_id": order_id, "p_cooldown_seconds": 300},
             )
-            return False
+            if allowed is not True:
+                log.info(
+                    "[Sniper] Live exit retry gate blocked order=%s mint=%s",
+                    order_id, mint,
+                )
+                return False
         wallet = await supabase_request(
             "POST", "rpc/sniper_live_order_wallet_get",
             payload={"p_order_id": order_id},
         )
-        if (not isinstance(wallet, dict) or not wallet.get("publicKey")
-                or wallet.get("orderStatus") != "failed"):
+        if (
+            not isinstance(wallet, dict)
+            or not wallet.get("publicKey")
+            or wallet.get("orderStatus") not in {"failed", "confirmed"}
+            or "signature" not in wallet
+        ):
+            return False
+        order_status = str(wallet.get("orderStatus"))
+        signature = str(wallet.get("signature") or "").strip()
+        if signature and not await _signed_sell_chain_status_allows_retry(
+            signature, order_status
+        ):
+            log.info(
+                "[Sniper] Live exit retry held by signature reconciliation order=%s mint=%s status=%s",
+                order_id, mint, order_status,
+            )
+            return False
+        if order_status == "confirmed" and not signature:
             return False
         balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
         return amount.is_finite() and amount > 0
     except (Exception, InvalidOperation) as exc:
         log.warning(
-            "Retryable Live exit balance verification failed mint=%s (%s)",
+            "Retryable Live exit verification failed mint=%s (%s)",
             mint, type(exc).__name__,
         )
         return False
