@@ -1206,15 +1206,55 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_manual_exit_retry_allowed":
                 self.assertEqual(payload, {"p_telegram_id": 7, "p_position_id": position_id})
                 return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "failed", "signature": None,
+                }
             raise AssertionError(path)
         async def submit_order(**kwargs):
             self.assertTrue(kwargs["allow_manual_exit"])
             return {"status": "confirmed", "orderId": "33333333-3333-4333-8333-333333333333"}
-        result = await manual_close_live_position(
-            request, telegram_id=7, position_id=position_id, submit_order=submit_order,
-        )
+        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "1000"})), \\
+             patch("sniper_live_engine._run_priority_live_sell", new=AsyncMock(return_value={"status": "confirmed"})) as run:
+            result = await manual_close_live_position(
+                request, telegram_id=7, position_id=position_id, submit_order=submit_order,
+            )
         self.assertEqual(result["status"], "confirmed")
+        run.assert_awaited_once()
         self.assertIn("rpc/sniper_live_manual_exit_retry_allowed", [path for path, _ in calls])
+
+    async def test_manual_close_blocks_signed_sell_if_chain_confirms_success(self):
+        position_id = "11111111-1111-4111-8111-111111111111"
+        signature = "1" * 88
+
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_open_positions_v3":
+                return [{
+                    "position_id": position_id, "telegram_id": 7, "mint": MINT,
+                    "quantity": "1000", "last_exit_order_id": "22222222-2222-4222-8222-222222222222",
+                }]
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "failed", "signature": signature,
+                }
+            raise AssertionError(path)
+
+        balance = AsyncMock(return_value={"amount": "1000"})
+        with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+            "confirmationStatus": "confirmed", "err": None,
+        })), patch("sniper_live_engine.get_wallet_token_balance", new=balance), \\
+             patch("sniper_live_engine._run_priority_live_sell", new=AsyncMock()) as run:
+            with self.assertRaisesRegex(RuntimeError, "live_exit_signature_or_balance_unverified"):
+                await manual_close_live_position(
+                    request, telegram_id=7, position_id=position_id,
+                    submit_order=AsyncMock(),
+                )
+        balance.assert_not_awaited()
+        run.assert_not_awaited()
 
     async def test_manual_close_records_failed_sell_for_retry_cooldown(self):
         calls = []
