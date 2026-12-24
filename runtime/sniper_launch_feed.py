@@ -19,7 +19,7 @@ from sniper_live_engine import live_entry_worker, live_exit_worker, parked_posit
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled
-from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
+from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
 
@@ -703,12 +703,12 @@ def _normalize_pumpportal_trade_event(payload):
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
-    shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(2)]
+    shrine_mint_queues = [asyncio.Queue(maxsize=50) for _ in range(SHRINE_SOCKET_SHARDS)]
     # Dedicated high-priority DEX queue: DEX signals must not be dropped behind
     # a burst of Pump launch notifications.
-    shrine_dex_mint_queues = [asyncio.Queue(maxsize=100) for _ in range(2)]
-    shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(2)]
-    shrine_feed_states = [{}, {}]
+    shrine_dex_mint_queues = [asyncio.Queue(maxsize=200) for _ in range(SHRINE_SOCKET_SHARDS)]
+    shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(SHRINE_SOCKET_SHARDS)]
+    shrine_feed_states = [{} for _ in range(SHRINE_SOCKET_SHARDS)]
     shrine_metadata_gate = ShrineMetadataGate()
     active_launch_ws = None
     active_pumpdev_ws = None
