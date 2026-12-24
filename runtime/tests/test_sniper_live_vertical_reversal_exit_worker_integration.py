@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
@@ -68,12 +69,19 @@ class VerticalGuardExitWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
     def _request(self, position, guard_actions):
         guard_calls = []
+        priorities = []
+        positions = position if isinstance(position, list) else [position]
+
+        @asynccontextmanager
+        async def priority_context(priority):
+            priorities.append(priority)
+            yield
 
         async def request(method, path, payload=None):
             if path == "rpc/sniper_live_sell_blocked_mints":
                 return []
             if path == "rpc/sniper_live_open_positions_v3":
-                return [dict(position)]
+                return [dict(item) for item in positions]
             if path == "rpc/sniper_live_position_exit_stages":
                 return []
             if path == "rpc/sniper_live_flash_dump_mints":
@@ -86,10 +94,11 @@ class VerticalGuardExitWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
                 return None
             raise AssertionError(f"Unexpected RPC path: {path}")
 
-        return request, guard_calls
+        request.priority_context = priority_context
+        return request, guard_calls, priorities
 
     async def test_emergency_uses_existing_priority_sell_with_stale_mark(self):
-        request, guard_calls = self._request(
+        request, guard_calls, priorities = self._request(
             self._position(), ["emergency_exit", "emergency_exit"]
         )
         priority_sell = AsyncMock(return_value={"status": "confirmed"})
@@ -104,13 +113,14 @@ class VerticalGuardExitWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             result = await process_live_exit_positions(request, now=NOW)
 
         self.assertEqual(len(guard_calls), 2)
+        self.assertEqual(priorities, ["sell", "sell"])
         priority_sell.assert_awaited_once()
         self.assertTrue(priority_sell.await_args.kwargs["emergency"])
         self.assertEqual(result["triggered"], 1)
         self.assertEqual(result["vertical_emergency_exit"], 1)
 
     async def test_expired_emergency_signal_is_revalidated_and_never_submitted(self):
-        request, guard_calls = self._request(
+        request, guard_calls, priorities = self._request(
             self._position(), ["emergency_exit", "allow"]
         )
         priority_sell = AsyncMock(return_value={"status": "confirmed"})
@@ -125,6 +135,7 @@ class VerticalGuardExitWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             result = await process_live_exit_positions(request, now=NOW)
 
         self.assertEqual(len(guard_calls), 2)
+        self.assertEqual(priorities, ["sell", "sell"])
         priority_sell.assert_not_awaited()
         self.assertEqual(result["triggered"], 0)
         self.assertEqual(result["changed_signal"], 1)
