@@ -47,18 +47,22 @@ _PROVIDER_COOLDOWN_UNTIL = {}
 
 
 def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None):
+    # Helius remains available only when explicitly selected as an execution
+    # primary / broadcast provider. Alchemy replaces it in the generic read
+    # failover chain and is never used to relay signed trades.
     helius = explicit_primary or os.getenv("HELIUS_RPC_URL", "").strip()
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
     publicnode = os.getenv("PUBLICNODE_SOLANA_RPC_URL", _PUBLICNODE_RPC).strip()
-    candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
-                  (publicnode, {}, "publicnode")]
-    # Alchemy is deliberately read-only here: never use it to relay signed trades.
-    if not broadcast:
+    if broadcast:
+        candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+                      (publicnode, {}, "publicnode")]
+    else:
         alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
-        candidates.append((alchemy, {}, "alchemy"))
-    if reserve_first:
-        candidates = [candidates[2], candidates[1], candidates[0], *candidates[3:]]
+        candidates = [(alchemy, {}, "alchemy"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
+                      (publicnode, {}, "publicnode")]
+    if reserve_first and broadcast:
+        candidates = [candidates[2], candidates[1], candidates[0]]
     if not broadcast:
         candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
     result = []
