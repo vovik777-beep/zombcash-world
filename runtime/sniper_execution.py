@@ -143,6 +143,47 @@ async def _rpc_response_once(session, url, headers, payload, *, deadline):
     return await asyncio.wait_for(call(), timeout=deadline)
 
 
+async def probe_read_rpc_providers() -> dict:
+    """Probe each eligible read RPC with getVersion; never changes trading failover or broadcasts."""
+    providers = _rpc_providers()
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "getVersion", "params": []}
+    outcomes = {}
+    if not providers:
+        log.warning("Solana RPC health probe skipped reason=no_eligible_read_providers")
+        return outcomes
+    timeout = ClientTimeout(total=4, connect=2)
+    async with ClientSession(timeout=timeout) as session:
+        async def probe_one(url, headers, name):
+            started = time.monotonic()
+            try:
+                status, data, _ = await _rpc_response_once(
+                    session, url, headers, payload, deadline=3.0
+                )
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                error = data.get("error") if isinstance(data, dict) else None
+                code = error.get("code") if isinstance(error, dict) else None
+                if isinstance(code, (str, int)) and not isinstance(code, bool):
+                    code = str(code)[:24]
+                else:
+                    code = None
+                ok = status == 200 and isinstance(data, dict) and not error and isinstance(data.get("result"), dict)
+                outcomes[name] = "healthy" if ok else "unavailable"
+                log.info(
+                    "Solana RPC health probe provider=%s outcome=%s http=%s rpc_code=%s elapsed_ms=%d",
+                    name, outcomes[name], status, code, elapsed_ms,
+                )
+            except Exception as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                reason = "timeout" if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) else "connection_or_client_error"
+                outcomes[name] = "unavailable"
+                log.warning(
+                    "Solana RPC health probe provider=%s outcome=unavailable reason=%s error_type=%s elapsed_ms=%d",
+                    name, reason, type(exc).__name__, elapsed_ms,
+                )
+        await asyncio.gather(*(probe_one(url, headers, name) for url, headers, name in providers))
+    return outcomes
+
+
 async def _send_signed_rpc(session, payload, signature, *, exclude=()):
     """Relay exactly the same signed transaction on provider outage.
 
