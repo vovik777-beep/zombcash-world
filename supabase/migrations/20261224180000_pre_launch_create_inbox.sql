@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS sniper.pre_launch_create_events (
     event_source text NOT NULL DEFAULT 'shredstream',
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     status text NOT NULL DEFAULT 'observed'
-      CHECK (status IN ('observed','confirmed','rejected','queued','consumed')),
+      CHECK (status IN ('observed','confirmed','curve_ready','rejected','queued','consumed')),
     confirmed_at timestamptz,
     confirmation_slot bigint,
     confirmation_error text,
@@ -87,12 +87,12 @@ GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_create_upsert(text,text,bigin
 
 
 CREATE OR REPLACE FUNCTION public.sniper_pre_launch_create_pending(p_limit integer DEFAULT 100)
-RETURNS TABLE(mint text, creation_signature text, creation_slot bigint)
+RETURNS TABLE(mint text, creation_signature text, creation_slot bigint, bonding_curve text)
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path TO ''
 AS $function$
-  SELECT e.mint, e.creation_signature, e.creation_slot
+  SELECT e.mint, e.creation_signature, e.creation_slot, e.bonding_curve
   FROM sniper.pre_launch_create_events e
   WHERE e.status='observed'
     AND e.received_at >= clock_timestamp()-interval '10 minutes'
@@ -111,15 +111,15 @@ SET search_path TO ''
 AS $function$
 DECLARE v_status text;
 BEGIN
-  IF p_status NOT IN ('confirmed','rejected') THEN
+  IF p_status NOT IN ('confirmed','curve_ready','rejected') THEN
     RAISE EXCEPTION 'invalid_pre_launch_confirmation_status';
   END IF;
-  IF p_status='confirmed' AND (p_confirmation_slot IS NULL OR p_confirmation_slot <> p_creation_slot) THEN
+  IF p_status IN ('confirmed','curve_ready') AND (p_confirmation_slot IS NULL OR p_confirmation_slot <> p_creation_slot) THEN
     RAISE EXCEPTION 'pre_launch_confirmation_slot_mismatch';
   END IF;
   UPDATE sniper.pre_launch_create_events e
   SET status=p_status,
-      confirmed_at=CASE WHEN p_status='confirmed' THEN clock_timestamp() ELSE NULL END,
+      confirmed_at=CASE WHEN p_status IN ('confirmed','curve_ready') THEN clock_timestamp() ELSE NULL END,
       confirmation_slot=p_confirmation_slot,
       confirmation_error=left(coalesce(p_error,''),160),
       updated_at=clock_timestamp()
