@@ -216,6 +216,29 @@ def classify_signature_status(status: Any) -> str | None:
     return "failed" if status.get("err") is not None else "confirmed"
 
 
+def _rpc_diagnostic_fields(http_status, data):
+    """Return sanitized diagnostic fields; never include endpoint URLs or provider text."""
+    rpc_error = data.get("error") if isinstance(data, dict) else None
+    rpc_code = rpc_error.get("code") if isinstance(rpc_error, dict) else None
+    if isinstance(rpc_code, (str, int)) and not isinstance(rpc_code, bool):
+        rpc_code = str(rpc_code)[:24]
+    else:
+        rpc_code = None
+    if http_status != 200:
+        reason = "http_status"
+    elif data is None:
+        reason = "invalid_json"
+    elif isinstance(rpc_error, dict):
+        reason = "json_rpc_error"
+    elif not isinstance(data, dict):
+        reason = "invalid_response"
+    elif "result" not in data:
+        reason = "missing_result"
+    else:
+        reason = "response_received"
+    return reason, rpc_code
+
+
 async def _solana_rpc_call(method: str, params: list) -> Any:
     """Read through PublicNode first; use Helius credits only when needed.
 
@@ -229,15 +252,31 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
     successful_response = False
+    attempted = 0
+    if not providers:
+        log.warning("Solana RPC failover exhausted method=%s attempted=0 reason=no_eligible_providers", method)
     async with ClientSession(timeout=timeout) as session:
         for rpc_url, headers, provider_name in providers:
+            attempted += 1
+            started = time.monotonic()
             try:
                 http_status, data, retry_after = await _rpc_response_once(
                     session, rpc_url, headers, payload, deadline=3.0)
+                elapsed_ms = int((time.monotonic() - started) * 1000)
                 if _rpc_outage(http_status, data):
+                    reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
+                    log.warning(
+                        "Solana RPC attempt provider=%s method=%s outcome=provider_outage reason=%s http=%s rpc_code=%s elapsed_ms=%d",
+                        provider_name, method, reason, http_status, rpc_code, elapsed_ms,
+                    )
                     _cooldown_provider(provider_name, http_status, data, retry_after)
                     continue
                 if http_status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
+                    reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
+                    log.warning(
+                        "Solana RPC attempt provider=%s method=%s outcome=rejected reason=%s http=%s rpc_code=%s elapsed_ms=%d",
+                        provider_name, method, reason, http_status, rpc_code, elapsed_ms,
+                    )
                     continue
                 successful_response = True
                 last_result = data.get("result")
@@ -248,10 +287,29 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     and all(item is None for item in last_result["value"])
                 )
                 if last_result is None or empty_history or (method == "getSignaturesForAddress" and last_result == []):
+                    log.info(
+                        "Solana RPC attempt provider=%s method=%s outcome=empty_inconclusive elapsed_ms=%d",
+                        provider_name, method, elapsed_ms,
+                    )
                     continue
+                log.info(
+                    "Solana RPC attempt provider=%s method=%s outcome=success elapsed_ms=%d",
+                    provider_name, method, elapsed_ms,
+                )
                 return last_result
-            except Exception:
+            except Exception as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                error_type = type(exc).__name__
+                reason = "timeout" if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) else "connection_or_client_error"
+                log.warning(
+                    "Solana RPC attempt provider=%s method=%s outcome=exception reason=%s error_type=%s elapsed_ms=%d",
+                    provider_name, method, reason, error_type, elapsed_ms,
+                )
                 _cooldown_provider(provider_name)
+    log.warning(
+        "Solana RPC failover exhausted method=%s attempted=%d successful_response=%s",
+        method, attempted, successful_response,
+    )
     if successful_response:
         return last_result
     raise LiveExecutionError("solana_rpc_request_inconclusive")
