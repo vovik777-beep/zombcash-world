@@ -39,7 +39,7 @@ BEGIN
    WHERE id = p_order_id
      AND side = 'sell'
      AND status = 'prepared'
-     AND exit_reason IS NULL;
+     AND (exit_reason IS NULL OR exit_reason = p_exit_reason);
 
   GET DIAGNOSTICS v_updated = ROW_COUNT;
   RETURN v_updated = 1;
