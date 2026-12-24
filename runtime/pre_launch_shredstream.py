@@ -17,7 +17,6 @@ from typing import Any
 from pre_launch_entry import build_source_attribution, parse_pre_launch_create
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
-DEFAULT_ENDPOINT = "grpc.shredstream.example:443"
 QUEUE_MAXSIZE = 256
 DEDUP_TTL_SECONDS = 900
 
@@ -76,12 +75,18 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 state["preLaunchShredStatus"] = "disabled"
                 if stop is not None:
                     stop.set()
-                thread = None
-                stop = None
+                    if thread is not None and thread.is_alive():
+                        state["preLaunchShredStatus"] = "stopping_stream"
+                    else:
+                        thread = None
+                        stop = None
                 await asyncio.sleep(1)
                 continue
 
             state["preLaunchShredEnabled"] = True
+            if thread is not None and not thread.is_alive():
+                thread = None
+                stop = None
             endpoint = os.getenv("PUMP_SHREDSTREAM_ENDPOINT", "").strip()
             token = os.getenv("PUMP_SHREDSTREAM_TOKEN", "").strip()
             if not endpoint or not token:
