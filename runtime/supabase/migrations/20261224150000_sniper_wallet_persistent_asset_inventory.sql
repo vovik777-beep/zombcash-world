@@ -79,7 +79,7 @@ BEGIN
     FROM jsonb_to_recordset(p_accounts) AS x(
       address text, mint text, program text, amount text, decimals integer,
       lamports bigint, state text, status text, bucket text,
-      safeToClose boolean, positionStatuses text[]
+      "safeToClose" boolean, "positionStatuses" text[]
     )
     WHERE x.address IS NULL OR x.mint IS NULL OR x.program IS NULL
        OR x.amount IS NULL OR x.amount !~ '^[0-9]+$'
@@ -97,8 +97,8 @@ BEGIN
             WHEN 'untracked_mint' THEN 'UNTRACKED NON-SOL ASSETS'
             WHEN 'tracked_not_reclaimable' THEN 'PROTECTED / NOT RECLAIMABLE'
           END
-       OR coalesce(x.safeToClose,false) <> (x.status = 'safe_empty_canonical_ata')
-       OR (coalesce(x.safeToClose,false) AND x.amount <> '0')
+       OR coalesce(x."safeToClose",false) <> (x.status = 'safe_empty_canonical_ata')
+       OR (coalesce(x."safeToClose",false) AND x.amount <> '0')
   ) THEN
     RAISE EXCEPTION 'wallet_asset_inventory_invalid_row';
   END IF;
@@ -115,13 +115,13 @@ BEGIN
   )
   SELECT w.id, p_telegram_id, x.address, x.mint, x.program,
          x.amount, x.decimals, x.lamports, x.state, x.status,
-         x.bucket, coalesce(x.positionStatuses, ARRAY[]::text[]),
-         coalesce(x.safeToClose,false), true,
+         x.bucket, coalesce(x."positionStatuses", ARRAY[]::text[]),
+         coalesce(x."safeToClose",false), true,
          v_snapshot, v_snapshot, v_snapshot
   FROM jsonb_to_recordset(p_accounts) AS x(
     address text, mint text, program text, amount text, decimals integer,
     lamports bigint, state text, status text, bucket text,
-    safeToClose boolean, positionStatuses text[]
+    "safeToClose" boolean, "positionStatuses" text[]
   )
   ON CONFLICT (wallet_id, token_account) DO UPDATE SET
     telegram_id = EXCLUDED.telegram_id,
