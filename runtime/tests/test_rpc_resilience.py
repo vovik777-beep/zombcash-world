@@ -66,7 +66,7 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         status, body, name = await ns["_send_signed_rpc"](None,self.payload,self.signature)
         self.assertEqual((status,name), (200,"publicnode"))
         self.assertEqual(body["result"],self.signature)
-        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls),4)
         self.assertTrue(all(p is self.payload for _,p in calls))
         self.assertEqual([p[2] for p in ns["_rpc_providers"](broadcast=True)],["publicnode"])
         self.assertGreater(ns["_PROVIDER_COOLDOWN_UNTIL"]["helius"]-time.monotonic(), 3500)
@@ -108,7 +108,7 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
     def test_public_foundation_is_read_only(self):
         send = self.ns["_rpc_providers"](broadcast=True)
         read = self.ns["_rpc_providers"]()
-        self.assertEqual([x[2] for x in send],["helius","quicknode","publicnode"])
+        self.assertEqual([x[2] for x in send],["helius","quicknode","alchemy","publicnode"])
         self.assertEqual([x[2] for x in read],["chainstack","alchemy","solanatracker","onfinality","quicknode","publicnode","solana_public"])
         reserve_read = self.ns["_rpc_providers"](reserve_first=True)
         self.assertEqual([x[2] for x in reserve_read[:2]], ["publicnode", "quicknode"])
@@ -122,8 +122,50 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         read_names = [item[2] for item in read]
         send_names = [item[2] for item in send]
         self.assertEqual(read_names[:4], ["chainstack", "alchemy", "solanatracker", "onfinality"])
-        for provider in ("chainstack", "alchemy", "solanatracker", "onfinality"):
+        self.assertIn("alchemy", send_names)
+        for provider in ("chainstack", "solanatracker", "onfinality"):
             self.assertNotIn(provider, send_names)
+
+
+    def test_alchemy_is_optional_in_broadcast_chain(self):
+        with patch.dict(os.environ, {"ALCHEMY_SOLANA_RPC_URL": ""}):
+            names = [item[2] for item in self.ns["_rpc_providers"](broadcast=True)]
+        self.assertEqual(names, ["helius", "quicknode", "publicnode"])
+
+    async def test_timeout_then_quicknode_rejection_logs_both_and_keeps_unknown(self):
+        ns = self.ns
+        ns["_rpc_response_once"] = AsyncMock(side_effect=[
+            asyncio.TimeoutError(),
+            (200, {"error": {"code": -32002, "message": "simulation failed"}}, None),
+        ])
+        with self.assertLogs(ns["log"], level="WARNING") as captured:
+            status, body, _ = await ns["_send_signed_rpc"](None, self.payload, self.signature)
+        self.assertEqual(status, 503)
+        self.assertIsNone(body)
+        logs = "\\n".join(captured.output)
+        self.assertIn("provider=helius", logs)
+        self.assertIn("outcome=ambiguous", logs)
+        self.assertIn("provider=quicknode", logs)
+        self.assertIn("outcome=rejected", logs)
+        self.assertNotIn("https://", logs)
+        self.assertNotIn(self.signature, logs)
+        self.assertNotIn("synthetic-signed-transaction", logs)
+
+    async def test_timeout_then_alchemy_acceptance_uses_same_signed_payload(self):
+        ns = self.ns
+        calls = []
+        async def call(session, url, headers, payload, **kwargs):
+            calls.append((url, payload))
+            if url.endswith("alchemy.invalid"):
+                return 200, {"result": self.signature}, None
+            raise asyncio.TimeoutError()
+        ns["_rpc_response_once"] = call
+        status, body, name = await ns["_send_signed_rpc"](None, self.payload, self.signature)
+        self.assertEqual((status, name), (200, "alchemy"))
+        self.assertEqual(body["result"], self.signature)
+        self.assertEqual([url.rsplit("/", 1)[-1] for url, _ in calls],
+                         ["helius.invalid", "quicknode.invalid", "alchemy.invalid"])
+        self.assertTrue(all(payload is self.payload for _, payload in calls))
 
     async def test_read_rpc_health_probe_checks_each_provider_without_broadcast(self):
         ns = self.ns
