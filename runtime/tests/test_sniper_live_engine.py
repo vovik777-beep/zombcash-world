@@ -44,7 +44,6 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_signed_failed_sell_retry_requires_chain_failed_or_proven_absence(self):
-        import sniper_live_engine as engine
         signature = "1" * 88
         calls = []
 
@@ -76,7 +75,6 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         balance.assert_awaited_once()
 
     async def test_signed_failed_sell_retry_holds_processed_or_rpc_inconclusive(self):
-        import sniper_live_engine as engine
         signature = "1" * 88
 
         async def request(method, path, payload=None):
@@ -97,9 +95,11 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await _verified_retryable_exit_balance(request, "order-2", MINT))
         balance.assert_not_awaited()
 
-        with patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value=None)), \\
-             patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(side_effect=RuntimeError("quorum unavailable"))), \\
-             patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+        with (
+            patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value=None)),
+            patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(side_effect=RuntimeError("quorum unavailable"))),
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance),
+        ):
             self.assertFalse(await _verified_retryable_exit_balance(request, "order-2", MINT))
         balance.assert_not_awaited()
 
