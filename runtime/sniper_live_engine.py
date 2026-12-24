@@ -627,6 +627,21 @@ async def process_live_entry_candidates(
     }
 
 
+async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
+    """Return true only when the CREATE creator currently owns a positive mint balance."""
+    creator = str(creator or "").strip()
+    mint = str(mint or "").strip()
+    if not creator or not mint:
+        return False
+    balance = await get_wallet_token_balance(creator, mint)
+    if not isinstance(balance, dict):
+        raise RuntimeError("pre_launch_creator_holder_response_invalid")
+    amount = Decimal(str(balance.get("amount", "0")))
+    if not amount.is_finite() or amount < 0:
+        raise RuntimeError("pre_launch_creator_holder_amount_invalid")
+    return amount > 0
+
+
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
                                  *, sleep=asyncio.sleep) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
@@ -683,6 +698,25 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
                         log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
                         continue
+                creator = str(target.get("creator") or "").strip()
+                try:
+                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
+                except Exception as exc:
+                    state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
+                    log.warning("[Sniper][PreLaunch] creator holder lookup failed; BUY blocked mint=%s reason=%s",
+                                mint[:64], type(exc).__name__)
+                    continue
+                if not creator_is_holder:
+                    state["preLaunchCreatorNotHolder"] = int(state.get("preLaunchCreatorNotHolder", 0)) + 1
+                    await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_claim_complete",
+                        payload={"p_create_id": int(target.get("create_id")),
+                                  "p_telegram_id": int(target.get("telegram_id")),
+                                  "p_order_id": None},
+                    )
+                    log.info("[Sniper][PreLaunch] creator absent from current holders; BUY blocked mint=%s", mint[:64])
+                    continue
+
                 attribution = {
                     **base_attribution,
                     "strategy": "pre_launch_entry",
