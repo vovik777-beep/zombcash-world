@@ -126,7 +126,7 @@ def test_api_restart_during_signed_request_and_lost_response():
     asyncio.run(run())
 
 
-def test_only_proven_expiry_allows_one_fresh_attempt():
+def test_proven_expiry_defers_batch_and_continues_next_batch():
     ns,calls,data=harness()
     async def run():
         q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
@@ -134,16 +134,19 @@ def test_only_proven_expiry_allows_one_fresh_attempt():
         data["mode"]="pending"
         assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="pending"
         data["last"].update(status="skipped",error=ns["EXPIRED_ERROR"])
-        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="retry"
-        assert len(calls)==1
-        ns["_BULK_PLANS"].clear()
-        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="pending"
-        assert len(calls)==2 and calls[0][0]!=calls[1][0] and calls[0][1]==calls[1][1]
-        data["last"].update(status="skipped",error=ns["EXPIRED_ERROR"])
-        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="blocked"
+        deferred=await ns["_rent_bulk_step"](1,body,None)
+        assert deferred["bulk"]["status"]=="running"
+        assert deferred["bulk"]["nextBatch"]==1
+        assert deferred["bulk"]["deferredBatches"]==1
+        assert len(calls)==1  # The expired signed transaction was never replayed.
+        data["mode"]="confirmed"
+        next_result=await ns["_rent_bulk_step"](1,{"bulkPlanId":q["bulkPlanId"],"batchIndex":1},None)
+        assert next_result["bulk"]["status"]=="complete"
+        assert next_result["bulk"]["nextBatch"]==2
+        assert next_result["bulk"]["deferredBatches"]==1
         assert len(calls)==2
+        assert set(calls[0][1]).isdisjoint(set(calls[1][1]))
     asyncio.run(run())
-
 
 def test_confirmed_failure_never_retries():
     ns,calls,data=harness()

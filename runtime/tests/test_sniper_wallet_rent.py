@@ -247,3 +247,13 @@ class WalletRentBulkRecoveryTests(unittest.TestCase):
         self.assertEqual(plan["index"], 1)
         self.assertIsNone(plan["pending_id"])
         self.assertIsNone(plan["blocked"])
+
+
+    def test_expired_bulk_batch_is_deferred_without_blocking_next_batch(self):
+        import inspect
+        source = inspect.getsource(rent._rent_bulk_step)
+        self.assertIn('plan.setdefault("deferred", []).append', source)
+        self.assertIn('plan["pending_id"] = None', source)
+        self.assertIn('plan["index"] += 1', source)
+        self.assertIn('request.get("error") == EXPIRED_ERROR', source)
+        self.assertIn('"deferredBatches":len(plan.get("deferred", []))', inspect.getsource(rent._bulk_state))
