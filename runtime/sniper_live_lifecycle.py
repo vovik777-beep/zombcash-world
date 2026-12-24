@@ -1128,17 +1128,21 @@ async def submit_live_order(
                 "[Sniper][VerticalGuard] final_buy_allow mint=%s route=%s",
                 mint, pool,
             )
-        except LiveExecutionDisabled:
-            raise
         except Exception as exc:
             log.warning(
                 "[Sniper][VerticalGuard] final_buy_check_unavailable mint=%s error_type=%s",
                 mint, type(exc).__name__,
             )
-            await _transition(
-                supabase_request, order_id, "failed",
-                error_code="vertical_guard_final_check_unavailable",
-            )
+            try:
+                await _transition(
+                    supabase_request, order_id, "failed",
+                    error_code="vertical_guard_final_check_unavailable",
+                )
+            except Exception as transition_exc:
+                log.error(
+                    "[Sniper][VerticalGuard] final_buy_block_state_persist_failed order_id=%s error_type=%s",
+                    order_id, type(transition_exc).__name__,
+                )
             return {
                 "orderId": order_id, "status": "failed",
                 "errorCode": "vertical_guard_final_check_unavailable",
