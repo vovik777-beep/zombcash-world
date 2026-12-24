@@ -193,37 +193,40 @@ WITH recent_events AS (
     FROM public.sniper_gmgn_signal_events e
    WHERE e.received_at>=pg_catalog.now()-interval '3 hours'
      AND e.metrics ? 'price_change_1h_pct'
+), expanded AS (
+  SELECT d.mint,k.key,k.value,e.metrics
+    FROM public.sniper_discovery_candidates d
+    CROSS JOIN LATERAL jsonb_each(coalesce(d.source_details,'{}'::jsonb)) AS k(key,value)
+    LEFT JOIN recent_events e
+      ON e.mint=d.mint
+     AND (k.key='telegram:gmgn' OR left(k.key,5)='gmgn_')
+     AND k.value->>'event_id'=e.id::text
+), rebuilt AS (
+  SELECT mint,
+         jsonb_object_agg(key,
+           CASE WHEN metrics IS NOT NULL
+             THEN jsonb_set(
+               value,
+               '{metrics}',
+               coalesce(value->'metrics','{}'::jsonb) ||
+                 jsonb_build_object(
+                   'price_change_5m_pct',metrics->'price_change_5m_pct',
+                   'price_change_1h_pct',metrics->'price_change_1h_pct',
+                   'price_change_6h_pct',metrics->'price_change_6h_pct'
+                 ),
+               true
+             )
+             ELSE value
+           END
+         ) AS source_details
+    FROM expanded
+   GROUP BY mint
 )
 UPDATE public.sniper_discovery_candidates d
-   SET source_details = (
-     SELECT jsonb_object_agg(k.key,
-       CASE
-         WHEN (k.key='telegram:gmgn' OR left(k.key,5)='gmgn_')
-          AND k.value->>'event_id'=recent_events.id::text
-         THEN jsonb_set(
-           k.value,
-           '{metrics}',
-           coalesce(k.value->'metrics','{}'::jsonb) ||
-             jsonb_build_object(
-               'price_change_5m_pct',recent_events.metrics->'price_change_5m_pct',
-               'price_change_1h_pct',recent_events.metrics->'price_change_1h_pct',
-               'price_change_6h_pct',recent_events.metrics->'price_change_6h_pct'
-             ),
-           true
-         )
-         ELSE k.value
-       END
-     )
-       FROM jsonb_each(coalesce(d.source_details,'{}'::jsonb)) AS k(key,value)
-   )
-  FROM recent_events
- WHERE d.mint=recent_events.mint
-   AND EXISTS (
-     SELECT 1
-       FROM jsonb_each(coalesce(d.source_details,'{}'::jsonb)) AS k(key,value)
-      WHERE (k.key='telegram:gmgn' OR left(k.key,5)='gmgn_')
-        AND k.value->>'event_id'=recent_events.id::text
-   );
+   SET source_details=rebuilt.source_details
+  FROM rebuilt
+ WHERE d.mint=rebuilt.mint
+   AND d.source_details IS DISTINCT FROM rebuilt.source_details;
 
 REVOKE ALL ON FUNCTION public.sniper_live_vertical_reversal_guard(text,jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_vertical_reversal_guard(text,jsonb) TO service_role;
