@@ -1338,7 +1338,6 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("quota secret endpoint", logs)
 
 
-
     async def test_single_empty_signature_history_is_not_proof_of_absence(self):
         import sniper_execution as execution
         providers = [
@@ -1349,16 +1348,18 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             (200, {"jsonrpc": "2.0", "result": {"value": [None]}}, None),
             TimeoutError("provider unavailable"),
         ])
-        with patch("sniper_execution._rpc_providers", return_value=providers), \\
-             patch("sniper_execution._rpc_response_once", response), \\
-             patch("sniper_execution.ClientSession") as factory, \\
-             self.assertLogs("zombcash.sniper.execution", level="WARNING") as captured:
+        with (
+            patch("sniper_execution._rpc_providers", return_value=providers),
+            patch("sniper_execution._rpc_response_once", response),
+            patch("sniper_execution.ClientSession") as factory,
+            self.assertLogs("zombcash.sniper.execution", level="WARNING") as captured,
+        ):
             context = factory.return_value
             context.__aenter__ = AsyncMock(return_value=MagicMock())
             context.__aexit__ = AsyncMock(return_value=False)
             with self.assertRaisesRegex(execution.LiveExecutionError, "absence_quorum_not_met"):
                 await execution._solana_rpc_call("getSignatureStatuses", [["sig"], {"searchTransactionHistory": True}])
-        self.assertIn("empty_responses=1", "\\n".join(captured.output))
+        self.assertIn("empty_responses=1", "\n".join(captured.output))
 
     async def test_two_independent_empty_signature_histories_meet_absence_quorum(self):
         import sniper_execution as execution
@@ -1368,9 +1369,11 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         ]
         empty = {"jsonrpc": "2.0", "result": {"value": [None]}}
         response = AsyncMock(side_effect=[(200, empty, None), (200, empty, None)])
-        with patch("sniper_execution._rpc_providers", return_value=providers), \\
-             patch("sniper_execution._rpc_response_once", response), \\
-             patch("sniper_execution.ClientSession") as factory:
+        with (
+            patch("sniper_execution._rpc_providers", return_value=providers),
+            patch("sniper_execution._rpc_response_once", response),
+            patch("sniper_execution.ClientSession") as factory,
+        ):
             context = factory.return_value
             context.__aenter__ = AsyncMock(return_value=MagicMock())
             context.__aexit__ = AsyncMock(return_value=False)
@@ -1387,9 +1390,11 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             (200, {"jsonrpc": "2.0", "result": None}, None),
             TimeoutError("provider unavailable"),
         ])
-        with patch("sniper_execution._rpc_providers", return_value=providers), \\
-             patch("sniper_execution._rpc_response_once", response), \\
-             patch("sniper_execution.ClientSession") as factory:
+        with (
+            patch("sniper_execution._rpc_providers", return_value=providers),
+            patch("sniper_execution._rpc_response_once", response),
+            patch("sniper_execution.ClientSession") as factory,
+        ):
             context = factory.return_value
             context.__aenter__ = AsyncMock(return_value=MagicMock())
             context.__aexit__ = AsyncMock(return_value=False)
