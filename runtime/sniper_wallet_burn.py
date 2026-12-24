@@ -32,12 +32,45 @@ from sniper_wallet_withdrawal import (
     TOKEN_PROGRAM,
     WithdrawalError,
     _account_meta,
-    _rpc,
     _token_accounts_result,
 )
 
 PUBKEY_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 ACTIVE_STATUSES = {"prepared", "broadcasting", "submitted", "unknown"}
+
+
+async def _rpc(method: str, params: list, *, timeout_seconds: int = 12) -> Any:
+    """Use the shared resilient Solana RPC pool for BURN reads and exact-byte relay.
+
+    Reads use the execution layer's read-only provider failover. Broadcasts use
+    its same-signed-bytes relay and preserve ambiguous outcomes as unknown.
+    """
+    from sniper_execution import _solana_rpc_call, _send_signed_rpc
+    if method != "sendTransaction":
+        try:
+            return await asyncio.wait_for(_solana_rpc_call(method, params), timeout=timeout_seconds)
+        except Exception as exc:
+            raise WithdrawalError("solana_rpc_" + method.lower() + "_unavailable") from exc
+
+    if not isinstance(params, list) or not params or not isinstance(params[0], str):
+        raise WithdrawalError("solana_rpc_sendtransaction_invalid_payload")
+    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    try:
+        from solders.transaction import VersionedTransaction
+        transaction = VersionedTransaction.from_bytes(base64.b64decode(params[0], validate=True))
+        if not transaction.signatures:
+            raise ValueError("missing_signature")
+        signature = str(transaction.signatures[0])
+        timeout = ClientTimeout(total=timeout_seconds, connect=4)
+        async with ClientSession(timeout=timeout) as session:
+            status, body, provider = await _send_signed_rpc(session, payload, signature)
+        if status == 200 and isinstance(body, dict) and body.get("result") == signature:
+            return signature
+        raise WithdrawalError("solana_rpc_sendtransaction_outcome_unknown")
+    except WithdrawalError:
+        raise
+    except Exception as exc:
+        raise WithdrawalError("solana_rpc_sendtransaction_unavailable") from exc
 
 
 class BurnError(RuntimeError):
@@ -483,9 +516,9 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     # The route check must be conclusive before an irreversible instruction is
     # built. Chain balance is read at confirmed commitment and capped by ledger
     # quantity, so untracked wallet surplus is never burned.
-    from sniper_wallet_withdrawal import _rpc as wallet_rpc, _token_accounts_result
+    from sniper_wallet_withdrawal import _token_accounts_result
     try:
-        token_result = await wallet_rpc(
+        token_result = await _rpc(
             "getTokenAccountsByOwner",
             [str(wallet["publicKey"]), {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
         )
