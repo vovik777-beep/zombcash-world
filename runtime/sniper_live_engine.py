@@ -483,7 +483,17 @@ async def process_live_entry_candidates(
                         )
                         LP_GUARD.record_entry_skip(LP_UNLOCKED)
                         continue
-            vertical_action = await _live_vertical_reversal_guard(supabase_request, mint, live_state, row.get("source_details"))
+            vertical_source_details = (
+                dict(row.get("source_details"))
+                if isinstance(row.get("source_details"), dict) else {}
+            )
+            vertical_source_details["_candidate_entry"] = {
+                "event_at": row.get("entry_at"),
+                "price_sol": row.get("entry_price_sol"),
+            }
+            vertical_action = await _live_vertical_reversal_guard(
+                supabase_request, mint, live_state, vertical_source_details
+            )
             if vertical_action == "defer_buy":
                 vertical_deferred += 1
                 log.warning("[Sniper][VerticalGuard] DEFER BUY mint=%s reason=post_spike_reversal", mint)

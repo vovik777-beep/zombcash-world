@@ -15,7 +15,7 @@ def test_all_fresh_gmgn_event_types_route_to_telegram_social_without_strategy_to
         "source_name": "GMGN Telegram",
         "source_message_at": now,
         "received_at": now,
-        "metrics": {"market_cap_usd": 25000},
+        "metrics": {"market_cap_usd": 25000, "price_change_5m_pct": 50.81, "price_change_1h_pct": 742.5, "price_change_6h_pct": 742.5},
         "telegram_message_id": "987",
     }
     calls = []
@@ -36,5 +36,6 @@ def test_all_fresh_gmgn_event_types_route_to_telegram_social_without_strategy_to
     assert {"gmgn_signal", "gmgn_dev_burn", "gmgn_volume_burst", "gmgn_dex_social_update"} <= bucket[mint]["sources"]
     assert "telegram:gmgn" in bucket[mint]["details"]
     assert bucket[mint]["details"]["telegram:gmgn"]["event_types"] == event["event_types"]
+    assert bucket[mint]["details"]["telegram:gmgn"]["metrics"]["price_change_1h_pct"] == 742.5
     assert stats["gmgn_telegram"] == 1
     assert stats["gmgn_unique_mints"] == 1

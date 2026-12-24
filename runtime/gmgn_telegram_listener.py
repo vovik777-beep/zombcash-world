@@ -45,6 +45,21 @@ def _scaled_metric(pattern, raw, *, integer=False):
     value *= {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}.get(suffix, 1)
     return int(value) if integer else value
 
+def _price_change_windows(raw):
+    """Read GMGN's ordered 5m / 1h / 6h percentage triplet."""
+    match = re.search(
+        r"\b5m\s*\|\s*1h\s*\|\s*6h\s*:\s*"
+        r"([+-]?\d+(?:\.\d+)?)\s*%\s*\|\s*"
+        r"([+-]?\d+(?:\.\d+)?)\s*%\s*\|\s*"
+        r"([+-]?\d+(?:\.\d+)?)\s*%",
+        raw,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None, None, None
+    return tuple(float(match.group(index)) for index in (1, 2, 3))
+
+
 def parse_signal(message, chat):
     raw = str(message.message or "").strip()
     if not raw:
@@ -79,8 +94,11 @@ def parse_signal(message, chat):
     if not event_types:
         event_types = ["gmgn_other"]
 
+    price_5m, price_1h, price_6h = _price_change_windows(signal_body)
     metrics = {
-        "price_change_5m_pct": _scaled_metric(r"5m[^\n]*?([+-]?\d+(?:\.\d+)?)\s*%", signal_body),
+        "price_change_5m_pct": price_5m if price_5m is not None else _scaled_metric(r"5m[^\n]*?([+-]?\d+(?:\.\d+)?)\s*%", signal_body),
+        "price_change_1h_pct": price_1h,
+        "price_change_6h_pct": price_6h,
         "volume_5m_usd": _scaled_metric(r"5m\s*TXs/Vol\s*:?\s*[\d,]+\s*/\s*\$?([\d,.]+)\s*([KMB]?)", signal_body),
         "market_cap_usd": _scaled_metric(r"(?:MCP|MC|Market Cap)\s*:?\s*\$?([\d,.]+)\s*([KMB]?)", signal_body),
         "holders": _scaled_metric(r"(?:Holder|Holders)\s*:?\s*([\d,]+)", signal_body, integer=True),
