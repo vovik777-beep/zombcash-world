@@ -66,7 +66,8 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
         alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
         solanatracker = os.getenv("SOLANATRACKER_SOLANA_RPC_URL", "").strip()
         onfinality = os.getenv("ONFINALITY_SOLANA_RPC_URL", "").strip()
-        # Paid keyed endpoints are read-only and never enter the signed relay path.
+        # Chainstack, SolanaTracker and OnFinality remain read-only candidates;
+        # Alchemy is independently eligible for signed relay above.
         candidates = [(chainstack, {}, "chainstack"), (alchemy, {}, "alchemy"),
                       (solanatracker, {}, "solanatracker"), (onfinality, {}, "onfinality"),
                       (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
