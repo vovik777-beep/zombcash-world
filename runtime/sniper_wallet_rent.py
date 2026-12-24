@@ -264,12 +264,20 @@ def _register_bulk_plan(telegram_id, wallet_id, items, fee):
             "bulkExpiresAt":int(plan["expires"]*1000)}
 
 
-def _account_inventory(results, eligible_mints, tracked_mints):
-    """Build a read-only inventory; unknown rows are never reclaim candidates."""
+def _account_inventory(results, eligible_mints, tracked_mints, safe_items=None, position_statuses=None):
+    """Return a complete read-only inventory and explicitly identify exact safe-close ATAs.
+
+    Non-zero tracked token balances are always parked for review; untracked assets
+    remain separate. Only addresses independently accepted by _safe_items are
+    marked safeToClose. This report never authorizes or broadcasts a close.
+    """
     eligible = set(eligible_mints)
     tracked = set(tracked_mints)
+    safe_by_address = {item["address"]: item for item in (safe_items or [])}
+    statuses_by_mint = position_statuses or {}
     rows = []
-    counts = {"total": 0, "eligibleEmpty": 0, "trackedNonempty": 0,
+    counts = {"total": 0, "eligibleEmpty": 0, "safeToClose": 0,
+              "trackedNonempty": 0, "parkedNonSolAssets": 0,
               "untracked": 0, "protectedOrUnsupported": 0, "unknown": 0}
     unknown = False
     seen = set()
@@ -290,35 +298,57 @@ def _account_inventory(results, eligible_mints, tracked_mints):
                 lamports = account["lamports"]
                 state = info.get("state")
                 if (not isinstance(address, str) or not isinstance(mint, str)
-                        or not isinstance(amount, str) or type(decimals) is not int
-                        or type(lamports) is not int or not isinstance(program, str)):
+                        or not isinstance(amount, str) or not amount.isdigit()
+                        or type(decimals) is not int or not 0 <= decimals <= 18
+                        or type(lamports) is not int or lamports < 0
+                        or not isinstance(program, str)):
                     raise ValueError("invalid_account_fields")
             except (KeyError, TypeError, AttributeError, ValueError):
                 unknown = True
                 counts["unknown"] += 1
                 rows.append({"address": address if isinstance(address, str) else None,
-                             "status": "unknown", "safeToClose": False})
+                             "status": "unknown", "bucket": "UNKNOWN",
+                             "safeToClose": False})
                 continue
             if address in seen:
                 unknown = True
                 counts["unknown"] += 1
                 rows.append({"address": address, "mint": mint, "status": "duplicate_rpc_record",
-                             "safeToClose": False})
+                             "bucket": "UNKNOWN", "safeToClose": False})
                 continue
             seen.add(address)
-            if mint in eligible and amount == "0" and state == "initialized":
-                status = "eligible_empty_candidate"
+            position_state = statuses_by_mint.get(mint, [])
+            if not isinstance(position_state, list):
+                position_state = []
+            item = safe_by_address.get(address)
+            safe = bool(item and item.get("mint") == mint and amount == "0"
+                        and state == "initialized" and mint in eligible)
+            if safe:
+                status = "safe_empty_canonical_ata"
+                bucket = "SAFE TO CLOSE"
                 counts["eligibleEmpty"] += 1
+                counts["safeToClose"] += 1
+            elif mint in tracked and amount != "0":
+                status = "parked_non_sol_asset"
+                bucket = "PARKED NON-SOL ASSETS"
+                counts["trackedNonempty"] += 1
+                counts["parkedNonSolAssets"] += 1
             elif mint not in tracked:
                 status = "untracked_mint"
+                bucket = "UNTRACKED NON-SOL ASSETS"
                 counts["untracked"] += 1
             else:
                 status = "tracked_not_reclaimable"
-                counts["trackedNonempty" if amount != "0" else "protectedOrUnsupported"] += 1
+                bucket = "PROTECTED / NOT RECLAIMABLE"
+                counts["protectedOrUnsupported"] += 1
             rows.append({"address": address, "mint": mint, "program": program,
                          "amount": amount, "decimals": decimals, "lamports": lamports,
-                         "state": state, "status": status, "safeToClose": False})
-    return {"counts": counts, "accounts": rows, "hasUnknown": unknown}
+                         "rentLamports": lamports,
+                         "rentSol": f"{lamports / 1_000_000_000:.9f}",
+                         "state": state, "positionStatuses": position_state,
+                         "status": status, "bucket": bucket, "safeToClose": safe})
+    return {"counts": counts, "accounts": rows, "safeAccounts": [r for r in rows if r.get("safeToClose")],
+            "hasUnknown": unknown}
 
 
 async def _build_close_preview(telegram_id, req, *, include_bulk=False):
@@ -348,16 +378,28 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
         raise ReclaimRejected("rent_ledger_inventory_unavailable")
     tracked_mints = {row.get("mint") for row in ledger_rows
                      if isinstance(row, dict) and isinstance(row.get("mint"), str)}
-    inventory = _account_inventory(results, eligible, tracked_mints)
+    position_statuses = {row["mint"]: row.get("statuses", [])
+                         for row in ledger_rows
+                         if isinstance(row, dict) and isinstance(row.get("mint"), str)}
     try:
         all_items = _safe_items(results, set(eligible))
+        # The inventory marks an address safe only when it appears in this
+        # independently verified close-only candidate set.
+        inventory = _account_inventory(results, eligible, tracked_mints,
+                                       safe_items=all_items,
+                                       position_statuses=position_statuses)
         # Count only accounts that passed the exact same canonical-ATA and
         # single-account checks used by Reclaim, not merely empty eligible mints.
         inventory["counts"]["eligibleEmpty"] = len(all_items)
     except ReclaimRejected:
         # Keep the read-only inventory visible, but never authorize a partial scan.
         all_items = []
+        inventory = _account_inventory(results, eligible, tracked_mints,
+                                       safe_items=(),
+                                       position_statuses=position_statuses)
         inventory["counts"]["eligibleEmpty"] = 0
+        inventory["counts"]["safeToClose"] = 0
+        inventory["safeAccounts"] = []
         inventory["hasUnknown"] = True
         inventory["counts"]["unknown"] += 1
     # If any account could not be fully decoded, the inventory is incomplete:
@@ -387,6 +429,13 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
 
 async def rent_preview(telegram_id, req):
     response, _ = await _build_close_preview(telegram_id, req, include_bulk=True)
+    # The browser needs aggregate counts and the opaque preview/plan identifiers,
+    # never per-account mint IDs or token-account addresses. Keep detailed
+    # inventory server-side for validation and execution.
+    inventory = response.get("inventory")
+    if isinstance(inventory, dict):
+        inventory.pop("accounts", None)
+        inventory.pop("safeAccounts", None)
     return response
 
 
