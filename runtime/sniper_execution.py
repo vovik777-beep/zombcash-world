@@ -53,8 +53,12 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
     publicnode = os.getenv("PUBLICNODE_SOLANA_RPC_URL", _PUBLICNODE_RPC).strip()
     candidates = [(helius, {}, "helius"), (quicknode if quicknode_token else "", {"x-token": quicknode_token}, "quicknode"),
                   (publicnode, {}, "publicnode")]
+    # Alchemy is deliberately read-only here: never use it to relay signed trades.
+    if not broadcast:
+        alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
+        candidates.append((alchemy, {}, "alchemy"))
     if reserve_first:
-        candidates = [candidates[2], candidates[1], candidates[0]]
+        candidates = [candidates[2], candidates[1], candidates[0], *candidates[3:]]
     if not broadcast:
         candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
     result = []
