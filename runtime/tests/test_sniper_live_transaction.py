@@ -478,6 +478,31 @@ class LiveTransactionFillTests(unittest.TestCase):
         })
         self.assertIsNone(extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell"))
 
+    def test_pre_launch_block0_is_identified_from_confirmed_slot(self):
+        tx = make_tx(side="buy")
+        fill = extract_live_fill(
+            tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=123,
+        )
+        self.assertIsNotNone(fill)
+        self.assertTrue(fill["block0Applicable"])
+        self.assertEqual(fill["creationSlot"], 123)
+        self.assertEqual(fill["block0FeeSol"], None)
+        self.assertEqual(
+            fill["block0FeeStatus"],
+            "included_in_confirmed_trade_cost_not_separately_decoded",
+        )
+        self.assertGreater(Decimal(fill["solAmount"]), Decimal("0"))
+
+    def test_pre_launch_block0_not_applicable_after_creation_slot(self):
+        tx = make_tx(side="buy")
+        fill = extract_live_fill(
+            tx, wallet_public_key=WALLET, mint=MINT, side="buy", creation_slot=122,
+        )
+        self.assertIsNotNone(fill)
+        self.assertFalse(fill["block0Applicable"])
+        self.assertEqual(fill["block0FeeSol"], None)
+        self.assertEqual(fill["block0FeeStatus"], "not_applicable")
+
     def test_rejects_failed_transaction(self):
         tx = make_tx()
         tx["meta"]["err"] = {"InstructionError": [0, "Custom"]}
