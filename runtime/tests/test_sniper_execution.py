@@ -1286,3 +1286,54 @@ class JupiterSafeErrorDiagnosticTests(unittest.TestCase):
             _jupiter_safe_error_suffix({}, "wallet=secret-token-123 request-id=abc"),
             "_provider_rejected",
         )
+
+
+class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_on_first_provider_is_logged_and_falls_through(self):
+        import sniper_execution as execution
+        providers = [
+            ("https://publicnode.invalid", {}, "publicnode"),
+            ("https://quicknode.invalid", {"x-token": "secret-test-token"}, "quicknode"),
+        ]
+        response = AsyncMock(side_effect=[
+            TimeoutError("do not log endpoint or secret"),
+            (200, {"jsonrpc": "2.0", "result": 12345}, None),
+        ])
+        with patch("sniper_execution._rpc_providers", return_value=providers), \
+             patch("sniper_execution._rpc_response_once", response), \
+             patch("sniper_execution.ClientSession") as factory, \
+             self.assertLogs("zombcash.sniper.execution", level="INFO") as captured:
+            context = factory.return_value
+            context.__aenter__ = AsyncMock(return_value=MagicMock())
+            context.__aexit__ = AsyncMock(return_value=False)
+            result = await execution._solana_rpc_call("getBlockHeight", [])
+        self.assertEqual(result, 12345)
+        self.assertEqual(response.await_count, 2)
+        logs = "\n".join(captured.output)
+        self.assertIn("provider=publicnode", logs)
+        self.assertIn("reason=timeout", logs)
+        self.assertIn("provider=quicknode", logs)
+        self.assertIn("outcome=success", logs)
+        self.assertNotIn("secret-test-token", logs)
+        self.assertNotIn("https://", logs)
+
+    async def test_json_rpc_error_logs_code_without_provider_message(self):
+        import sniper_execution as execution
+        providers = [("https://publicnode.invalid", {}, "publicnode")]
+        response = AsyncMock(return_value=(
+            200, {"jsonrpc": "2.0", "error": {"code": -32005, "message": "quota secret endpoint"}}, None
+        ))
+        with patch("sniper_execution._rpc_providers", return_value=providers), \
+             patch("sniper_execution._rpc_response_once", response), \
+             patch("sniper_execution.ClientSession") as factory, \
+             self.assertLogs("zombcash.sniper.execution", level="WARNING") as captured:
+            context = factory.return_value
+            context.__aenter__ = AsyncMock(return_value=MagicMock())
+            context.__aexit__ = AsyncMock(return_value=False)
+            with self.assertRaisesRegex(execution.LiveExecutionError, "solana_rpc_request_inconclusive"):
+                await execution._solana_rpc_call("getMultipleAccounts", [["address"]])
+        logs = "\n".join(captured.output)
+        self.assertIn("reason=json_rpc_error", logs)
+        self.assertIn("rpc_code=-32005", logs)
+        self.assertNotIn("quota secret endpoint", logs)
+
