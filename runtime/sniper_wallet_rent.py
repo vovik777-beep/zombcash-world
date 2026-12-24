@@ -406,6 +406,15 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     # expose the report but prohibit this preview from authorizing any close.
     if inventory["hasUnknown"]:
         all_items = []
+    else:
+        # Persist only a complete, fully decoded chain snapshot. The RPC keeps
+        # this inventory separate from trade positions/PnL and replaces the
+        # current snapshot atomically for this managed wallet.
+        persisted = await req("POST", "rpc/sniper_wallet_asset_inventory_sync",
+                              payload={"p_telegram_id": int(telegram_id),
+                                       "p_accounts": inventory["accounts"]})
+        if not isinstance(persisted, dict) or persisted.get("ok") is not True:
+            raise ReclaimRejected("wallet_asset_inventory_persist_failed")
     items = all_items[:MAX_BATCH]
     total = sum(item["rent"] for item in all_items)
     if not items:
