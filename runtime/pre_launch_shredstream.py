@@ -214,9 +214,14 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
     thread = None
     stop = None
     events: queue.Queue = queue.Queue(maxsize=QUEUE_MAXSIZE)
+    last_health_log = 0.0
+    worker_started = False
     while True:
         try:
             settings = await settings_loader()
+            if not worker_started:
+                worker_started = True
+                log.info("[Sniper] Pre-Launch ShredStream worker started")
             enabled = bool(
                 isinstance(settings, dict)
                 and isinstance(settings.get("pre_launch_entry"), dict)
@@ -225,6 +230,10 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
             if not enabled:
                 state["preLaunchShredEnabled"] = False
                 state["preLaunchShredStatus"] = "disabled"
+                if time.monotonic() - last_health_log >= 30:
+                    log.info("[Sniper] Pre-Launch ShredStream health enabled=false settings_status=%s",
+                             state.get("discoverySourceSettingsStatus", "unknown"))
+                    last_health_log = time.monotonic()
                 if stop is not None:
                     stop.set()
                     if thread is not None and thread.is_alive():
@@ -253,6 +262,10 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 if state.get("_preLaunchShredMissingLogged") != tuple(missing):
                     log.error("[Sniper] Pre-Launch ShredStream missing env: %s", ",".join(missing))
                     state["_preLaunchShredMissingLogged"] = tuple(missing)
+                if time.monotonic() - last_health_log >= 30:
+                    log.error("[Sniper] Pre-Launch ShredStream health status=missing_credentials missing=%s settings_status=%s",
+                              ",".join(missing), state.get("discoverySourceSettingsStatus", "unknown"))
+                    last_health_log = time.monotonic()
                 await asyncio.sleep(10)
                 continue
 
@@ -274,6 +287,15 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 create, received_ms = await asyncio.to_thread(events.get, True, 0.5)
             except queue.Empty:
                 create = None
+                if time.monotonic() - last_health_log >= 30:
+                    alive = bool(thread is not None and thread.is_alive())
+                    stream_status = state.get("preLaunchShredStatus", "unknown")
+                    log.info("[Sniper] Pre-Launch ShredStream health enabled=true thread_alive=%s stream_status=%s events=%s creates=%s reconnects=%s",
+                             alive, stream_status,
+                             int(state.get("preLaunchShredEventsReceived", 0)),
+                             int(state.get("preLaunchShredCreatesSeen", 0)),
+                             int(state.get("preLaunchShredReconnects", 0)))
+                    last_health_log = time.monotonic()
             if create is not None:
                 now = time.monotonic()
                 seen = {key: ts for key, ts in seen.items() if now - ts < DEDUP_TTL_SECONDS}
