@@ -183,6 +183,16 @@ class WalletRentSafetyTests(unittest.TestCase):
         self.assertTrue(rent._is_active({"status":"signed","updated_at":old}))
         self.assertFalse(rent._is_active({"status":"claimed","updated_at":old,"signature":None}))
 
+    def test_signed_status_rechecks_without_twenty_minute_delay(self):
+        old=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
+        public=rent._public_status({"request_id":"request-1","status":"signed",
+            "signature":"sig","items":[{}],"updated_at":old})
+        self.assertEqual(public["recheckAfterSeconds"],3)
+        import inspect
+        source=inspect.getsource(rent._reconcile)
+        self.assertNotIn("SIGNED_EXPIRY_SECONDS",source)
+        self.assertIn('getBlockHeight',source)
+
     def test_only_close_instruction_self_destination(self):
         account,mint=row()
         items=rent._safe_items([{"value":[account]}],{mint})
