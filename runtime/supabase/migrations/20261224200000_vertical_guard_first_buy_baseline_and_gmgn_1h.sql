@@ -216,11 +216,15 @@ WITH recent_events AS (
 ), expanded AS (
   SELECT d.mint,k.key,k.value,e.metrics
     FROM public.sniper_discovery_candidates d
-    CROSS JOIN LATERAL jsonb_each(coalesce(d.source_details,'{}'::jsonb)) AS k(key,value)
+    CROSS JOIN LATERAL jsonb_each(
+      CASE WHEN jsonb_typeof(d.source_details)='object'
+           THEN d.source_details ELSE '{}'::jsonb END
+    ) AS k(key,value)
     LEFT JOIN recent_events e
       ON e.mint=d.mint
      AND (k.key='telegram:gmgn' OR left(k.key,5)='gmgn_')
      AND k.value->>'event_id'=e.id::text
+   WHERE d.last_seen_at>=pg_catalog.now()-interval '3 hours'
 ), rebuilt AS (
   SELECT mint,
          jsonb_object_agg(key,
