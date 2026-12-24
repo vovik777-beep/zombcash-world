@@ -23,6 +23,8 @@ class VerticalGuardLateEntryMigrationTests(unittest.TestCase):
         sql = GUARD_MIGRATION.read_text(encoding="utf-8")
         self.assertIn("sniper.first_launch_buys", sql)
         self.assertIn("sniper.token_trades", sql)
+        self.assertIn("f.signature IS NOT NULL", sql)
+        self.assertIn("t.signature IS NOT NULL", sql)
         self.assertIn("f.trader<>f.creator", sql)
         self.assertIn("t.trader<>lc.creator", sql)
         self.assertIn("interval '3 hours'", sql)
