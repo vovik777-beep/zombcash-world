@@ -788,18 +788,6 @@ async def _rent_bulk_step(telegram_id, body, req):
                 return _advance_bulk(plan,request)
             if request.get("status") in ("claimed","signed"):
                 return _bulk_state(plan,"pending",request=request,error="rent_confirmation_pending_do_not_resend")
-            if (request.get("status") == "skipped" and request.get("error") == EXPIRED_ERROR
-                    and plan["attempt"] == 0):
-                # A new attempt (never a replay) is allowed only after the
-                # existing ledger confirms expiry, both history checks were
-                # absent, and the exact accounts remained untouched. No chain
-                # fee was spent. Retain the original per-batch fee ceiling.
-                plan["attempt"] = 1
-                plan["pending_id"] = None
-                plan["blocked"] = None
-                plan["last"] = request
-                _save_plan(plan)
-                return _bulk_state(plan,"retry",request=request)
             if request.get("status") == "skipped" and request.get("error") == EXPIRED_ERROR:
                 # The exact signed transaction is proven expired and absent;
                 # it is safe to defer this batch and continue with independent
