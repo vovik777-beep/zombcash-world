@@ -52,7 +52,7 @@ BEGIN
   FROM eligible e JOIN claimed c
     ON c.claimed_create_id=e.create_id AND c.claimed_telegram_id=e.telegram_id;
 END;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION public.sniper_live_pre_launch_order_prepare(
   p_telegram_id bigint,
