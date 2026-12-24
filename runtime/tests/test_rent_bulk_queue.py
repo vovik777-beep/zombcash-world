@@ -158,7 +158,7 @@ def test_proven_expiry_defers_batch_and_continues_next_batch():
         assert set(calls[0][1]).isdisjoint(set(calls[1][1]))
     asyncio.run(run())
 
-def test_confirmed_failure_never_retries():
+def test_confirmed_failure_is_deferred_and_next_batch_continues_without_replay():
     ns,calls,data=harness()
     async def run():
         q=ns["_register_bulk_plan"](1,"wallet-id",fixture(17),5000)
@@ -166,8 +166,17 @@ def test_confirmed_failure_never_retries():
         data["mode"]="pending"
         await ns["_rent_bulk_step"](1,body,None)
         data["last"].update(status="failed",error="confirmed_chain_failure")
-        assert (await ns["_rent_bulk_step"](1,body,None))["bulk"]["status"]=="blocked"
-        assert len(calls)==1
+        deferred=await ns["_rent_bulk_step"](1,body,None)
+        assert deferred["bulk"]["status"]=="running"
+        assert deferred["bulk"]["failedBatches"]==1
+        assert deferred["bulk"]["deferredAccounts"]==16
+        assert len(calls)==1  # Never replay the finalized failed signature.
+        data["mode"]="confirmed"
+        done=await ns["_rent_bulk_step"](1,{"bulkPlanId":q["bulkPlanId"],"batchIndex":1},None)
+        assert done["bulk"]["status"]=="complete"
+        assert done["bulk"]["successfulBatches"]==1
+        assert done["bulk"]["failedBatches"]==1
+        assert len(calls)==2
     asyncio.run(run())
 
 
