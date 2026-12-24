@@ -37,8 +37,8 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
             self.assertIn(field, self.base_sql)
         self.assertIn("p.wallet_cash_reconciled IS TRUE", self.cash_sql)
         self.assertIn("sum(p.wallet_cash_net_sol)", self.cash_sql)
-        self.assertNotIn("closed_wallet_flow AS MATERIALIZED", self.cash_sql)
-        self.assertNotIn("cash_flow cf", self.cash_sql)
+        self.assertIn("dashboard_cash_cte_anchor_missing", self.cash_sql)
+        self.assertIn("dashboard_cash_references_remain", self.cash_sql)
 
     def test_history_rpc_is_bounded_and_keyset_paginated(self):
         self.assertIn("sniper_live_dashboard_history", self.cash_sql)
