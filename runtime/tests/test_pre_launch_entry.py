@@ -73,6 +73,9 @@ class PreLaunchEntryTests(unittest.TestCase):
         self.assertEqual(attr["strategy"], "pre_launch_entry")
         self.assertEqual(attr["creation_slot"], 123)
         self.assertEqual(attr["creation_signature"], "sig-create")
+        self.assertEqual(attr["event_type"], "CREATE")
+        self.assertEqual(attr["event_source"], "shredstream")
+        self.assertIsNone(attr["block0_applicable"])
         self.assertIsNone(attr["block0_fee_sol"])
         self.assertEqual(attr["block0_fee_status"], "awaiting_confirmed_transaction")
 
