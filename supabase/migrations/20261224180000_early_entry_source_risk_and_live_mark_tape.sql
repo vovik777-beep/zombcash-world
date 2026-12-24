@@ -215,14 +215,14 @@ AS $function$
                   row_number() OVER (ORDER BY m.event_at DESC,m.id DESC) AS rn,
                   lag(m.price_sol,1) OVER (ORDER BY m.event_at DESC,m.id DESC) AS previous_price
              FROM (
-               SELECT t.price_sol,t.event_at,t.received_at,t.id
+               SELECT t.price_sol,t.event_at,t.received_at,t.id,t.side
                  FROM sniper.token_trades t
                 WHERE t.mint=p.mint AND t.side IN ('buy','sell') AND t.price_sol>0
                   AND t.event_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '60 seconds'),pg_catalog.now()-interval '60 seconds')
                   AND t.event_at<=pg_catalog.now()
                UNION ALL
                SELECT lm.price_sol,lm.observed_at AS event_at,lm.observed_at AS received_at,
-                      (extract(epoch FROM lm.observed_at)*1000000)::bigint AS id
+                      (extract(epoch FROM lm.observed_at)*1000000)::bigint AS id,'mark'::text AS side
                  FROM sniper.live_position_price_marks lm
                 WHERE lm.mint=p.mint
                   AND lm.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '60 seconds'),pg_catalog.now()-interval '60 seconds')
