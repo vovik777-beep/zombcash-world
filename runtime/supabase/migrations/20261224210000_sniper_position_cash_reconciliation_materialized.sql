@@ -163,7 +163,15 @@ BEGIN
   IF TG_OP = 'UPDATE'
      AND (OLD.position_id IS DISTINCT FROM NEW.position_id
        OR OLD.order_id IS DISTINCT FROM NEW.order_id
-       OR OLD.wallet_id IS DISTINCT FROM NEW.wallet_id) THEN
+       OR OLD.wallet_id IS DISTINCT FROM NEW.wallet_id
+       OR OLD.telegram_id IS DISTINCT FROM NEW.telegram_id) THEN
+    SELECT coalesce(
+      (SELECT o.signature FROM sniper.live_orders o
+        WHERE o.id = OLD.order_id AND o.telegram_id = OLD.telegram_id AND o.wallet_id = OLD.wallet_id),
+      (SELECT a.signature FROM sniper.live_orders_archive a
+        WHERE a.id = OLD.order_id AND a.telegram_id = OLD.telegram_id AND a.wallet_id = OLD.wallet_id)
+    ) INTO v_signature;
+    PERFORM public.sniper_position_cash_reconciliation_lock_signature(OLD.wallet_id, v_signature);
     PERFORM public.sniper_position_cash_reconciliation_refresh(OLD.position_id);
   END IF;
   PERFORM public.sniper_position_cash_reconciliation_refresh(NEW.position_id);
@@ -300,14 +308,14 @@ CREATE TRIGGER sniper_position_cash_reconciliation_fill
 DROP TRIGGER IF EXISTS sniper_position_cash_reconciliation_live_order
   ON sniper.live_orders;
 CREATE TRIGGER sniper_position_cash_reconciliation_live_order
-  AFTER UPDATE OF signature OR DELETE ON sniper.live_orders
+  AFTER UPDATE OF signature, wallet_id, telegram_id OR DELETE ON sniper.live_orders
   FOR EACH ROW
   EXECUTE FUNCTION public.sniper_position_cash_reconciliation_order_trigger();
 
 DROP TRIGGER IF EXISTS sniper_position_cash_reconciliation_archived_order
   ON sniper.live_orders_archive;
 CREATE TRIGGER sniper_position_cash_reconciliation_archived_order
-  AFTER INSERT OR UPDATE OF signature OR DELETE ON sniper.live_orders_archive
+  AFTER INSERT OR UPDATE OF signature, wallet_id, telegram_id OR DELETE ON sniper.live_orders_archive
   FOR EACH ROW
   EXECUTE FUNCTION public.sniper_position_cash_reconciliation_order_trigger();
 
@@ -348,8 +356,8 @@ BEGIN
          history_dex_idle_exit_seconds = CASE
            WHEN EXISTS (SELECT 1 FROM sniper.dex_entry_orders dr
                         WHERE dr.order_id = p.entry_order_id AND dr.telegram_id = p.telegram_id)
-           THEN (SELECT coalesce(ds.idle_exit_seconds, 60)
-                 FROM sniper.dex_live_settings ds WHERE ds.telegram_id = p.telegram_id)
+           THEN coalesce((SELECT ds.idle_exit_seconds
+                          FROM sniper.dex_live_settings ds WHERE ds.telegram_id = p.telegram_id), 60)
            ELSE NULL
          END
    WHERE p.id = p_position_id;
