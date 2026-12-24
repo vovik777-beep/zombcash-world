@@ -39,6 +39,7 @@ from sniper_execution import (
     diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
     _validate_dex_buy_economics,
+    _rpc_providers,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -1400,3 +1401,42 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             with self.assertRaisesRegex(execution.LiveExecutionError, "absence_quorum_not_met"):
                 await execution._solana_rpc_call("getTransaction", ["sig", {"commitment": "confirmed"}])
+
+
+class AlchemyReadRpcFailoverTests(unittest.TestCase):
+    def test_alchemy_is_available_for_read_rpc(self):
+        env = {"ALCHEMY_SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/test-key"}
+        with patch.dict(os.environ, env, clear=True), \
+             patch("sniper_execution._PROVIDER_COOLDOWN_UNTIL", {}), \
+             patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0):
+            providers = _rpc_providers()
+        self.assertIn(
+            ("https://solana-mainnet.g.alchemy.com/v2/test-key", {}, "alchemy"),
+            providers,
+        )
+
+    def test_alchemy_is_never_used_for_signed_transaction_broadcast(self):
+        env = {"ALCHEMY_SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/test-key"}
+        with patch.dict(os.environ, env, clear=True), \
+             patch("sniper_execution._PROVIDER_COOLDOWN_UNTIL", {}), \
+             patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0):
+            providers = _rpc_providers(broadcast=True)
+        self.assertFalse(any(name == "alchemy" for _, _, name in providers))
+
+    def test_alchemy_replaces_helius_in_read_failover_but_helius_remains_execution_only(self):
+        env = {
+            "ALCHEMY_SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/test-key",
+            "HELIUS_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=test-helius",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("sniper_execution._PROVIDER_COOLDOWN_UNTIL", {}), \
+             patch("sniper_execution._QUICKNODE_COOLDOWN_UNTIL", 0.0):
+            read_providers = _rpc_providers(reserve_first=True)
+            execution_providers = _rpc_providers(broadcast=True)
+        read_names = [name for _, _, name in read_providers]
+        execution_names = [name for _, _, name in execution_providers]
+        self.assertIn("alchemy", read_names)
+        self.assertNotIn("helius", read_names)
+        self.assertIn("helius", execution_names)
+        self.assertNotIn("alchemy", execution_names)
+        self.assertLess(read_names.index("alchemy"), read_names.index("solana_public"))
