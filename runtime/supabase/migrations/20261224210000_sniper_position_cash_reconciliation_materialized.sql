@@ -133,29 +133,23 @@ DECLARE
   v_signature text;
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    SELECT coalesce(o.signature, a.signature)
-      INTO v_signature
-      FROM sniper.live_order_fills f
-      LEFT JOIN sniper.live_orders o
-        ON o.id = OLD.order_id AND o.telegram_id = OLD.telegram_id AND o.wallet_id = OLD.wallet_id
-      LEFT JOIN sniper.live_orders_archive a
-        ON a.id = OLD.order_id AND a.telegram_id = OLD.telegram_id AND a.wallet_id = OLD.wallet_id
-       AND o.id IS NULL
-     WHERE f.id = OLD.id;
+    SELECT coalesce(
+      (SELECT o.signature FROM sniper.live_orders o
+        WHERE o.id = OLD.order_id AND o.telegram_id = OLD.telegram_id AND o.wallet_id = OLD.wallet_id),
+      (SELECT a.signature FROM sniper.live_orders_archive a
+        WHERE a.id = OLD.order_id AND a.telegram_id = OLD.telegram_id AND a.wallet_id = OLD.wallet_id)
+    ) INTO v_signature;
     PERFORM public.sniper_position_cash_reconciliation_lock_signature(OLD.wallet_id, v_signature);
     PERFORM public.sniper_position_cash_reconciliation_refresh(OLD.position_id);
     RETURN OLD;
   END IF;
 
-  SELECT coalesce(o.signature, a.signature)
-    INTO v_signature
-    FROM sniper.live_order_fills f
-    LEFT JOIN sniper.live_orders o
-      ON o.id = NEW.order_id AND o.telegram_id = NEW.telegram_id AND o.wallet_id = NEW.wallet_id
-    LEFT JOIN sniper.live_orders_archive a
-      ON a.id = NEW.order_id AND a.telegram_id = NEW.telegram_id AND a.wallet_id = NEW.wallet_id
-     AND o.id IS NULL
-   WHERE f.id = NEW.id;
+  SELECT coalesce(
+    (SELECT o.signature FROM sniper.live_orders o
+      WHERE o.id = NEW.order_id AND o.telegram_id = NEW.telegram_id AND o.wallet_id = NEW.wallet_id),
+    (SELECT a.signature FROM sniper.live_orders_archive a
+      WHERE a.id = NEW.order_id AND a.telegram_id = NEW.telegram_id AND a.wallet_id = NEW.wallet_id)
+  ) INTO v_signature;
   PERFORM public.sniper_position_cash_reconciliation_lock_signature(NEW.wallet_id, v_signature);
 
   IF TG_OP = 'UPDATE'
