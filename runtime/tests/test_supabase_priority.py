@@ -5,6 +5,33 @@ from supabase_priority import PriorityRequestGate, priority_context
 
 
 class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
+
+    async def test_three_requests_can_run_concurrently(self):
+        gate = PriorityRequestGate(3)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        active = 0
+        peak = 0
+
+        async def worker():
+            nonlocal active, peak
+            async with gate.slot("background"):
+                active += 1
+                peak = max(peak, active)
+                if active == 3:
+                    entered.set()
+                await release.wait()
+                active -= 1
+
+        tasks = [asyncio.create_task(worker()) for _ in range(3)]
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        self.assertEqual(gate.snapshot()["active"], 3)
+        self.assertEqual(gate.snapshot()["queued"], 0)
+        release.set()
+        await asyncio.gather(*tasks)
+        self.assertEqual(peak, 3)
+        self.assertEqual(gate.snapshot()["active"], 0)
+
     async def test_higher_priority_waiter_runs_before_background_fifo(self):
         gate = PriorityRequestGate(1)
         order = []
