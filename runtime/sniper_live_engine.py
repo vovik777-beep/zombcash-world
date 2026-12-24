@@ -603,46 +603,25 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 await sleep(2)
                 continue
 
-            events = await supabase_request(
-                "GET", "pre_launch_create_events",
-                params={
-                    "select": "id,mint,creation_signature,creation_slot,bonding_curve,creator,attribution,received_at",
-                    "status": "eq.curve_ready",
-                    "received_at": "gte." + (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
-                    "order": "received_at.asc",
-                    "limit": "20",
-                },
+            targets = await supabase_request(
+                "POST", "rpc/sniper_pre_launch_ready_targets",
+                payload={"p_limit": 100},
             )
-            if not isinstance(events, list) or not events:
+            if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
                 await sleep(1)
                 continue
 
-            users = await supabase_request(
-                "GET", "user_settings",
-                params={
-                    "select": "telegram_id,max_trade_sol,enabled,mode,live_armed",
-                    "enabled": "eq.true",
-                    "mode": "eq.live",
-                    "live_armed": "eq.true",
-                    "limit": "100",
-                },
-            )
-            if not isinstance(users, list) or not users:
-                state["preLaunchEntryWorkerStatus"] = "no_armed_live_users"
-                await sleep(3)
-                continue
-
             submitted = confirmed = unknown = failed = 0
-            for event in events:
-                if not isinstance(event, dict):
+            for target in targets:
+                if not isinstance(target, dict):
                     continue
-                mint = str(event.get("mint") or "")
-                signature = str(event.get("creation_signature") or "")
-                slot = event.get("creation_slot")
+                mint = str(target.get("mint") or "")
+                signature = str(target.get("creation_signature") or "")
+                slot = target.get("creation_slot")
                 if not mint or not signature or not isinstance(slot, int):
                     continue
-                base_attribution = event.get("attribution") if isinstance(event.get("attribution"), dict) else {}
+                base_attribution = target.get("attribution") if isinstance(target.get("attribution"), dict) else {}
                 attribution = {
                     **base_attribution,
                     "strategy": "pre_launch_entry",
@@ -652,15 +631,14 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "creation_signature": signature,
                     "creation_slot": slot,
                     "mint": mint,
-                    "bonding_curve": event.get("bonding_curve"),
+                    "bonding_curve": target.get("bonding_curve"),
                     "block0_applicable": None,
                     "block0_fee_sol": None,
                     "block0_fee_status": "awaiting_confirmed_transaction",
                 }
-                for user in users:
-                    try:
-                        telegram_id = int(user.get("telegram_id"))
-                        amount = float(user.get("max_trade_sol"))
+                try:
+                        telegram_id = int(target.get("telegram_id"))
+                        amount = float(target.get("max_trade_sol"))
                         if telegram_id <= 0 or not math.isfinite(amount) or amount <= 0:
                             continue
                         client_order_id = str(uuid.uuid5(
@@ -687,13 +665,13 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             failed += 1
                         else:
                             unknown += 1
-                    except Exception as exc:
-                        detail = str(exc).lower()
-                        if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
-                            continue
-                        failed += 1
-                        log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
-                                    mint[:64], type(exc).__name__)
+                except Exception as exc:
+                    detail = str(exc).lower()
+                    if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
+                        continue
+                    failed += 1
+                    log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
+                                mint[:64], type(exc).__name__)
             state["preLaunchEntrySubmitted"] = submitted
             state["preLaunchEntryConfirmed"] = confirmed
             state["preLaunchEntryUnknown"] = unknown
