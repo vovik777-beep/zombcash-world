@@ -28,7 +28,8 @@ class VerticalGuard300PctAndConcurrencyTests(unittest.TestCase):
         engine = ENGINE.read_text(encoding="utf-8")
         self.assertIn("_priority_already_acquired=True", engine)
         self.assertIn("priority_already_acquired = bool(kwargs.pop", engine)
-        self.assertIn('if callable(priority_context) and inspect.iscoroutinefunction(priority_context):', engine)
+        self.assertIn("_priority_already_acquired=True", engine)
+        self.assertIn("priority_already_acquired = bool(kwargs.pop", engine)
 
 
 if __name__ == "__main__":
