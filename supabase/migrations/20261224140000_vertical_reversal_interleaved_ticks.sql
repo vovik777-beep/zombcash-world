@@ -32,7 +32,6 @@ DECLARE
            FROM mark_tape latest
            CROSS JOIN mark_stats stats
           WHERE latest.rn=1
-            AND p.mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump'
             AND latest.received_at>=pg_catalog.now()-interval '10 seconds'
             AND latest.p3 IS NOT NULL
             AND latest.price_sol<latest.p1
@@ -93,6 +92,7 @@ $old$;
            CROSS JOIN grind_context grind
            CROSS JOIN grind_fade fade
           WHERE latest.rn=1
+            AND p.mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump'
             AND latest.received_at>=pg_catalog.now()-interval '10 seconds'
             AND stats.first_price>0
             AND stats.peak_price>=stats.first_price*2.0
