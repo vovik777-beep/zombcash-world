@@ -96,8 +96,11 @@ class VerticalGuardHistoricalTapeScenarios(unittest.TestCase):
         ]
         self.assertFalse(vertical_tape_risk(prices, received_age_seconds=11))
 
-    def test_two_down_ticks_are_not_enough(self):
-        prices = [1.0, 2.0, 3.0, 4.0, 3.9, 3.8]
+    def test_two_down_ticks_with_recovery_are_not_enough(self):
+        prices = [
+            1.0, 1.5, 2.0, 3.0, 4.0, 4.1, 4.2,
+            4.1, 4.0, 4.1, 4.2, 4.3, 4.4,
+        ]
         self.assertFalse(vertical_tape_risk(prices))
 
     def test_grind_fade_requires_three_second_recent_window(self):
@@ -107,6 +110,9 @@ class VerticalGuardHistoricalTapeScenarios(unittest.TestCase):
         ]
         event_times = [i * 0.5 for i in range(len(prices))]
         self.assertFalse(vertical_tape_risk(prices, event_times=event_times))
+
+    def test_incomplete_tape_without_reversal_context_does_not_trigger(self):
+        self.assertFalse(vertical_tape_risk([1.0, 2.0, 3.0, 4.0]))
 
 
 if __name__ == "__main__":
