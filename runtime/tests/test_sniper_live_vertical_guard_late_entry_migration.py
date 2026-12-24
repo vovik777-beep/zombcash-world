@@ -14,6 +14,10 @@ class VerticalGuardLateEntryMigrationTests(unittest.TestCase):
         self.assertIn("price_change_1h_pct >= 300", sql)
         self.assertIn("interval '30 minutes'", sql)
         self.assertIn("recent_source_reported_300pct_plus_5m_or_1h_runup", sql)
+        self.assertIn("UPDATE public.sniper_gmgn_signal_events", sql)
+        self.assertIn("UPDATE public.sniper_discovery_candidates", sql)
+        self.assertIn("regexp_match", sql)
+        self.assertIn("k.value->>'event_id'=e.id::text", sql)
 
     def test_entry_is_compared_to_first_independent_buy_baseline(self):
         sql = GUARD_MIGRATION.read_text(encoding="utf-8")
