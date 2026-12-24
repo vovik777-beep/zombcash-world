@@ -1288,6 +1288,46 @@ class JupiterSafeErrorDiagnosticTests(unittest.TestCase):
         )
 
 
+class WalletTokenBalanceExactAmountTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uses_raw_amount_when_ui_amount_string_missing(self):
+        import sniper_execution as execution
+        rpc_result = {"value": [{
+            "account": {"data": {"parsed": {"info": {
+                "owner": WALLET, "mint": MINT,
+                "tokenAmount": {"amount": "123456789012345678", "decimals": 6, "uiAmountString": None},
+            }}}}
+        }]}
+        with patch.object(execution, "_solana_rpc_call", new=AsyncMock(return_value=rpc_result)):
+            result = await execution.get_wallet_token_balance(WALLET, MINT)
+        self.assertEqual(result["rawAmount"], "123456789012345678")
+        self.assertEqual(result["amount"], "123456789012.345678")
+        self.assertEqual(result["decimals"], 6)
+
+    async def test_aggregates_multiple_token_accounts_in_raw_units(self):
+        import sniper_execution as execution
+        def account(raw):
+            return {"account": {"data": {"parsed": {"info": {
+                "owner": WALLET, "mint": MINT,
+                "tokenAmount": {"amount": raw, "decimals": 3},
+            }}}}}
+        with patch.object(execution, "_solana_rpc_call", new=AsyncMock(return_value={"value": [account("1001"), account("2002")]})):
+            result = await execution.get_wallet_token_balance(WALLET, MINT)
+        self.assertEqual(result["rawAmount"], "3003")
+        self.assertEqual(result["amount"], "3.003")
+
+    async def test_rejects_malformed_raw_amount_instead_of_assuming_zero(self):
+        import sniper_execution as execution
+        rpc_result = {"value": [{
+            "account": {"data": {"parsed": {"info": {
+                "owner": WALLET, "mint": MINT,
+                "tokenAmount": {"amount": "1.5", "decimals": 6},
+            }}}}
+        }]}
+        with patch.object(execution, "_solana_rpc_call", new=AsyncMock(return_value=rpc_result)):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "solana_token_balance_parse_failed"):
+                await execution.get_wallet_token_balance(WALLET, MINT)
+
+
 class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_on_first_provider_is_logged_and_falls_through(self):
         import sniper_execution as execution
