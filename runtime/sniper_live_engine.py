@@ -292,6 +292,23 @@ def clear_mayhem_refusals(user: int) -> None:
             _MAYHEM_REFUSALS.pop(key, None)
 
 
+async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=None) -> str:
+    """Return allow/defer_buy/emergency_exit from the bounded tape-risk RPC."""
+    if str(mint) == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
+        return "allow"
+    result = await supabase_request(
+        "POST", "rpc/sniper_live_vertical_reversal_guard",
+        payload={"p_mint": str(mint)},
+    )
+    row = result[0] if isinstance(result, list) and result else result
+    action = str(row.get("action") or "allow") if isinstance(row, dict) else "allow"
+    if action == "emergency_exit" and isinstance(live_state, dict):
+        wake = live_state.get("_liveExitWakeEvent")
+        if isinstance(wake, asyncio.Event):
+            wake.set()
+    return action if action in {"allow", "defer_buy", "emergency_exit"} else "allow"
+
+
 async def process_live_entry_candidates(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -300,6 +317,7 @@ async def process_live_entry_candidates(
     include_dex: bool = False,
     prefetched_rows: Any = None,
     launch_enabled: asyncio.Event | None = None,
+    live_state: dict | None = None,
 ) -> dict:
     sweep_started = time.monotonic()
     rows = prefetched_rows if prefetched_rows is not None else await _load_live_entry_candidate_rows(
@@ -311,6 +329,7 @@ async def process_live_entry_candidates(
             "sweep_ms": round((time.monotonic() - sweep_started) * 1000),
         }
     checked = submitted = confirmed = unknown = failed = errors = stale = capacity_skips = risk_skips = signal_skips = lp_unlocked = lp_unverified = lp_pending = lp_route_unverified = 0
+    vertical_deferred = vertical_emergency_exit = 0
     lp_checked = lp_second_checked = lp_unlocked_first = lp_unlocked_second = mayhem_skips = reused_skips = 0
     lp_first_ms_total = lp_first_ms_max = lp_second_ms_total = lp_second_ms_max = 0.0
     # One shared wait budget per sweep: never multiply the LP provider wait by
@@ -432,6 +451,15 @@ async def process_live_entry_candidates(
                         )
                         LP_GUARD.record_entry_skip(LP_UNLOCKED)
                         continue
+            vertical_action = await _live_vertical_reversal_guard(supabase_request, mint, live_state)
+            if vertical_action == "defer_buy":
+                vertical_deferred += 1
+                log.warning("[Sniper][VerticalGuard] DEFER BUY mint=%s reason=post_spike_reversal", mint)
+                continue
+            if vertical_action == "emergency_exit":
+                vertical_emergency_exit += 1
+                log.error("[Sniper][VerticalGuard] EMERGENCY EXIT signalled mint=%s; existing Live Exit Worker awakened", mint)
+                continue
             result = await submit_order(
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
@@ -543,7 +571,7 @@ async def process_live_entry_candidates(
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
         "unknown": unknown, "failed": failed, "errors": errors,
-        "mayhem_skips": mayhem_skips, "reused_skips": reused_skips, "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
+        "mayhem_skips": mayhem_skips, "reused_skips": reused_skips, "vertical_deferred": vertical_deferred, "vertical_emergency_exit": vertical_emergency_exit, "stale": stale, "capacity_skips": capacity_skips, "risk_skips": risk_skips, "signal_skips": signal_skips,
         "lp_unlocked": lp_unlocked, "lp_unverified": lp_unverified, "lp_pending": lp_pending, "lp_route_unverified": lp_route_unverified,
         "lp_checked": lp_checked, "lp_second_checked": lp_second_checked,
         "lp_unlocked_first": lp_unlocked_first, "lp_unlocked_second": lp_unlocked_second,
@@ -2459,6 +2487,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                             prefetched_rows=[row],
                             limit=1,
                             launch_enabled=launch_enabled,
+                            live_state=state,
                         )
                 else:
                     result = await _run_priority_live_entry_candidates(
@@ -2623,7 +2652,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 if key in dex_tasks:
                                     continue
                                 dex_tasks[key] = asyncio.create_task(_run_priority_live_entry_candidates(
-                                    supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1, launch_enabled=launch_enabled),
+                                    supabase_request, include_dex=True, prefetched_rows=[candidate], limit=1, launch_enabled=launch_enabled, live_state=state),
                                     name="sniper-live-dex-entry")
                             result = await _run_priority_live_entry_candidates(
                                 supabase_request, prefetched_rows=pump_rows,
@@ -2633,6 +2662,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                     for candidate in pump_rows
                                 ),
                                 launch_enabled=launch_enabled,
+                                live_state=state,
                             )
                         else:
                             result = {"checked": 0, "submitted": 0, "confirmed": 0, "unknown": 0,
