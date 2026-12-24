@@ -30,30 +30,48 @@ def _event_name(event: Any) -> str:
 def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
                    token: str, state: dict) -> None:
     """Blocking SDK stream isolated from asyncio; only CREATE events are queued."""
+    started_ms = int(time.time() * 1000)
+    state["preLaunchShredConnected"] = False
+    state["preLaunchShredStatus"] = "connecting"
+    state["preLaunchShredLastError"] = None
+    state["preLaunchShredThreadStartedAt"] = started_ms
     try:
         from sol_parser import EventType, IncludeOnlyFilter, ShredStreamClient, ShredStreamConfig
         config = ShredStreamConfig.low_latency()
         config.auth_token = token
         client = ShredStreamClient.new_with_config(endpoint, config)
         wanted = IncludeOnlyFilter([EventType.PUMP_FUN_CREATE, EventType.PUMP_FUN_CREATE_V2])
-        state["preLaunchShredStatus"] = "connecting"
+        # SDK exposes a blocking iterator without a ready callback. Report
+        # connected only after the iterator yields its first event.
+        state["preLaunchShredStatus"] = "stream_started_waiting_first_event"
         for event in client.iter_dex_events(wanted):
             if stop.is_set():
                 break
+            now_ms = int(time.time() * 1000)
+            if not state.get("preLaunchShredConnected"):
+                state["preLaunchShredConnected"] = True
+                state["preLaunchShredStatus"] = "connected"
+                state["preLaunchShredConnectedAt"] = now_ms
+                log.info("[Sniper] Pre-Launch ShredStream connected; receiving events")
+            state["preLaunchShredLastEventAt"] = now_ms
+            state["preLaunchShredEventsReceived"] = int(state.get("preLaunchShredEventsReceived", 0)) + 1
             create = parse_pre_launch_create(event)
             if create is None:
                 continue
             try:
-                out.put_nowait((create, int(time.time() * 1000)))
+                out.put_nowait((create, now_ms))
             except queue.Full:
                 state["preLaunchShredDropped"] = int(state.get("preLaunchShredDropped", 0)) + 1
+                log.error("[Sniper] Pre-Launch ShredStream queue full; CREATE event dropped")
         state["preLaunchShredStatus"] = "stream_ended"
+        log.warning("[Sniper] Pre-Launch ShredStream iterator ended")
     except Exception as exc:
         state["preLaunchShredStatus"] = "error"
         state["preLaunchShredLastError"] = type(exc).__name__
         log.warning("[Sniper] Pre-Launch ShredStream failed (%s)", type(exc).__name__)
     finally:
         state["preLaunchShredConnected"] = False
+        state["preLaunchShredDisconnectedAt"] = int(time.time() * 1000)
 
 
 def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bool:
@@ -224,12 +242,26 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
             endpoint = os.getenv("PUMP_SHREDSTREAM_ENDPOINT", "").strip()
             token = os.getenv("PUMP_SHREDSTREAM_TOKEN", "").strip()
             if not endpoint or not token:
-                state["preLaunchShredStatus"] = "awaiting_PUMP_SHREDSTREAM_ENDPOINT_AND_TOKEN"
+                missing = []
+                if not endpoint:
+                    missing.append("PUMP_SHREDSTREAM_ENDPOINT")
+                if not token:
+                    missing.append("PUMP_SHREDSTREAM_TOKEN")
+                state["preLaunchShredConnected"] = False
+                state["preLaunchShredStatus"] = "missing_credentials"
+                state["preLaunchShredMissingEnv"] = missing
+                if state.get("_preLaunchShredMissingLogged") != tuple(missing):
+                    log.error("[Sniper] Pre-Launch ShredStream missing env: %s", ",".join(missing))
+                    state["_preLaunchShredMissingLogged"] = tuple(missing)
                 await asyncio.sleep(10)
                 continue
 
+            state["preLaunchShredMissingEnv"] = []
             if thread is None or not thread.is_alive():
                 stop = threading.Event()
+                state["preLaunchShredReconnects"] = int(state.get("preLaunchShredReconnects", 0)) + 1
+                state["preLaunchShredStatus"] = "connecting"
+                log.info("[Sniper] Pre-Launch ShredStream connection attempt #%s", state["preLaunchShredReconnects"])
                 thread = threading.Thread(
                     target=_stream_thread,
                     args=(events, stop, endpoint, token, state),
@@ -257,7 +289,10 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     ),
                 }
                 state["preLaunchShredCreatesSeen"] = int(state.get("preLaunchShredCreatesSeen", 0)) + 1
+                state["preLaunchShredLastCreateAt"] = received_ms
                 state["preLaunchShredLastMint"] = create.mint
+                log.info("[Sniper] Pre-Launch CREATE observed mint=%s slot=%s signature=%s",
+                         create.mint, create.creation_slot, create.signature)
                 if callable(on_create):
                     await on_create(envelope)
         except asyncio.CancelledError:
