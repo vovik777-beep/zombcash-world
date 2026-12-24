@@ -293,8 +293,8 @@ def clear_mayhem_refusals(user: int) -> None:
             _MAYHEM_REFUSALS.pop(key, None)
 
 
-_VERTICAL_GUARD_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
-_VERTICAL_GUARD_INFLIGHT: dict[tuple[str, str], asyncio.Task] = {}
+_VERTICAL_GUARD_CACHE: dict[tuple[int, str, str], tuple[float, str]] = {}
+_VERTICAL_GUARD_INFLIGHT: dict[tuple[int, str, str], asyncio.Task] = {}
 _VERTICAL_GUARD_CACHE_TTL_SECONDS = 1.25
 
 
@@ -304,7 +304,7 @@ async def _live_vertical_reversal_guard(supabase_request, mint: str, live_state=
     if mint == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
         return "allow"
     details = source_details if isinstance(source_details, dict) else {}
-    cache_key = (mint, json.dumps(details, sort_keys=True, separators=(",", ":"), default=str))
+    cache_key = (id(supabase_request), mint, json.dumps(details, sort_keys=True, separators=(",", ":"), default=str))
     now = time.monotonic()
     cached = _VERTICAL_GUARD_CACHE.get(cache_key)
     if cached and now - cached[0] <= _VERTICAL_GUARD_CACHE_TTL_SECONDS:
@@ -2507,16 +2507,21 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     mint, queue_latency_ms if queue_latency_ms is not None else -1,
                     int((time.monotonic() - started) * 1000),
                 )
-                # _run_priority_live_entry_candidates owns the single BUY priority
-                # lease. Do not acquire the same non-reentrant lease around it.
-                result = await _run_priority_live_entry_candidates(
-                    supabase_request,
-                    include_dex=False,
-                    prefetched_rows=[row],
-                    limit=1,
-                    launch_enabled=launch_enabled,
-                    live_state=state,
-                )
+                # The helper acquires sync priority contexts itself. Async context
+                # factories need one explicit awaited lease; never wrap a sync lease
+                # around the helper (that used to acquire the same lease twice).
+                priority_context = getattr(supabase_request, "priority_context", None)
+                if callable(priority_context) and inspect.iscoroutinefunction(priority_context):
+                    async with await priority_context("buy"):
+                        result = await _run_priority_live_entry_candidates(
+                            supabase_request, include_dex=False, prefetched_rows=[row],
+                            limit=1, launch_enabled=launch_enabled, live_state=state,
+                        )
+                else:
+                    result = await _run_priority_live_entry_candidates(
+                        supabase_request, include_dex=False, prefetched_rows=[row],
+                        limit=1, launch_enabled=launch_enabled, live_state=state,
+                    )
                 state["firstLaunchWorkerLastResult"] = result
                 state["firstLaunchWorkerBuyOrdersAttempted"] = int(
                     state.get("firstLaunchWorkerBuyOrdersAttempted", 0)
