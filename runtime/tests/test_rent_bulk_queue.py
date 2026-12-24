@@ -274,7 +274,8 @@ def test_send_wait_is_bounded_and_durable_before_broadcast():
     tree = ast.parse(SRC.read_text())
     node = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_execute_close_bundle")
     text = ast.unparse(node)
-    assert 'timeout_seconds=8' in text
+    assert '_rent_send_signed_transaction(encoded, signature)' in text
+    assert 'timeout_seconds=8' not in text
     assert 'asyncio.wait_for(_reconcile(telegram_id, req, row), timeout=6)' in text
-    assert text.index("'sign'") < text.index("'sendTransaction'")
+    assert text.index("'sign'") < text.index("_rent_send_signed_transaction")
     assert 'rent_confirmation_pending_do_not_resend' in text
