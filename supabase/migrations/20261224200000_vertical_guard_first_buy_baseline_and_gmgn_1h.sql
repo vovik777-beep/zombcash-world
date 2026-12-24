@@ -158,6 +158,73 @@ AS $function$
      AND p_mint <> '6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump';
 $function$;
 
+-- Backfill the currently retained GMGN events from their original message text.
+-- This makes the late-entry filter effective immediately after migration, not
+-- only after the next Telegram alert arrives.
+WITH parsed AS (
+  SELECT e.id,
+         regexp_match(
+           e.raw_text,
+           '5m\s*\|\s*1h\s*\|\s*6h\s*:\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*%\s*\|\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*%\s*\|\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*%',
+           'i'
+         ) AS windows
+    FROM public.sniper_gmgn_signal_events e
+   WHERE e.received_at>=pg_catalog.now()-interval '3 hours'
+     AND e.raw_text ~* '5m\s*\|\s*1h\s*\|\s*6h\s*:'
+), enriched AS (
+  SELECT id,
+         jsonb_build_object(
+           'price_change_5m_pct', windows[1]::numeric,
+           'price_change_1h_pct', windows[2]::numeric,
+           'price_change_6h_pct', windows[3]::numeric
+         ) AS metrics
+    FROM parsed
+   WHERE windows IS NOT NULL
+)
+UPDATE public.sniper_gmgn_signal_events e
+   SET metrics=coalesce(e.metrics,'{}'::jsonb) || enriched.metrics
+  FROM enriched
+ WHERE e.id=enriched.id;
+
+-- Propagate those exact event metrics into already materialized discovery rows.
+-- Match event_id so an older Telegram observation is never paired with newer metrics.
+WITH recent_events AS (
+  SELECT e.id,e.mint,e.metrics
+    FROM public.sniper_gmgn_signal_events e
+   WHERE e.received_at>=pg_catalog.now()-interval '3 hours'
+     AND e.metrics ? 'price_change_1h_pct'
+)
+UPDATE public.sniper_discovery_candidates d
+   SET source_details = (
+     SELECT jsonb_object_agg(k.key,
+       CASE
+         WHEN (k.key='telegram:gmgn' OR left(k.key,5)='gmgn_')
+          AND k.value->>'event_id'=recent_events.id::text
+         THEN jsonb_set(
+           k.value,
+           '{metrics}',
+           coalesce(k.value->'metrics','{}'::jsonb) ||
+             jsonb_build_object(
+               'price_change_5m_pct',recent_events.metrics->'price_change_5m_pct',
+               'price_change_1h_pct',recent_events.metrics->'price_change_1h_pct',
+               'price_change_6h_pct',recent_events.metrics->'price_change_6h_pct'
+             ),
+           true
+         )
+         ELSE k.value
+       END
+     )
+       FROM jsonb_each(coalesce(d.source_details,'{}'::jsonb)) AS k(key,value)
+   )
+  FROM recent_events
+ WHERE d.mint=recent_events.mint
+   AND EXISTS (
+     SELECT 1
+       FROM jsonb_each(coalesce(d.source_details,'{}'::jsonb)) AS k(key,value)
+      WHERE (k.key='telegram:gmgn' OR left(k.key,5)='gmgn_')
+        AND k.value->>'event_id'=recent_events.id::text
+   );
+
 REVOKE ALL ON FUNCTION public.sniper_live_vertical_reversal_guard(text,jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_vertical_reversal_guard(text,jsonb) TO service_role;
 COMMIT;
