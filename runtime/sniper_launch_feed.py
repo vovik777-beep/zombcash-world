@@ -1845,7 +1845,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             name="sniper-pre-launch-shredstream",
         )
         application["pre_launch_confirmation_task"] = asyncio.create_task(
-            pre_launch_confirmation_worker(supabase_request, FEED_STATE),
+            pre_launch_confirmation_worker(supabase_request, FEED_STATE, _pre_launch_settings_loader),
             name="sniper-pre-launch-confirmation",
         )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
