@@ -1054,7 +1054,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def _pre_launch_free_feed_create(launch, source):
         """Bridge existing free CREATE feeds into the verified Pre-Launch inbox."""
-        settings = await _pre_launch_settings_loader()
+        settings = FEED_STATE.get("discoverySourceSettings")
         branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
         if not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True:
             return False
@@ -1087,7 +1087,23 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             "received_at_ms": int(time.time() * 1000),
             "source_attribution": build_source_attribution(create, event_source=source),
         }
-        await _pre_launch_create_observed(envelope)
+        attribution = envelope["source_attribution"]
+        result = await supabase_request(
+            "POST", "rpc/sniper_pre_launch_create_upsert",
+            payload={
+                "p_mint": create.mint,
+                "p_creation_signature": create.signature,
+                "p_creation_slot": create.creation_slot,
+                "p_bonding_curve": create.bonding_curve or None,
+                "p_creator": create.creator or None,
+                "p_event_source": str(attribution.get("event_source") or source),
+                "p_received_at_ms": envelope["received_at_ms"],
+                "p_attribution": attribution,
+            },
+        )
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            FEED_STATE["preLaunchFreeFeedPersistErrors"] = int(FEED_STATE.get("preLaunchFreeFeedPersistErrors", 0)) + 1
+            raise RuntimeError("pre_launch_free_feed_persist_failed")
         FEED_STATE["preLaunchFreeFeedCreatesSeen"] = int(FEED_STATE.get("preLaunchFreeFeedCreatesSeen", 0)) + 1
         FEED_STATE["preLaunchFreeFeedLastSource"] = source
         return True
