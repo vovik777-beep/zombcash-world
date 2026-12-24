@@ -24,9 +24,9 @@ class LiveVerticalReversalBuyGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await _live_vertical_reversal_guard(request, ZOMBCASH_MINT), "allow")
         request.assert_not_awaited()
 
-    async def test_unknown_rpc_shape_fails_open_without_false_action(self):
+    async def test_unknown_rpc_shape_defers_buy_safely(self):
         request = AsyncMock(return_value=None)
-        self.assertEqual(await _live_vertical_reversal_guard(request, "mint-c"), "allow")
+        self.assertEqual(await _live_vertical_reversal_guard(request, "mint-c"), "defer_buy")
 
 
 if __name__ == "__main__":
