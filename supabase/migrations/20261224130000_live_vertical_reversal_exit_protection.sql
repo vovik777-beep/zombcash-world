@@ -12,22 +12,22 @@ DECLARE
   v_insert text := $insert$
        -- Vertical-move reversal guard: after a >=100% rise from the first
        -- post-entry mark within 60 seconds, exit on three consecutive lower
-       -- marks and at least a 0.25% retrace from the observed peak. The tape
+       -- ticks and at least a 0.25% retrace from the observed peak. The raw trade tape
        -- is read newest-first so p1/p2/p3 are the three preceding prices.
        EXISTS (
          WITH mark_tape AS (
-           SELECT m.price_sol, m.observed_at, m.id,
-                  row_number() OVER (ORDER BY m.observed_at DESC,m.id DESC) AS rn,
-                  lag(m.price_sol,1) OVER (ORDER BY m.observed_at DESC,m.id DESC) AS p1,
-                  lag(m.price_sol,2) OVER (ORDER BY m.observed_at DESC,m.id DESC) AS p2,
-                  lag(m.price_sol,3) OVER (ORDER BY m.observed_at DESC,m.id DESC) AS p3
-             FROM sniper.paper_price_marks m
-            WHERE m.mint=p.mint AND m.price_sol>0
-              AND m.observed_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '60 seconds'),pg_catalog.now()-interval '60 seconds')
-              AND m.observed_at<=pg_catalog.now()
+           SELECT m.price_sol, m.event_at, m.received_at, m.id,
+                  row_number() OVER (ORDER BY m.event_at DESC,m.id DESC) AS rn,
+                  lag(m.price_sol,1) OVER (ORDER BY m.event_at DESC,m.id DESC) AS p1,
+                  lag(m.price_sol,2) OVER (ORDER BY m.event_at DESC,m.id DESC) AS p2,
+                  lag(m.price_sol,3) OVER (ORDER BY m.event_at DESC,m.id DESC) AS p3
+             FROM sniper.token_trades m
+            WHERE m.mint=p.mint AND m.side IN ('buy','sell') AND m.price_sol>0
+              AND m.event_at>=greatest(coalesce(p.opened_at,pg_catalog.now()-interval '60 seconds'),pg_catalog.now()-interval '60 seconds')
+              AND m.event_at<=pg_catalog.now()
          ),
          mark_stats AS (
-           SELECT (array_agg(m.price_sol ORDER BY m.observed_at ASC,m.id ASC))[1] AS first_price,
+           SELECT (array_agg(m.price_sol ORDER BY m.event_at ASC,m.id ASC))[1] AS first_price,
                   max(m.price_sol) AS peak_price
              FROM mark_tape m
          )
@@ -35,6 +35,7 @@ DECLARE
            FROM mark_tape latest
            CROSS JOIN mark_stats stats
           WHERE latest.rn=1
+            AND latest.received_at>=pg_catalog.now()-interval '10 seconds'
             AND latest.p3 IS NOT NULL
             AND latest.price_sol<latest.p1
             AND latest.p1<latest.p2
@@ -61,6 +62,7 @@ BEGIN
 
   IF pg_catalog.strpos(v_definition,'stats.peak_price>=stats.first_price*2.0')=0
      OR pg_catalog.strpos(v_definition,'latest.rn=1')=0
+     OR pg_catalog.strpos(v_definition,'latest.received_at>=pg_catalog.now()-interval ''10 seconds''')=0
      OR pg_catalog.strpos(v_definition,'latest.price_sol<latest.p1')=0
      OR pg_catalog.strpos(v_definition,'latest.price_sol<=stats.peak_price*0.9975')=0
      OR pg_catalog.strpos(v_definition,'WHERE flow.sell_sol>=10.0')=0
