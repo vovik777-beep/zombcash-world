@@ -486,7 +486,7 @@ async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
                 continue
             decimals = int(token_amount["decimals"])
             raw_text = token_amount["amount"]
-            if not isinstance(raw_text, str) or not re.fullmatch(r"\\d+", raw_text):
+            if not isinstance(raw_text, str) or not re.fullmatch(r"\d+", raw_text):
                 raise ValueError("invalid_raw_token_amount")
             raw_amount = int(raw_text)
             if raw_amount < 0 or not 0 <= decimals <= 18:
