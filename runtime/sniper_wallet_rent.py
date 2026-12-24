@@ -293,13 +293,13 @@ async def _quote_batch(items, wallet_id):
         raise ReclaimRejected("rent_blockhash_expiry_unavailable")
     instructions = _instructions(items, burn=False)
     message = Message.new_with_blockhash(instructions, Pubkey.from_string(WALLET), blockhash)
-    quote = await _rpc("getFeeForMessage", [base64.b64encode(bytes(message)).decode("ascii"),
+    quote = await _rent_rpc("getFeeForMessage", [base64.b64encode(bytes(message)).decode("ascii"),
                                           {"commitment": "confirmed"}])
     fee = quote.get("value") if isinstance(quote, dict) else None
     gross = sum(item["rent"] for item in items)
     if type(fee) is not int or not 0 < fee <= MAX_FEE or gross <= fee:
         raise ReclaimRejected("rent_fee_quote_unavailable_or_not_profitable")
-    balance = await _rpc("getBalance", [WALLET, {"commitment": "confirmed"}])
+    balance = await _rent_rpc("getBalance", [WALLET, {"commitment": "confirmed"}])
     available = isinstance(balance, dict) and type(balance.get("value")) is int and balance["value"] >= fee + RESERVE_LAMPORTS
     return {"grossLamports": gross, "feeLamports": fee, "netLamports": gross-fee,
             "canExecute": bool(available)}, (items, blockhash, instructions, wallet_id, last_valid_height)
@@ -523,7 +523,7 @@ async def _reconcile(telegram_id, req, row):
     if row.get("status") != "signed" or not isinstance(sig, str) or not sig:
         return _public_status(row)
     request_id = row["request_id"]
-    result = await _rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
+    result = await _rent_rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
     values = result.get("value") if isinstance(result, dict) else None
     # A malformed or incomplete provider response is not proof of absence.
     if not isinstance(values, list) or len(values) != 1:
@@ -536,9 +536,9 @@ async def _reconcile(telegram_id, req, row):
             age = (datetime.now(timezone.utc)-datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))).total_seconds()
             last_height = row.get("last_valid_block_height")
             if age >= SIGNED_EXPIRY_SECONDS and type(last_height) is int:
-                height = await _rpc("getBlockHeight", [{"commitment": "finalized"}])
+                height = await _rent_rpc("getBlockHeight", [{"commitment": "finalized"}])
                 if type(height) is int and height > last_height:
-                    probe = await _rpc("getTransaction", [sig, {"encoding": "json", "commitment": "confirmed",
+                    probe = await _rent_rpc("getTransaction", [sig, {"encoding": "json", "commitment": "confirmed",
                                                                "maxSupportedTransactionVersion": 0}])
                     if probe is None:
                         for item, account in zip(row["items"], await _accounts(row["items"])):
@@ -557,7 +557,7 @@ async def _reconcile(telegram_id, req, row):
         if updated.get("ok") is True:
             row = {**row, "status": "failed", "error_code": "confirmed_chain_failure"}
         return _public_status(row)
-    transaction = await _rpc("getTransaction", [sig, {"encoding": "json", "commitment": "confirmed",
+    transaction = await _rent_rpc("getTransaction", [sig, {"encoding": "json", "commitment": "confirmed",
                                                     "maxSupportedTransactionVersion": 0}])
     if not isinstance(transaction, dict) or type(transaction.get("slot")) is not int:
         return _public_status(row)
@@ -645,7 +645,7 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
         if len(raw) > 1232:
             raise ReclaimRejected("rent_transaction_too_large")
         encoded = base64.b64encode(raw).decode("ascii")
-        sim = await _rpc("simulateTransaction", [encoded, {"encoding": "base64", "sigVerify": True,
+        sim = await _rent_rpc("simulateTransaction", [encoded, {"encoding": "base64", "sigVerify": True,
                                                            "commitment": "confirmed"}])
         sim_value = sim.get("value") if isinstance(sim, dict) else None
         if not isinstance(sim_value, dict) or sim_value.get("err") is not None:
@@ -660,7 +660,7 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
         try:
             # Forward this exact signed transaction while its blockhash is valid.
             # Never sign a replacement until on-chain expiry is independently proven.
-            sent_signature = await _rpc(
+            sent_signature = await _rent_rpc(
                 "sendTransaction",
                 [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
                            "maxRetries": 10, "skipPreflight": False}],

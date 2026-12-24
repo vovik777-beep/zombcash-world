@@ -124,6 +124,17 @@ class WalletRentSafetyTests(unittest.TestCase):
         changed=[dict(items[0],rent=items[0]["rent"]+1)]
         self.assertNotEqual(rent._preview_hash(items,5000),rent._preview_hash(changed,5000))
 
+    def test_all_rent_rpc_calls_use_diagnostic_transport(self):
+        from pathlib import Path
+        source = Path(rent.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("await _rpc(", source)
+        self.assertIn('await _rent_rpc("getFeeForMessage"', source)
+        self.assertIn('await _rent_rpc("getBalance"', source)
+        self.assertIn('await _rent_rpc("getSignatureStatuses"', source)
+        self.assertIn('await _rent_rpc("getBlockHeight"', source)
+        self.assertIn('await _rent_rpc("getTransaction"', source)
+        self.assertIn('await _rent_rpc("simulateTransaction"', source)
+
     def test_rpc_error_detail_preserves_provider_code_and_message(self):
         detail = rent._rpc_error_detail(
             {"error":{"code":-32002,"message":"Transaction simulation failed"}},
