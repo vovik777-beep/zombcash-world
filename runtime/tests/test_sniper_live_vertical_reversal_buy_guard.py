@@ -10,8 +10,8 @@ ZOMBCASH_MINT = "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump"
 class LiveVerticalReversalBuyGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_candidate_is_deferred(self):
         request = AsyncMock(return_value=[{"action": "defer_buy"}])
-        self.assertEqual(await _live_vertical_reversal_guard(request, "mint-a"), "defer_buy")
-        request.assert_awaited_once_with("POST", "rpc/sniper_live_vertical_reversal_guard", payload={"p_mint": "mint-a"})
+        self.assertEqual(await _live_vertical_reversal_guard(request, "mint-a", source_details={"gmgn_signal":{"metrics":{"price_change_5m_pct":417}}}), "defer_buy")
+        request.assert_awaited_once_with("POST", "rpc/sniper_live_vertical_reversal_guard", payload={"p_mint": "mint-a", "p_source_details": {"gmgn_signal":{"metrics":{"price_change_5m_pct":417}}}})
 
     async def test_open_position_wakes_existing_exit_worker(self):
         wake = asyncio.Event()
