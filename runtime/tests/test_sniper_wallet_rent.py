@@ -124,6 +124,14 @@ class WalletRentSafetyTests(unittest.TestCase):
         changed=[dict(items[0],rent=items[0]["rent"]+1)]
         self.assertNotEqual(rent._preview_hash(items,5000),rent._preview_hash(changed,5000))
 
+    def test_send_transaction_ack_must_match_local_signature(self):
+        expected = "5" * 64
+        self.assertEqual(rent._validate_send_signature(expected, expected), expected)
+        with self.assertRaisesRegex(rent.ReclaimRejected, "rent_broadcast_signature_mismatch"):
+            rent._validate_send_signature("different-signature", expected)
+        with self.assertRaisesRegex(rent.ReclaimRejected, "rent_broadcast_signature_mismatch"):
+            rent._validate_send_signature({"error": "rpc"}, expected)
+
     def test_signed_never_released_by_local_age(self):
         old=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
         self.assertTrue(rent._is_active({"status":"signed","updated_at":old}))

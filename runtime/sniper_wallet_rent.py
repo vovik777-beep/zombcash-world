@@ -525,7 +525,9 @@ async def _reconcile(telegram_id, req, row):
     gross = sum(int(item["rent"]) for item in row["items"])
     if (delta.failed or delta.delta_lamports <= 0 or delta.fee_lamports != int(row["fee_lamports"])
             or delta.delta_lamports + delta.fee_lamports != gross):
-        log.warning("Manual rent wallet delta mismatch; signed request remains protected")
+        log.warning("Rent reconciliation delta mismatch request_id=%s signature=%s failed=%s delta=%s fee=%s expected_fee=%s gross=%s",
+                    request_id, sig, delta.failed, delta.delta_lamports, delta.fee_lamports,
+                    row.get("fee_lamports"), gross)
         return _public_status(row)
     if any(account is not None for account in await _accounts(row["items"])):
         return _public_status(row)
@@ -574,6 +576,13 @@ async def rent_execute(telegram_id, body, req):
     return await _execute_close_bundle(telegram_id, req, request_id, preview, bundle)
 
 
+def _validate_send_signature(result, expected):
+    """Reject malformed or mismatched sendTransaction acknowledgements."""
+    if not isinstance(result, str) or result != expected:
+        raise ReclaimRejected("rent_broadcast_signature_mismatch")
+    return result
+
+
 async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
     items, blockhash, instructions, wallet_id, last_valid_height = bundle
     claim = await _control(req, telegram_id, "claim", request_id=request_id, items=items, fee=preview["feeLamports"])
@@ -609,18 +618,28 @@ async def _execute_close_bundle(telegram_id, req, request_id, preview, bundle):
         row = {**claim, "status": "signed", "signature": signature, "last_valid_block_height": last_valid_height,
                "updated_at": datetime.now(timezone.utc).isoformat()}
         try:
-            await _rpc("sendTransaction", [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
-                                                     "maxRetries": 2}], timeout_seconds=20)
-        except Exception:
-            log.info("Manual rent broadcast uncertain; stored signature retained")
-        for attempt in range(4):
+            # Forward this exact signed transaction while its blockhash is valid.
+            # Never sign a replacement until on-chain expiry is independently proven.
+            sent_signature = await _rpc(
+                "sendTransaction",
+                [encoded, {"encoding": "base64", "preflightCommitment": "confirmed",
+                           "maxRetries": 10, "skipPreflight": False}],
+                timeout_seconds=30)
+            _validate_send_signature(sent_signature, signature)
+            log.info("Rent broadcast acknowledged request_id=%s signature=%s", request_id, signature)
+        except Exception as exc:
+            # An RPC timeout is not proof of rejection; retain the durable signed lock.
+            detail = str(exc).replace("\n", " ")[:240]
+            log.warning("Rent broadcast uncertain request_id=%s signature=%s error_type=%s error=%s",
+                        request_id, signature, type(exc).__name__, detail)
+        for attempt in range(8):
             try:
                 result = await _reconcile(telegram_id, req, row)
                 if result and result.get("status") != "signed":
                     return {"ok": result.get("status") == "confirmed", "request": result}
             except Exception:
                 break
-            if attempt < 3:
+            if attempt < 7:
                 await asyncio.sleep(1)
         return {"ok": False, "request": _public_status(row),
                 "error": "rent_confirmation_pending_do_not_resend"}
