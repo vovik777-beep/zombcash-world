@@ -627,7 +627,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "strategy": "pre_launch_entry",
                     "entry_mode": "pre_launch",
                     "event_type": "CREATE",
-                    "event_source": "shredstream",
+                    "event_source": str(base_attribution.get("event_source") or "shredstream"),
                     "creation_signature": signature,
                     "creation_slot": slot,
                     "mint": mint,
@@ -657,6 +657,15 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             pre_launch_entry=True,
                         )
                         status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+                        order_id = result.get("orderId") if isinstance(result, dict) else None
+                        await supabase_request(
+                            "POST", "rpc/sniper_pre_launch_claim_complete",
+                            payload={
+                                "p_create_id": int(target.get("create_id")),
+                                "p_telegram_id": telegram_id,
+                                "p_order_id": order_id,
+                            },
+                        )
                         if status in {"prepared", "broadcasting", "submitted"}:
                             submitted += 1
                         elif status == "confirmed":
