@@ -23,16 +23,27 @@ class WalletRentSafetyTests(unittest.TestCase):
         funded, mint_funded = row("250")
         unknown_mint = str(Pubkey.new_unique())
         untracked, _ = row("7", mint=unknown_mint)
+        safe_item = {"address": empty["pubkey"], "mint": mint_empty}
         inventory = rent._account_inventory(
             [{"value":[empty, funded, untracked]}],
-            {mint_empty}, {mint_empty, mint_funded})
+            {mint_empty}, {mint_empty, mint_funded},
+            safe_items=[safe_item],
+            position_statuses={mint_empty:["closed"], mint_funded:["parked"]})
         self.assertEqual(inventory["counts"]["total"], 3)
         self.assertEqual(inventory["counts"]["eligibleEmpty"], 1)
+        self.assertEqual(inventory["counts"]["safeToClose"], 1)
         self.assertEqual(inventory["counts"]["trackedNonempty"], 1)
+        self.assertEqual(inventory["counts"]["parkedNonSolAssets"], 1)
         self.assertEqual(inventory["counts"]["untracked"], 1)
         self.assertFalse(inventory["hasUnknown"])
+        self.assertTrue(inventory["accounts"][0]["safeToClose"])
+        self.assertEqual(inventory["accounts"][0]["bucket"], "SAFE TO CLOSE")
+        self.assertEqual(inventory["accounts"][1]["bucket"], "PARKED NON-SOL ASSETS")
+        self.assertEqual(inventory["accounts"][1]["positionStatuses"], ["parked"])
         self.assertEqual(inventory["accounts"][2]["status"], "untracked_mint")
+        self.assertEqual(inventory["accounts"][2]["bucket"], "UNTRACKED NON-SOL ASSETS")
         self.assertFalse(inventory["accounts"][2]["safeToClose"])
+        self.assertEqual(len(inventory["safeAccounts"]), 1)
 
     def test_inventory_marks_malformed_account_unknown(self):
         inventory = rent._account_inventory([{"value":[{}]}], set(), set())
