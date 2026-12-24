@@ -1412,7 +1412,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 if tx_type == "create_pool":
                                     launch = _normalize_launch_event(event, source="pumpdev")
                                     if launch:
-                                    _pre_launch_free_feed_create(launch, "pumpdev")
+                                        _pre_launch_free_feed_create(launch, "pumpdev")
                                     log.info("[Sniper] PumpDev lifecycle event routed to Pre-Launch only txType=%s mint=%s",
                                              tx_type, str(event.get("mint") or "")[:64])
                                     continue
