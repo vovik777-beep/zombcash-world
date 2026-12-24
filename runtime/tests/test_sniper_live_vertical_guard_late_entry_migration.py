@@ -18,6 +18,8 @@ class VerticalGuardLateEntryMigrationTests(unittest.TestCase):
         self.assertIn("UPDATE public.sniper_discovery_candidates", sql)
         self.assertIn("regexp_match", sql)
         self.assertIn("k.value->>'event_id'=e.id::text", sql)
+        self.assertIn("d.last_seen_at>=pg_catalog.now()-interval '3 hours'", sql)
+        self.assertIn("jsonb_typeof(d.source_details)='object'", sql)
 
     def test_entry_is_compared_to_first_independent_buy_baseline(self):
         sql = GUARD_MIGRATION.read_text(encoding="utf-8")
