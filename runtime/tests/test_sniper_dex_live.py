@@ -127,6 +127,11 @@ class DexQuoteTests(unittest.TestCase):
         self.assertEqual(result["quoteMint"],SOL_MINT)
 
 class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.vertical_guard_patch = patch("sniper_live_engine._live_vertical_reversal_guard", new=AsyncMock(return_value="allow"))
+        self.vertical_guard_patch.start()
+        self.addCleanup(self.vertical_guard_patch.stop)
+
     async def test_quote_quality_rejection_gets_one_fresh_quote(self):
         fresh=buy_quote()
         get_order=AsyncMock(return_value=fresh)
@@ -322,7 +327,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         now = datetime.now(timezone.utc).isoformat()
         dex_row = {"execution_route":"jupiter", "telegram_id":1, "mint":MINT, "launch_at":now, "entry_at":now, "max_trade_sol":.002}
         pump_row = {"execution_route":"pump", "telegram_id":1, "mint":str(Keypair().pubkey()), "launch_at":now, "entry_at":now, "max_trade_sol":.002}
-        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None):
+        async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None, live_state=None):
             nonlocal calls
             if include_dex:
                 self.assertEqual(limit, 1)
@@ -384,7 +389,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         now = datetime.now(timezone.utc).isoformat()
         candidates=[{"execution_route":"jupiter","telegram_id":1,"mint":str(Keypair().pubkey()),"launch_at":now,"entry_at":now,"max_trade_sol":.002} for i in range(6)]
         candidates.insert(1,candidates[0])
-        async def process(_req,*,include_dex=False,prefetched_rows=None,limit=20,launch_enabled=None):
+        async def process(_req,*,include_dex=False,prefetched_rows=None,limit=20,launch_enabled=None,live_state=None):
             if include_dex:
                 self.assertEqual(len(prefetched_rows),1)
                 mint=prefetched_rows[0]["mint"]

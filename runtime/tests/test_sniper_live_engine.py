@@ -42,6 +42,11 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.vertical_guard_patch = patch("sniper_live_engine._live_vertical_reversal_guard", new=AsyncMock(return_value="allow"))
+        self.vertical_guard_patch.start()
+        self.addCleanup(self.vertical_guard_patch.stop)
+
     async def test_live_entry_wake_event_returns_early_and_clears_signal(self):
         wake = asyncio.Event()
         wake.set()
