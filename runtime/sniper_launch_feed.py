@@ -1951,6 +1951,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         retention_task = application.get("sniper_trade_history_pruner_task")
         live_trade_mark_task = application.get("sniper_live_trade_mark_task")
         source_settings_task = application.get("sniper_discovery_source_settings_task")
+        pre_launch_shred_task = application.get("pre_launch_shredstream_task")
+        pre_launch_confirmation_task = application.get("pre_launch_confirmation_task")
+        pre_launch_entry_task = application.get("pre_launch_entry_task")
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -1978,8 +1981,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         parked_recovery_task = application.get("sniper_live_parked_recovery_task")
         await _cancel_and_await_tasks((
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
-            first_buy_task, first_launch_entry_task, position_subscription_task, trade_batch_task,
-            launch_batch_task, task, trade_task, dex_task, discovery_task, discovery_paper_task,
+            first_buy_task, first_launch_entry_task, pre_launch_shred_task,
+            pre_launch_confirmation_task, pre_launch_entry_task,
+            position_subscription_task, trade_batch_task, launch_batch_task,
+            task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,
             publicnode_task, watchdog_task, price_task, live_price_task, fill_reconciler_task,
             live_entry_task, bitquery_metrics_task, live_exit_task, zombcash_repeat_buy_task, parked_recovery_task,
