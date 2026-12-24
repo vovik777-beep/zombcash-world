@@ -125,9 +125,17 @@ class WalletRentSafetyTests(unittest.TestCase):
         self.assertNotEqual(rent._preview_hash(items,5000),rent._preview_hash(changed,5000))
 
     def test_all_rent_rpc_calls_use_diagnostic_transport(self):
+        import ast
         from pathlib import Path
         source = Path(rent.__file__).read_text(encoding="utf-8")
-        self.assertNotIn('_rpc("getTokenAccountsByOwner"', source)
+        tree = ast.parse(source)
+        legacy_calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_rpc"
+        ]
+        self.assertEqual(legacy_calls, [])
         self.assertIn('await _rent_rpc("getFeeForMessage"', source)
         self.assertIn('await _rent_rpc("getBalance"', source)
         self.assertIn('await _rent_rpc("getSignatureStatuses"', source)
