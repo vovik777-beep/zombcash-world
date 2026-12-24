@@ -481,7 +481,7 @@ async def fetch_confirmed_transaction(signature: str, attempts: int = 3) -> dict
                 [signature, {
                     "encoding": "json",
                     "commitment": "confirmed",
-                    "maxSupportedTransactionVersion": 0,
+                    "maxSupportedTransactionVersion": 1,
                 }],
             )
             if isinstance(result, dict) and isinstance(result.get("meta"), dict):

@@ -137,6 +137,10 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(response.text)["error"],"paper_runtime_disabled")
         handler.assert_not_awaited()
 
+    def test_confirmed_transaction_reader_supports_v1(self):
+        source = (ROOT / "sniper_execution.py").read_text()
+        self.assertIn('"maxSupportedTransactionVersion": 1', source)
+
     def test_live_only_workers_and_credit_saving_defaults(self):
         source=(ROOT/"sniper_launch_feed.py").read_text()
         self.assertIn('paper_runtime_enabled = _source_enabled("SNIPER_PAPER_RUNTIME_ENABLED", False)',source)
