@@ -1,7 +1,12 @@
 import unittest
 from decimal import Decimal
 
-from sniper_live_transaction import extract_live_fill
+from solders.pubkey import Pubkey
+
+from sniper_live_transaction import (
+    PUMP_BONDING_PROGRAM_ID,
+    extract_live_fill,
+)
 
 
 WALLET = "11111111111111111111111111111111"
@@ -164,6 +169,74 @@ def make_pump_bonding_v3_quote_tx(*, quote_mint=OPENAI_MINT, quote_decimals=8,
 
 
 class LiveTransactionFillTests(unittest.TestCase):
+    def _with_pump_pda(self, tx, *, before, after):
+        address, _ = Pubkey.find_program_address(
+            [b"user_volume_accumulator", bytes(Pubkey.from_string(WALLET))],
+            Pubkey.from_string(PUMP_BONDING_PROGRAM_ID),
+        )
+        tx["transaction"]["message"]["accountKeys"].append(str(address))
+        tx["meta"]["preBalances"].append(before)
+        tx["meta"]["postBalances"].append(after)
+        return tx
+
+    def test_buy_excludes_new_pump_pda_rent_and_reports_locked_balance(self):
+        rent = 682_375
+        tx = make_tx(side="buy")
+        tx["meta"]["postBalances"][0] -= rent
+        tx = self._with_pump_pda(tx, before=0, after=rent)
+
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="buy")
+
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["solAmount"], "1")
+        self.assertEqual(fill["pumpPdaRentDeltaLamports"], rent)
+        self.assertEqual(fill["pumpPdaRentDeltaSol"], "0.000682375")
+        self.assertEqual(fill["pumpPdaRentLockedLamports"], rent)
+
+    def test_sell_does_not_count_existing_pda_rent_as_proceeds(self):
+        rent = 682_375
+        tx = self._with_pump_pda(make_tx(side="sell"), before=rent, after=rent)
+
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["solAmount"], "1")
+        self.assertEqual(fill["pumpPdaRentDeltaLamports"], 0)
+        self.assertEqual(fill["pumpPdaRentLockedLamports"], rent)
+
+    def test_reusing_pda_on_buy_does_not_add_rent_to_trade_cost(self):
+        rent = 682_375
+        tx = self._with_pump_pda(make_tx(side="buy"), before=rent, after=rent)
+
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="buy")
+
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["solAmount"], "1")
+        self.assertEqual(fill["pumpPdaRentDeltaLamports"], 0)
+        self.assertEqual(fill["pumpPdaRentLockedLamports"], rent)
+
+    def test_closing_pda_removes_refunded_rent_from_sell_proceeds(self):
+        rent = 682_375
+        tx = make_tx(side="sell")
+        tx["meta"]["postBalances"][0] += rent
+        tx = self._with_pump_pda(tx, before=rent, after=0)
+
+        fill = extract_live_fill(tx, wallet_public_key=WALLET, mint=MINT, side="sell")
+
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["solAmount"], "1")
+        self.assertEqual(fill["pumpPdaRentDeltaLamports"], -rent)
+        self.assertEqual(fill["pumpPdaRentDeltaSol"], "-0.000682375")
+        self.assertEqual(fill["pumpPdaRentLockedLamports"], 0)
+
+    def test_transaction_without_pda_keeps_existing_fill_accounting(self):
+        fill = extract_live_fill(make_tx(side="buy"), wallet_public_key=WALLET, mint=MINT, side="buy")
+
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["solAmount"], "1")
+        self.assertEqual(fill["pumpPdaRentDeltaLamports"], 0)
+        self.assertIsNone(fill["pumpPdaRentLockedLamports"])
+
     def test_bonding_sell_v3_arbitrary_token_2022_quote_net_credit(self):
         fill = extract_live_fill(make_pump_bonding_v3_quote_tx(), wallet_public_key=WALLET, mint=MINT, side="sell")
         self.assertIsNotNone(fill)
