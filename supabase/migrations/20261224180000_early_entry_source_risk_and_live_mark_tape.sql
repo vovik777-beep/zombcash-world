@@ -305,7 +305,7 @@ AS $function$
           )
        )
      );
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION public.sniper_live_flash_dump_mints() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_flash_dump_mints() TO service_role;
