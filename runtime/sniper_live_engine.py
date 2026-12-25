@@ -1808,22 +1808,55 @@ async def _verified_confirmed_sell_wallet_balance(
             "POST", "rpc/sniper_live_order_wallet_get",
             payload={"p_order_id": order_id},
         )
-        if (
-            not isinstance(wallet, dict)
-            or not wallet.get("publicKey")
-            or wallet.get("orderStatus") != "confirmed"
-            or wallet.get("hasFill") is not True
-            or not wallet.get("signature")
-        ):
+        if not isinstance(wallet, dict):
+            log.warning(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=wallet_lookup_invalid",
+                order_id, mint,
+            )
             return None
-        if not await _signed_sell_chain_status_allows_retry(
-            str(wallet["signature"]).strip(), "confirmed"
-        ):
+        if not wallet.get("publicKey"):
+            log.warning(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=wallet_key_missing",
+                order_id, mint,
+            )
+            return None
+        if wallet.get("orderStatus") != "confirmed":
+            log.info(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=order_not_confirmed status=%s",
+                order_id, mint, wallet.get("orderStatus"),
+            )
+            return None
+        if wallet.get("hasFill") is not True:
+            log.info(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=fill_not_applied",
+                order_id, mint,
+            )
+            return None
+        signature = str(wallet.get("signature") or "").strip()
+        if not signature:
+            log.info(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=signature_missing",
+                order_id, mint,
+            )
+            return None
+        if not await _signed_sell_chain_status_allows_retry(signature, "confirmed"):
+            log.warning(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=chain_confirmation_mismatch",
+                order_id, mint,
+            )
             return None
         balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "NaN"))) if isinstance(balance, dict) else Decimal("NaN")
         if not amount.is_finite() or amount < 0:
+            log.warning(
+                "[Sniper] Confirmed SELL recovery blocked order=%s mint=%s reason=wallet_balance_invalid",
+                order_id, mint,
+            )
             return None
+        log.info(
+            "[Sniper] Confirmed SELL recovery balance order=%s mint=%s amount=%s",
+            order_id, mint, str(amount),
+        )
         return amount
     except (Exception, InvalidOperation) as exc:
         log.warning(
