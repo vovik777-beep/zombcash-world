@@ -3621,6 +3621,10 @@ async def live_exit_worker(supabase_request, state) -> None:
                     database_blocked = True
                     gate = "locked_database_migrations"
                     state["liveExitStatus"] = gate
+                    log.warning(
+                        "[Sniper] Live exit database gate missing_checks=%s",
+                        ",".join(missing),
+                    )
                 else:
                     gate = "active"
                     state["liveExitStatus"] = gate
