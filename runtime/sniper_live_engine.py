@@ -18,7 +18,8 @@ from typing import Any, Awaitable, Callable
 from sniper_execution import (
     _get_pump_curve_mayhem_status, _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
+    get_wallet_token_balance, fetch_wallet_signatures_since_with_status, fetch_confirmed_transaction,
+    simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
@@ -627,19 +628,69 @@ async def process_live_entry_candidates(
     }
 
 
-async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
-    """Return true only when the CREATE creator currently owns a positive mint balance."""
-    creator = str(creator or "").strip()
-    mint = str(mint or "").strip()
-    if not creator or not mint:
-        return False
-    balance = await get_wallet_token_balance(creator, mint)
-    if not isinstance(balance, dict):
-        raise RuntimeError("pre_launch_creator_holder_response_invalid")
-    amount = Decimal(str(balance.get("amount", "0")))
-    if not amount.is_finite() or amount < 0:
-        raise RuntimeError("pre_launch_creator_holder_amount_invalid")
-    return amount > 0
+def _pre_launch_token_balance_raw(rows, creator: str, mint: str) -> int:
+    if not isinstance(rows, list):
+        raise RuntimeError("pre_launch_creator_token_history_incomplete")
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            raise RuntimeError("pre_launch_creator_token_history_invalid")
+        if row.get("mint") != mint or row.get("owner") != creator:
+            continue
+        amount = (row.get("uiTokenAmount") or {}).get("amount")
+        if not isinstance(amount, str) or not amount.isdigit():
+            raise RuntimeError("pre_launch_creator_token_history_invalid")
+        total += int(amount)
+    return total
+
+
+async def _pre_launch_creator_sold_tokens(creator: str, mint: str, create_received_at: str) -> bool:
+    """Conservatively detect any confirmed decrease in creator-owned units after CREATE receipt.
+
+    A decrease is treated as a disqualifying disposal (SELL or transfer). Missing or
+    incomplete signature/transaction history fails closed and never authorizes BUY.
+    """
+    creator, mint = str(creator or "").strip(), str(mint or "").strip()
+    if not creator or not mint or not create_received_at:
+        raise RuntimeError("pre_launch_creator_history_identity_missing")
+    try:
+        received = datetime.fromisoformat(str(create_received_at).replace("Z", "+00:00"))
+        if received.tzinfo is None:
+            received = received.replace(tzinfo=timezone.utc)
+        since_timestamp = int(received.timestamp())
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError("pre_launch_creator_history_timestamp_invalid") from exc
+
+    history = await fetch_wallet_signatures_since_with_status(creator, since_timestamp, max_pages=10)
+    if not isinstance(history, dict) or history.get("complete") is not True:
+        raise RuntimeError("pre_launch_creator_signature_history_incomplete")
+    signatures = history.get("signatures")
+    if not isinstance(signatures, list):
+        raise RuntimeError("pre_launch_creator_signature_history_invalid")
+
+    for item in signatures:
+        if not isinstance(item, dict) or not isinstance(item.get("signature"), str):
+            raise RuntimeError("pre_launch_creator_signature_history_invalid")
+        if item.get("err") is not None:
+            continue
+        tx = await fetch_confirmed_transaction(item["signature"], attempts=3)
+        if not isinstance(tx, dict) or not isinstance(tx.get("meta"), dict):
+            raise RuntimeError("pre_launch_creator_transaction_unavailable")
+        meta = tx["meta"]
+        if meta.get("err") is not None:
+            continue
+        pre_rows, post_rows = meta.get("preTokenBalances"), meta.get("postTokenBalances")
+        if not isinstance(pre_rows, list) or not isinstance(post_rows, list):
+            raise RuntimeError("pre_launch_creator_token_history_incomplete")
+        target_present = any(isinstance(row, dict) and row.get("mint") == mint
+                             for row in pre_rows + post_rows)
+        if not target_present:
+            continue
+        before = _pre_launch_token_balance_raw(pre_rows, creator, mint)
+        after = _pre_launch_token_balance_raw(post_rows, creator, mint)
+        if after < before:
+            return True
+    return False
 
 
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
@@ -699,22 +750,23 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
                         continue
                 creator = str(target.get("creator") or "").strip()
+                create_received_at = str(base_attribution.get("create_received_at") or "")
                 try:
-                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
+                    creator_sold = await _pre_launch_creator_sold_tokens(creator, mint, create_received_at)
                 except Exception as exc:
-                    state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
-                    log.warning("[Sniper][PreLaunch] creator holder lookup failed; BUY blocked mint=%s reason=%s",
+                    state["preLaunchCreatorHistoryUnverified"] = int(state.get("preLaunchCreatorHistoryUnverified", 0)) + 1
+                    log.warning("[Sniper][PreLaunch] creator transaction history incomplete; BUY blocked mint=%s reason=%s",
                                 mint[:64], type(exc).__name__)
                     continue
-                if not creator_is_holder:
-                    state["preLaunchCreatorNotHolder"] = int(state.get("preLaunchCreatorNotHolder", 0)) + 1
+                if creator_sold:
+                    state["preLaunchCreatorSoldBlocked"] = int(state.get("preLaunchCreatorSoldBlocked", 0)) + 1
                     await supabase_request(
                         "POST", "rpc/sniper_pre_launch_claim_complete",
                         payload={"p_create_id": int(target.get("create_id")),
                                   "p_telegram_id": int(target.get("telegram_id")),
                                   "p_order_id": None},
                     )
-                    log.info("[Sniper][PreLaunch] creator absent from current holders; BUY blocked mint=%s", mint[:64])
+                    log.info("[Sniper][PreLaunch] creator token balance decreased after CREATE; BUY blocked mint=%s", mint[:64])
                     continue
 
                 attribution = {
