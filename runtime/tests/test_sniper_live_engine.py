@@ -1733,6 +1733,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                     "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
                     "last_exit_order_id": expired_order_id,
                 }]
+            if path == "rpc/sniper_live_sell_blocked_mints":
+                return []
+            if path == "rpc/sniper_live_position_exit_stages":
+                return []
+            if path == "rpc/sniper_live_unknown_orders":
+                return unknown_orders
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
