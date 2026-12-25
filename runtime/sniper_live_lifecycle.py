@@ -1419,8 +1419,6 @@ async def submit_live_order(
                 actual_route = "first_launch_pumpportal"
             else:
                 actual_route = "pumpportal"
-        updated_attribution = dict(source_attribution)
-        updated_attribution["execution_route"] = actual_route
         try:
             stored_route = await supabase_request(
                 "POST", "rpc/sniper_live_order_set_execution_route",
