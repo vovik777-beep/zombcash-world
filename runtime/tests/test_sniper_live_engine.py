@@ -2449,6 +2449,7 @@ class ExpiredUnknownSellChainVerificationTests(unittest.IsolatedAsyncioTestCase)
         balance.assert_not_awaited()
 
 
+# A confirmed partial fill may continue only after fresh chain and wallet-balance proof.
 class ConfirmedPartialSellRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_auto_exit_allows_next_chunk_after_chain_verified_partial_sell(self):
         position_id = "11111111-1111-4111-8111-111111111111"
