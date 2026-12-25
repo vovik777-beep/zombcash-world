@@ -1339,6 +1339,26 @@ async def _submit_live_sell_in_chunks(
             and int(row.get("telegram_id") or 0) == telegram_id
         ), None) if isinstance(refreshed, list) else None
         if updated is None:
+            # The DB snapshot can omit a position during refresh/reconciliation.
+            # A missing row is not proof that all SPL tokens were sold: require
+            # the just-confirmed SELL signature and exact post-SELL wallet balance.
+            order_id = str(result.get("orderId") or "")
+            chain_remaining = (
+                await _verified_confirmed_sell_wallet_balance(
+                    supabase_request, order_id, mint
+                ) if order_id else None
+            )
+            if chain_remaining is None:
+                return {
+                    "status": "unknown", "closed": False,
+                    "remainingAmount": float(remaining), "orders": orders,
+                    "errorCode": "position_missing_chain_balance_unverified",
+                }
+            if chain_remaining > 0:
+                return {
+                    "status": "confirmed", "closed": False,
+                    "remainingAmount": float(chain_remaining), "orders": orders,
+                }
             return {
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
@@ -1358,6 +1378,25 @@ async def _submit_live_sell_in_chunks(
                 "errorCode": "updated_position_quantity_invalid",
             }
         if next_remaining <= 0:
+            # Never release the slot on DB quantity alone. Confirm the SELL on
+            # chain and require zero exact token balance in the execution wallet.
+            order_id = str(result.get("orderId") or "")
+            chain_remaining = (
+                await _verified_confirmed_sell_wallet_balance(
+                    supabase_request, order_id, mint
+                ) if order_id else None
+            )
+            if chain_remaining is None:
+                return {
+                    "status": "unknown", "closed": False,
+                    "remainingAmount": float(next_remaining), "orders": orders,
+                    "errorCode": "zero_position_chain_balance_unverified",
+                }
+            if chain_remaining > 0:
+                return {
+                    "status": "confirmed", "closed": False,
+                    "remainingAmount": float(chain_remaining), "orders": orders,
+                }
             return {
                 "status": "confirmed", "closed": True,
                 "remainingAmount": 0, "orders": orders,
@@ -1625,6 +1664,41 @@ async def _verified_retryable_exit_balance(
             mint, type(exc).__name__,
         )
         return False
+
+
+async def _verified_confirmed_sell_wallet_balance(
+    supabase_request: Callable[..., Awaitable[Any]],
+    order_id: str,
+    mint: str,
+) -> Decimal | None:
+    """Return exact post-SELL wallet balance only after confirmed chain evidence."""
+    try:
+        wallet = await supabase_request(
+            "POST", "rpc/sniper_live_order_wallet_get",
+            payload={"p_order_id": order_id},
+        )
+        if (
+            not isinstance(wallet, dict)
+            or not wallet.get("publicKey")
+            or wallet.get("orderStatus") != "confirmed"
+            or not wallet.get("signature")
+        ):
+            return None
+        if not await _signed_sell_chain_status_allows_retry(
+            str(wallet["signature"]).strip(), "confirmed"
+        ):
+            return None
+        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        amount = Decimal(str(balance.get("amount", "NaN"))) if isinstance(balance, dict) else Decimal("NaN")
+        if not amount.is_finite() or amount < 0:
+            return None
+        return amount
+    except (Exception, InvalidOperation) as exc:
+        log.warning(
+            "Confirmed SELL wallet reconciliation unavailable order=%s (%s)",
+            order_id, type(exc).__name__,
+        )
+        return None
 
 
 async def _verified_expired_unknown_sell_for_position(
