@@ -7,7 +7,6 @@ CREATE OR REPLACE FUNCTION public.sniper_live_exact_gecko_gmgn_cto_double_lot_al
 )
 RETURNS boolean
 LANGUAGE sql
-STABLE
 SECURITY DEFINER
 SET search_path TO ''
 AS $function$
