@@ -47,7 +47,7 @@ class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
         largest = {"value": [{"address": "TokenAccount1"}]}
         parsed = {"value": [{"data": {"parsed": {"info": {
             "owner": "Creator111", "mint": PUMPFUN_MINT
-        }}}]}
+        }}}}]}
         with patch("sniper_live_engine._solana_rpc_call",
                    new=AsyncMock(side_effect=[largest, parsed])) as rpc:
             self.assertTrue(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
@@ -59,7 +59,7 @@ class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
         largest = {"value": [{"address": "TokenAccount1"}]}
         parsed = {"value": [{"data": {"parsed": {"info": {
             "owner": "OtherWallet", "mint": PUMPFUN_MINT
-        }}}]}
+        }}}}]}
         with patch("sniper_live_engine._solana_rpc_call",
                    new=AsyncMock(side_effect=[largest, parsed])):
             self.assertFalse(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
