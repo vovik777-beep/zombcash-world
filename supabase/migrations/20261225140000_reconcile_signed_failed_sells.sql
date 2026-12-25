@@ -29,6 +29,8 @@ AS $function$
   ORDER BY o.updated_at ASC
   LIMIT 10;
 $function$;
+REVOKE ALL ON FUNCTION public.sniper_live_failed_signed_sell_orders() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_live_failed_signed_sell_orders() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.sniper_live_failed_sell_reconciliation_touch(p_order_id uuid)
 RETURNS void
@@ -43,6 +45,8 @@ AS $function$
     AND o.status = 'failed'
     AND o.signature IS NOT NULL;
 $function$;
+REVOKE ALL ON FUNCTION public.sniper_live_failed_sell_reconciliation_touch(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_live_failed_sell_reconciliation_touch(uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.sniper_live_order_transition(p_order_id uuid, p_status text, p_signature text DEFAULT NULL::text, p_error_code text DEFAULT NULL::text, p_chain_slot bigint DEFAULT NULL::bigint)
  RETURNS jsonb
