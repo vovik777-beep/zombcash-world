@@ -1647,7 +1647,7 @@ async def _verified_retryable_exit_balance(
         if (
             not isinstance(wallet, dict)
             or not wallet.get("publicKey")
-            or wallet.get("orderStatus") not in {"failed", "confirmed"}
+            or wallet.get("orderStatus") != "failed"
             or "signature" not in wallet
         ):
             return False
