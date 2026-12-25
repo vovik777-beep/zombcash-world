@@ -3193,7 +3193,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             # batch now compete in profitability order instead of arrival order.
             ranking_now = datetime.now(timezone.utc)
             matched.sort(
-                key=lambda item: _candidate_profitability_priority(item[0], ranking_now),
+                key=lambda item: _candidate_priority_sort_key(item[0], ranking_now),
                 reverse=True,
             )
             for row, queued_at_ms in matched:
@@ -3376,7 +3376,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             eligible_dex = []
                             for candidate in sorted(
                                 dex_rows + boost_rows,
-                                key=lambda row: _candidate_profitability_priority(row, ranking_now),
+                                key=lambda row: _candidate_priority_sort_key(row, ranking_now),
                                 reverse=True,
                             ):
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
