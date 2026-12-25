@@ -217,7 +217,10 @@ def _candidate_profitability_priority(row: dict, now: datetime | None = None) ->
     route = str(row.get("execution_route") or "pump")
     max_age = 180.0 if route == "boost_listing" else float(LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS)
     freshness_score = 0.0
-    if entry_at is not None and max_age > 0:
+    # For Pump/Jupiter, entry_at identifies the first independent BUY event;
+    # sorting by a newer tick would chase the impulse and undo earliest-first.
+    # Boost/Listing uses discovery observation time, so freshness is meaningful there.
+    if route == "boost_listing" and entry_at is not None and max_age > 0:
         age = max(0.0, (now - entry_at).total_seconds())
         freshness_score = 1.5 * (1.0 - min(max_age, age) / max_age)
     return 0.60 * route_score + 0.80 * source_score + 1.25 * current_signal_score + freshness_score
@@ -3368,7 +3371,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             eligible_dex = []
                             for candidate in sorted(
                                 dex_rows + boost_rows,
-                                key=lambda row: _candidate_profitability_priority(row, now),
+                                key=lambda row: _candidate_profitability_priority(row, ranking_now),
                                 reverse=True,
                             ):
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
