@@ -672,6 +672,11 @@ async def reconcile_failed_signed_sell_orders(
                     if isinstance(tx_slot, int) and not isinstance(tx_slot, bool):
                         chain_slot = tx_slot
 
+            log.info(
+                "[Sniper] Failed signed SELL chain reconciliation order=%s mint=%s classification=%s transaction_present=%s slot=%s",
+                order_id, mint, classified or "inconclusive",
+                transaction is not None, chain_slot,
+            )
             if classified == "failed":
                 # Keep the terminal DB failure; the exit worker may retry only
                 # after its own chain-failure and exact-wallet-balance checks.

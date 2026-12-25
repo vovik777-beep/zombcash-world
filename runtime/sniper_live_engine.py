@@ -1733,8 +1733,24 @@ async def _verified_retryable_exit_balance(
         if order_status == "confirmed" and not signature:
             return False
         balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
-        amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
-        return amount.is_finite() and amount > 0
+        amount = Decimal(str(balance.get("amount", "NaN"))) if isinstance(balance, dict) else Decimal("NaN")
+        if not amount.is_finite() or amount < 0:
+            log.warning(
+                "[Sniper] Live exit retry token balance invalid order=%s mint=%s",
+                order_id, mint,
+            )
+            return False
+        if amount <= 0:
+            log.info(
+                "[Sniper] Live exit retry has zero token balance order=%s mint=%s",
+                order_id, mint,
+            )
+            return False
+        log.info(
+            "[Sniper] Live exit retry token balance verified order=%s mint=%s amount=%s",
+            order_id, mint, str(amount),
+        )
+        return True
     except (Exception, InvalidOperation) as exc:
         log.warning(
             "Retryable Live exit verification failed mint=%s (%s)",
