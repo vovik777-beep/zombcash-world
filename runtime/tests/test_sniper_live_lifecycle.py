@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from sniper_live_lifecycle import (
     _entry_fill_price_drift_bps,
