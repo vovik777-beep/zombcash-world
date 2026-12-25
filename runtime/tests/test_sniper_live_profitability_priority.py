@@ -106,7 +106,7 @@ class LiveCandidateProfitabilityMigrationTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / "supabase"
             / "migrations"
-            / "20261225210000_live_candidate_profitability_queue.sql"
+            / "20261225191000_live_candidate_profitability_queue.sql"
         ).read_text(encoding="utf-8")
         self.assertIn("ORDER BY m.route_priority DESC,", migration)
         self.assertIn("ORDER BY m.ordinality,m.entry_at DESC,m.mint", migration)
