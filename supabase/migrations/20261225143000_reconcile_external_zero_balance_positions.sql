@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS sniper.position_external_balance_reconciliations (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (position_id, order_id)
 );
+REVOKE ALL ON TABLE sniper.position_external_balance_reconciliations FROM PUBLIC, anon, authenticated;
 
 DROP FUNCTION IF EXISTS public.sniper_live_failed_signed_sell_orders();
 CREATE FUNCTION public.sniper_live_failed_signed_sell_orders()
@@ -164,6 +165,7 @@ BEGIN
 
   IF v_position.status NOT IN ('open','sell_pending')
      OR v_position.last_exit_order_id IS DISTINCT FROM p_order_id
+     OR v_position.telegram_id IS DISTINCT FROM v_order.telegram_id
      OR v_position.wallet_id IS DISTINCT FROM v_order.wallet_id
      OR v_position.mint IS DISTINCT FROM v_order.mint
      OR v_position.quantity IS DISTINCT FROM p_expected_quantity THEN
