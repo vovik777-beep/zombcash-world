@@ -224,3 +224,5 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public.sniper_live_position_close_external_zero_balance(uuid,uuid,numeric,numeric,integer,boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_live_position_close_external_zero_balance(uuid,uuid,numeric,numeric,integer,boolean) TO service_role;
+
+NOTIFY pgrst, 'reload schema';
