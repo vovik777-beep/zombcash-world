@@ -1555,7 +1555,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return payload["p_order_id"] == expired_unknown_order_id
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111"}
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "unknown", "signature": "1" * 88,
+                }
             if path == "rpc/sniper_live_order_transition":
                 transitioned.append(payload)
                 return {"status": "failed"}
@@ -1584,10 +1587,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["triggered"], 0)
         self.assertEqual(submitted, [])
-        self.assertEqual(transitioned[0]["p_order_id"], expired_unknown_order_id)
-        self.assertEqual(transitioned[0]["p_status"], "failed")
+        self.assertEqual(transitioned, [])
 
-    async def test_expired_unsigned_unknown_sell_is_cleared_before_chunked_close(self):
+    async def test_expired_unsigned_unknown_sell_is_not_cleared_before_chunked_close(self):
         position_id = "11111111-1111-4111-8111-111111111111"
         expired_unknown_order_id = "22222222-2222-4222-8222-222222222222"
         current_quantity = Decimal("130000")
@@ -1643,11 +1645,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 simulate_sell=simulator, unknown_sell_orders=unknown_orders,
             )
 
-        self.assertEqual(result["triggered"], 1)
-        self.assertEqual(transitioned[0]["p_order_id"], expired_unknown_order_id)
-        self.assertEqual(transitioned[0]["p_status"], "failed")
-        self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
-        self.assertEqual(current_quantity, 0)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(transitioned, [])
+        self.assertEqual(submitted, [])
+        self.assertEqual(current_quantity, Decimal("130000"))
 
     async def test_expired_signed_unknown_sell_is_cleared_only_when_chain_has_no_transaction(self):
         position_id = "11111111-1111-4111-8111-111111111111"
@@ -1671,7 +1672,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_exit_retry_allowed":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
-                return {"publicKey": "11111111111111111111111111111111"}
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "unknown", "signature": "1" * 88,
+                }
             if path == "rpc/sniper_live_order_transition":
                 transitioned.append(payload)
                 return {"status": "failed"}
@@ -1696,7 +1700,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         unknown_orders = [{
             "order_id": expired_order_id, "telegram_id": 7, "mint": MINT,
             "side": "sell", "created_at": (NOW - timedelta(minutes=10)).isoformat(),
-            "signature": "5ignatureExample",
+            "signature": "1" * 88,
         }]
         with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
              patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker), \
