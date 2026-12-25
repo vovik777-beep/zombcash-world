@@ -24,19 +24,19 @@ BEGIN
   END IF;
 
   v_order_pos := pg_catalog.strpos(v_definition, v_order);
-  v_tail := pg_catalog.substring(v_definition FROM v_order_pos);
+  v_tail := pg_catalog.substr(v_definition, v_order_pos);
   v_limit_pos := pg_catalog.strpos(v_tail, v_limit_text);
   IF v_limit_pos = 0 THEN
     RAISE EXCEPTION 'Expected final MUX LIMIT 100 fragment was not found; refusing unsafe rewrite';
   END IF;
 
   v_definition :=
-    pg_catalog.substring(v_definition FROM 1 FOR v_order_pos - 1)
+    pg_catalog.substr(v_definition, 1, v_order_pos - 1)
     || 'ORDER BY m.ordinality,m.entry_at DESC,m.mint'
     || E'\nLIMIT 100;'
-    || pg_catalog.substring(
-         v_definition
-         FROM v_order_pos + v_limit_pos - 1 + pg_catalog.length(v_limit_text)
+    || pg_catalog.substr(
+         v_definition,
+         v_order_pos + v_limit_pos - 1 + pg_catalog.length(v_limit_text)
        );
 
   EXECUTE v_definition;
