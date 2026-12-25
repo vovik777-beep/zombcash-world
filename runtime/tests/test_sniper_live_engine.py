@@ -21,6 +21,7 @@ from sniper_live_engine import (
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
     _pre_launch_token_balance_raw,
+    _pre_launch_creator_sold_tokens,
     _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
@@ -69,6 +70,35 @@ class PreLaunchCreatorHistoryGateTests(unittest.TestCase):
                  "uiTokenAmount": {"amount": "unknown"}}]
         with self.assertRaisesRegex(RuntimeError, "history_invalid"):
             _pre_launch_token_balance_raw(rows, "Creator111", "Mint111111111111111111111111111111111")
+
+    async def test_creator_balance_decrease_blocks_entry(self):
+        sig = "1" * 88
+        tx = {"meta": {"err": None,
+              "preTokenBalances": [{"mint": "Mint111111111111111111111111111111111",
+                                    "owner": "Creator111", "uiTokenAmount": {"amount": "100"}}],
+              "postTokenBalances": [{"mint": "Mint111111111111111111111111111111111",
+                                     "owner": "Creator111", "uiTokenAmount": {"amount": "80"}}]}}
+        with patch("sniper_live_engine.fetch_wallet_signatures_since_with_status",
+                   new=AsyncMock(return_value={"complete": True, "signatures": [{"signature": sig, "err": None}]})), \\
+             patch("sniper_live_engine.fetch_confirmed_transaction", new=AsyncMock(return_value=tx)):
+            self.assertTrue(await _pre_launch_creator_sold_tokens(
+                "Creator111", "Mint111111111111111111111111111111111", "2026-12-25T00:00:00Z"))
+
+    async def test_incomplete_creator_signature_history_fails_closed(self):
+        with patch("sniper_live_engine.fetch_wallet_signatures_since_with_status",
+                   new=AsyncMock(return_value={"complete": False, "signatures": []})):
+            with self.assertRaisesRegex(RuntimeError, "signature_history_incomplete"):
+                await _pre_launch_creator_sold_tokens(
+                    "Creator111", "Mint111111111111111111111111111111111", "2026-12-25T00:00:00Z")
+
+    async def test_unavailable_creator_transaction_fails_closed(self):
+        sig = "1" * 88
+        with patch("sniper_live_engine.fetch_wallet_signatures_since_with_status",
+                   new=AsyncMock(return_value={"complete": True, "signatures": [{"signature": sig, "err": None}]})), \\
+             patch("sniper_live_engine.fetch_confirmed_transaction", new=AsyncMock(return_value=None)):
+            with self.assertRaisesRegex(RuntimeError, "transaction_unavailable"):
+                await _pre_launch_creator_sold_tokens(
+                    "Creator111", "Mint111111111111111111111111111111111", "2026-12-25T00:00:00Z")
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
