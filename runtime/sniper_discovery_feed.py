@@ -576,6 +576,8 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
     timeout = ClientTimeout(total=8, connect=4)
     headers = {"User-Agent": "ZombieCash-FirstBuyEnrichment/1.0", "accept": "application/json"}
     global DEX_SOURCE_BACKOFF_UNTIL
+    db_retry_delay = 5.0
+    db_retry_until = 0.0
     while True:
         if not launch_enabled.is_set() or feed_state.get("firstBuyOnlyEnabled") is not True:
             await asyncio.sleep(5)
@@ -583,7 +585,11 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
         if not getattr(supabase_request, "db_available", lambda: True)():
             await asyncio.sleep(5)
             continue
-        if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+        now_mono = time.monotonic()
+        if now_mono < db_retry_until:
+            await asyncio.sleep(min(5.0, db_retry_until - now_mono))
+            continue
+        if now_mono < DEX_SOURCE_BACKOFF_UNTIL:
             await asyncio.sleep(5)
             continue
         try:
@@ -613,12 +619,20 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
                     if snapshots:
                         written = await supabase_request("POST", "rpc/sniper_first_launch_buy_snapshot_batch", payload={"p_rows": snapshots})
                         log.info("[First Launch] bounded enrichment claimed=%s snapshots=%s", len(pending), int(written or 0))
+            db_retry_delay = 5.0
+            db_retry_until = 0.0
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             message = str(exc).lower()
             if "429" in message or "rate_limited" in message:
                 DEX_SOURCE_BACKOFF_UNTIL = max(DEX_SOURCE_BACKOFF_UNTIL, time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS)
+            if "supabase" in message or "timeout" in message:
+                retry_for = db_retry_delay
+                db_retry_delay = min(60.0, db_retry_delay * 2.0)
+                db_retry_until = time.monotonic() + retry_for
+                log.warning("[First Launch] database retry backoff=%ss error=%s", int(retry_for), type(exc).__name__)
+                continue
             log.info("[First Launch] bounded retry sweep unavailable (%s)", type(exc).__name__)
         await asyncio.sleep(5)
 
