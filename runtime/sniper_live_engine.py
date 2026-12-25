@@ -1758,6 +1758,7 @@ async def _verified_confirmed_sell_wallet_balance(
             not isinstance(wallet, dict)
             or not wallet.get("publicKey")
             or wallet.get("orderStatus") != "confirmed"
+            or wallet.get("hasFill") is not True
             or not wallet.get("signature")
         ):
             return None
