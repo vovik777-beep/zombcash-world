@@ -44,7 +44,7 @@ PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
-class PreLaunchCreatorHistoryGateTests(unittest.TestCase):
+class PreLaunchCreatorHistoryGateTests(unittest.IsolatedAsyncioTestCase):
     def test_creator_balance_decrease_is_detectable_across_token_accounts(self):
         before = [
             {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
