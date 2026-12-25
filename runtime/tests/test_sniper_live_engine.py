@@ -74,6 +74,28 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(allowed)
         balance.assert_awaited_once()
 
+    async def test_confirmed_sell_is_never_retried_even_if_wallet_has_remaining_tokens(self):
+        signature = "1" * 88
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "confirmed", "signature": signature,
+                }
+            raise AssertionError(path)
+        balance = AsyncMock(return_value={"amount": "12.5", "decimals": 6})
+        with (
+            patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+                "confirmationStatus": "confirmed", "err": None,
+            })),
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance),
+        ):
+            allowed = await _verified_retryable_exit_balance(request, "order-confirmed", MINT)
+        self.assertFalse(allowed)
+        balance.assert_not_awaited()
+
     async def test_signed_failed_sell_retry_holds_processed_or_rpc_inconclusive(self):
         signature = "1" * 88
 
