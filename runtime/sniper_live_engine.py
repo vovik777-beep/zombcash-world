@@ -1542,7 +1542,15 @@ async def _verified_expired_unknown_sell_retry(supabase_request, order_id: str, 
         wallet = await supabase_request(
             "POST", "rpc/sniper_live_order_wallet_get", payload={"p_order_id": order_id}
         )
-        if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+        if (
+            not isinstance(wallet, dict)
+            or not wallet.get("publicKey")
+            or wallet.get("orderStatus") != "unknown"
+            or "signature" not in wallet
+            or not await _signed_sell_chain_status_allows_retry(
+                str(wallet.get("signature") or "").strip(), "unknown"
+            )
+        ):
             return False
         balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
@@ -1570,14 +1578,14 @@ async def _signed_sell_chain_status_allows_retry(signature: str, expected_order_
     """Require chain evidence consistent with the terminal SELL status."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", str(signature or "")):
         return False
-    if expected_order_status not in {"failed", "confirmed"}:
+    if expected_order_status not in {"failed", "confirmed", "unknown"}:
         return False
     try:
         chain_status = await fetch_signature_status(signature)
         if isinstance(chain_status, dict):
             classified = classify_signature_status(chain_status)
             if classified == "failed":
-                return expected_order_status == "failed"
+                return expected_order_status in {"failed", "unknown"}
             if classified == "confirmed":
                 return expected_order_status == "confirmed"
             # A present but non-terminal status (e.g. processed) is not absence.
@@ -1595,12 +1603,12 @@ async def _signed_sell_chain_status_allows_retry(signature: str, expected_order_
             }],
         )
         if transaction is None:
-            return expected_order_status == "failed"
+            return expected_order_status in {"failed", "unknown"}
         meta = transaction.get("meta") if isinstance(transaction, dict) else None
         if not isinstance(meta, dict) or "err" not in meta:
             return False
         return (
-            expected_order_status == "failed" and meta.get("err") is not None
+            expected_order_status in {"failed", "unknown"} and meta.get("err") is not None
         ) or (
             expected_order_status == "confirmed" and meta.get("err") is None
         )
@@ -1739,7 +1747,15 @@ async def _verified_expired_unknown_sell_for_position(
                 "POST", "rpc/sniper_live_order_wallet_get",
                 payload={"p_order_id": order_id},
             )
-            if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+            if (
+                not isinstance(wallet, dict)
+                or not wallet.get("publicKey")
+                or wallet.get("orderStatus") != "unknown"
+                or "signature" not in wallet
+                or not await _signed_sell_chain_status_allows_retry(
+                    str(wallet.get("signature") or "").strip(), "unknown"
+                )
+            ):
                 continue
             balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
             amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
@@ -1790,48 +1806,6 @@ async def _expire_verified_stale_unknown_sells_for_mint(
         if age_seconds < 180:
             continue
 
-        signature = str(item.get("signature") or "").strip()
-        if signature:
-            try:
-                signature_status = await fetch_signature_status(signature)
-                if signature_status is not None:
-                    classified = classify_signature_status(signature_status)
-                    confirmation_status = str(
-                        signature_status.get("confirmationStatus") or ""
-                    ).lower() if isinstance(signature_status, dict) else ""
-                    if classified in {"confirmed", "failed"}:
-                        log.info(
-                            "[Sniper] Keeping unknown SELL for signature reconciliation order=%s status=%s",
-                            order_id, classified,
-                        )
-                        continue
-                    if confirmation_status not in {"processed", "receivedsignature"}:
-                        log.info(
-                            "[Sniper] Keeping unknown SELL with unresolved signature status order=%s status=%s",
-                            order_id, confirmation_status or "unknown",
-                        )
-                        continue
-                transaction = await _solana_rpc_call(
-                    "getTransaction",
-                    [signature, {
-                        "encoding": "json",
-                        "commitment": "confirmed",
-                        "maxSupportedTransactionVersion": 0,
-                    }],
-                )
-                if transaction is not None:
-                    log.info(
-                        "[Sniper] Keeping unknown SELL because transaction is present order=%s",
-                        order_id,
-                    )
-                    continue
-            except Exception as exc:
-                log.warning(
-                    "Expired unknown SELL chain lookup failed order=%s (%s)",
-                    order_id, type(exc).__name__,
-                )
-                continue
-
         try:
             allowed = await supabase_request(
                 "POST", "rpc/sniper_live_exit_retry_allowed",
@@ -1843,7 +1817,15 @@ async def _expire_verified_stale_unknown_sells_for_mint(
                 "POST", "rpc/sniper_live_order_wallet_get",
                 payload={"p_order_id": order_id},
             )
-            if not isinstance(wallet, dict) or not wallet.get("publicKey"):
+            if (
+                not isinstance(wallet, dict)
+                or not wallet.get("publicKey")
+                or wallet.get("orderStatus") != "unknown"
+                or "signature" not in wallet
+                or not await _signed_sell_chain_status_allows_retry(
+                    str(wallet.get("signature") or "").strip(), "unknown"
+                )
+            ):
                 continue
             balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
             amount = Decimal(str(balance.get("amount", "0"))) if isinstance(balance, dict) else Decimal("0")
