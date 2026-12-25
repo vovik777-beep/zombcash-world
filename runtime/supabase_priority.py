@@ -8,7 +8,7 @@ import itertools
 import time
 from contextlib import asynccontextmanager
 
-_PRIORITY = {"emergency_sell": 0, "sell": 1, "buy": 2, "background": 3}
+_PRIORITY = {"emergency_sell": 0, "sell": 1, "buy_top": 2, "buy": 3, "buy_low": 4, "background": 5}
 _current_priority = contextvars.ContextVar("supabase_request_priority", default="background")
 
 
