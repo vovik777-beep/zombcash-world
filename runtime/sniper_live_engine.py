@@ -1866,6 +1866,79 @@ async def _verified_confirmed_sell_wallet_balance(
         return None
 
 
+async def _reconcile_confirmed_sell_zero_balance(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    position_id: str,
+    order_id: str,
+    mint: str,
+    expected_quantity: Decimal,
+) -> bool:
+    """Close only after confirmed SELL/fill, signature proof and exact raw zero balance."""
+    try:
+        wallet = await supabase_request(
+            "POST", "rpc/sniper_live_order_wallet_get",
+            payload={"p_order_id": order_id},
+        )
+        if (
+            not isinstance(wallet, dict)
+            or not wallet.get("publicKey")
+            or wallet.get("orderStatus") != "confirmed"
+            or wallet.get("hasFill") is not True
+        ):
+            log.info(
+                "[Sniper] Confirmed SELL zero-balance close held order=%s mint=%s reason=order_or_fill_unverified",
+                order_id, mint,
+            )
+            return False
+        signature = str(wallet.get("signature") or "").strip()
+        if not signature or not await _signed_sell_chain_status_allows_retry(signature, "confirmed"):
+            log.warning(
+                "[Sniper] Confirmed SELL zero-balance close held order=%s mint=%s reason=chain_confirmation_mismatch",
+                order_id, mint,
+            )
+            return False
+        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        if not isinstance(balance, dict):
+            return False
+        raw_amount = Decimal(str(balance.get("rawAmount", "NaN")))
+        decimals = int(balance.get("decimals", -1))
+        amount = Decimal(str(balance.get("amount", "NaN")))
+        if (
+            not raw_amount.is_finite() or raw_amount != 0
+            or not amount.is_finite() or amount != 0
+            or decimals < 0 or decimals > 18
+        ):
+            log.info(
+                "[Sniper] Confirmed SELL zero-balance close held order=%s mint=%s reason=wallet_not_exact_zero raw=%s amount=%s",
+                order_id, mint, str(raw_amount), str(amount),
+            )
+            return False
+        result = await supabase_request(
+            "POST", "rpc/sniper_live_position_close_confirmed_zero_balance",
+            payload={
+                "p_position_id": position_id,
+                "p_order_id": order_id,
+                "p_expected_quantity": str(expected_quantity),
+                "p_observed_raw_amount": "0",
+                "p_observed_decimals": decimals,
+                "p_signature": signature,
+            },
+        )
+        closed = isinstance(result, dict) and result.get("closed") is True
+        log.info(
+            "[Sniper] Confirmed SELL zero-balance reconciliation order=%s mint=%s closed=%s result=%s",
+            order_id, mint, closed, result.get("reason") if isinstance(result, dict) else "invalid_response",
+        )
+        return closed
+    except (Exception, InvalidOperation, TypeError, ValueError) as exc:
+        log.warning(
+            "[Sniper] Confirmed SELL zero-balance reconciliation failed order=%s mint=%s (%s)",
+            order_id, mint, type(exc).__name__,
+        )
+        return False
+
+
 async def _verified_expired_unknown_sell_for_position(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -2473,6 +2546,7 @@ async def process_live_exit_positions(
                         "POST", "rpc/sniper_live_exit_retry_allowed",
                         payload={"p_order_id": fresh_previous_exit, "p_cooldown_seconds": 300},
                     )
+                    confirmed_balance = None
                     if retry_allowed is True:
                         # Unknown orders require the expired-blockhash proof path;
                         # terminal FAILED orders require their own chain-status check.
@@ -2504,6 +2578,15 @@ async def process_live_exit_positions(
                             retry_verified = await _verified_expired_unknown_sell_retry(
                                 supabase_request, fresh_previous_exit, mint
                             )
+                    if confirmed_balance is not None and confirmed_balance == 0:
+                        await _reconcile_confirmed_sell_zero_balance(
+                            supabase_request,
+                            position_id=position_id,
+                            order_id=fresh_previous_exit,
+                            mint=mint,
+                            expected_quantity=fresh_quantity,
+                        )
+                        continue
                     if not retry_verified:
                         log.info(
                             "[Sniper] SELL retry held by signature/balance verification mint=%s order=%s reason=%s",
