@@ -1118,6 +1118,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         "walletId": "33333333-3333-4333-8333-333333333333", "status": "prepared"}
             if path == "rpc/sniper_live_order_set_source_attribution":
                 return True
+            if path == "rpc/sniper_live_order_set_execution_route":
+                return True
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"walletId": "33333333-3333-4333-8333-333333333333",
                         "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
