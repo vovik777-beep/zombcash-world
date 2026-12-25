@@ -14,6 +14,7 @@ from sniper_execution import LiveExecutionDisabled, LiveExecutionError
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 ORDER_ID = "11111111-1111-4111-8111-111111111111"
+POSITION_ID = "22222222-2222-4222-8222-222222222222"
 WALLET = "11111111111111111111111111111111"
 DUMMY_KEY_MATERIAL = "test-secret-never-return-this"
 
@@ -30,6 +31,7 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 return [{
                     "order_id": ORDER_ID, "telegram_id": 123456789,
                     "mint": MINT, "signature": signature, "chain_slot": 321,
+                    "position_id": POSITION_ID, "expected_quantity": "123.45",
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
                 return {
@@ -71,6 +73,7 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 return [{
                     "order_id": ORDER_ID, "telegram_id": 123456789,
                     "mint": MINT, "signature": signature, "chain_slot": None,
+                    "position_id": POSITION_ID, "expected_quantity": "123.45",
                 }]
             if path == "rpc/sniper_live_order_wallet_get":
                 return {
@@ -94,6 +97,126 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["confirmed"], 0)
         self.assertEqual(result["pending"], 1)
         self.assertFalse(any(path == "rpc/sniper_live_order_transition" for path, _ in calls))
+
+
+    async def test_chain_failed_signed_sell_zero_balance_closes_external(self):
+        calls = []
+        signature = "1" * 88
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_failed_signed_sell_orders":
+                return [{
+                    "order_id": ORDER_ID, "telegram_id": 123456789,
+                    "mint": MINT, "signature": signature, "chain_slot": 321,
+                    "position_id": POSITION_ID, "expected_quantity": "123.45",
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "publicKey": WALLET, "orderStatus": "failed",
+                    "signature": signature,
+                }
+            if path == "rpc/sniper_live_position_close_external_zero_balance":
+                return {"closed": True, "closeReason": "external_balance_zero_reconciled"}
+            if path == "rpc/sniper_live_failed_sell_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        status_fetcher = AsyncMock(return_value={
+            "confirmationStatus": "finalized",
+            "err": {"InstructionError": [0, 1]},
+            "slot": 321,
+        })
+        balance_fetcher = AsyncMock(return_value={
+            "amount": "0", "rawAmount": "0", "decimals": 6,
+        })
+        from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
+        with patch("sniper_live_lifecycle.get_wallet_token_balance", new=balance_fetcher):
+            result = await reconcile_failed_signed_sell_orders(
+                request, signature_status_fetcher=status_fetcher,
+            )
+
+        self.assertEqual(result["closed"], 1)
+        close_payload = next(payload for path, payload in calls
+                             if path == "rpc/sniper_live_position_close_external_zero_balance")
+        self.assertTrue(close_payload["p_chain_failure_verified"])
+        self.assertEqual(close_payload["p_observed_raw_amount"], "0")
+
+    async def test_chain_failed_signed_sell_with_positive_balance_stays_open(self):
+        calls = []
+        signature = "1" * 88
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_failed_signed_sell_orders":
+                return [{
+                    "order_id": ORDER_ID, "telegram_id": 123456789,
+                    "mint": MINT, "signature": signature, "chain_slot": 321,
+                    "position_id": POSITION_ID, "expected_quantity": "123.45",
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "publicKey": WALLET, "orderStatus": "failed",
+                    "signature": signature,
+                }
+            if path == "rpc/sniper_live_failed_sell_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        status_fetcher = AsyncMock(return_value={
+            "confirmationStatus": "finalized",
+            "err": {"InstructionError": [0, 1]},
+            "slot": 321,
+        })
+        balance_fetcher = AsyncMock(return_value={
+            "amount": "123.45", "rawAmount": "123450000", "decimals": 6,
+        })
+        from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
+        with patch("sniper_live_lifecycle.get_wallet_token_balance", new=balance_fetcher):
+            result = await reconcile_failed_signed_sell_orders(
+                request, signature_status_fetcher=status_fetcher,
+            )
+
+        self.assertEqual(result["closed"], 0)
+        self.assertFalse(any(path == "rpc/sniper_live_position_close_external_zero_balance"
+                             for path, _ in calls))
+
+    async def test_unsigned_failed_sell_zero_balance_closes_external(self):
+        calls = []
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_failed_unsigned_sell_orders":
+                return [{
+                    "order_id": ORDER_ID, "telegram_id": 123456789,
+                    "mint": MINT, "position_id": POSITION_ID,
+                    "expected_quantity": "123.45",
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "publicKey": WALLET, "orderStatus": "failed",
+                    "signature": None,
+                }
+            if path == "rpc/sniper_live_position_close_external_zero_balance":
+                return {"closed": True, "closeReason": "external_balance_zero_reconciled"}
+            if path == "rpc/sniper_live_failed_sell_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        balance_fetcher = AsyncMock(return_value={
+            "amount": "0", "rawAmount": "0", "decimals": 6,
+        })
+        from sniper_live_lifecycle import reconcile_failed_unsigned_sell_orders
+        with patch("sniper_live_lifecycle.get_wallet_token_balance", new=balance_fetcher):
+            result = await reconcile_failed_unsigned_sell_orders(request)
+
+        self.assertEqual(result["closed"], 1)
+        close_payload = next(payload for path, payload in calls
+                             if path == "rpc/sniper_live_position_close_external_zero_balance")
+        self.assertFalse(close_payload["p_chain_failure_verified"])
 
 
 class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
