@@ -148,6 +148,12 @@ def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda row: not _is_gecko_gmgn_cto_combo(row))
 
 
+def _live_entry_lot_size(row: dict) -> float:
+    """Double the configured candidate lot only for the exact source/signal pair."""
+    amount = float(row.get("max_trade_sol") or 0)
+    return amount * 2.0 if _is_gecko_gmgn_cto_combo(row) else amount
+
+
 def _boost_candidate_priority(row: dict, now: datetime) -> float:
     """Soft GMGN priority; old/cumulative tags must not masquerade as fresh signals.
 
@@ -406,10 +412,9 @@ async def process_live_entry_candidates(
             telegram_id = int(row.get("telegram_id"))
             mint = str(row.get("mint") or "")
             launch_at = str(row.get("launch_at") or "")
-            amount = float(row.get("max_trade_sol"))
             exact_gecko_gmgn_cto = _is_gecko_gmgn_cto_combo(row)
+            amount = _live_entry_lot_size(row)
             if exact_gecko_gmgn_cto:
-                amount *= 2.0
                 log.info(
                     "[Sniper] exact GeckoTerminal + GMGN CTO combo: priority boost and double lot mint=%s amount_sol=%.8f",
                     mint, amount,
