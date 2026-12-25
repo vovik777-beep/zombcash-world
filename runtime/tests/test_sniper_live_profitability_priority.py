@@ -126,7 +126,7 @@ class LiveCandidateProfitabilityMigrationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("ORDER BY m.route_priority DESC,", migration)
         self.assertIn("ORDER BY m.ordinality,m.entry_at DESC,m.mint", migration)
-        self.assertIn("LIMIT 300;", migration)
+        self.assertIn("LIMIT 100;", migration)
         self.assertIn("refusing unsafe rewrite", migration)
         self.assertIn("Expected final MUX LIMIT 100 fragment was not found", migration)
 
