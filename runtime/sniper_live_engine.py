@@ -1566,10 +1566,16 @@ async def manual_close_live_position(
                     ):
                         raise RuntimeError("live_exit_already_pending_or_cooldown")
             if retry_allowed is True or manual_6024_retry is True:
-                if not await _verified_retryable_exit_balance(
+                retry_verified = await _verified_retryable_exit_balance(
                     supabase_request, previous_exit, mint,
                     retry_gate_authorized=True,
-                ):
+                )
+                if not retry_verified:
+                    confirmed_balance = await _verified_confirmed_sell_wallet_balance(
+                        supabase_request, previous_exit, mint
+                    )
+                    retry_verified = confirmed_balance is not None and confirmed_balance > 0
+                if not retry_verified:
                     raise RuntimeError("live_exit_signature_or_balance_unverified")
 
         log.info(
@@ -2391,6 +2397,11 @@ async def process_live_exit_positions(
                                 supabase_request, fresh_previous_exit, mint,
                                 retry_gate_authorized=True,
                             )
+                        if not retry_verified:
+                            confirmed_balance = await _verified_confirmed_sell_wallet_balance(
+                                supabase_request, fresh_previous_exit, mint
+                            )
+                            retry_verified = confirmed_balance is not None and confirmed_balance > 0
                     else:
                         retry_verified = await _verified_expired_unknown_sell_retry(
                             supabase_request, fresh_previous_exit, mint
