@@ -2189,3 +2189,44 @@ class LiveExitReasonPropagationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["exit_reason"], "flash_dump")
+
+
+class ConfirmedSellWalletReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_confirmed_sell_balance_uses_signature_and_exact_wallet_amount(self):
+        from sniper_live_engine import _verified_confirmed_sell_wallet_balance
+        signature = "1" * 88
+        async def request(method, path, payload=None):
+            self.assertEqual(path, "rpc/sniper_live_order_wallet_get")
+            return {
+                "publicKey": "11111111111111111111111111111111",
+                "orderStatus": "confirmed",
+                "signature": signature,
+            }
+        with (
+            patch("sniper_live_engine._signed_sell_chain_status_allows_retry",
+                  new=AsyncMock(return_value=True)) as chain,
+            patch("sniper_live_engine.get_wallet_token_balance",
+                  new=AsyncMock(return_value={"amount": "12.000001", "decimals": 6})) as balance,
+        ):
+            amount = await _verified_confirmed_sell_wallet_balance(request, "order-1", MINT)
+        self.assertEqual(amount, Decimal("12.000001"))
+        chain.assert_awaited_once_with(signature, "confirmed")
+        balance.assert_awaited_once_with("11111111111111111111111111111111", MINT)
+
+    async def test_confirmed_sell_wallet_balance_fails_closed_without_chain_confirmation(self):
+        from sniper_live_engine import _verified_confirmed_sell_wallet_balance
+        async def request(method, path, payload=None):
+            return {
+                "publicKey": "11111111111111111111111111111111",
+                "orderStatus": "confirmed",
+                "signature": "1" * 88,
+            }
+        balance = AsyncMock(return_value={"amount": "0", "decimals": 6})
+        with (
+            patch("sniper_live_engine._signed_sell_chain_status_allows_retry",
+                  new=AsyncMock(return_value=False)),
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance),
+        ):
+            amount = await _verified_confirmed_sell_wallet_balance(request, "order-1", MINT)
+        self.assertIsNone(amount)
+        balance.assert_not_awaited()
