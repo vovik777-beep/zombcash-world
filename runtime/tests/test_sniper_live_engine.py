@@ -1557,7 +1557,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_order_wallet_get":
                 return {
                     "publicKey": "11111111111111111111111111111111",
-                    "orderStatus": "unknown", "signature": "1" * 88,
+                    "orderStatus": "unknown", "signature": None,
                 }
             if path == "rpc/sniper_live_order_transition":
                 transitioned.append(payload)
