@@ -20,6 +20,7 @@ from sniper_live_engine import (
     _record_live_sell_provider_rate_limit,
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
+    _pre_launch_token_balance_raw,
     _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
@@ -42,25 +43,32 @@ PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
-class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
-    async def test_creator_positive_balance_is_required(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "0.0001"})) as lookup:
-            self.assertTrue(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
-            lookup.assert_awaited_once_with("Creator111", PUMPFUN_MINT)
+class PreLaunchCreatorHistoryGateTests(unittest.TestCase):
+    def test_creator_balance_decrease_is_detectable_across_token_accounts(self):
+        before = [
+            {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
+             "uiTokenAmount": {"amount": "900"}},
+            {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
+             "uiTokenAmount": {"amount": "100"}},
+        ]
+        after = [
+            {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
+             "uiTokenAmount": {"amount": "700"}},
+        ]
+        self.assertEqual(_pre_launch_token_balance_raw(before, "Creator111",
+                         "Mint111111111111111111111111111111111"), 1000)
+        self.assertEqual(_pre_launch_token_balance_raw(after, "Creator111",
+                         "Mint111111111111111111111111111111111"), 700)
 
-    async def test_zero_balance_is_not_a_holder(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "0"})):
-            self.assertFalse(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
+    def test_missing_balance_rows_fail_closed(self):
+        with self.assertRaisesRegex(RuntimeError, "history_incomplete"):
+            _pre_launch_token_balance_raw(None, "Creator111", "Mint111111111111111111111111111111111")
 
-    async def test_missing_creator_fails_closed_without_rpc(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock()) as lookup:
-            self.assertFalse(await _pre_launch_creator_is_holder("", PUMPFUN_MINT))
-            lookup.assert_not_awaited()
-
-    async def test_inconclusive_holder_lookup_propagates_for_fail_closed_buy(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(side_effect=RuntimeError("rpc unavailable"))):
-            with self.assertRaisesRegex(RuntimeError, "rpc unavailable"):
-                await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT)
+    def test_malformed_target_amount_fails_closed(self):
+        rows = [{"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
+                 "uiTokenAmount": {"amount": "unknown"}}]
+        with self.assertRaisesRegex(RuntimeError, "history_invalid"):
+            _pre_launch_token_balance_raw(rows, "Creator111", "Mint111111111111111111111111111111111")
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
