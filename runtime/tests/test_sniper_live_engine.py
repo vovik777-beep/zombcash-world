@@ -1094,7 +1094,13 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             calls.append(kwargs)
             current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": "22222222-2222-4222-8222-222222222222"}
-        with patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        async def confirmed_chain_balance(*args, **kwargs):
+            return current_quantity
+        with (
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker),
+            patch("sniper_live_engine._verified_confirmed_sell_wallet_balance",
+                  new=confirmed_chain_balance),
+        ):
             result = await manual_close_live_position(
                 request, telegram_id=7, position_id=position_id,
                 submit_order=submit_order, simulate_sell=simulator,
@@ -1137,8 +1143,14 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             current_quantity -= Decimal(str(kwargs["amount"]))
             return {"status": "confirmed", "fillApplied": True, "orderId": str(len(submitted))}
 
-        with patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}), \
-             patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker):
+        async def confirmed_chain_balance(*args, **kwargs):
+            return current_quantity
+        with (
+            patch.dict("os.environ", {"SNIPER_LIVE_SELL_CHUNK_TOKENS": "60000"}),
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance_checker),
+            patch("sniper_live_engine._verified_confirmed_sell_wallet_balance",
+                  new=confirmed_chain_balance),
+        ):
             result = await manual_close_live_position(
                 request, telegram_id=7, position_id=position_id,
                 submit_order=submit_order, simulate_sell=simulator,
