@@ -227,7 +227,7 @@ def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
     """Only the exact GeckoTerminal + GMGN CTO pair gets elevated BUY priority."""
     if _is_gecko_gmgn_cto_combo(row):
         return "buy_top"
-    return "buy_low" if _candidate_profitability_priority(row, now) <= -8.0 else "buy"
+    return "buy_low" if _candidate_profitability_priority(row, now) <= -5.0 else "buy"
 
 
 async def _submit_live_candidate_order(supabase_request, submit_order, row, **kwargs):
