@@ -112,7 +112,7 @@ class LiveCandidateProfitabilityMigrationTests(unittest.TestCase):
         self.assertIn("ORDER BY m.ordinality,m.entry_at DESC,m.mint", migration)
         self.assertIn("LIMIT 300;", migration)
         self.assertIn("refusing unsafe rewrite", migration)
-        self.assertIn("refusing final MUX LIMIT", migration)
+        self.assertIn("Expected final MUX LIMIT 100 fragment was not found", migration)
 
 
 if __name__ == "__main__":
