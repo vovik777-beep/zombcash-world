@@ -128,19 +128,20 @@ def _select_live_entry_candidates(rows: list, limit: int) -> list[dict]:
 
 
 def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
-    """True only when GeckoTerminal launch provenance AND GMGN CTO trade signal coexist."""
+    """True only for GeckoTerminal launch provenance plus the GMGN CTO discovery signal."""
     details = row.get("source_details")
     details = details if isinstance(details, dict) else {}
-    if (
-        str(details.get("launch_source") or "") == "geckoterminal_new_pools"
-        and str(details.get("trade_source") or "") == "gmgn_cto"
-    ):
+    if str(details.get("launch_source") or "") != "geckoterminal_new_pools":
+        return False
+    discovery_keys = details.get("discovery_source_keys")
+    if isinstance(discovery_keys, list) and "gmgn_cto" in discovery_keys:
         return True
-    keys = set(row.get("source_keys") or []) if isinstance(row.get("source_keys"), list) else set()
-    return (
-        "launch:geckoterminal_new_pools" in keys
-        and "trade:gmgn_cto" in keys
-    )
+    discovery_details = details.get("discovery_source_details")
+    if isinstance(discovery_details, dict) and isinstance(discovery_details.get("gmgn_cto"), dict):
+        return True
+    # Some compatible candidate rows expose the filtered discovery keys at top level.
+    keys = row.get("source_keys")
+    return isinstance(keys, list) and "gmgn_cto" in keys
 
 
 def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
