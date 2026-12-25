@@ -20,7 +20,6 @@ from sniper_live_engine import (
     _record_live_sell_provider_rate_limit,
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
-    _pre_launch_creator_is_holder,
     _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
