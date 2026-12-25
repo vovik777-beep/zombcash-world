@@ -1,5 +1,5 @@
 -- Let the runtime rank the complete attributed candidate set by observed profitability.
--- Preserve route_priority inside the MUX for per-mint lane ownership/deduplication;
+-- Preserve per-mint lane ownership and deduplication;
 -- only the final output ordering changes. Interleave lane ordinality so a large
 -- Boost batch cannot consume the RPC LIMIT before Jupiter/Pump are returned.
 DO $migration$
