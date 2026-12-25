@@ -1,6 +1,6 @@
 -- Enforce the requested Pre-Launch gates only:
 -- CREATE must be no older than 15 seconds from first source receipt,
--- and the CREATE creator must still hold a positive token balance (runtime RPC gate).
+-- and the CREATE creator must appear in the current TOP-20 holder owners (runtime RPC gate).
 BEGIN;
 SET LOCAL lock_timeout='3s';
 
