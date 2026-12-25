@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 from sniper_execution import (
     _get_pump_curve_mayhem_status, _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
+    get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
