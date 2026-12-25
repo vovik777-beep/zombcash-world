@@ -125,6 +125,8 @@ class LiveCandidateProfitabilityMigrationTests(unittest.TestCase):
             / "20261225191000_live_candidate_profitability_queue.sql"
         ).read_text(encoding="utf-8")
         self.assertIn("ORDER BY m.route_priority DESC,", migration)
+        self.assertIn("pg_catalog.substr", migration)
+        self.assertNotIn("substring(", migration)
         self.assertIn("ORDER BY m.ordinality,m.entry_at DESC,m.mint", migration)
         self.assertIn("LIMIT 100;", migration)
         self.assertIn("refusing unsafe rewrite", migration)
