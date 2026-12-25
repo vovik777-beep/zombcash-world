@@ -128,20 +128,24 @@ def _select_live_entry_candidates(rows: list, limit: int) -> list[dict]:
 
 
 def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
-    """True only for GeckoTerminal launch provenance plus the GMGN CTO discovery signal."""
+    """True only when both exact discovery provenance keys are present."""
     details = row.get("source_details")
     details = details if isinstance(details, dict) else {}
-    if str(details.get("launch_source") or "") != "geckoterminal_new_pools":
-        return False
     discovery_keys = details.get("discovery_source_keys")
-    if isinstance(discovery_keys, list) and "gmgn_cto" in discovery_keys:
+    if isinstance(discovery_keys, list):
+        keys = set(discovery_keys)
+    else:
+        keys = set()
+    # The mux's discovery_source_keys are filtered to signals observed no later
+    # than the candidate BUY event; do not infer this pair from a generic trade.
+    if {"geckoterminal_new_pools", "gmgn_cto"}.issubset(keys):
         return True
-    discovery_details = details.get("discovery_source_details")
-    if isinstance(discovery_details, dict) and isinstance(discovery_details.get("gmgn_cto"), dict):
-        return True
-    # Some compatible candidate rows expose the filtered discovery keys at top level.
-    keys = row.get("source_keys")
-    return isinstance(keys, list) and "gmgn_cto" in keys
+    # Compatible rows may expose the already-filtered discovery keys at top level.
+    top_level_keys = row.get("source_keys")
+    return (
+        isinstance(top_level_keys, list)
+        and {"geckoterminal_new_pools", "gmgn_cto"}.issubset(set(top_level_keys))
+    )
 
 
 def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
