@@ -14,6 +14,7 @@ from sniper_execution import LiveExecutionDisabled, LiveExecutionError
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 ORDER_ID = "11111111-1111-4111-8111-111111111111"
+POSITION_ID = "22222222-2222-4222-8222-222222222222"
 WALLET = "11111111111111111111111111111111"
 DUMMY_KEY_MATERIAL = "test-secret-never-return-this"
 
@@ -215,7 +216,7 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["closed"], 1)
         close_payload = next(payload for path, payload in calls
                              if path == "rpc/sniper_live_position_close_external_zero_balance")
-        self.assertFalse(close_payload["p_chain_failure_verified")
+        self.assertFalse(close_payload["p_chain_failure_verified"])
 
 
 class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
