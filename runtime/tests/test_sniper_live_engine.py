@@ -20,8 +20,7 @@ from sniper_live_engine import (
     _record_live_sell_provider_rate_limit,
     _configured_live_sell_chunk_limit,
     _prepare_safe_live_sell_chunk,
-    _pre_launch_token_balance_raw,
-    _pre_launch_creator_sold_tokens,
+    _pre_launch_creator_is_holder,
     _submit_live_sell_in_chunks,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
@@ -44,61 +43,45 @@ PUMPFUN_MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
-class PreLaunchCreatorHistoryGateTests(unittest.IsolatedAsyncioTestCase):
-    def test_creator_balance_decrease_is_detectable_across_token_accounts(self):
-        before = [
-            {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
-             "uiTokenAmount": {"amount": "900"}},
-            {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
-             "uiTokenAmount": {"amount": "100"}},
-        ]
-        after = [
-            {"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
-             "uiTokenAmount": {"amount": "700"}},
-        ]
-        self.assertEqual(_pre_launch_token_balance_raw(before, "Creator111",
-                         "Mint111111111111111111111111111111111"), 1000)
-        self.assertEqual(_pre_launch_token_balance_raw(after, "Creator111",
-                         "Mint111111111111111111111111111111111"), 700)
+class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_creator_in_top20_owner_set_passes(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        parsed = {"value": [{"data": {"parsed": {"info": {
+            "owner": "Creator111", "mint": PUMPFUN_MINT
+        }}}]}
+        with patch("sniper_live_engine._solana_rpc_call",
+                   new=AsyncMock(side_effect=[largest, parsed])) as rpc:
+            self.assertTrue(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
+            self.assertEqual(rpc.await_count, 2)
+            self.assertEqual(rpc.await_args_list[0].args[0], "getTokenLargestAccounts")
+            self.assertEqual(rpc.await_args_list[1].args[0], "getMultipleAccounts")
 
-    def test_missing_balance_rows_fail_closed(self):
-        with self.assertRaisesRegex(RuntimeError, "history_incomplete"):
-            _pre_launch_token_balance_raw(None, "Creator111", "Mint111111111111111111111111111111111")
+    async def test_creator_not_in_top20_is_rejected(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        parsed = {"value": [{"data": {"parsed": {"info": {
+            "owner": "OtherWallet", "mint": PUMPFUN_MINT
+        }}}]}
+        with patch("sniper_live_engine._solana_rpc_call",
+                   new=AsyncMock(side_effect=[largest, parsed])):
+            self.assertFalse(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
 
-    def test_malformed_target_amount_fails_closed(self):
-        rows = [{"mint": "Mint111111111111111111111111111111111", "owner": "Creator111",
-                 "uiTokenAmount": {"amount": "unknown"}}]
-        with self.assertRaisesRegex(RuntimeError, "history_invalid"):
-            _pre_launch_token_balance_raw(rows, "Creator111", "Mint111111111111111111111111111111111")
+    async def test_rpc_failure_fails_closed(self):
+        with patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(return_value=None)):
+            with self.assertRaisesRegex(RuntimeError, "top20_holders_response_invalid"):
+                await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT)
 
-    async def test_creator_balance_decrease_blocks_entry(self):
-        sig = "1" * 88
-        tx = {"meta": {"err": None,
-              "preTokenBalances": [{"mint": "Mint111111111111111111111111111111111",
-                                    "owner": "Creator111", "uiTokenAmount": {"amount": "100"}}],
-              "postTokenBalances": [{"mint": "Mint111111111111111111111111111111111",
-                                     "owner": "Creator111", "uiTokenAmount": {"amount": "80"}}]}}
-        with patch("sniper_live_engine.fetch_wallet_signatures_since_with_status",
-                   new=AsyncMock(return_value={"complete": True, "signatures": [{"signature": sig, "err": None}]})), \\
-             patch("sniper_live_engine.fetch_confirmed_transaction", new=AsyncMock(return_value=tx)):
-            self.assertTrue(await _pre_launch_creator_sold_tokens(
-                "Creator111", "Mint111111111111111111111111111111111", "2026-12-25T00:00:00Z"))
+    async def test_unresolved_top20_account_fails_closed(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        parsed = {"value": [None]}
+        with patch("sniper_live_engine._solana_rpc_call",
+                   new=AsyncMock(side_effect=[largest, parsed])):
+            with self.assertRaisesRegex(RuntimeError, "top20_holders_unresolved"):
+                await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT)
 
-    async def test_incomplete_creator_signature_history_fails_closed(self):
-        with patch("sniper_live_engine.fetch_wallet_signatures_since_with_status",
-                   new=AsyncMock(return_value={"complete": False, "signatures": []})):
-            with self.assertRaisesRegex(RuntimeError, "signature_history_incomplete"):
-                await _pre_launch_creator_sold_tokens(
-                    "Creator111", "Mint111111111111111111111111111111111", "2026-12-25T00:00:00Z")
-
-    async def test_unavailable_creator_transaction_fails_closed(self):
-        sig = "1" * 88
-        with patch("sniper_live_engine.fetch_wallet_signatures_since_with_status",
-                   new=AsyncMock(return_value={"complete": True, "signatures": [{"signature": sig, "err": None}]})), \\
-             patch("sniper_live_engine.fetch_confirmed_transaction", new=AsyncMock(return_value=None)):
-            with self.assertRaisesRegex(RuntimeError, "transaction_unavailable"):
-                await _pre_launch_creator_sold_tokens(
-                    "Creator111", "Mint111111111111111111111111111111111", "2026-12-25T00:00:00Z")
+    async def test_missing_creator_fails_closed_without_rpc(self):
+        with patch("sniper_live_engine._solana_rpc_call", new=AsyncMock()) as rpc:
+            self.assertFalse(await _pre_launch_creator_is_holder("", PUMPFUN_MINT))
+            rpc.assert_not_awaited()
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
