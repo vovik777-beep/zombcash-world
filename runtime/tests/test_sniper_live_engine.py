@@ -2286,6 +2286,7 @@ class ConfirmedSellWalletReconciliationTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "publicKey": "11111111111111111111111111111111",
                 "orderStatus": "confirmed",
+                "hasFill": True,
                 "signature": signature,
             }
         with (
@@ -2305,6 +2306,7 @@ class ConfirmedSellWalletReconciliationTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "publicKey": "11111111111111111111111111111111",
                 "orderStatus": "confirmed",
+                "hasFill": True,
                 "signature": "1" * 88,
             }
         balance = AsyncMock(return_value={"amount": "0", "decimals": 6})
