@@ -2602,3 +2602,76 @@ class ConfirmedPartialSellRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(submitted[0]["mint"], MINT)
         chain.assert_awaited_once_with(signature)
         balance.assert_awaited_once_with("11111111111111111111111111111111", MINT)
+
+
+class ConfirmedSellZeroBalanceReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_closes_only_after_confirmed_fill_signature_and_exact_zero_balance(self):
+        order_id = "22222222-2222-4222-8222-222222222222"
+        position_id = "11111111-1111-4111-8111-111111111111"
+        signature = "1" * 88
+        calls = []
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "confirmed", "hasFill": True,
+                    "signature": signature,
+                }
+            if path == "rpc/sniper_live_position_close_confirmed_zero_balance":
+                return {"closed": True, "closeReason": "confirmed_sell_zero_balance_reconciled"}
+            raise AssertionError(path)
+
+        balance = AsyncMock(return_value={
+            "amount": "0", "rawAmount": "0", "decimals": 6,
+        })
+        with (
+            patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+                "confirmationStatus": "confirmed", "err": None,
+            })),
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance),
+        ):
+            from sniper_live_engine import _reconcile_confirmed_sell_zero_balance
+            closed = await _reconcile_confirmed_sell_zero_balance(
+                request, position_id=position_id, order_id=order_id, mint=MINT,
+                expected_quantity=Decimal("123.45"),
+            )
+
+        self.assertTrue(closed)
+        balance.assert_awaited_once_with("11111111111111111111111111111111", MINT)
+        close_payload = next(payload for path, payload in calls
+                             if path == "rpc/sniper_live_position_close_confirmed_zero_balance")
+        self.assertEqual(close_payload["p_observed_raw_amount"], "0")
+        self.assertEqual(close_payload["p_signature"], signature)
+
+    async def test_positive_wallet_balance_never_closes_position(self):
+        calls = []
+
+        async def request(method, path, payload=None):
+            calls.append(path)
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "confirmed", "hasFill": True,
+                    "signature": "1" * 88,
+                }
+            raise AssertionError(path)
+
+        with (
+            patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+                "confirmationStatus": "confirmed", "err": None,
+            })),
+            patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={
+                "amount": "1.25", "rawAmount": "1250000", "decimals": 6,
+            })),
+        ):
+            from sniper_live_engine import _reconcile_confirmed_sell_zero_balance
+            closed = await _reconcile_confirmed_sell_zero_balance(
+                request, position_id="11111111-1111-4111-8111-111111111111",
+                order_id="22222222-2222-4222-8222-222222222222", mint=MINT,
+                expected_quantity=Decimal("123.45"),
+            )
+
+        self.assertFalse(closed)
+        self.assertNotIn("rpc/sniper_live_position_close_confirmed_zero_balance", calls)
