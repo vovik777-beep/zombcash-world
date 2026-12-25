@@ -617,17 +617,47 @@ async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetch
                 pass
     return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
 
+async def _close_external_zero_balance_position(
+    supabase_request, *, order_id: str, position_id: str, mint: str,
+    wallet: dict, expected_quantity: Any, chain_failure_verified: bool,
+) -> bool:
+    """Close only after an exact on-chain zero balance and no pending order."""
+    balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    raw_amount = str(balance.get("rawAmount", "")) if isinstance(balance, dict) else ""
+    decimals = balance.get("decimals") if isinstance(balance, dict) else None
+    if raw_amount != "0" or not isinstance(decimals, int) or isinstance(decimals, bool):
+        return False
+    result = await supabase_request(
+        "POST", "rpc/sniper_live_position_close_external_zero_balance",
+        payload={
+            "p_position_id": position_id,
+            "p_order_id": order_id,
+            "p_expected_quantity": str(expected_quantity),
+            "p_observed_raw_amount": "0",
+            "p_observed_decimals": decimals,
+            "p_chain_failure_verified": bool(chain_failure_verified),
+        },
+    )
+    closed = isinstance(result, dict) and result.get("closed") is True
+    if closed:
+        log.warning(
+            "[Sniper] Position externally reconciled closed after exact zero token balance position=%s mint=%s order=%s chain_failure_verified=%s",
+            position_id, mint, order_id, chain_failure_verified,
+        )
+    return closed
+
+
 async def reconcile_failed_signed_sell_orders(
     supabase_request, *, signature_status_fetcher=fetch_signature_status,
     transaction_fetcher=fetch_confirmed_transaction, limit=5,
 ) -> dict:
-    """Recover signed SELLs incorrectly left DB-failed after chain confirmation."""
+    """Reconcile signed FAILED SELLs, including externally removed zero balances."""
     rows = await supabase_request(
         "POST", "rpc/sniper_live_failed_signed_sell_orders", payload={}
     )
     if not isinstance(rows, list):
-        return {"checked": 0, "confirmed": 0, "applied": 0, "pending": 0, "errors": 1}
-    checked = confirmed = applied = pending = errors = 0
+        return {"checked": 0, "confirmed": 0, "applied": 0, "closed": 0, "pending": 0, "errors": 1}
+    checked = confirmed = applied = closed = pending = errors = 0
     for order in rows[:max(1, min(int(limit), 20))]:
         if not isinstance(order, dict):
             continue
@@ -635,8 +665,10 @@ async def reconcile_failed_signed_sell_orders(
         order_id = str(order.get("order_id") or "")
         signature = str(order.get("signature") or "").strip()
         mint = str(order.get("mint") or "")
+        position_id = str(order.get("position_id") or "")
+        expected_quantity = order.get("expected_quantity")
         try:
-            if not order_id or not signature or not mint:
+            if not order_id or not signature or not mint or not position_id or expected_quantity is None:
                 pending += 1
                 continue
             wallet = await supabase_request(
@@ -678,8 +710,12 @@ async def reconcile_failed_signed_sell_orders(
                 transaction is not None, chain_slot,
             )
             if classified == "failed":
-                # Keep the terminal DB failure; the exit worker may retry only
-                # after its own chain-failure and exact-wallet-balance checks.
+                if await _close_external_zero_balance_position(
+                    supabase_request, order_id=order_id, position_id=position_id,
+                    mint=mint, wallet=wallet, expected_quantity=expected_quantity,
+                    chain_failure_verified=True,
+                ):
+                    closed += 1
                 continue
             if classified != "confirmed":
                 pending += 1
@@ -727,8 +763,67 @@ async def reconcile_failed_signed_sell_orders(
                     pass
     return {
         "checked": checked, "confirmed": confirmed, "applied": applied,
-        "pending": pending, "errors": errors,
+        "closed": closed, "pending": pending, "errors": errors,
     }
+
+
+async def reconcile_failed_unsigned_sell_orders(
+    supabase_request, *, limit=5,
+) -> dict:
+    """Release active positions only when an unsigned failed SELL has zero balance."""
+    rows = await supabase_request(
+        "POST", "rpc/sniper_live_failed_unsigned_sell_orders", payload={}
+    )
+    if not isinstance(rows, list):
+        return {"checked": 0, "closed": 0, "pending": 0, "errors": 1}
+    checked = closed = pending = errors = 0
+    for order in rows[:max(1, min(int(limit), 20))]:
+        if not isinstance(order, dict):
+            continue
+        checked += 1
+        order_id = str(order.get("order_id") or "")
+        mint = str(order.get("mint") or "")
+        position_id = str(order.get("position_id") or "")
+        expected_quantity = order.get("expected_quantity")
+        try:
+            if not order_id or not mint or not position_id or expected_quantity is None:
+                pending += 1
+                continue
+            wallet = await supabase_request(
+                "POST", "rpc/sniper_live_order_wallet_get",
+                payload={"p_order_id": order_id},
+            )
+            if (
+                not isinstance(wallet, dict)
+                or not wallet.get("walletId")
+                or not wallet.get("publicKey")
+                or wallet.get("orderStatus") != "failed"
+                or wallet.get("signature") not in (None, "")
+            ):
+                pending += 1
+                continue
+            if await _close_external_zero_balance_position(
+                supabase_request, order_id=order_id, position_id=position_id,
+                mint=mint, wallet=wallet, expected_quantity=expected_quantity,
+                chain_failure_verified=False,
+            ):
+                closed += 1
+        except Exception as exc:
+            errors += 1
+            log.warning(
+                "[Sniper] Failed unsigned SELL zero-balance reconciliation failed order=%s (%s)",
+                order_id, type(exc).__name__,
+            )
+        finally:
+            if order_id:
+                try:
+                    await supabase_request(
+                        "POST", "rpc/sniper_live_failed_sell_reconciliation_touch",
+                        payload={"p_order_id": order_id},
+                    )
+                except Exception:
+                    pass
+    return {"checked": checked, "closed": closed, "pending": pending, "errors": errors}
 
 
 async def live_fill_reconciliation_worker(supabase_request, state):
@@ -740,23 +835,29 @@ async def live_fill_reconciliation_worker(supabase_request, state):
                 continue
             unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
             failed_sells = await reconcile_failed_signed_sell_orders(supabase_request, limit=2)
+            failed_unsigned_sells = await reconcile_failed_unsigned_sell_orders(supabase_request, limit=2)
             confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
             result = {
                 'unknownChecked': unknown['checked'], 'unknownConfirmed': unknown['confirmed'],
                 'unknownFailed': unknown['failed'], 'unknownPending': unknown['pending'],
                 'failedSellChecked': failed_sells['checked'], 'failedSellConfirmed': failed_sells['confirmed'],
-                'failedSellFillsApplied': failed_sells['applied'], 'failedSellPending': failed_sells['pending'],
+                'failedSellFillsApplied': failed_sells['applied'], 'failedSellClosed': failed_sells['closed'],
+                'failedSellPending': failed_sells['pending'],
+                'failedUnsignedSellChecked': failed_unsigned_sells['checked'],
+                'failedUnsignedSellClosed': failed_unsigned_sells['closed'],
+                'failedUnsignedSellPending': failed_unsigned_sells['pending'],
                 'confirmedChecked': confirmed_result['checked'], 'fillsApplied': confirmed_result['applied'],
                 'fillPending': confirmed_result['pending'],
-                'errors': unknown['errors'] + failed_sells['errors'] + confirmed_result['errors'],
+                'errors': unknown['errors'] + failed_sells['errors'] + failed_unsigned_sells['errors'] + confirmed_result['errors'],
             }
-            checked = result['unknownChecked'] + result['failedSellChecked'] + result['confirmedChecked']
+            checked = (result['unknownChecked'] + result['failedSellChecked']
+                       + result['failedUnsignedSellChecked'] + result['confirmedChecked'])
             state['liveFillReconcilerStatus'] = 'active' if checked else 'idle'
             state['liveFillReconcilerLastAt'] = int(time.time() * 1000)
             state['liveFillReconcilerLastSweep'] = result
             state['liveFillReconcilerLastError'] = None
             if checked:
-                log.info('[Sniper] Live reconciliation unknown=%s failed_sell=%s/%s confirmed=%s fills=%s pending=%s errors=%s', result['unknownChecked'], result['failedSellConfirmed'], result['failedSellChecked'], result['confirmedChecked'], result['fillsApplied'] + result['failedSellFillsApplied'], result['unknownPending'] + result['failedSellPending'] + result['fillPending'], result['errors'])
+                log.info('[Sniper] Live reconciliation unknown=%s failed_sell=%s/%s external_zero_closed=%s unsigned_zero_closed=%s confirmed=%s fills=%s pending=%s errors=%s', result['unknownChecked'], result['failedSellConfirmed'], result['failedSellChecked'], result['failedSellClosed'], result['failedUnsignedSellClosed'], result['confirmedChecked'], result['fillsApplied'] + result['failedSellFillsApplied'], result['unknownPending'] + result['failedSellPending'] + result['failedUnsignedSellPending'] + result['fillPending'], result['errors'])
         except asyncio.CancelledError:
             raise
         except Exception as exc:
