@@ -2242,3 +2242,87 @@ class ConfirmedSellWalletReconciliationTests(unittest.IsolatedAsyncioTestCase):
             amount = await _verified_confirmed_sell_wallet_balance(request, "order-1", MINT)
         self.assertIsNone(amount)
         balance.assert_not_awaited()
+
+
+
+class ExpiredUnknownSellChainVerificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_unknown_sell_retry_blocks_confirmed_signature(self):
+        from sniper_live_engine import _verified_expired_unknown_sell_retry
+        order_id = "22222222-2222-4222-8222-222222222222"
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{
+                    "order_id": order_id, "side": "sell",
+                    "created_at": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "unknown", "signature": "1" * 88,
+                }
+            raise AssertionError(path)
+        balance = AsyncMock(return_value={"amount": "10", "decimals": 6})
+        with (
+            patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+                "confirmationStatus": "confirmed", "err": None,
+            })),
+            patch("sniper_live_engine.get_wallet_token_balance", new=balance),
+        ):
+            allowed = await _verified_expired_unknown_sell_retry(request, order_id, MINT)
+        self.assertFalse(allowed)
+        balance.assert_not_awaited()
+
+    async def test_expired_unknown_sell_retry_requires_signature_metadata(self):
+        from sniper_live_engine import _verified_expired_unknown_sell_retry
+        order_id = "33333333-3333-4333-8333-333333333333"
+        async def request(method, path, payload=None):
+            if path == "rpc/sniper_live_unknown_orders":
+                return [{
+                    "order_id": order_id, "side": "sell",
+                    "created_at": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "unknown",
+                }
+            raise AssertionError(path)
+        balance = AsyncMock(return_value={"amount": "10", "decimals": 6})
+        with patch("sniper_live_engine.get_wallet_token_balance", new=balance):
+            allowed = await _verified_expired_unknown_sell_retry(request, order_id, MINT)
+        self.assertFalse(allowed)
+        balance.assert_not_awaited()
+
+    async def test_stale_unknown_sell_cleanup_requires_chain_failure_proof(self):
+        from sniper_live_engine import _expire_verified_stale_unknown_sells_for_mint
+        order_id = "44444444-4444-4444-8444-444444444444"
+        calls = []
+        async def request(method, path, payload=None):
+            calls.append(path)
+            if path == "rpc/sniper_live_exit_retry_allowed":
+                return True
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "publicKey": "11111111111111111111111111111111",
+                    "orderStatus": "unknown", "signature": "1" * 88,
+                }
+            if path == "rpc/sniper_live_order_transition":
+                return {"status": "failed"}
+            raise AssertionError(path)
+        unknown = [{
+            "order_id": order_id, "side": "sell", "mint": MINT, "telegram_id": 7,
+            "created_at": (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
+        }]
+        with (
+            patch("sniper_live_engine.fetch_signature_status", new=AsyncMock(return_value={
+                "confirmationStatus": "confirmed", "err": None,
+            })),
+            patch("sniper_live_engine.get_wallet_token_balance",
+                  new=AsyncMock(return_value={"amount": "10", "decimals": 6})),
+        ):
+            expired = await _expire_verified_stale_unknown_sells_for_mint(
+                request, telegram_id=7, mint=MINT,
+                expected_quantity=Decimal("10"), unknown_sell_orders=unknown,
+            )
+        self.assertEqual(expired, [])
+        self.assertNotIn("rpc/sniper_live_order_transition", calls)
