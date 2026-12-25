@@ -25,6 +25,9 @@ from sniper_live_engine import (
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
     _select_live_entry_candidates,
+    _is_gecko_gmgn_cto_combo,
+    _prioritize_gecko_gmgn_cto,
+    _live_entry_lot_size,
     _live_database_missing_checks,
     _run_priority_live_entry_candidates,
     _wait_for_live_entry_wake,
@@ -36,6 +39,47 @@ from sniper_live_engine import (
     process_live_exit_positions,
     _pre_launch_creator_is_holder,
 )
+
+
+class GeckoGmgnCtoExactComboTests(unittest.TestCase):
+    def setUp(self):
+        self.combo = {
+            "max_trade_sol": 0.002,
+            "source_details": {
+                "launch_source": "geckoterminal_new_pools",
+                "discovery_source_keys": ["geckoterminal_new_pools", "gmgn_cto"],
+                "discovery_source_details": {"gmgn_cto": {"source_message_at": "2026-12-25T00:00:00Z"}},
+            },
+            "source_keys": ["geckoterminal_new_pools", "gmgn_cto"],
+        }
+
+    def test_exact_pair_is_recognized_and_gets_double_lot(self):
+        self.assertTrue(_is_gecko_gmgn_cto_combo(self.combo))
+        self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.004)
+
+    def test_gecko_source_alone_does_not_get_priority_or_double_lot(self):
+        row = {
+            "max_trade_sol": 0.002,
+            "source_details": {"discovery_source_keys": ["geckoterminal_new_pools", "gmgn_signal"]},
+            "source_keys": ["geckoterminal_new_pools"],
+        }
+        self.assertFalse(_is_gecko_gmgn_cto_combo(row))
+        self.assertAlmostEqual(_live_entry_lot_size(row), 0.002)
+
+    def test_gmgn_cto_alone_does_not_get_priority_or_double_lot(self):
+        row = {
+            "max_trade_sol": 0.002,
+            "source_details": {"discovery_source_keys": ["gmgn_cto"]},
+            "source_keys": ["gmgn_cto"],
+        }
+        self.assertFalse(_is_gecko_gmgn_cto_combo(row))
+        self.assertAlmostEqual(_live_entry_lot_size(row), 0.002)
+
+    def test_priority_sort_is_stable_and_only_promotes_exact_pair(self):
+        ordinary_a = {"source_details": {"discovery_source_keys": ["gmgn_cto"]}}
+        ordinary_b = {"source_details": {"discovery_source_keys": ["geckoterminal_new_pools", "gmgn_signal"]}}
+        rows = [ordinary_a, ordinary_b, self.combo]
+        self.assertEqual(_prioritize_gecko_gmgn_cto(rows), [self.combo, ordinary_a, ordinary_b])
 
 
 MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"

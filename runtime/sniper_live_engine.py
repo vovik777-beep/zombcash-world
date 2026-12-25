@@ -127,6 +127,38 @@ def _select_live_entry_candidates(rows: list, limit: int) -> list[dict]:
     return [row for row in rows if isinstance(row, dict)][:max(1, min(int(limit), 50))]
 
 
+def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
+    """True only when both exact discovery provenance keys are present."""
+    details = row.get("source_details")
+    details = details if isinstance(details, dict) else {}
+    discovery_keys = details.get("discovery_source_keys")
+    if isinstance(discovery_keys, list):
+        keys = set(discovery_keys)
+    else:
+        keys = set()
+    # The mux's discovery_source_keys are filtered to signals observed no later
+    # than the candidate BUY event; do not infer this pair from a generic trade.
+    if {"geckoterminal_new_pools", "gmgn_cto"}.issubset(keys):
+        return True
+    # Compatible rows may expose the already-filtered discovery keys at top level.
+    top_level_keys = row.get("source_keys")
+    return (
+        isinstance(top_level_keys, list)
+        and {"geckoterminal_new_pools", "gmgn_cto"}.issubset(set(top_level_keys))
+    )
+
+
+def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
+    """Stable priority bump for the exact two-source combination only."""
+    return sorted(rows, key=lambda row: not _is_gecko_gmgn_cto_combo(row))
+
+
+def _live_entry_lot_size(row: dict) -> float:
+    """Double the configured candidate lot only for the exact source/signal pair."""
+    amount = float(row.get("max_trade_sol") or 0)
+    return amount * 2.0 if _is_gecko_gmgn_cto_combo(row) else amount
+
+
 def _boost_candidate_priority(row: dict, now: datetime) -> float:
     """Soft GMGN priority; old/cumulative tags must not masquerade as fresh signals.
 
@@ -385,7 +417,13 @@ async def process_live_entry_candidates(
             telegram_id = int(row.get("telegram_id"))
             mint = str(row.get("mint") or "")
             launch_at = str(row.get("launch_at") or "")
-            amount = float(row.get("max_trade_sol"))
+            exact_gecko_gmgn_cto = _is_gecko_gmgn_cto_combo(row)
+            amount = _live_entry_lot_size(row)
+            if exact_gecko_gmgn_cto:
+                log.info(
+                    "[Sniper] exact GeckoTerminal + GMGN CTO combo: priority boost and double lot mint=%s amount_sol=%.8f",
+                    mint, amount,
+                )
             if telegram_id in blocked_users:
                 capacity_skips += 1
                 continue
@@ -3053,6 +3091,10 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                                 if isinstance(row, dict) and row.get("mint")
                             ))[:5]
                             dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
+                            # Only the exact GeckoTerminal launch + GMGN CTO trade pair
+                            # moves ahead of other DEX candidates; either source alone
+                            # retains the existing SQL order and normal lot.
+                            dex_rows = _prioritize_gecko_gmgn_cto(dex_rows)
                             boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
                             # Preserve Boost's existing lane-specific priority only.
                             ranking_now = datetime.now(timezone.utc)
