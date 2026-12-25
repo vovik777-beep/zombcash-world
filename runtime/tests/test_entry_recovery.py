@@ -46,7 +46,7 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_LIVE_FIRST_LAUNCH_PAIR_PERFORMANCE", "_LIVE_SOURCE_FAMILIES",
             "_shrunk_live_performance", "_live_candidate_source_keys",
             "_source_profitability_priority", "_route_profitability_priority",
-            "_candidate_profitability_priority", "_candidate_request_priority",
+            "_candidate_profitability_priority", "_candidate_request_priority", "_candidate_priority_sort_key",
             "_submit_live_candidate_order", "_boost_candidate_priority",
             "LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS", "_LIVE_DB_HEALTH_CACHE",
             "_LIVE_DB_HEALTH_INFLIGHT", "_LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS",
