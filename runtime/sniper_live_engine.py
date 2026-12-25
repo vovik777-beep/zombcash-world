@@ -628,18 +628,47 @@ async def process_live_entry_candidates(
 
 
 async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
-    """Return true only when the CREATE creator currently owns a positive mint balance."""
-    creator = str(creator or "").strip()
-    mint = str(mint or "").strip()
+    """Require the CREATE creator to appear among current Solana TOP-20 holder owners."""
+    creator, mint = str(creator or "").strip(), str(mint or "").strip()
     if not creator or not mint:
         return False
-    balance = await get_wallet_token_balance(creator, mint)
-    if not isinstance(balance, dict):
-        raise RuntimeError("pre_launch_creator_holder_response_invalid")
-    amount = Decimal(str(balance.get("amount", "0")))
-    if not amount.is_finite() or amount < 0:
-        raise RuntimeError("pre_launch_creator_holder_amount_invalid")
-    return amount > 0
+
+    largest = await _solana_rpc_call("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
+    accounts = largest.get("value") if isinstance(largest, dict) else None
+    if not isinstance(accounts, list):
+        raise RuntimeError("pre_launch_top20_holders_response_invalid")
+    addresses = [
+        row.get("address") for row in accounts[:20]
+        if isinstance(row, dict) and isinstance(row.get("address"), str)
+    ]
+    if not addresses:
+        raise RuntimeError("pre_launch_top20_holders_empty")
+
+    parsed = await _solana_rpc_call(
+        "getMultipleAccounts",
+        [addresses, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+    )
+    values = parsed.get("value") if isinstance(parsed, dict) else None
+    if not isinstance(values, list) or len(values) != len(addresses):
+        raise RuntimeError("pre_launch_top20_holders_incomplete")
+
+    owners = set()
+    unresolved = False
+    for account in values:
+        if not isinstance(account, dict):
+            unresolved = True
+            continue
+        info = (((account.get("data") or {}).get("parsed") or {}).get("info") or {})
+        owner, account_mint = info.get("owner"), info.get("mint")
+        if not owner or account_mint != mint:
+            unresolved = True
+            continue
+        owners.add(str(owner))
+    if creator in owners:
+        return True
+    if unresolved:
+        raise RuntimeError("pre_launch_top20_holders_unresolved")
+    return False
 
 
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
@@ -703,18 +732,18 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
                 except Exception as exc:
                     state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
-                    log.warning("[Sniper][PreLaunch] creator holder lookup failed; BUY blocked mint=%s reason=%s",
+                    log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
                                 mint[:64], type(exc).__name__)
                     continue
                 if not creator_is_holder:
-                    state["preLaunchCreatorNotHolder"] = int(state.get("preLaunchCreatorNotHolder", 0)) + 1
+                    state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
                     await supabase_request(
                         "POST", "rpc/sniper_pre_launch_claim_complete",
                         payload={"p_create_id": int(target.get("create_id")),
                                   "p_telegram_id": int(target.get("telegram_id")),
                                   "p_order_id": None},
                     )
-                    log.info("[Sniper][PreLaunch] creator absent from current holders; BUY blocked mint=%s", mint[:64])
+                    log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
                     continue
 
                 attribution = {

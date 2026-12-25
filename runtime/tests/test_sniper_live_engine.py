@@ -43,24 +43,44 @@ NOW = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
 
 
 class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
-    async def test_creator_positive_balance_is_required(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "0.0001"})) as lookup:
+    async def test_creator_in_top20_owner_set_passes(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        parsed = {"value": [{"data": {"parsed": {"info": {
+            "owner": "Creator111", "mint": PUMPFUN_MINT
+        }}}}]}
+        with patch("sniper_live_engine._solana_rpc_call",
+                   new=AsyncMock(side_effect=[largest, parsed])) as rpc:
             self.assertTrue(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
-            lookup.assert_awaited_once_with("Creator111", PUMPFUN_MINT)
+            self.assertEqual(rpc.await_count, 2)
+            self.assertEqual(rpc.await_args_list[0].args[0], "getTokenLargestAccounts")
+            self.assertEqual(rpc.await_args_list[1].args[0], "getMultipleAccounts")
 
-    async def test_zero_balance_is_not_a_holder(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "0"})):
+    async def test_creator_not_in_top20_is_rejected(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        parsed = {"value": [{"data": {"parsed": {"info": {
+            "owner": "OtherWallet", "mint": PUMPFUN_MINT
+        }}}}]}
+        with patch("sniper_live_engine._solana_rpc_call",
+                   new=AsyncMock(side_effect=[largest, parsed])):
             self.assertFalse(await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT))
 
-    async def test_missing_creator_fails_closed_without_rpc(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock()) as lookup:
-            self.assertFalse(await _pre_launch_creator_is_holder("", PUMPFUN_MINT))
-            lookup.assert_not_awaited()
-
-    async def test_inconclusive_holder_lookup_propagates_for_fail_closed_buy(self):
-        with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(side_effect=RuntimeError("rpc unavailable"))):
-            with self.assertRaisesRegex(RuntimeError, "rpc unavailable"):
+    async def test_rpc_failure_fails_closed(self):
+        with patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(return_value=None)):
+            with self.assertRaisesRegex(RuntimeError, "top20_holders_response_invalid"):
                 await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT)
+
+    async def test_unresolved_top20_account_fails_closed(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        parsed = {"value": [None]}
+        with patch("sniper_live_engine._solana_rpc_call",
+                   new=AsyncMock(side_effect=[largest, parsed])):
+            with self.assertRaisesRegex(RuntimeError, "top20_holders_unresolved"):
+                await _pre_launch_creator_is_holder("Creator111", PUMPFUN_MINT)
+
+    async def test_missing_creator_fails_closed_without_rpc(self):
+        with patch("sniper_live_engine._solana_rpc_call", new=AsyncMock()) as rpc:
+            self.assertFalse(await _pre_launch_creator_is_holder("", PUMPFUN_MINT))
+            rpc.assert_not_awaited()
 
 
 class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
