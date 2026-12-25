@@ -43,14 +43,15 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 return None
             raise AssertionError(path)
 
-        with (
-            patch("sniper_live_lifecycle._apply_confirmed_fill", new=AsyncMock(return_value=True)) as apply_fill,
-            patch("sniper_live_lifecycle.fetch_signature_status", new=AsyncMock(return_value={
-                "confirmationStatus": "confirmed", "err": None, "slot": 321,
-            })),
-        ):
+        status_fetcher = AsyncMock(return_value={
+            "confirmationStatus": "confirmed", "err": None, "slot": 321,
+        })
+        apply_fill = AsyncMock(return_value=True)
+        with patch("sniper_live_lifecycle._apply_confirmed_fill", new=apply_fill):
             from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
-            result = await reconcile_failed_signed_sell_orders(request)
+            result = await reconcile_failed_signed_sell_orders(
+                request, signature_status_fetcher=status_fetcher,
+            )
 
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["confirmed"], 1)
@@ -81,12 +82,13 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 return None
             raise AssertionError(path)
 
-        with (
-            patch("sniper_live_lifecycle.fetch_signature_status", new=AsyncMock(return_value=None)),
-            patch("sniper_live_lifecycle.fetch_confirmed_transaction", new=AsyncMock(return_value=None)),
-        ):
-            from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
-            result = await reconcile_failed_signed_sell_orders(request)
+        status_fetcher = AsyncMock(return_value=None)
+        transaction_fetcher = AsyncMock(return_value=None)
+        from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
+        result = await reconcile_failed_signed_sell_orders(
+            request, signature_status_fetcher=status_fetcher,
+            transaction_fetcher=transaction_fetcher,
+        )
 
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["confirmed"], 0)
