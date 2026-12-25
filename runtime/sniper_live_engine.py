@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 from sniper_execution import (
     _get_pump_curve_mayhem_status, _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    get_wallet_token_balance, fetch_wallet_signatures_since_with_status, fetch_confirmed_transaction,
+    
     simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
@@ -628,68 +628,47 @@ async def process_live_entry_candidates(
     }
 
 
-def _pre_launch_token_balance_raw(rows, creator: str, mint: str) -> int:
-    if not isinstance(rows, list):
-        raise RuntimeError("pre_launch_creator_token_history_incomplete")
-    total = 0
-    for row in rows:
-        if not isinstance(row, dict):
-            raise RuntimeError("pre_launch_creator_token_history_invalid")
-        if row.get("mint") != mint or row.get("owner") != creator:
-            continue
-        amount = (row.get("uiTokenAmount") or {}).get("amount")
-        if not isinstance(amount, str) or not amount.isdigit():
-            raise RuntimeError("pre_launch_creator_token_history_invalid")
-        total += int(amount)
-    return total
-
-
-async def _pre_launch_creator_sold_tokens(creator: str, mint: str, create_received_at: str) -> bool:
-    """Conservatively detect any confirmed decrease in creator-owned units after CREATE receipt.
-
-    A decrease is treated as a disqualifying disposal (SELL or transfer). Missing or
-    incomplete signature/transaction history fails closed and never authorizes BUY.
-    """
+async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
+    """Require the CREATE creator to appear among current Solana TOP-20 holder owners."""
     creator, mint = str(creator or "").strip(), str(mint or "").strip()
-    if not creator or not mint or not create_received_at:
-        raise RuntimeError("pre_launch_creator_history_identity_missing")
-    try:
-        received = datetime.fromisoformat(str(create_received_at).replace("Z", "+00:00"))
-        if received.tzinfo is None:
-            received = received.replace(tzinfo=timezone.utc)
-        since_timestamp = int(received.timestamp())
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise RuntimeError("pre_launch_creator_history_timestamp_invalid") from exc
+    if not creator or not mint:
+        return False
 
-    history = await fetch_wallet_signatures_since_with_status(creator, since_timestamp, max_pages=10)
-    if not isinstance(history, dict) or history.get("complete") is not True:
-        raise RuntimeError("pre_launch_creator_signature_history_incomplete")
-    signatures = history.get("signatures")
-    if not isinstance(signatures, list):
-        raise RuntimeError("pre_launch_creator_signature_history_invalid")
+    largest = await _solana_rpc_call("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
+    accounts = largest.get("value") if isinstance(largest, dict) else None
+    if not isinstance(accounts, list):
+        raise RuntimeError("pre_launch_top20_holders_response_invalid")
+    addresses = [
+        row.get("address") for row in accounts[:20]
+        if isinstance(row, dict) and isinstance(row.get("address"), str)
+    ]
+    if not addresses:
+        raise RuntimeError("pre_launch_top20_holders_empty")
 
-    for item in signatures:
-        if not isinstance(item, dict) or not isinstance(item.get("signature"), str):
-            raise RuntimeError("pre_launch_creator_signature_history_invalid")
-        if item.get("err") is not None:
+    parsed = await _solana_rpc_call(
+        "getMultipleAccounts",
+        [addresses, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+    )
+    values = parsed.get("value") if isinstance(parsed, dict) else None
+    if not isinstance(values, list) or len(values) != len(addresses):
+        raise RuntimeError("pre_launch_top20_holders_incomplete")
+
+    owners = set()
+    unresolved = False
+    for account in values:
+        if not isinstance(account, dict):
+            unresolved = True
             continue
-        tx = await fetch_confirmed_transaction(item["signature"], attempts=3)
-        if not isinstance(tx, dict) or not isinstance(tx.get("meta"), dict):
-            raise RuntimeError("pre_launch_creator_transaction_unavailable")
-        meta = tx["meta"]
-        if meta.get("err") is not None:
+        info = (((account.get("data") or {}).get("parsed") or {}).get("info") or {})
+        owner, account_mint = info.get("owner"), info.get("mint")
+        if not owner or account_mint != mint:
+            unresolved = True
             continue
-        pre_rows, post_rows = meta.get("preTokenBalances"), meta.get("postTokenBalances")
-        if not isinstance(pre_rows, list) or not isinstance(post_rows, list):
-            raise RuntimeError("pre_launch_creator_token_history_incomplete")
-        target_present = any(isinstance(row, dict) and row.get("mint") == mint
-                             for row in pre_rows + post_rows)
-        if not target_present:
-            continue
-        before = _pre_launch_token_balance_raw(pre_rows, creator, mint)
-        after = _pre_launch_token_balance_raw(post_rows, creator, mint)
-        if after < before:
-            return True
+        owners.add(str(owner))
+    if creator in owners:
+        return True
+    if unresolved:
+        raise RuntimeError("pre_launch_top20_holders_unresolved")
     return False
 
 
@@ -750,23 +729,22 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
                         continue
                 creator = str(target.get("creator") or "").strip()
-                create_received_at = str(base_attribution.get("create_received_at") or "")
                 try:
-                    creator_sold = await _pre_launch_creator_sold_tokens(creator, mint, create_received_at)
+                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
                 except Exception as exc:
-                    state["preLaunchCreatorHistoryUnverified"] = int(state.get("preLaunchCreatorHistoryUnverified", 0)) + 1
-                    log.warning("[Sniper][PreLaunch] creator transaction history incomplete; BUY blocked mint=%s reason=%s",
+                    state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
+                    log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
                                 mint[:64], type(exc).__name__)
                     continue
-                if creator_sold:
-                    state["preLaunchCreatorSoldBlocked"] = int(state.get("preLaunchCreatorSoldBlocked", 0)) + 1
+                if not creator_is_holder:
+                    state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
                     await supabase_request(
                         "POST", "rpc/sniper_pre_launch_claim_complete",
                         payload={"p_create_id": int(target.get("create_id")),
                                   "p_telegram_id": int(target.get("telegram_id")),
                                   "p_order_id": None},
                     )
-                    log.info("[Sniper][PreLaunch] creator token balance decreased after CREATE; BUY blocked mint=%s", mint[:64])
+                    log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
                     continue
 
                 attribution = {
