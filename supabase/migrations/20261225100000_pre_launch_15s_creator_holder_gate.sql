@@ -1,6 +1,6 @@
 -- Enforce the requested Pre-Launch gates only:
 -- CREATE must be no older than 15 seconds from first source receipt,
--- and no creator-owned token balance decrease may occur after first CREATE receipt (runtime RPC gate).
+-- and the CREATE creator must still hold a positive token balance (runtime RPC gate).
 BEGIN;
 SET LOCAL lock_timeout='3s';
 
@@ -15,8 +15,7 @@ BEGIN
     SELECT e.id AS create_id, e.mint, e.creation_signature, e.creation_slot,
            e.bonding_curve, e.creator,
            coalesce(e.attribution, '{}'::jsonb) ||
-             jsonb_build_object('exclude_mayhem', coalesce(u.exclude_mayhem, true),
-                                'create_received_at', e.received_at) AS attribution,
+             jsonb_build_object('exclude_mayhem', coalesce(u.exclude_mayhem, true)) AS attribution,
            u.telegram_id, u.max_trade_sol
     FROM sniper.pre_launch_create_events e
     JOIN sniper.user_settings u
