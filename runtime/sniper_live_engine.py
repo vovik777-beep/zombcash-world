@@ -230,9 +230,9 @@ def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
     return "buy_low" if _candidate_profitability_priority(row, now) <= -5.0 else "buy"
 
 
-async def _submit_live_candidate_order(supabase_request, submit_order, row, **kwargs):
+async def _submit_live_candidate_order(request_client, submit_order, row, **kwargs):
     """Apply the ranked candidate's shared-DB request priority only during order preparation."""
-    priority_context = getattr(supabase_request, "priority_context", None)
+    priority_context = getattr(request_client, "priority_context", None)
     # The production request wrapper exposes the real async-contextmanager
     # factory. Test doubles (notably AsyncMock) may synthesize arbitrary
     # callable attributes; ignore those rather than treating them as a gate.
