@@ -262,6 +262,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return {"orderId": "22222222-2222-4222-8222-222222222222", "walletId": "33333333-3333-4333-8333-333333333333", "status": prepared_status}
             if path == "rpc/sniper_live_order_set_source_attribution":
                 return True
+            if path == "rpc/sniper_live_order_set_execution_route":
+                return True
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"walletId": "33333333-3333-4333-8333-333333333333", "publicKey": WALLET, "status": "active", "custodyMode": "managed"}
             if path == "rpc/sniper_live_order_wallet_secret":
@@ -916,6 +918,31 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["p_source_attribution"]["source_keys"], attribution["source_keys"])
         self.assertEqual(result["status"], "confirmed")
 
+    async def test_buy_actual_execution_route_is_updated_before_confirmation(self):
+        request, calls = self.make_supabase()
+        async def executor(**kwargs):
+            return {"status": "confirmed", "signature": "first-launch-route", "slot": 43}
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok,
+                source_attribution={
+                    "source_keys": ["launch:shrine", "trade:shrine"],
+                    "source_status": "attributed",
+                    "candidate_feed": "sniper_first_launch_event_candidates",
+                },
+            )
+        route_index = next(i for i, (path, _) in enumerate(calls)
+                           if path == "rpc/sniper_live_order_set_execution_route")
+        submitted_index = next(i for i, (path, payload) in enumerate(calls)
+                               if path == "rpc/sniper_live_order_transition"
+                               and payload.get("p_status") == "submitted")
+        self.assertLess(route_index, submitted_index)
+        route_payload = calls[route_index][1]
+        self.assertEqual(route_payload["p_execution_route"], "first_launch_pumpportal")
+        self.assertEqual(result["status"], "confirmed")
+
     async def test_buy_source_attribution_failure_stops_before_wallet_access(self):
         request, calls = self.make_supabase()
         async def failing_request(method, path, payload=None):
@@ -1090,6 +1117,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return {"orderId": "22222222-2222-4222-8222-222222222222",
                         "walletId": "33333333-3333-4333-8333-333333333333", "status": "prepared"}
             if path == "rpc/sniper_live_order_set_source_attribution":
+                return True
+            if path == "rpc/sniper_live_order_set_execution_route":
                 return True
             if path == "rpc/sniper_live_order_wallet_get":
                 return {"walletId": "33333333-3333-4333-8333-333333333333",

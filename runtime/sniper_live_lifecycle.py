@@ -1419,12 +1419,10 @@ async def submit_live_order(
                 actual_route = "first_launch_pumpportal"
             else:
                 actual_route = "pumpportal"
-        updated_attribution = dict(source_attribution)
-        updated_attribution["execution_route"] = actual_route
         try:
             stored_route = await supabase_request(
-                "POST", "rpc/sniper_live_order_set_source_attribution",
-                payload={"p_order_id": order_id, "p_source_attribution": updated_attribution},
+                "POST", "rpc/sniper_live_order_set_execution_route",
+                payload={"p_order_id": order_id, "p_execution_route": actual_route},
             )
             if stored_route is not True:
                 log.warning("Live BUY route attribution update rejected order_id=%s route=%s", order_id, actual_route)
