@@ -121,10 +121,136 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is capped at 15s in SQL.
 
+# Empirical net P/L baselines from attributed, closed Production positions
+# created since the source-attribution rollout (2026-12-21 20:00 UTC).
+# Values are average net P/L percentage and sample count. Small samples are
+# shrunk toward neutral so a handful of lucky trades cannot dominate the queue.
+_LIVE_ROUTE_PERFORMANCE = {
+    "jupiter": (-3.16, 92),
+    "boost_listing": (-4.32, 1718),
+    "pump": (-10.41, 156),
+    "first_launch": (-5.11, 1372),
+}
+_LIVE_SOURCE_PERFORMANCE = {
+    "dex_latest_ads": (6.70, 24),
+    "launch:pumpportal": (2.04, 49),
+    "gmgn_ath": (-2.46, 10),
+    "gmgn_cto": (-2.08, 227),
+    "gmgn_kol_buy": (-3.56, 52),
+    "dex_boost": (-4.05, 365),
+    "gmgn_dex_social_update": (-3.02, 313),
+    "gmgn_smart_money_fomo": (-5.56, 389),
+    "geckoterminal_new_pools": (-5.32, 908),
+    "gmgn_featured_signal": (-3.84, 1397),
+    "launch:dexscreener": (-3.22, 220),
+    "launch:pumpdev": (-3.72, 291),
+    "trade:shrine": (-7.89, 242),
+    "launch:shrine": (-5.26, 820),
+}
+_LIVE_FIRST_LAUNCH_PAIR_PERFORMANCE = {
+    ("launch:shrine", "trade:shrine"): (-4.74, 1260),
+    ("launch:pumpdev", "trade:shrine"): (-7.09, 96),
+    ("launch:pumpportal", "trade:shrine"): (-22.28, 16),
+}
+_LIVE_SOURCE_FAMILIES = {
+    "gmgn_signal": "gmgn_featured_signal",
+    "gmgn_dev_burn": "gmgn_featured_signal",
+    "gmgn_volume_burst": "gmgn_featured_signal",
+    "telegram:gmgn": "gmgn_featured_signal",
+    "dex_latest_boost": "dex_boost",
+    "dex_top_boost": "dex_boost",
+}
+
+
+def _shrunk_live_performance(entry: tuple[float, int] | None) -> float:
+    if not entry:
+        return 0.0
+    mean_pct, sample_count = entry
+    confidence = max(0.0, float(sample_count)) / (max(0.0, float(sample_count)) + 40.0)
+    return float(mean_pct) * confidence
+
+
+def _live_candidate_source_keys(row: dict) -> list[str]:
+    keys = row.get("source_keys")
+    if not isinstance(keys, list):
+        attribution = row.get("source_attribution")
+        keys = attribution.get("source_keys") if isinstance(attribution, dict) else []
+    return list(dict.fromkeys(str(key) for key in keys if isinstance(key, str) and key))
+
+
+def _source_profitability_priority(row: dict) -> float:
+    """Rank attributed origins by shrunk, observed net P/L; unknown keys stay neutral."""
+    keys = _live_candidate_source_keys(row)
+    feed = str(row.get("_candidate_feed") or row.get("candidate_feed") or "")
+    if feed == "sniper_first_launch_event_candidates":
+        launch = next((key for key in keys if key.startswith("launch:")), None)
+        trade = next((key for key in keys if key.startswith("trade:")), None)
+        pair_score = _shrunk_live_performance(_LIVE_FIRST_LAUNCH_PAIR_PERFORMANCE.get((launch, trade)))
+        if pair_score:
+            return pair_score
+
+    # This special pair is handled separately by the exact-combo priority gate;
+    # do not award either component a synthetic standalone bonus.
+    families = {}
+    for key in keys:
+        family = _LIVE_SOURCE_FAMILIES.get(key, key)
+        if family in _LIVE_SOURCE_PERFORMANCE:
+            families[family] = _LIVE_SOURCE_PERFORMANCE[family]
+    if not families:
+        return 0.0
+    return sum(_shrunk_live_performance(value) for value in families.values()) / len(families)
+
+
+def _route_profitability_priority(row: dict) -> float:
+    feed = str(row.get("_candidate_feed") or row.get("candidate_feed") or "")
+    route = "first_launch" if feed == "sniper_first_launch_event_candidates" else str(row.get("execution_route") or "pump")
+    return _shrunk_live_performance(_LIVE_ROUTE_PERFORMANCE.get(route))
+
+
+def _candidate_profitability_priority(row: dict, now: datetime | None = None) -> float:
+    """Combine realized strategy/source quality with the candidate's live signal state."""
+    now = now or datetime.now(timezone.utc)
+    route_score = _route_profitability_priority(row)
+    source_score = _source_profitability_priority(row)
+    current_signal_score = _boost_candidate_priority(row, now)
+    entry_at = _parse_datetime(row.get("entry_at"))
+    route = str(row.get("execution_route") or "pump")
+    max_age = 180.0 if route == "boost_listing" else float(LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS)
+    freshness_score = 0.0
+    # For Pump/Jupiter, entry_at identifies the first independent BUY event;
+    # sorting by a newer tick would chase the impulse and undo earliest-first.
+    # Boost/Listing uses discovery observation time, so freshness is meaningful there.
+    if route == "boost_listing" and entry_at is not None and max_age > 0:
+        age = max(0.0, (now - entry_at).total_seconds())
+        freshness_score = 1.5 * (1.0 - min(max_age, age) / max_age)
+    return 0.60 * route_score + 0.80 * source_score + 1.25 * current_signal_score + freshness_score
+
+
+def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
+    """Only the exact GeckoTerminal + GMGN CTO pair gets elevated BUY priority."""
+    if _is_gecko_gmgn_cto_combo(row):
+        return "buy_top"
+    return "buy_low" if _candidate_profitability_priority(row, now) <= -5.0 else "buy"
+
+
+async def _submit_live_candidate_order(request_client, submit_order, row, **kwargs):
+    """Apply the ranked candidate's shared-DB request priority only during order preparation."""
+    priority_context = getattr(request_client, "priority_context", None)
+    # The production request wrapper exposes the real async-contextmanager
+    # factory. Test doubles (notably AsyncMock) may synthesize arbitrary
+    # callable attributes; ignore those rather than treating them as a gate.
+    if inspect.isfunction(priority_context) and getattr(priority_context, "__module__", "") == "supabase_priority":
+        async with priority_context(_candidate_request_priority(row)):
+            return await submit_order(**kwargs)
+    return await submit_order(**kwargs)
+
 
 def _select_live_entry_candidates(rows: list, limit: int) -> list[dict]:
-    """Keep SQL MUX order; source attribution must not reorder the Live buy queue."""
-    return [row for row in rows if isinstance(row, dict)][:max(1, min(int(limit), 50))]
+    """Stable profitability-first ordering before the batch limit is applied."""
+    now = datetime.now(timezone.utc)
+    valid = [row for row in rows if isinstance(row, dict)]
+    ranked = sorted(valid, key=lambda row: _candidate_profitability_priority(row, now), reverse=True)
+    return ranked[:max(1, min(int(limit), 50))]
 
 
 def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
@@ -540,7 +666,7 @@ async def process_live_entry_candidates(
                 vertical_emergency_exit += 1
                 log.error("[Sniper][VerticalGuard] EMERGENCY EXIT signalled mint=%s; existing Live Exit Worker awakened", mint)
                 continue
-            result = await submit_order(
+            result = await _submit_live_candidate_order(supabase_request, submit_order, row,
                 telegram_id=telegram_id,
                 client_order_id=client_order_id,
                 mint=mint,
@@ -3058,6 +3184,13 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             if not matched:
                 continue
 
+            # First Launch remains event-driven, but candidates in each collected
+            # batch now compete in profitability order instead of arrival order.
+            ranking_now = datetime.now(timezone.utc)
+            matched.sort(
+                key=lambda item: _candidate_profitability_priority(item[0], ranking_now),
+                reverse=True,
+            )
             for row, queued_at_ms in matched:
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
@@ -3210,28 +3343,37 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             raw_count = len(rows)
                             rows = [r for r in rows if isinstance(r, dict) and _entry_scheduler_eligible(r)]
                             state["liveEntrySchedulerFiltered"] = raw_count - len(rows)
+                            # Rank the complete candidate set before splitting lanes. The SQL
+                            # MUX returns an interleaved sample so its old route precedence
+                            # cannot truncate every Jupiter/Pump candidate before this point.
+                            ranking_now = datetime.now(timezone.utc)
+                            rows = sorted(
+                                (r for r in rows if isinstance(r, dict)),
+                                key=lambda row: _candidate_profitability_priority(row, ranking_now),
+                                reverse=True,
+                            )
                             # Observational Bitquery metrics only; never used by the entry scheduler.
                             state["bitqueryCandidateMints"] = list(dict.fromkeys(
                                 str(row.get("mint"))
                                 for row in rows
                                 if isinstance(row, dict) and row.get("mint")
                             ))[:5]
-                            dex_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "jupiter"]
+                            dex_rows = [r for r in rows if r.get("execution_route") == "jupiter"]
                             # Only the exact GeckoTerminal launch + GMGN CTO trade pair
-                            # moves ahead of other DEX candidates; either source alone
-                            # retains the existing SQL order and normal lot.
+                            # gets its additional DEX-lane priority and doubled lot.
                             dex_rows = _prioritize_gecko_gmgn_cto(dex_rows)
-                            boost_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route") == "boost_listing"]
-                            # Preserve Boost's existing lane-specific priority only.
-                            ranking_now = datetime.now(timezone.utc)
-                            boost_rows.sort(key=lambda row: _boost_candidate_priority(row, ranking_now), reverse=True)
-                            pump_rows = [r for r in rows if isinstance(r, dict) and r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
+                            boost_rows = [r for r in rows if r.get("execution_route") == "boost_listing"]
+                            pump_rows = [r for r in rows if r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
                             # Scan Jupiter and Boost/Listing independently without
                             # waiting on their quotes or confirmations in the Pump lane.
                             # The DB serializes preparation per account and will
                             # reject excess slots; never start duplicate mint tasks.
                             eligible_dex = []
-                            for candidate in dex_rows + boost_rows:
+                            for candidate in sorted(
+                                dex_rows + boost_rows,
+                                key=lambda row: _candidate_profitability_priority(row, ranking_now),
+                                reverse=True,
+                            ):
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
                                 now = datetime.now(timezone.utc)
                                 max_age = 180 if candidate.get("execution_route") == "boost_listing" else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS

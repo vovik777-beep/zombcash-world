@@ -2,6 +2,8 @@
 import ast
 import asyncio
 import logging
+import inspect
+import math
 import time
 import uuid
 import unittest
@@ -40,6 +42,12 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_mayhem_refused", "_remember_mayhem_refusal", "_parse_datetime",
             "_select_live_entry_candidates", "_is_gecko_gmgn_cto_combo",
             "_live_entry_lot_size", "process_live_entry_candidates",
+            "_LIVE_ROUTE_PERFORMANCE", "_LIVE_SOURCE_PERFORMANCE",
+            "_LIVE_FIRST_LAUNCH_PAIR_PERFORMANCE", "_LIVE_SOURCE_FAMILIES",
+            "_shrunk_live_performance", "_live_candidate_source_keys",
+            "_source_profitability_priority", "_route_profitability_priority",
+            "_candidate_profitability_priority", "_candidate_request_priority",
+            "_submit_live_candidate_order", "_boost_candidate_priority",
             "LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS", "_LIVE_DB_HEALTH_CACHE",
             "_LIVE_DB_HEALTH_INFLIGHT", "_LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS",
             "_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS", "get_live_database_health",

@@ -32,7 +32,7 @@ class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(peak, 3)
         self.assertEqual(gate.snapshot()["active"], 0)
 
-    async def test_higher_priority_waiter_runs_before_background_fifo(self):
+    async def test_sell_and_exact_combo_buy_priorities_precede_regular_and_low_buy(self):
         gate = PriorityRequestGate(1)
         order = []
         await gate.acquire()
@@ -41,15 +41,20 @@ class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
                 order.append(name)
         tasks = [
             asyncio.create_task(waiter("background", "background")),
+            asyncio.create_task(waiter("buy_low", "buy_low")),
             asyncio.create_task(waiter("buy", "buy")),
+            asyncio.create_task(waiter("buy_top", "buy_top")),
             asyncio.create_task(waiter("sell", "sell")),
             asyncio.create_task(waiter("emergency", "emergency_sell")),
         ]
-        while gate.snapshot()["queued"] != 4:
+        while gate.snapshot()["queued"] != 6:
             await asyncio.sleep(0)
         await gate.release()
         await asyncio.gather(*tasks)
-        self.assertEqual(order, ["emergency", "sell", "buy", "background"])
+        self.assertEqual(
+            order,
+            ["emergency", "sell", "buy_top", "buy", "buy_low", "background"],
+        )
 
     async def test_cancelled_waiter_does_not_consume_capacity(self):
         gate = PriorityRequestGate(1)

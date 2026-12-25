@@ -293,20 +293,19 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(priorities, ["buy", "emergency_sell", "sell"])
 
-    def test_live_candidate_batch_preserves_sql_mux_order_before_limit(self):
-        # The SQL MUX order is authoritative: a fresh lower-ranked source must
-        # not be displaced by older candidates due to attribution profitability.
-        rows = [{"mint": "fresh-telegram", "source_keys": ["telegram:gmgn"]}]
+    def test_live_candidate_batch_ranks_attributed_profitability_before_limit(self):
+        # PumpPortal has a better realized attributed baseline than the broad
+        # GMGN family, so its candidates must move ahead before the batch limit.
+        rows = [{"mint": "gmgn-family", "source_keys": ["telegram:gmgn"]}]
         rows.extend(
-            {"mint": f"older-{i}", "source_keys": ["launch:pumpportal"]}
+            {"mint": f"pumpportal-{i}", "source_keys": ["launch:pumpportal"]}
             for i in range(25)
         )
         selected = _select_live_entry_candidates(rows, limit=20)
         self.assertEqual(len(selected), 20)
-        self.assertEqual(selected[0]["mint"], "fresh-telegram")
         self.assertEqual(
-            [row["mint"] for row in selected[1:]],
-            [f"older-{i}" for i in range(19)],
+            [row["mint"] for row in selected],
+            [f"pumpportal-{i}" for i in range(20)],
         )
 
     def test_live_entry_worker_logs_empty_sweeps_periodically(self):
