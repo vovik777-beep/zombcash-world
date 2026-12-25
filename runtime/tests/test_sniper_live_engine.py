@@ -1383,7 +1383,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
         self.assertEqual(current_quantity, 0)
 
-    async def test_expired_unknown_exit_resumes_without_a_current_price_trigger(self):
+    async def test_expired_unsigned_unknown_exit_stays_blocked_without_chain_proof(self):
         _EXPIRED_UNKNOWN_SELL_MINT_CHECKS.pop((7, MINT), None)
         position_id = "11111111-1111-4111-8111-111111111111"
         old_order_id = "22222222-2222-4222-8222-222222222222"
@@ -1443,9 +1443,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 }],
             )
 
-        self.assertEqual(result["triggered"], 1)
-        self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
-        self.assertEqual(current_quantity, 0)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(submitted, [])
+        self.assertEqual(current_quantity, Decimal("130000"))
 
     async def test_expired_unknown_exit_uses_db_retry_gate_without_reconciliation_list(self):
         position_id = "11111111-1111-4111-8111-111111111111"
@@ -1497,7 +1497,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
         self.assertEqual(current_quantity, 0)
 
-    async def test_auto_exit_matches_reconciled_unknown_sell_by_mint_when_position_link_missing(self):
+    async def test_auto_exit_keeps_unsigned_unknown_sell_blocked_when_position_link_missing(self):
         position_id = "11111111-1111-4111-8111-111111111111"
         old_order_id = "22222222-2222-4222-8222-222222222222"
         current_quantity = Decimal("130000")
@@ -1551,9 +1551,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 simulate_sell=simulator, unknown_sell_orders=unknown_orders,
             )
 
-        self.assertEqual(result["triggered"], 1)
-        self.assertEqual([round(x["amount"]) for x in submitted], [60000, 60000, 10000])
-        self.assertEqual(current_quantity, 0)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(submitted, [])
+        self.assertEqual(current_quantity, Decimal("130000"))
 
     async def test_locked_6024_exit_does_not_bypass_gate_via_a_distinct_unknown_order(self):
         failed_6024_order_id = "33333333-3333-4333-8333-333333333333"
