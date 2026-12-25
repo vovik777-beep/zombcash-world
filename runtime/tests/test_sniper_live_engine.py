@@ -2476,7 +2476,7 @@ class ConfirmedPartialSellRetryTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_order_wallet_get":
                 return {
                     "publicKey": "11111111111111111111111111111111",
-                    "orderStatus": "confirmed", "signature": signature,
+                    "orderStatus": "confirmed", "hasFill": True, "signature": signature,
                 }
             raise AssertionError(path)
 
