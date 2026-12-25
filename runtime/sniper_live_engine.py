@@ -2074,13 +2074,29 @@ async def process_live_exit_positions(
                 continue
             if _live_sell_preflight_cooldown_active(telegram_id, mint_for_recovery):
                 continue
-            await _expire_verified_stale_unknown_sells_for_mint(
+            expired_unknown_ids = set(await _expire_verified_stale_unknown_sells_for_mint(
                 supabase_request,
                 telegram_id=telegram_id,
                 mint=mint_for_recovery,
                 expected_quantity=Decimal(str(row.get("quantity") or "0")),
                 unknown_sell_orders=unknown_sell_orders,
-            )
+            ))
+            unresolved_unknown = [
+                item for item in (unknown_sell_orders or [])
+                if isinstance(item, dict)
+                and str(item.get("side") or "").lower() == "sell"
+                and str(item.get("mint") or "") == mint_for_recovery
+                and int(item.get("telegram_id") or 0) == telegram_id
+                and item.get("order_id")
+                and str(item.get("order_id")) not in expired_unknown_ids
+            ]
+            if unresolved_unknown:
+                log.info(
+                    "[Sniper] Existing unknown SELL blocks new exit attempt mint=%s telegram=%s orders=%s",
+                    mint_for_recovery, telegram_id,
+                    [str(item.get("order_id")) for item in unresolved_unknown],
+                )
+                continue
 
             reason = None
             # A flash-dump signal is an explicit exit trigger and does not depend
