@@ -47,7 +47,7 @@ class FirstLaunchBoundedEnrichmentRetryTests(unittest.TestCase):
 
     def test_database_failures_use_bounded_exponential_backoff(self):
         worker = self.runtime.split("async def _first_buy_enrichment_retry_worker", 1)[1]
-        worker = worker.split("\\ndef _queue_discovery_subscriptions", 1)[0]
+        worker = worker.split("\ndef _queue_discovery_subscriptions", 1)[0]
         self.assertIn("db_retry_delay = 5.0", worker)
         self.assertIn("db_retry_delay = min(60.0, db_retry_delay * 2.0)", worker)
         self.assertIn('if "supabase" in message or "timeout" in message:', worker)
