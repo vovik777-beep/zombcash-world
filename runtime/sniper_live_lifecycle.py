@@ -617,6 +617,115 @@ async def reconcile_confirmed_live_orders(supabase_request, *, transaction_fetch
                 pass
     return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
 
+async def reconcile_failed_signed_sell_orders(
+    supabase_request, *, signature_status_fetcher=fetch_signature_status,
+    transaction_fetcher=fetch_confirmed_transaction, limit=5,
+) -> dict:
+    """Recover signed SELLs incorrectly left DB-failed after chain confirmation."""
+    rows = await supabase_request(
+        "POST", "rpc/sniper_live_failed_signed_sell_orders", payload={}
+    )
+    if not isinstance(rows, list):
+        return {"checked": 0, "confirmed": 0, "applied": 0, "pending": 0, "errors": 1}
+    checked = confirmed = applied = pending = errors = 0
+    for order in rows[:max(1, min(int(limit), 20))]:
+        if not isinstance(order, dict):
+            continue
+        checked += 1
+        order_id = str(order.get("order_id") or "")
+        signature = str(order.get("signature") or "").strip()
+        mint = str(order.get("mint") or "")
+        try:
+            if not order_id or not signature or not mint:
+                pending += 1
+                continue
+            wallet = await supabase_request(
+                "POST", "rpc/sniper_live_order_wallet_get",
+                payload={"p_order_id": order_id},
+            )
+            if (
+                not isinstance(wallet, dict)
+                or not wallet.get("walletId")
+                or not wallet.get("publicKey")
+                or wallet.get("orderStatus") != "failed"
+                or str(wallet.get("signature") or "").strip() != signature
+            ):
+                pending += 1
+                continue
+
+            chain_status = await signature_status_fetcher(signature)
+            classified = classify_signature_status(chain_status)
+            chain_slot = (
+                chain_status.get("slot")
+                if isinstance(chain_status, dict)
+                and isinstance(chain_status.get("slot"), int)
+                and not isinstance(chain_status.get("slot"), bool)
+                else order.get("chain_slot")
+            )
+            transaction = None
+            if classified != "confirmed":
+                transaction = await transaction_fetcher(signature)
+                meta = transaction.get("meta") if isinstance(transaction, dict) else None
+                if isinstance(meta, dict) and "err" in meta:
+                    classified = "failed" if meta.get("err") is not None else "confirmed"
+                    tx_slot = transaction.get("slot")
+                    if isinstance(tx_slot, int) and not isinstance(tx_slot, bool):
+                        chain_slot = tx_slot
+
+            if classified == "failed":
+                # Keep the terminal DB failure; the exit worker may retry only
+                # after its own chain-failure and exact-wallet-balance checks.
+                continue
+            if classified != "confirmed":
+                pending += 1
+                continue
+
+            await _transition(
+                supabase_request, order_id, "confirmed",
+                signature=signature, chain_slot=chain_slot,
+                error_code="chain_reconciled_confirmed",
+            )
+            confirmed += 1
+
+            async def cached_transaction_fetcher(requested_signature):
+                if requested_signature == signature and transaction is not None:
+                    return transaction
+                return await transaction_fetcher(requested_signature)
+
+            filled = await _apply_confirmed_fill(
+                supabase_request, order_id=order_id,
+                telegram_id=int(order.get("telegram_id") or 0),
+                wallet_id=str(wallet["walletId"]),
+                wallet_public_key=str(wallet["publicKey"]),
+                mint=mint, side="sell", signature=signature,
+                chain_slot=chain_slot,
+                transaction_fetcher=cached_transaction_fetcher,
+            )
+            if filled:
+                applied += 1
+            else:
+                pending += 1
+        except Exception as exc:
+            errors += 1
+            log.warning(
+                "[Sniper] Failed signed SELL reconciliation failed order=%s (%s)",
+                order_id, type(exc).__name__,
+            )
+        finally:
+            if order_id:
+                try:
+                    await supabase_request(
+                        "POST", "rpc/sniper_live_failed_sell_reconciliation_touch",
+                        payload={"p_order_id": order_id},
+                    )
+                except Exception:
+                    pass
+    return {
+        "checked": checked, "confirmed": confirmed, "applied": applied,
+        "pending": pending, "errors": errors,
+    }
+
+
 async def live_fill_reconciliation_worker(supabase_request, state):
     while True:
         try:
@@ -625,20 +734,24 @@ async def live_fill_reconciliation_worker(supabase_request, state):
                 await asyncio.sleep(5)
                 continue
             unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
+            failed_sells = await reconcile_failed_signed_sell_orders(supabase_request, limit=2)
             confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
             result = {
                 'unknownChecked': unknown['checked'], 'unknownConfirmed': unknown['confirmed'],
                 'unknownFailed': unknown['failed'], 'unknownPending': unknown['pending'],
+                'failedSellChecked': failed_sells['checked'], 'failedSellConfirmed': failed_sells['confirmed'],
+                'failedSellFillsApplied': failed_sells['applied'], 'failedSellPending': failed_sells['pending'],
                 'confirmedChecked': confirmed_result['checked'], 'fillsApplied': confirmed_result['applied'],
-                'fillPending': confirmed_result['pending'], 'errors': unknown['errors'] + confirmed_result['errors'],
+                'fillPending': confirmed_result['pending'],
+                'errors': unknown['errors'] + failed_sells['errors'] + confirmed_result['errors'],
             }
-            checked = result['unknownChecked'] + result['confirmedChecked']
+            checked = result['unknownChecked'] + result['failedSellChecked'] + result['confirmedChecked']
             state['liveFillReconcilerStatus'] = 'active' if checked else 'idle'
             state['liveFillReconcilerLastAt'] = int(time.time() * 1000)
             state['liveFillReconcilerLastSweep'] = result
             state['liveFillReconcilerLastError'] = None
             if checked:
-                log.info('[Sniper] Live reconciliation unknown=%s confirmed=%s fills=%s pending=%s errors=%s', result['unknownChecked'], result['confirmedChecked'], result['fillsApplied'], result['unknownPending'] + result['fillPending'], result['errors'])
+                log.info('[Sniper] Live reconciliation unknown=%s failed_sell=%s/%s confirmed=%s fills=%s pending=%s errors=%s', result['unknownChecked'], result['failedSellConfirmed'], result['failedSellChecked'], result['confirmedChecked'], result['fillsApplied'] + result['failedSellFillsApplied'], result['unknownPending'] + result['failedSellPending'] + result['fillPending'], result['errors'])
         except asyncio.CancelledError:
             raise
         except Exception as exc:

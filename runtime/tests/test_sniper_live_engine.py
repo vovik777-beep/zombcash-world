@@ -124,7 +124,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_order_wallet_get":
                 return {
                     "publicKey": "11111111111111111111111111111111",
-                    "orderStatus": "confirmed", "signature": signature,
+                    "orderStatus": "confirmed", "hasFill": True, "signature": signature,
                 }
             raise AssertionError(path)
         balance = AsyncMock(return_value={"amount": "12.5", "decimals": 6})
@@ -2286,6 +2286,7 @@ class ConfirmedSellWalletReconciliationTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "publicKey": "11111111111111111111111111111111",
                 "orderStatus": "confirmed",
+                "hasFill": True,
                 "signature": signature,
             }
         with (
@@ -2305,6 +2306,7 @@ class ConfirmedSellWalletReconciliationTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "publicKey": "11111111111111111111111111111111",
                 "orderStatus": "confirmed",
+                "hasFill": True,
                 "signature": "1" * 88,
             }
         balance = AsyncMock(return_value={"amount": "0", "decimals": 6})
@@ -2476,7 +2478,7 @@ class ConfirmedPartialSellRetryTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_live_order_wallet_get":
                 return {
                     "publicKey": "11111111111111111111111111111111",
-                    "orderStatus": "confirmed", "signature": signature,
+                    "orderStatus": "confirmed", "hasFill": True, "signature": signature,
                 }
             raise AssertionError(path)
 

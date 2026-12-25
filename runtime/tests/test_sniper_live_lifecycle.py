@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from sniper_live_lifecycle import (
     _entry_fill_price_drift_bps,
@@ -16,6 +16,84 @@ MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 ORDER_ID = "11111111-1111-4111-8111-111111111111"
 WALLET = "11111111111111111111111111111111"
 DUMMY_KEY_MATERIAL = "test-secret-never-return-this"
+
+
+
+class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chain_confirmed_failed_sell_is_promoted_and_fill_applied(self):
+        calls = []
+        signature = "1" * 88
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_failed_signed_sell_orders":
+                return [{
+                    "order_id": ORDER_ID, "telegram_id": 123456789,
+                    "mint": MINT, "signature": signature, "chain_slot": 321,
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "publicKey": WALLET, "orderStatus": "failed",
+                    "signature": signature,
+                }
+            if path == "rpc/sniper_live_order_transition":
+                return {"orderId": ORDER_ID, "status": payload["p_status"]}
+            if path == "rpc/sniper_live_failed_sell_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        status_fetcher = AsyncMock(return_value={
+            "confirmationStatus": "confirmed", "err": None, "slot": 321,
+        })
+        apply_fill = AsyncMock(return_value=True)
+        with patch("sniper_live_lifecycle._apply_confirmed_fill", new=apply_fill):
+            from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
+            result = await reconcile_failed_signed_sell_orders(
+                request, signature_status_fetcher=status_fetcher,
+            )
+
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["confirmed"], 1)
+        self.assertEqual(result["applied"], 1)
+        transition = next(payload for path, payload in calls if path == "rpc/sniper_live_order_transition")
+        self.assertEqual(transition["p_status"], "confirmed")
+        self.assertEqual(transition["p_error_code"], "chain_reconciled_confirmed")
+        apply_fill.assert_awaited_once()
+
+    async def test_unconfirmed_failed_sell_is_never_promoted(self):
+        calls = []
+        signature = "1" * 88
+
+        async def request(method, path, payload=None):
+            calls.append((path, payload or {}))
+            if path == "rpc/sniper_live_failed_signed_sell_orders":
+                return [{
+                    "order_id": ORDER_ID, "telegram_id": 123456789,
+                    "mint": MINT, "signature": signature, "chain_slot": None,
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "publicKey": WALLET, "orderStatus": "failed",
+                    "signature": signature,
+                }
+            if path == "rpc/sniper_live_failed_sell_reconciliation_touch":
+                return None
+            raise AssertionError(path)
+
+        status_fetcher = AsyncMock(return_value=None)
+        transaction_fetcher = AsyncMock(return_value=None)
+        from sniper_live_lifecycle import reconcile_failed_signed_sell_orders
+        result = await reconcile_failed_signed_sell_orders(
+            request, signature_status_fetcher=status_fetcher,
+            transaction_fetcher=transaction_fetcher,
+        )
+
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["confirmed"], 0)
+        self.assertEqual(result["pending"], 1)
+        self.assertFalse(any(path == "rpc/sniper_live_order_transition" for path, _ in calls))
 
 
 class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
