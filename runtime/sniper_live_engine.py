@@ -2379,11 +2379,25 @@ async def process_live_exit_positions(
                         "POST", "rpc/sniper_live_exit_retry_allowed",
                         payload={"p_order_id": fresh_previous_exit, "p_cooldown_seconds": 300},
                     )
-                    if retry_allowed is not True and not await _verified_expired_unknown_sell_retry(
-                        supabase_request, fresh_previous_exit, mint
-                    ):
+                    if retry_allowed is True:
+                        # Unknown orders require the expired-blockhash proof path;
+                        # terminal FAILED orders require their own chain-status check.
+                        # The SQL gate authorizes an attempt but is never chain proof.
+                        retry_verified = await _verified_expired_unknown_sell_retry(
+                            supabase_request, fresh_previous_exit, mint
+                        )
+                        if not retry_verified:
+                            retry_verified = await _verified_retryable_exit_balance(
+                                supabase_request, fresh_previous_exit, mint,
+                                retry_gate_authorized=True,
+                            )
+                    else:
+                        retry_verified = await _verified_expired_unknown_sell_retry(
+                            supabase_request, fresh_previous_exit, mint
+                        )
+                    if not retry_verified:
                         log.info(
-                            "[Sniper] SELL retry gate held after lock mint=%s order=%s reason=%s",
+                            "[Sniper] SELL retry held by signature/balance verification mint=%s order=%s reason=%s",
                             mint, fresh_previous_exit, reason,
                         )
                         continue
