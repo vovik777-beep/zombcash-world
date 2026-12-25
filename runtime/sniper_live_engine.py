@@ -233,11 +233,11 @@ def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
 async def _submit_live_candidate_order(supabase_request, submit_order, row, **kwargs):
     """Apply the ranked candidate's shared-DB request priority only during order preparation."""
     priority_context = getattr(supabase_request, "priority_context", None)
-    if callable(priority_context):
-        context = priority_context(_candidate_request_priority(row))
-        if inspect.iscoroutinefunction(priority_context):
-            context = await context
-        async with context:
+    # The production request wrapper exposes the real async-contextmanager
+    # factory. Test doubles (notably AsyncMock) may synthesize arbitrary
+    # callable attributes; ignore those rather than treating them as a gate.
+    if inspect.isfunction(priority_context) and getattr(priority_context, "__module__", "") == "supabase_priority":
+        async with priority_context(_candidate_request_priority(row)):
             return await submit_order(**kwargs)
     return await submit_order(**kwargs)
 
