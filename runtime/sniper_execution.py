@@ -476,25 +476,33 @@ async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
     values = result.get("value") if isinstance(result, dict) else None
     if not isinstance(values, list):
         raise LiveExecutionError("solana_token_balance_response_invalid")
-    total = Decimal("0")
+    total_raw = 0
     decimals_seen = set()
     for account in values:
         try:
             info = account["account"]["data"]["parsed"]["info"]
             token_amount = info["tokenAmount"]
             if info.get("owner") != public_key or info.get("mint") != mint:
-                continue
-            decimals = int(token_amount["decimals"])
-            amount = Decimal(str(token_amount.get("uiAmountString", "")))
-            if not amount.is_finite() or amount < 0 or not 0 <= decimals <= 18:
-                raise ValueError("invalid_token_amount")
-            total += amount
+                raise ValueError("token_account_owner_or_mint_mismatch")
+            decimals = token_amount["decimals"]
+            if (not isinstance(decimals, int) or isinstance(decimals, bool)
+                    or not 0 <= decimals <= 18):
+                raise ValueError("invalid_token_decimals")
+            raw_text = token_amount["amount"]
+            if not isinstance(raw_text, str) or not re.fullmatch(r"[0-9]+", raw_text):
+                raise ValueError("invalid_raw_token_amount")
+            raw_amount = int(raw_text)
+            total_raw += raw_amount
             decimals_seen.add(decimals)
         except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
             raise LiveExecutionError("solana_token_balance_parse_failed") from exc
     if len(decimals_seen) > 1:
         raise LiveExecutionError("solana_token_decimals_mismatch")
-    return {"amount": str(total), "decimals": next(iter(decimals_seen), 0)}
+    decimals = next(iter(decimals_seen), 0)
+    # Use exact integer base units. uiAmount/uiAmountString may be rounded or
+    # absent for large balances and must never gate a live SELL.
+    total = Decimal(total_raw).scaleb(-decimals)
+    return {"amount": str(total), "rawAmount": str(total_raw), "decimals": decimals}
 
 
 

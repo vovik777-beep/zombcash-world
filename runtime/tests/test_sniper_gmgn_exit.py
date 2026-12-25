@@ -62,13 +62,13 @@ class GmgnExitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_staged_exit_target_quantity(row, Decimal("600"), 1), Decimal("200"))
 
     async def test_confirmed_partial_never_arms_recovery(self):
-        request = AsyncMock(side_effect=[True, {"publicKey": "wallet", "orderStatus": "confirmed"}])
+        request = AsyncMock(side_effect=[True, {"publicKey": "wallet", "orderStatus": "confirmed", "signature": None}])
         with patch("sniper_live_engine.get_wallet_token_balance", new_callable=AsyncMock) as balance:
             self.assertFalse(await _verified_retryable_exit_balance(request, "order", MINT))
             balance.assert_not_awaited()
 
     async def test_reconciled_failed_order_can_retry(self):
-        request = AsyncMock(side_effect=[True, {"publicKey": "wallet", "orderStatus": "failed"}])
+        request = AsyncMock(side_effect=[True, {"publicKey": "wallet", "orderStatus": "failed", "signature": None}])
         with patch("sniper_live_engine.get_wallet_token_balance", new=AsyncMock(return_value={"amount": "10"})):
             self.assertTrue(await _verified_retryable_exit_balance(request, "order", MINT))
 
