@@ -1848,7 +1848,7 @@ async def _expire_verified_stale_unknown_sells_for_mint(
                 expired_order_ids.append(order_id)
                 log.info(
                     "[Sniper] Expired unknown SELL cleared order=%s mint=%s age_s=%s signature_present=%s",
-                    order_id, mint, int(age_seconds), bool(signature),
+                    order_id, mint, int(age_seconds), bool(wallet.get("signature")),
                 )
         except (Exception, InvalidOperation) as exc:
             log.warning(
