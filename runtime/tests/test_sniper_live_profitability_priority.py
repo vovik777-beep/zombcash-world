@@ -80,6 +80,22 @@ class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
         self.assertNotEqual(_candidate_request_priority(gecko_only, NOW), "buy_top")
         self.assertNotEqual(_candidate_request_priority(cto_only, NOW), "buy_top")
 
+    def test_underperforming_pump_candidate_is_demoted_below_regular_buy(self):
+        weak = {
+            "_candidate_feed": "sniper_first_launch_event_candidates",
+            "execution_route": "pump",
+            "source_keys": ["launch:pumpdev", "trade:shrine"],
+            "entry_at": NOW.isoformat(),
+        }
+        stronger = {
+            "_candidate_feed": "sniper_live_entry_candidates_mux_v2",
+            "execution_route": "jupiter",
+            "source_keys": ["gmgn_cto"],
+            "entry_at": NOW.isoformat(),
+        }
+        self.assertEqual(_candidate_request_priority(weak, NOW), "buy_low")
+        self.assertEqual(_candidate_request_priority(stronger, NOW), "buy")
+
     def test_duplicate_gmgn_event_tags_collapse_to_one_family(self):
         one = {"source_keys": ["gmgn_signal"]}
         many = {"source_keys": ["gmgn_signal", "gmgn_dev_burn", "gmgn_volume_burst", "telegram:gmgn"]}
