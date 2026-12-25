@@ -2458,9 +2458,19 @@ async def process_live_exit_positions(
                             )
                             retry_verified = confirmed_balance is not None and confirmed_balance > 0
                     else:
-                        retry_verified = await _verified_expired_unknown_sell_retry(
+                        # The generic retry gate can be false for a confirmed
+                        # fill (for example while its accounting marker is being
+                        # refreshed). A confirmed SELL is not an unknown order:
+                        # independently prove its signature, fill row and exact
+                        # post-SELL wallet balance before allowing continuation.
+                        confirmed_balance = await _verified_confirmed_sell_wallet_balance(
                             supabase_request, fresh_previous_exit, mint
                         )
+                        retry_verified = confirmed_balance is not None and confirmed_balance > 0
+                        if not retry_verified:
+                            retry_verified = await _verified_expired_unknown_sell_retry(
+                                supabase_request, fresh_previous_exit, mint
+                            )
                     if not retry_verified:
                         log.info(
                             "[Sniper] SELL retry held by signature/balance verification mint=%s order=%s reason=%s",
