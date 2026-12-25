@@ -5,6 +5,7 @@ import unittest
 from sniper_live_engine import (
     _candidate_profitability_priority,
     _candidate_request_priority,
+    _candidate_priority_sort_key,
     _select_live_entry_candidates,
     _source_profitability_priority,
 )
@@ -79,6 +80,14 @@ class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
         self.assertEqual(_candidate_request_priority(exact, NOW), "buy_top")
         self.assertNotEqual(_candidate_request_priority(gecko_only, NOW), "buy_top")
         self.assertNotEqual(_candidate_request_priority(cto_only, NOW), "buy_top")
+        self.assertGreater(
+            _candidate_priority_sort_key(exact, NOW),
+            _candidate_priority_sort_key(gecko_only, NOW),
+        )
+        self.assertGreater(
+            _candidate_priority_sort_key(exact, NOW),
+            _candidate_priority_sort_key(cto_only, NOW),
+        )
 
     def test_underperforming_pump_candidate_is_demoted_below_regular_buy(self):
         weak = {
@@ -125,6 +134,8 @@ class LiveCandidateProfitabilityMigrationTests(unittest.TestCase):
             / "20261225191000_live_candidate_profitability_queue.sql"
         ).read_text(encoding="utf-8")
         self.assertIn("ORDER BY m.route_priority DESC,", migration)
+        self.assertIn("pg_catalog.substr", migration)
+        self.assertNotIn("substring(", migration)
         self.assertIn("ORDER BY m.ordinality,m.entry_at DESC,m.mint", migration)
         self.assertIn("LIMIT 100;", migration)
         self.assertIn("refusing unsafe rewrite", migration)

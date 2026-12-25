@@ -226,6 +226,11 @@ def _candidate_profitability_priority(row: dict, now: datetime | None = None) ->
     return 0.60 * route_score + 0.80 * source_score + 1.25 * current_signal_score + freshness_score
 
 
+def _candidate_priority_sort_key(row: dict, now: datetime | None = None) -> tuple[bool, float]:
+    """The exact GeckoTerminal + GMGN CTO pair alone sorts ahead of other candidates."""
+    return (_is_gecko_gmgn_cto_combo(row), _candidate_profitability_priority(row, now))
+
+
 def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
     """Only the exact GeckoTerminal + GMGN CTO pair gets elevated BUY priority."""
     if _is_gecko_gmgn_cto_combo(row):
@@ -249,7 +254,7 @@ def _select_live_entry_candidates(rows: list, limit: int) -> list[dict]:
     """Stable profitability-first ordering before the batch limit is applied."""
     now = datetime.now(timezone.utc)
     valid = [row for row in rows if isinstance(row, dict)]
-    ranked = sorted(valid, key=lambda row: _candidate_profitability_priority(row, now), reverse=True)
+    ranked = sorted(valid, key=lambda row: _candidate_priority_sort_key(row, now), reverse=True)
     return ranked[:max(1, min(int(limit), 50))]
 
 
@@ -3188,7 +3193,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             # batch now compete in profitability order instead of arrival order.
             ranking_now = datetime.now(timezone.utc)
             matched.sort(
-                key=lambda item: _candidate_profitability_priority(item[0], ranking_now),
+                key=lambda item: _candidate_priority_sort_key(item[0], ranking_now),
                 reverse=True,
             )
             for row, queued_at_ms in matched:
@@ -3349,7 +3354,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             ranking_now = datetime.now(timezone.utc)
                             rows = sorted(
                                 (r for r in rows if isinstance(r, dict)),
-                                key=lambda row: _candidate_profitability_priority(row, ranking_now),
+                                key=lambda row: _candidate_priority_sort_key(row, ranking_now),
                                 reverse=True,
                             )
                             # Observational Bitquery metrics only; never used by the entry scheduler.
@@ -3371,7 +3376,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             eligible_dex = []
                             for candidate in sorted(
                                 dex_rows + boost_rows,
-                                key=lambda row: _candidate_profitability_priority(row, ranking_now),
+                                key=lambda row: _candidate_priority_sort_key(row, ranking_now),
                                 reverse=True,
                             ):
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
