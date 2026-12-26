@@ -51,6 +51,14 @@ class ShredStreamHealthTests(unittest.TestCase):
         self.assertEqual(state["preLaunchShredEventsReceived"], 1)
         self.assertEqual(output.qsize(), 1)
 
+    def test_shredstream_reconnect_backoff_is_bounded(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "pre_launch_shredstream.py").read_text(encoding="utf-8")
+        self.assertIn("RECONNECT_BASE_SECONDS = 1.0", source)
+        self.assertIn("RECONNECT_MAX_SECONDS = 30.0", source)
+        self.assertIn("next_reconnect_at = time.monotonic() + reconnect_backoff_seconds", source)
+        self.assertIn("min(\n                        RECONNECT_MAX_SECONDS, reconnect_backoff_seconds * 2", source)
+
     def test_shredstream_dedup_cache_has_hard_memory_cap(self):
         from pathlib import Path
         source = (Path(__file__).parents[1] / "pre_launch_shredstream.py").read_text(encoding="utf-8")
