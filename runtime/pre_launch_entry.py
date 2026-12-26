@@ -23,39 +23,53 @@ PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS = 4.0
 _PRE_LAUNCH_SUPABASE_GATES = weakref.WeakKeyDictionary()
 
 
-def pre_launch_supabase_request(request):
-    """Wrap Pre-Launch DB calls in one bounded per-event-loop admission slot."""
+def pre_launch_supabase_request(request, *, priority: str = "background"):
+    """Bound Pre-Launch DB calls; keep confirmation and BUY in separate lanes."""
     if not callable(request):
         raise TypeError("pre_launch_supabase_request_requires_callable")
-    if getattr(request, "_pre_launch_gated", False) is True:
+    if priority not in {"background", "buy"}:
+        raise ValueError("pre_launch_supabase_priority_invalid")
+    if getattr(request, "_pre_launch_gated_priority", None) == priority:
         return request
+    base_request = getattr(request, "_pre_launch_base_request", request)
     loop = asyncio.get_running_loop()
-    gate = _PRE_LAUNCH_SUPABASE_GATES.get(loop)
+    gates = _PRE_LAUNCH_SUPABASE_GATES.get(loop)
+    if gates is None:
+        gates = {}
+        _PRE_LAUNCH_SUPABASE_GATES[loop] = gates
+    gate = gates.get(priority)
     if gate is None:
         gate = asyncio.Semaphore(1)
-        _PRE_LAUNCH_SUPABASE_GATES[loop] = gate
+        gates[priority] = gate
 
     async def wrapped(method, path, payload=None):
-        try:
-            await asyncio.wait_for(
-                gate.acquire(),
-                timeout=PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS,
-            )
-        except asyncio.TimeoutError as exc:
-            raise RuntimeError("pre_launch_supabase_budget_busy") from exc
+        from supabase_priority import _current_priority
+
+        priority_token = _current_priority.set(priority)
         try:
             try:
-                return await asyncio.wait_for(
-                    request(method, path, payload=payload),
-                    timeout=PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS,
+                await asyncio.wait_for(
+                    gate.acquire(),
+                    timeout=PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError as exc:
-                raise RuntimeError("pre_launch_supabase_timeout") from exc
+                raise RuntimeError("pre_launch_supabase_budget_busy") from exc
+            try:
+                try:
+                    return await asyncio.wait_for(
+                        base_request(method, path, payload=payload),
+                        timeout=PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise RuntimeError("pre_launch_supabase_timeout") from exc
+            finally:
+                gate.release()
         finally:
-            gate.release()
+            _current_priority.reset(priority_token)
 
-    wrapped.db_available = getattr(request, "db_available", lambda: True)
-    wrapped._pre_launch_gated = True
+    wrapped.db_available = getattr(base_request, "db_available", lambda: True)
+    wrapped._pre_launch_gated_priority = priority
+    wrapped._pre_launch_base_request = base_request
     return wrapped
 
 
