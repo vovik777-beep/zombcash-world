@@ -20,6 +20,7 @@ from sniper_execution import fetch_confirmed_transaction, fetch_signature_status
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
 QUEUE_MAXSIZE = 256
 DEDUP_TTL_SECONDS = 900
+DEDUP_MAXSIZE = 4096
 
 def pump_curve_execution_ready(state: Any, expected_curve: str = "") -> bool:
     """Fail closed unless the confirmed mint has a live, incomplete Pump curve."""
@@ -337,6 +338,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 if key in seen:
                     continue
                 seen[key] = now
+                while len(seen) > DEDUP_MAXSIZE:
+                    seen.pop(next(iter(seen)), None)
                 envelope = {
                     "create": create,
                     "received_at_ms": received_ms,
