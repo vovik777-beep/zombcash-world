@@ -795,6 +795,7 @@ async def process_live_entry_candidates(
                 "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
                 "boost_listing_entry_not_authorized", "boost_listing_candidate_not_currently_authorized",
                 "boost_listing_amount_mismatch", "boost_listing_invalid_order_request",
+                "invalid_live_order_request", "live_order_idempotency_conflict",
                 "live_order_exceeds_max_trade", "active_managed_wallet_required",
                 "live_position_already_open", "live_buy_already_pending_or_unreconciled",
                 "repeat_buy_not_allowed_after_loss_or_unknown",
