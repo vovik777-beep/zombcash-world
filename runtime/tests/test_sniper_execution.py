@@ -1477,3 +1477,73 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             with self.assertRaisesRegex(execution.LiveExecutionError, "absence_quorum_not_met"):
                 await execution._solana_rpc_call("getTransaction", ["sig", {"commitment": "confirmed"}])
+
+
+class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pre_launch_rpc_calls_are_serialized(self):
+        import sniper_execution as execution
+        active = 0
+        maximum = 0
+
+        async def fake_rpc(method, params):
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return method
+
+        with patch.object(execution, "_solana_rpc_call_impl", new=fake_rpc):
+            results = await asyncio.gather(*[
+                execution._solana_rpc_call("getAccountInfo", [str(index)], pre_launch=True)
+                for index in range(4)
+            ])
+        self.assertEqual(maximum, 1)
+        self.assertEqual(results, ["getAccountInfo"] * 4)
+
+    async def test_non_pre_launch_rpc_calls_are_not_throttled_by_pre_launch_gate(self):
+        import sniper_execution as execution
+        active = 0
+        maximum = 0
+
+        async def fake_rpc(method, params):
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return method
+
+        with patch.object(execution, "_solana_rpc_call_impl", new=fake_rpc):
+            await asyncio.gather(
+                execution._solana_rpc_call("getAccountInfo", ["a"]),
+                execution._solana_rpc_call("getAccountInfo", ["b"]),
+            )
+        self.assertEqual(maximum, 2)
+
+    async def test_pre_launch_rpc_fails_fast_when_admission_slot_is_busy(self):
+        import sniper_execution as execution
+        loop = asyncio.get_running_loop()
+        gate = execution._PRE_LAUNCH_RPC_SEMAPHORES.get(loop)
+        if gate is None:
+            gate = asyncio.Semaphore(1)
+            execution._PRE_LAUNCH_RPC_SEMAPHORES[loop] = gate
+        await gate.acquire()
+        try:
+            with patch.object(execution, "PRE_LAUNCH_RPC_ADMISSION_TIMEOUT_SECONDS", 0.001):
+                with self.assertRaisesRegex(execution.LiveExecutionError, "pre_launch_rpc_budget_busy"):
+                    await execution._solana_rpc_call("getAccountInfo", ["busy"], pre_launch=True)
+        finally:
+            gate.release()
+
+    async def test_pre_launch_rpc_total_timeout_is_bounded(self):
+        import sniper_execution as execution
+
+        async def slow_rpc(method, params):
+            await asyncio.sleep(0.1)
+            return True
+
+        with patch.object(execution, "_solana_rpc_call_impl", new=slow_rpc), \
+             patch.object(execution, "PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS", 0.001):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "pre_launch_rpc_timeout"):
+                await execution._solana_rpc_call("getAccountInfo", ["slow"], pre_launch=True)
