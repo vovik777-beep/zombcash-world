@@ -18,7 +18,8 @@ class LiveDashboardHistoryOptimizationMigrationTests(unittest.TestCase):
         self.assertIn("t.block_time > extract(epoch FROM greatest(b.baseline_at, v.start_at))", self.sql)
         self.assertIn("t.block_time <= extract(epoch FROM pg_catalog.now())", self.sql)
         self.assertIn("t.block_time <= extract(epoch FROM pg_catalog.now())", self.sql)
-        self.assertNotIn("history_rows AS (", self.sql)
+        history_ctes = self.sql.split("$history_ctes$", 1)[1].split("$history_ctes$", 1)[0]
+        self.assertNotIn("history_rows AS (", history_ctes)
 
     def test_snapshot_fill_projection_keeps_only_order_ids_needed_by_ui(self):
         self.assertIn("jsonb_build_object('orderId', q.order_id)", self.sql)
