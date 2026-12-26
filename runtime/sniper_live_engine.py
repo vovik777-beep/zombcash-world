@@ -2462,6 +2462,7 @@ async def process_live_exit_positions(
     # One bounded batch query per sweep, only for positions whose idle timer is due.
     momentum_by_mint = {}
     momentum_mints = []
+    momentum_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     for candidate in rows if isinstance(rows, list) else []:
         if not isinstance(candidate, dict):
             continue
@@ -2471,8 +2472,8 @@ async def process_live_exit_positions(
         try:
             idle_seconds = int(candidate.get("idle_exit_seconds") or 0)
             moved_at = _parse_datetime(candidate.get("last_movement_at")) or _parse_datetime(candidate.get("opened_at"))
-            if idle_seconds > 0 and moved_at and current_time := (now or datetime.now(timezone.utc)).astimezone(timezone.utc):
-                if current_time >= moved_at + timedelta(seconds=idle_seconds):
+            if idle_seconds > 0 and moved_at:
+                if momentum_now >= moved_at + timedelta(seconds=idle_seconds):
                     momentum_mints.append(candidate_mint)
         except (TypeError, ValueError, OverflowError):
             continue
