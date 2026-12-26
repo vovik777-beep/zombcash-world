@@ -1186,6 +1186,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 "p_attribution": attribution,
             },
         )
+        if isinstance(result, dict) and result.get("ok") is False and result.get("reason") in {
+            "stale_over_15s", "invalid_received_at",
+        }:
+            FEED_STATE["preLaunchFreeFeedRejected"] = int(FEED_STATE.get("preLaunchFreeFeedRejected", 0)) + 1
+            FEED_STATE["preLaunchFreeFeedLastRejectReason"] = str(result.get("reason"))
+            return True
         if not isinstance(result, dict) or result.get("ok") is not True:
             FEED_STATE["preLaunchFreeFeedPersistErrors"] = int(FEED_STATE.get("preLaunchFreeFeedPersistErrors", 0)) + 1
             raise RuntimeError("pre_launch_free_feed_persist_failed")
