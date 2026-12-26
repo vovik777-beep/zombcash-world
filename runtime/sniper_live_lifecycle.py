@@ -1421,18 +1421,27 @@ async def submit_live_order(
 
     requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
     try:
-        result = await executor(
-            public_key=str(wallet["publicKey"]),
-            secret_key_base58=secret,
-            mint=mint,
-            side=side,
-            amount=numeric_amount,
-            max_slippage_bps=max_slippage_bps,
-            priority_fee_sol=float(execution_fee),
-            pool=requested_execution_pool,
-            **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
-            **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy) else {}),
-        )
+        executor_kwargs = {
+            "public_key": str(wallet["publicKey"]),
+            "secret_key_base58": secret,
+            "mint": mint,
+            "side": side,
+            "amount": numeric_amount,
+            "max_slippage_bps": max_slippage_bps,
+            "priority_fee_sol": float(execution_fee),
+            "pool": requested_execution_pool,
+        }
+        if dex_buy:
+            executor_kwargs["entry_reference_price_sol"] = entry_reference_price_sol
+        if boost_listing_buy or zombcash_direct_buy:
+            executor_kwargs["require_reference_price"] = False
+        if pre_launch_entry and executor is execute_pumpportal_local_trade:
+            executor_kwargs.update({
+                "pre_launch": True,
+                "pre_launch_received_at_ms": pre_launch_received_at_ms,
+                "pre_launch_guard": pre_launch_vertical_guard,
+            })
+        result = await executor(**executor_kwargs)
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
         log.warning(
