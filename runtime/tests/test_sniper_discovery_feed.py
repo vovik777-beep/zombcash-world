@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events
+from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _DISCOVERY_INGEST_RECENT
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -17,6 +17,55 @@ def test_remember_stamps_each_source_observation_independently():
     assert observed_at.tzinfo is not None
     assert observed_at.utcoffset() == timezone.utc.utcoffset(observed_at)
     assert detail["amount"] == 10
+
+
+def test_remember_keeps_observed_at_stable_for_identical_payload():
+    bucket = {}
+    mint = "So11111111111111111111111111111111111111112"
+
+    _remember(bucket, mint, "dex_latest_boost", {"amount": 10})
+    first = bucket[mint]["details"]["dex_latest_boost"]["observed_at"]
+    _remember(bucket, mint, "dex_latest_boost", {"amount": 10})
+
+    assert bucket[mint]["details"]["dex_latest_boost"]["observed_at"] == first
+
+
+def test_discovery_ingest_serializes_and_dedupes_overlapping_batches():
+    async def run():
+        _DISCOVERY_INGEST_RECENT.clear()
+        calls = []
+
+        async def request(method, path, payload=None):
+            calls.append(payload["p_rows"])
+            await asyncio.sleep(0.02)
+            return len(payload["p_rows"])
+
+        row = {
+            "mint": "So11111111111111111111111111111111111111112",
+            "source_keys": ["gmgn_cto"],
+            "source_details": {"gmgn_cto": {"event_id": "evt-1", "observed_at": "2026-12-27T12:00:00+00:00"}},
+            "liquidity_usd": 12000,
+            "market_observed_fields": ["liquidity_usd"],
+        }
+        first, second = await asyncio.gather(
+            _persist_discovery_batch(request, [row]),
+            _persist_discovery_batch(request, [row]),
+        )
+        assert sorted((first, second)) == [0, 1]
+        assert len(calls) == 1
+
+        changed = {
+            **row,
+            "source_keys": ["gmgn_cto", "geckoterminal_new_pools"],
+            "source_details": {
+                **row["source_details"],
+                "geckoterminal_new_pools": {"pool": "pool-1", "observed_at": "2026-12-27T12:00:01+00:00"},
+            },
+        }
+        assert await _persist_discovery_batch(request, [changed]) == 1
+        assert len(calls) == 2
+
+    asyncio.run(run())
 
 
 def test_remember_does_not_replace_newer_telegram_message_with_older_one():
