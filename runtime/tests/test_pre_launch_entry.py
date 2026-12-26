@@ -59,6 +59,30 @@ class PreLaunchEntryTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_pre_launch_buy_db_lane_bypasses_background_confirmation_lane(self):
+        async def run():
+            from supabase_priority import _current_priority
+            background_entered = asyncio.Event()
+            release_background = asyncio.Event()
+
+            async def request(method, path, payload=None):
+                if path == "background":
+                    background_entered.set()
+                    await release_background.wait()
+                return _current_priority.get()
+
+            background = pre_launch_supabase_request(request, priority="background")
+            buy = pre_launch_supabase_request(request, priority="buy")
+            background_task = asyncio.create_task(background("POST", "background"))
+            await asyncio.wait_for(background_entered.wait(), 0.1)
+            buy_priority = await asyncio.wait_for(buy("POST", "buy"), 0.1)
+            release_background.set()
+            background_priority = await background_task
+            self.assertEqual(buy_priority, "buy")
+            self.assertEqual(background_priority, "background")
+
+        asyncio.run(run())
+
     def test_pre_launch_supabase_gate_does_not_block_sell_request(self):
         async def run():
             entered = asyncio.Event()
@@ -113,7 +137,7 @@ class PreLaunchEntryTests(unittest.TestCase):
 
             wrapped = pre_launch_supabase_request(request)
             loop = asyncio.get_running_loop()
-            gate = policy._PRE_LAUNCH_SUPABASE_GATES[loop]
+            gate = policy._PRE_LAUNCH_SUPABASE_GATES[loop]["background"]
             await gate.acquire()
             try:
                 with patch.object(policy, "PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS", 0.001):
