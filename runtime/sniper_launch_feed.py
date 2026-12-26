@@ -20,7 +20,7 @@ from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
 from pre_launch_entry import PreLaunchCreate, build_source_attribution
-from shrine_trade_feed import ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
+from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
 
@@ -749,12 +749,12 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
-    shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(2)]
+    shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(SHRINE_SOCKET_SHARDS)]
     # Dedicated high-priority DEX queue: DEX signals must not be dropped behind
     # a burst of Pump launch notifications.
-    shrine_dex_mint_queues = [asyncio.Queue(maxsize=100) for _ in range(2)]
-    shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(2)]
-    shrine_feed_states = [{}, {}]
+    shrine_dex_mint_queues = [asyncio.Queue(maxsize=100) for _ in range(SHRINE_SOCKET_SHARDS)]
+    shrine_paper_mint_queues = [asyncio.Queue(maxsize=40) for _ in range(SHRINE_SOCKET_SHARDS)]
+    shrine_feed_states = [{} for _ in range(SHRINE_SOCKET_SHARDS)]
     shrine_metadata_gate = ShrineMetadataGate()
     active_launch_ws = None
     active_pumpdev_ws = None
@@ -788,7 +788,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 if not capture.enabled:
                     continue
                 now_ms = int(time.time() * 1000)
-                items = [item for item in items if now_ms - int(item["trade"]["eventAt"]) <= 25_000]
+                items = [item for item in items if -5_000 <= now_ms - int(item["trade"]["eventAt"]) <= 35_000]
                 if not items:
                     continue
                 response = await supabase_request(
