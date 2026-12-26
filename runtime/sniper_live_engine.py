@@ -3157,14 +3157,11 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                 first_buy_at_by_mint[event_mint] = min(
                     first_buy_at_by_mint.get(event_mint, event_at_ms), event_at_ms
                 )
-            if first_buy_at_by_mint:
-                window_deadline_ms = max(first_buy_at_by_mint.values()) + 3000
-                remaining_ms = window_deadline_ms - int(time.time() * 1000)
-                if remaining_ms > 0:
-                    await asyncio.sleep(remaining_ms / 1000.0)
-
             # Re-evaluate once per mint using its latest observed BUY event.
             # The database query reads the complete persisted three-second window.
+            # Do not wait for the latest mint in the whole batch: each mint's
+            # three-second window closes independently, otherwise later launches
+            # add up to another three seconds of avoidable latency to earlier ones.
             latest_event_by_mint = {}
             for (event_mint, _event_signature), payload in events_by_key.items():
                 previous = latest_event_by_mint.get(event_mint)
@@ -3173,7 +3170,19 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
 
             matched = []
             rpc_no_candidate_events = 0
-            for mint, (event, source, queued_at_ms, launch_source) in latest_event_by_mint.items():
+            ordered_mints = sorted(
+                latest_event_by_mint.items(),
+                key=lambda item: first_buy_at_by_mint.get(
+                    item[0], int(item[1][0].get("eventAt") or 0)
+                ),
+            )
+            for mint, (event, source, queued_at_ms, launch_source) in ordered_mints:
+                first_buy_at = first_buy_at_by_mint.get(mint)
+                if first_buy_at is not None:
+                    window_deadline_ms = first_buy_at + 3000
+                    remaining_ms = window_deadline_ms - int(time.time() * 1000)
+                    if remaining_ms > 0:
+                        await asyncio.sleep(remaining_ms / 1000.0)
                 signature = str(event.get("signature") or "")
                 if launch_enabled is not None and not launch_enabled.is_set():
                     break
