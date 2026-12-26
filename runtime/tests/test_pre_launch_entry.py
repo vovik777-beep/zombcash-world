@@ -8,6 +8,7 @@ from pre_launch_entry import (
     build_source_attribution,
     parse_pre_launch_create,
     pre_launch_enabled,
+    pre_launch_event_is_fresh,
     technical_execution_ready,
 )
 
@@ -21,6 +22,16 @@ def event(kind="PumpFunCreate", mint="Mint111", signature="sig-create", slot=123
 
 
 class PreLaunchEntryTests(unittest.TestCase):
+    def test_received_at_freshness_uses_15s_age_and_10s_future_skew(self):
+        now_ms = 1_800_000_000_000
+        self.assertTrue(pre_launch_event_is_fresh(now_ms, now_ms=now_ms))
+        self.assertTrue(pre_launch_event_is_fresh(now_ms - 15_000, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(now_ms - 15_001, now_ms=now_ms))
+        self.assertTrue(pre_launch_event_is_fresh(now_ms + 10_000, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(now_ms + 10_001, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(None, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(True, now_ms=now_ms))
+
     def test_switch_is_fail_closed(self):
         self.assertFalse(pre_launch_enabled({}))
         self.assertFalse(pre_launch_enabled({"pre_launch_entry": {"enabled": 1}}))
