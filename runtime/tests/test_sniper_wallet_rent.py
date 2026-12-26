@@ -224,7 +224,7 @@ class WalletRentFlowTests(unittest.IsolatedAsyncioTestCase):
                      "20261226170000_remove_wallet_rent_eligible_mint_limit.sql")
         sql = migration.read_text(encoding="utf-8")
         self.assertIn("array_agg(mint)", sql)
-        self.assertNotRegex(sql, r"ORDER BY p\\.mint\\s+LIMIT\\s+5000")
+        self.assertNotRegex(sql, r"ORDER BY p\.mint\s+LIMIT\s+5000")
         # Preserve every existing eligibility exclusion in the RPC.
         self.assertIn("a.status IN ('watching','buy_pending','open','sell_pending','parked')", sql)
         self.assertIn("o.status IN ('prepared','broadcasting','submitted','unknown')", sql)
