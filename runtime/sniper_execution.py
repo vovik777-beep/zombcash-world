@@ -15,6 +15,7 @@ import os
 import re
 import time
 import threading
+import weakref
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
@@ -347,7 +348,7 @@ def _rpc_diagnostic_fields(http_status, data):
     return reason, rpc_code
 
 
-async def _solana_rpc_call(method: str, params: list) -> Any:
+async def _solana_rpc_call_impl(method: str, params: list) -> Any:
     """Read through PublicNode first; use Helius credits only when needed.
 
     Null transaction lookups and empty signature histories remain inconclusive.
@@ -436,10 +437,52 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     raise LiveExecutionError("solana_rpc_request_inconclusive")
 
 
-async def fetch_signature_status(signature: str) -> dict | None:
+
+PRE_LAUNCH_RPC_ADMISSION_TIMEOUT_SECONDS = 0.25
+PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS = 8.0
+_PRE_LAUNCH_RPC_SEMAPHORES = weakref.WeakKeyDictionary()
+
+
+async def _solana_rpc_call(method: str, params: list, *, pre_launch: bool = False) -> Any:
+    """Bound Pre-Launch reads to one in-flight request without throttling other strategies."""
+    if not pre_launch:
+        return await _solana_rpc_call_impl(method, params)
+
+    loop = asyncio.get_running_loop()
+    gate = _PRE_LAUNCH_RPC_SEMAPHORES.get(loop)
+    if gate is None:
+        gate = asyncio.Semaphore(1)
+        _PRE_LAUNCH_RPC_SEMAPHORES[loop] = gate
+    try:
+        await asyncio.wait_for(
+            gate.acquire(),
+            timeout=PRE_LAUNCH_RPC_ADMISSION_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError as exc:
+        log.warning("[Sniper][PreLaunch] RPC admission busy method=%s", method)
+        raise LiveExecutionError("pre_launch_rpc_budget_busy") from exc
+    try:
+        try:
+            return await asyncio.wait_for(
+                _solana_rpc_call_impl(method, params),
+                timeout=PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError as exc:
+            log.warning("[Sniper][PreLaunch] RPC call timed out method=%s", method)
+            raise LiveExecutionError("pre_launch_rpc_timeout") from exc
+    finally:
+        gate.release()
+
+
+async def fetch_signature_status(signature: str, *, pre_launch: bool = False) -> dict | None:
     if not isinstance(signature, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         return None
-    result = await _solana_rpc_call("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
+    if pre_launch:
+        result = await _solana_rpc_call(
+            "getSignatureStatuses", [[signature], {"searchTransactionHistory": True}], pre_launch=True
+        )
+    else:
+        result = await _solana_rpc_call("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
     values = result.get("value") if isinstance(result, dict) else None
     if not isinstance(values, list) or not values or not isinstance(values[0], dict):
         return None
@@ -569,27 +612,40 @@ async def fetch_wallet_signatures_since(public_key: str, since_timestamp: int, *
     )
     return result["signatures"]
 
-async def fetch_confirmed_transaction(signature: str, attempts: int = 3) -> dict | None:
+async def fetch_confirmed_transaction(
+    signature: str, attempts: int = 3, *, pre_launch: bool = False
+) -> dict | None:
     if not isinstance(signature, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         return None
     attempts = max(1, min(int(attempts), 6))
-    for attempt in range(attempts):
-        try:
-            result = await _solana_rpc_call(
-                "getTransaction",
-                [signature, {
+
+    async def lookup():
+        for attempt in range(attempts):
+            try:
+                params = [signature, {
                     "encoding": "json",
                     "commitment": "confirmed",
                     "maxSupportedTransactionVersion": 1,
-                }],
-            )
-            if isinstance(result, dict) and isinstance(result.get("meta"), dict):
-                return result
-        except Exception as exc:
-            log.warning("Confirmed transaction lookup inconclusive (%s)", type(exc).__name__)
-        if attempt < attempts - 1:
-            await asyncio.sleep(0.5)
-    return None
+                }]
+                if pre_launch:
+                    result = await _solana_rpc_call("getTransaction", params, pre_launch=True)
+                else:
+                    result = await _solana_rpc_call("getTransaction", params)
+                if isinstance(result, dict) and isinstance(result.get("meta"), dict):
+                    return result
+            except Exception as exc:
+                log.warning("Confirmed transaction lookup inconclusive (%s)", type(exc).__name__)
+            if attempt < attempts - 1:
+                await asyncio.sleep(0.5)
+        return None
+
+    if pre_launch:
+        try:
+            return await asyncio.wait_for(lookup(), timeout=PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            log.warning("[Sniper][PreLaunch] confirmed transaction lookup exceeded total budget")
+            return None
+    return await lookup()
 
 
 def live_execution_ready() -> bool:
@@ -2154,7 +2210,7 @@ PUMP_PROGRAM_ID = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6
 WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 
-async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> dict | None:
+async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False, pre_launch: bool = False) -> dict | None:
     """Read the live Pump bonding-curve reserves needed to bound safe SELL size."""
     now = time.monotonic()
     with _PUMP_CURVE_STATE_CACHE_LOCK:
@@ -2165,10 +2221,17 @@ async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> di
         curve, _ = Pubkey.find_program_address(
             [b"bonding-curve", bytes(Pubkey.from_string(mint))], PUMP_PROGRAM_ID
         )
-        response = await _solana_rpc_call(
-            "getAccountInfo",
-            [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
-        )
+        if pre_launch:
+            response = await _solana_rpc_call(
+                "getAccountInfo",
+                [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
+                pre_launch=True,
+            )
+        else:
+            response = await _solana_rpc_call(
+                "getAccountInfo",
+                [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
+            )
         value = response.get("value") if isinstance(response, dict) else None
         if not isinstance(value, dict):
             log.info("Pump curve reserve lookup returned no account mint=%s", mint)
@@ -2210,7 +2273,7 @@ async def _get_pump_curve_state(mint: str, *, force_refresh: bool = False) -> di
 
 
 
-async def _get_pump_curve_mayhem_status(mint: str) -> bool | None:
+async def _get_pump_curve_mayhem_status(mint: str, *, pre_launch: bool = False) -> bool | None:
     """Return False for a definitively absent Pump curve, its on-chain Mayhem flag,
     or None when the RPC/account layout cannot be verified.
     """
@@ -2218,10 +2281,17 @@ async def _get_pump_curve_mayhem_status(mint: str) -> bool | None:
         curve, _ = Pubkey.find_program_address(
             [b"bonding-curve", bytes(Pubkey.from_string(mint))], PUMP_PROGRAM_ID
         )
-        response = await _solana_rpc_call(
-            "getAccountInfo",
-            [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
-        )
+        if pre_launch:
+            response = await _solana_rpc_call(
+                "getAccountInfo",
+                [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
+                pre_launch=True,
+            )
+        else:
+            response = await _solana_rpc_call(
+                "getAccountInfo",
+                [str(curve), {"encoding": "base64", "commitment": "confirmed"}],
+            )
         if not isinstance(response, dict) or "value" not in response:
             return None
         value = response.get("value")
