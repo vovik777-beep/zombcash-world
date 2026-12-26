@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from solders.pubkey import Pubkey
 from solders.keypair import Keypair
+from sniper_wallet_withdrawal import TOKEN_PROGRAM
 from sniper_rent_reclaim import (
     WALLET, _verified_account, _instructions, _verify_approved, _process_new, _reconcile, ReclaimRejected,
     TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM,
