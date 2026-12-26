@@ -135,6 +135,7 @@ def _cooldown_pre_launch_provider(name, status=None, body=None, retry_after=None
     now = time.monotonic()
     previous = _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL.get(name, 0)
     _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL[name] = max(previous, now + delay)
+    increment("rpc_provider_cooldowns")
     if previous <= now:
         log.warning("[Sniper][PreLaunch] RPC provider cooling down provider=%s http=%s seconds=%.0f", name, status, delay)
 
@@ -340,12 +341,17 @@ async def _simulate_signed_rpc(session, payload, rpc_url, *, pre_launch=False):
                 session, url, headers, payload, deadline=1.7)
         except Exception:
             if pre_launch:
+                observe_ms("rpc_simulation_provider_request", (time.monotonic() - provider_started) * 1000)
+                increment("rpc_simulation_provider_errors")
                 _cooldown_pre_launch_provider(name)
             else:
                 _cooldown_provider(name)
             continue
+        if pre_launch:
+            observe_ms("rpc_simulation_provider_request", (time.monotonic() - provider_started) * 1000)
         if _rpc_outage(status, body):
             if pre_launch:
+                increment("rpc_simulation_provider_errors")
                 _cooldown_pre_launch_provider(name, status, body, retry_after)
             else:
                 _cooldown_provider(name, status, body, retry_after)
