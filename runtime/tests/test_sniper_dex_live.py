@@ -275,7 +275,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         reverse.assert_awaited_once()
         cost_guard.assert_awaited_once()
         self.assertEqual(cost_guard.call_args.kwargs["amount"],.02)
-        self.assertEqual(reverse.call_args.kwargs["min_tokens_raw"],1940000000)
+        self.assertEqual(reverse.call_args.kwargs["quoted_tokens_raw"],2000000000)
 
     async def test_unauthorized_dex_buy_never_reaches_pump_or_executor(self):
         import uuid
