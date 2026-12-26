@@ -899,6 +899,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
     base_supabase_request = supabase_request
     supabase_request = pre_launch_supabase_request(base_supabase_request, priority="background")
     buy_supabase_request = pre_launch_supabase_request(base_supabase_request, priority="buy")
+    set_gauge("entry_worker_active", 1)
     while True:
         try:
             source_settings = await settings_loader()
@@ -916,6 +917,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 "POST", "rpc/sniper_pre_launch_ready_targets_v2",
                 payload={"p_limit": 20},
             )
+            set_gauge("entry_batch_size", len(targets) if isinstance(targets, list) else 0)
             if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
                 await sleep(5)
@@ -925,6 +927,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             for target in targets:
                 if not isinstance(target, dict):
                     continue
+                increment("entry_candidates_seen")
                 mint = str(target.get("mint") or "")
                 signature = str(target.get("creation_signature") or "")
                 slot = target.get("creation_slot")
