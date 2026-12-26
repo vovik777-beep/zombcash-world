@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_MIGRATION = ROOT / "supabase" / "migrations" / "20261223180000_sniper_live_dashboard_history_api.sql"
 CASH_MIGRATION = ROOT / "supabase" / "migrations" / "20261224210000_sniper_position_cash_reconciliation_materialized.sql"
 API_SERVER = ROOT / "api_server.py"
+LAST_DAY_MIGRATION = ROOT / "supabase" / "migrations" / "20261226160000_sniper_live_dashboard_last_day_pnl.sql"
 
 
 class LiveDashboardHistoryApiTests(unittest.TestCase):
@@ -14,6 +15,7 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
         cls.base_sql = BASE_MIGRATION.read_text(encoding="utf-8")
         cls.cash_sql = CASH_MIGRATION.read_text(encoding="utf-8")
         cls.api = API_SERVER.read_text(encoding="utf-8")
+        cls.last_day_sql = LAST_DAY_MIGRATION.read_text(encoding="utf-8")
 
     def test_dashboard_snapshot_contains_only_active_and_parked_positions(self):
         self.assertIn("dashboard_positions_active_history_anchor_missing", self.base_sql)
@@ -39,6 +41,12 @@ class LiveDashboardHistoryApiTests(unittest.TestCase):
         self.assertIn("sum(p.wallet_cash_net_sol)", self.cash_sql)
         self.assertIn("dashboard_cash_cte_anchor_missing", self.cash_sql)
         self.assertIn("dashboard_cash_references_remain", self.cash_sql)
+
+    def test_snapshot_exposes_rolling_24_hour_pnl_and_invested_sol(self):
+        self.assertIn("'lastDayPnlSol'", self.last_day_sql)
+        self.assertIn("'lastDayInvestedSol'", self.last_day_sql)
+        self.assertEqual(self.last_day_sql.count("interval '24 hours'"), 2)
+        self.assertIn("dashboard_last_hour_stats_anchor_missing", self.last_day_sql)
 
     def test_history_rpc_is_bounded_and_keyset_paginated(self):
         self.assertIn("sniper_live_dashboard_history", self.cash_sql)
