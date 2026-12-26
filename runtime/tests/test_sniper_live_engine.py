@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from contextlib import asynccontextmanager
 
 from sniper_live_engine import (
+    LiveDatabaseHealthUnavailable,
     LIVE_ENTRY_DATABASE_CHECKS,
     LIVE_EXIT_DATABASE_CHECKS,
     LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
@@ -346,9 +347,9 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("last_sweep_log_at = 0.0", source)
         self.assertIn("submitted=%s confirmed=%s", source)
 
-    def test_supabase_failure_circuit_uses_long_cache_and_live_workers_back_off(self):
+    def test_live_health_failure_cache_is_short_and_workers_back_off(self):
         source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
-        self.assertEqual(_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS, 300.0)
+        self.assertEqual(_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS, 5.0)
         self.assertIn('await asyncio.sleep(30.0)', source)
         self.assertIn('SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "5.0"', source)
         self.assertIn('SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"', source)
@@ -843,14 +844,14 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             raise TimeoutError("simulated Supabase timeout")
 
-        entry_missing, exit_missing = await asyncio.gather(
-            _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS),
-            _live_database_missing_checks(request, LIVE_EXIT_DATABASE_CHECKS),
-        )
-        self.assertEqual(entry_missing, list(LIVE_ENTRY_DATABASE_CHECKS))
-        self.assertEqual(exit_missing, list(LIVE_EXIT_DATABASE_CHECKS))
+        with self.assertRaises(LiveDatabaseHealthUnavailable):
+            await asyncio.gather(
+                _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS),
+                _live_database_missing_checks(request, LIVE_EXIT_DATABASE_CHECKS),
+            )
         self.assertEqual(calls, 1)
-        await _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS)
+        with self.assertRaises(LiveDatabaseHealthUnavailable):
+            await _live_database_missing_checks(request, LIVE_ENTRY_DATABASE_CHECKS)
         self.assertEqual(calls, 1)
 
     async def test_live_entry_worker_stays_locked_when_migrations_are_missing(self):
@@ -865,6 +866,23 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 await live_entry_worker(request, state)
         self.assertEqual(state["liveEntryStatus"], "locked_database_migrations")
         self.assertTrue(state["liveEntryMissingDatabaseChecks"])
+
+    async def test_live_exit_worker_pauses_when_health_probe_is_unavailable(self):
+        state = {}
+
+        async def request(method, path, payload=None):
+            self.assertEqual(path, "rpc/sniper_live_engine_health")
+            raise TimeoutError("simulated PostgREST queue timeout")
+
+        with patch("sniper_live_engine.live_execution_ready", return_value=True), \
+             patch("sniper_live_engine.live_execution_enabled", return_value=True), \
+             patch("sniper_live_engine._wait_for_live_exit_wake", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await live_exit_worker(request, state)
+
+        self.assertEqual(state["liveExitStatus"], "paused_database_unavailable")
+        self.assertEqual(state["liveExitLastError"], "LiveDatabaseHealthUnavailable")
+        self.assertNotEqual(state["liveExitStatus"], "locked_database_migrations")
 
     async def test_live_exit_worker_requires_exit_migration_but_not_entry_filters(self):
         state = {}

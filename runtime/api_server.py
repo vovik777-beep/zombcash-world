@@ -3572,7 +3572,11 @@ async def sniper_live_manual_close(request):
 
         from sniper_live_engine import get_live_database_health
         health = await get_live_database_health(_supabase_request)
-        checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
+        if not isinstance(health, dict) or not isinstance(health.get("checks"), dict):
+            return web.json_response({
+                "error": "Live exit database health check is temporarily unavailable.",
+            }, status=503)
+        checks = health["checks"]
         missing = [name for name in LIVE_EXIT_DATABASE_CHECKS if checks.get(name) is not True]
         if missing:
             return web.json_response({

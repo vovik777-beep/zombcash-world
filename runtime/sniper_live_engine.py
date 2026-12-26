@@ -46,7 +46,11 @@ LIVE_EXIT_DATABASE_CHECKS = (
 _LIVE_DB_HEALTH_CACHE: dict[Callable[..., Awaitable[Any]], tuple[float, dict[str, Any] | None]] = {}
 _LIVE_DB_HEALTH_INFLIGHT: dict[Callable[..., Awaitable[Any]], asyncio.Task] = {}
 _LIVE_DB_HEALTH_SUCCESS_TTL_SECONDS = 60.0
-_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 300.0
+_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS = 5.0
+
+
+class LiveDatabaseHealthUnavailable(RuntimeError):
+    """The health RPC could not be checked; this is not evidence of missing migrations."""
 
 
 async def get_live_database_health(supabase_request):
@@ -97,9 +101,11 @@ async def get_live_database_health(supabase_request):
 
 
 async def _live_database_missing_checks(supabase_request, required_checks):
-    """Fail closed using the same single-flight health snapshot for every worker."""
+    """Fail closed, but distinguish an unavailable probe from explicit missing migrations."""
     health = await get_live_database_health(supabase_request)
-    checks = health.get("checks") if isinstance(health, dict) and isinstance(health.get("checks"), dict) else {}
+    if not isinstance(health, dict) or not isinstance(health.get("checks"), dict):
+        raise LiveDatabaseHealthUnavailable("live_database_health_unavailable")
+    checks = health["checks"]
     return [name for name in required_checks if checks.get(name) is not True]
 
 
@@ -3576,6 +3582,11 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             last_sweep_log_at = now_monotonic
             except asyncio.CancelledError:
                 raise
+            except LiveDatabaseHealthUnavailable:
+                state["liveEntryStatus"] = "paused_database_unavailable"
+                state["liveEntryMissingDatabaseChecks"] = []
+                state["liveEntryLastError"] = "LiveDatabaseHealthUnavailable"
+                log.warning("[Sniper] Live entry database health probe unavailable; retrying shortly")
             except Exception as exc:
                 state["liveEntryStatus"] = "error"
                 state["liveEntryLastError"] = type(exc).__name__
@@ -3753,6 +3764,7 @@ async def live_exit_worker(supabase_request, state) -> None:
     last_gate = None
     while True:
         database_blocked = False
+        health_unavailable = False
         try:
             if not getattr(supabase_request, "db_available", lambda: True)():
                 state["liveExitStatus"] = "paused_database_unavailable"
@@ -3798,13 +3810,20 @@ async def live_exit_worker(supabase_request, state) -> None:
                 last_log_at = now_monotonic
         except asyncio.CancelledError:
             raise
+        except LiveDatabaseHealthUnavailable:
+            database_blocked = True
+            health_unavailable = True
+            state["liveExitStatus"] = "paused_database_unavailable"
+            state["liveExitMissingDatabaseChecks"] = []
+            state["liveExitLastError"] = "LiveDatabaseHealthUnavailable"
+            log.warning("[Sniper] Live exit database health probe unavailable; retrying shortly")
         except Exception as exc:
             database_blocked = True
             state["liveExitStatus"] = "error"
             state["liveExitLastError"] = type(exc).__name__
             log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
         if database_blocked:
-            await _wait_for_live_exit_wake(wake_event, 30.0)
+            await _wait_for_live_exit_wake(wake_event, 5.0 if health_unavailable else 30.0)
             continue
         try:
             interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
