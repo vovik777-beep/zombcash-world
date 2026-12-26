@@ -111,6 +111,32 @@ def _rpc_outage(status, body):
     ))
 
 
+_PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL: dict[str, float] = {}
+
+
+def _cooldown_pre_launch_provider(name, status=None, body=None, retry_after=None):
+    """Cool down only Pre-Launch reads; never mutate shared SELL/BUY provider state."""
+    err = body.get("error") if isinstance(body, dict) else None
+    message = str(err.get("message", "")) if isinstance(err, dict) else ""
+    lower = message.lower()
+    delay = 60.0 if status is None or status >= 500 else 300.0
+    if retry_after is not None:
+        try:
+            delay = max(delay, min(float(retry_after), 3600.0))
+        except (TypeError, ValueError):
+            pass
+    if "daily request limit" in lower:
+        now_epoch = time.time()
+        delay = max(delay, ((int(now_epoch) // 86400) + 1) * 86400 - now_epoch)
+    elif "quota" in lower or "credits" in lower or "credit limit" in lower or status == 402:
+        delay = max(delay, 3600.0)
+    now = time.monotonic()
+    previous = _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL.get(name, 0)
+    _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL[name] = max(previous, now + delay)
+    if previous <= now:
+        log.warning("[Sniper][PreLaunch] RPC provider cooling down provider=%s http=%s seconds=%.0f", name, status, delay)
+
+
 def _cooldown_provider(name, status=None, body=None, retry_after=None):
     global _QUICKNODE_COOLDOWN_UNTIL
     err = body.get("error") if isinstance(body, dict) else None
@@ -348,7 +374,7 @@ def _rpc_diagnostic_fields(http_status, data):
     return reason, rpc_code
 
 
-async def _solana_rpc_call_impl(method: str, params: list) -> Any:
+async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool = False) -> Any:
     """Read through PublicNode first; use Helius credits only when needed.
 
     Null transaction lookups and empty signature histories remain inconclusive.
@@ -357,6 +383,12 @@ async def _solana_rpc_call_impl(method: str, params: list) -> Any:
     if method == "sendTransaction":
         raise LiveExecutionError("read_rpc_cannot_broadcast")
     providers = _rpc_providers(reserve_first=True)
+    if pre_launch:
+        now = time.monotonic()
+        providers = [
+            item for item in providers
+            if now >= _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL.get(item[2], 0)
+        ]
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
@@ -380,7 +412,10 @@ async def _solana_rpc_call_impl(method: str, params: list) -> Any:
                         "Solana RPC attempt provider=%s method=%s outcome=provider_outage reason=%s http=%s rpc_code=%s elapsed_ms=%d",
                         provider_name, method, reason, http_status, rpc_code, elapsed_ms,
                     )
-                    _cooldown_provider(provider_name, http_status, data, retry_after)
+                    if pre_launch:
+                        _cooldown_pre_launch_provider(provider_name, http_status, data, retry_after)
+                    else:
+                        _cooldown_provider(provider_name, http_status, data, retry_after)
                     continue
                 if http_status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
                     reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
@@ -418,7 +453,10 @@ async def _solana_rpc_call_impl(method: str, params: list) -> Any:
                     "Solana RPC attempt provider=%s method=%s outcome=exception reason=%s error_type=%s elapsed_ms=%d",
                     provider_name, method, reason, error_type, elapsed_ms,
                 )
-                _cooldown_provider(provider_name)
+                if pre_launch:
+                    _cooldown_pre_launch_provider(provider_name)
+                else:
+                    _cooldown_provider(provider_name)
     log.warning(
         "Solana RPC failover exhausted method=%s attempted=%d successful_response=%s",
         method, attempted, successful_response,
@@ -464,7 +502,7 @@ async def _solana_rpc_call(method: str, params: list, *, pre_launch: bool = Fals
     try:
         try:
             return await asyncio.wait_for(
-                _solana_rpc_call_impl(method, params),
+                _solana_rpc_call_impl(method, params, pre_launch=True),
                 timeout=PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError as exc:
