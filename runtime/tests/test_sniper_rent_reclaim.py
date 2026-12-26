@@ -2,9 +2,11 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from solders.pubkey import Pubkey
 from solders.keypair import Keypair
+from sniper_wallet_withdrawal import TOKEN_PROGRAM
+from sniper_wallet_rent import _account_inventory
 from sniper_rent_reclaim import (
     WALLET, _verified_account, _instructions, _verify_approved, _process_new, _reconcile, ReclaimRejected,
-    TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM,
+    TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM, SOL_MINT, _account_diagnostic_reasons,
 )
 
 def fixture(amount=0):
@@ -16,6 +18,58 @@ def fixture(amount=0):
     return item,account
 
 class ReclaimTests(unittest.TestCase):
+    def test_inventory_explains_mint_excluded_from_reclaim_allowlist(self):
+        item, account = fixture()
+        account["data"]["parsed"]["info"]["tokenAmount"]["amount"] = "0"
+        result = [{"value": [{"pubkey": item["address"], "account": account}]}]
+        inventory = _account_inventory(
+            result, eligible_mints=set(), tracked_mints={item["mint"]},
+            safe_items=(), position_statuses={item["mint"]: ["closed"]},
+        )
+        row = inventory["accounts"][0]
+        self.assertEqual(row["bucket"], "PROTECTED / NOT RECLAIMABLE")
+        self.assertIn("mint_not_reclaim_eligible", row["diagnosticReasons"])
+        self.assertFalse(row["safeToClose"])
+
+    def test_diagnostics_report_native_sol_mint_as_not_reclaimable(self):
+        item, account = fixture()
+        item["mint"] = SOL_MINT
+        reasons = _account_diagnostic_reasons(item, account)
+        self.assertIn("native_sol_mint_not_reclaimable", reasons)
+
+    def test_diagnostics_name_unsupported_token_2022_extensions(self):
+        item, account = fixture()
+        account["data"]["parsed"]["info"]["extensions"] = [
+            {"extension": "immutableOwner"},
+            {"extension": "transferFeeAmount"},
+        ]
+        from sniper_rent_reclaim import _account_diagnostic_reasons
+        reasons = _account_diagnostic_reasons(item, account)
+        self.assertIn("unsupported_extensions:transferFeeAmount", reasons)
+        # Diagnostics are explanatory only; the authoritative guard still rejects.
+        with self.assertRaises(ReclaimRejected):
+            _verified_account(item, account, burn=False)
+
+    def test_diagnostics_explain_authority_and_nonzero_balance(self):
+        item, account = fixture(10)
+        info = account["data"]["parsed"]["info"]
+        info["delegate"] = str(Keypair().pubkey())
+        info["closeAuthority"] = str(Keypair().pubkey())
+        from sniper_rent_reclaim import _account_diagnostic_reasons
+        reasons = _account_diagnostic_reasons(item, account)
+        self.assertIn("token_amount_nonzero", reasons)
+        self.assertIn("delegate_present", reasons)
+        self.assertIn("unsupported_close_authority", reasons)
+
+    def test_diagnostics_report_noncanonical_ata_and_program_owner_mismatch(self):
+        item, account = fixture()
+        item["address"] = str(Keypair().pubkey())
+        account["owner"] = TOKEN_PROGRAM
+        from sniper_rent_reclaim import _account_diagnostic_reasons
+        reasons = _account_diagnostic_reasons(item, account)
+        self.assertIn("noncanonical_ata", reasons)
+        self.assertIn("token_program_owner_mismatch", reasons)
+
     def test_empty_close_only_pays_self(self):
         item,account=fixture()
         _verified_account(item,account,burn=False)

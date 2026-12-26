@@ -110,6 +110,88 @@ def _verify_approved(batch):
         raise ReclaimRejected("manifest_not_approved")
 
 
+def _account_diagnostic_reasons(item: dict, account: dict) -> list[str]:
+    """Explain fail-closed account checks; never used to authorize a reclaim."""
+    reasons = []
+    try:
+        data = account["data"]
+        parsed = data["parsed"]
+        info = parsed["info"]
+        raw = info["tokenAmount"]
+        if not isinstance(raw, dict):
+            return ["rpc_data_missing_or_malformed"]
+    except (KeyError, TypeError, AttributeError):
+        return ["rpc_data_missing_or_malformed"]
+
+    try:
+        owner = Pubkey.from_string(WALLET)
+        mint = Pubkey.from_string(item["mint"])
+        if str(mint) == SOL_MINT:
+            reasons.append("native_sol_mint_not_reclaimable")
+        program = Pubkey.from_string(item["program"])
+        ata, _ = Pubkey.find_program_address(
+            [bytes(owner), bytes(program), bytes(mint)],
+            Pubkey.from_string(ASSOCIATED_TOKEN_PROGRAM),
+        )
+        if str(ata) != item.get("address"):
+            reasons.append("noncanonical_ata")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        reasons.append("invalid_pubkey_or_ata_derivation")
+
+    if item.get("program") not in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM):
+        reasons.append("unsupported_token_program")
+    if account.get("owner") != item.get("program"):
+        reasons.append("token_program_owner_mismatch")
+    if account.get("executable") is not False:
+        reasons.append("account_executable_or_flag_missing")
+    if parsed.get("type") != "account":
+        reasons.append("parsed_account_type_mismatch")
+    if info.get("owner") != WALLET:
+        reasons.append("token_authority_not_managed_wallet")
+    if info.get("mint") != item.get("mint"):
+        reasons.append("mint_mismatch")
+    if info.get("state") != "initialized":
+        reasons.append("account_not_initialized")
+    if info.get("isNative") is not False:
+        reasons.append("native_account_or_flag_missing")
+    if info.get("delegate") is not None:
+        reasons.append("delegate_present")
+    if info.get("closeAuthority") not in (None, WALLET):
+        reasons.append("unsupported_close_authority")
+
+    amount = raw.get("amount")
+    decimals = raw.get("decimals")
+    if amount != str(item.get("amount")):
+        reasons.append("token_amount_mismatch")
+    if amount != "0":
+        reasons.append("token_amount_nonzero")
+    if type(decimals) is not int or not 0 <= decimals <= 18:
+        reasons.append("invalid_decimals")
+    elif decimals != item.get("decimals"):
+        reasons.append("decimals_mismatch")
+
+    lamports = account.get("lamports")
+    if type(lamports) is not int or lamports <= 0:
+        reasons.append("invalid_or_zero_rent")
+    elif lamports != item.get("rent"):
+        reasons.append("rent_lamports_mismatch")
+
+    extensions = info.get("extensions", [])
+    if not isinstance(extensions, list):
+        reasons.append("malformed_extensions")
+    else:
+        unsupported = []
+        for entry in extensions:
+            if not isinstance(entry, dict):
+                unsupported.append("unknown")
+            elif entry.get("extension") != "immutableOwner":
+                unsupported.append(str(entry.get("extension", "unknown")))
+        if unsupported:
+            reasons.append("unsupported_extensions:" + ",".join(sorted(set(unsupported)))[:160])
+
+    return sorted(set(reasons)) or ["no_diagnostic_rejection_found"]
+
+
 def _verified_account(item: dict, account: dict, *, burn: bool) -> None:
     """Check parsed live account against the exact manifest; no token transfers."""
     try:
