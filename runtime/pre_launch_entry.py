@@ -7,15 +7,49 @@ order lifecycle and its wallet/route/idempotency guards.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import time
 from typing import Any
+import weakref
 
 
 STRATEGY_KEY = "pre_launch_entry"
 SETTING_KEY = "pre_launch_entry"
 PRE_LAUNCH_MAX_EVENT_AGE_MS = 15_000
 PRE_LAUNCH_MAX_FUTURE_SKEW_MS = 10_000
+PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS = 0.25
+_PRE_LAUNCH_SUPABASE_GATES = weakref.WeakKeyDictionary()
+
+
+def pre_launch_supabase_request(request):
+    """Wrap Pre-Launch DB calls in one bounded per-event-loop admission slot."""
+    if not callable(request):
+        raise TypeError("pre_launch_supabase_request_requires_callable")
+    if getattr(request, "_pre_launch_gated", False) is True:
+        return request
+    loop = asyncio.get_running_loop()
+    gate = _PRE_LAUNCH_SUPABASE_GATES.get(loop)
+    if gate is None:
+        gate = asyncio.Semaphore(1)
+        _PRE_LAUNCH_SUPABASE_GATES[loop] = gate
+
+    async def wrapped(method, path, payload=None):
+        try:
+            await asyncio.wait_for(
+                gate.acquire(),
+                timeout=PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError("pre_launch_supabase_budget_busy") from exc
+        try:
+            return await request(method, path, payload=payload)
+        finally:
+            gate.release()
+
+    wrapped.db_available = getattr(request, "db_available", lambda: True)
+    wrapped._pre_launch_gated = True
+    return wrapped
 
 
 def pre_launch_event_is_fresh(received_at_ms: Any, *, now_ms: int | None = None) -> bool:
