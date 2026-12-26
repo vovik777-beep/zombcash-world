@@ -51,6 +51,12 @@ class ShredStreamHealthTests(unittest.TestCase):
         self.assertEqual(state["preLaunchShredEventsReceived"], 1)
         self.assertEqual(output.qsize(), 1)
 
+    def test_shredstream_dedup_cache_has_hard_memory_cap(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "pre_launch_shredstream.py").read_text(encoding="utf-8")
+        self.assertIn("DEDUP_MAXSIZE = 4096", source)
+        self.assertIn("while len(seen) > DEDUP_MAXSIZE", source)
+
     def test_confirmation_worker_drops_stale_rows_before_signature_rpc(self):
         async def run():
             state = {}
