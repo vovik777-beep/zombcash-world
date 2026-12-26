@@ -1605,8 +1605,8 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"HELIUS_RPC_URL": "https://helius.invalid"}), \
              patch.object(execution, "live_execution_enabled", return_value=True), \
              patch.object(execution, "build_pumpportal_trade_request", return_value={"fixture": True}), \
-             patch.object(execution, "_build_signed_pumpportal_transaction", new=AsyncMock(return_value=b"signed")), \
-             patch.object(execution, "_guard_pump_buy_cost", new=AsyncMock(return_value=None)), \
+             patch.object(execution, "_build_signed_pumpportal_transaction", new=build), \
+             patch.object(execution, "_guard_pump_buy_cost", new=cost_guard), \
              patch.object(execution, "VersionedTransaction") as versioned_tx, \
              patch.object(execution, "ClientSession", return_value=session_context), \
              patch.object(execution, "_send_signed_rpc", new=send), \
