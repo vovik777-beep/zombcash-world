@@ -3584,6 +3584,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                 raise
             except LiveDatabaseHealthUnavailable:
                 state["liveEntryStatus"] = "paused_database_unavailable"
+                state["liveEntryMissingDatabaseChecks"] = []
                 state["liveEntryLastError"] = "LiveDatabaseHealthUnavailable"
                 log.warning("[Sniper] Live entry database health probe unavailable; retrying shortly")
             except Exception as exc:
@@ -3813,6 +3814,7 @@ async def live_exit_worker(supabase_request, state) -> None:
             database_blocked = True
             health_unavailable = True
             state["liveExitStatus"] = "paused_database_unavailable"
+            state["liveExitMissingDatabaseChecks"] = []
             state["liveExitLastError"] = "LiveDatabaseHealthUnavailable"
             log.warning("[Sniper] Live exit database health probe unavailable; retrying shortly")
         except Exception as exc:
