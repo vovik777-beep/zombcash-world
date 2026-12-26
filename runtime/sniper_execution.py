@@ -336,6 +336,9 @@ async def _simulate_signed_rpc(session, payload, rpc_url, *, pre_launch=False):
             if now >= _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL.get(item[2], 0)
         ]
     for url, headers, name in providers:
+        if pre_launch:
+            increment("rpc_simulation_provider_attempts")
+        provider_started = time.monotonic()
         try:
             status, body, retry_after = await _rpc_response_once(
                 session, url, headers, payload, deadline=1.7)
@@ -357,6 +360,8 @@ async def _simulate_signed_rpc(session, payload, rpc_url, *, pre_launch=False):
                 _cooldown_provider(name, status, body, retry_after)
             continue
         if status == 200 and isinstance(body, dict) and not body.get("error"):
+            if pre_launch:
+                increment("rpc_simulation_provider_success")
             return body
         # If the provider returns a valid RPC error, do not treat it as a
         # successful simulation. Try a separate execution provider only.
