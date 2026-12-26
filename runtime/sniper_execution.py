@@ -1217,14 +1217,32 @@ def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int
 async def _check_dex_reverse_quote(*, mint: str, min_tokens_raw: int, buy_lamports: str,
                                   max_slippage_bps: int) -> None:
     # Quote only (no taker, no transaction); a future sale still is not guaranteed.
+    # Retry one transient provider/network failure before classifying it as unavailable.
     params = {"inputMint": mint, "outputMint": SOL_MINT, "amount": str(min_tokens_raw),
               "slippageBps": str(max_slippage_bps)}
-    async with ClientSession(timeout=ClientTimeout(total=5, connect=2)) as session:
-        async with session.get(JUPITER_SWAP_V2_URL + "/order", params=params,
-                               headers={"x-api-key": _jupiter_api_key()}) as response:
-            if response.status != 200:
-                raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
-            quote = await response.json(content_type=None)
+    quote = None
+    for attempt in range(2):
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=5, connect=2)) as session:
+                async with session.get(JUPITER_SWAP_V2_URL + "/order", params=params,
+                                       headers={"x-api-key": _jupiter_api_key()}) as response:
+                    if response.status == 200:
+                        quote = await response.json(content_type=None)
+                        break
+                    if response.status == 429 or response.status >= 500:
+                        if attempt == 0:
+                            await asyncio.sleep(0.2)
+                            continue
+                    raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
+        except LiveExecutionError:
+            raise
+        except Exception as exc:
+            if attempt == 0:
+                await asyncio.sleep(0.2)
+                continue
+            raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable") from exc
+    if not isinstance(quote, dict):
+        raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
     output, _ = _validate_dex_exact_in_quote(quote, input_mint=mint, output_mint=SOL_MINT,
                                              amount_raw=str(min_tokens_raw), max_slippage_bps=max_slippage_bps)
     if Decimal(output) < Decimal(buy_lamports)*Decimal("0.94"):
@@ -1650,10 +1668,47 @@ async def execute_jupiter_local_trade(
 
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
     if side == "buy":
-        await _guard_jupiter_buy_cost(
-            signed_bytes, public_key=public_key, mint=mint, amount=amount,
-            max_slippage_bps=max_slippage_bps,
-        )
+        try:
+            await _guard_jupiter_buy_cost(
+                signed_bytes, public_key=public_key, mint=mint, amount=amount,
+                max_slippage_bps=max_slippage_bps,
+            )
+        except LiveExecutionError as exc:
+            code = str(exc)
+            if code not in {"jupiter_buy_cost_over_cap", "jupiter_buy_cost_check_unavailable"}:
+                raise
+            # This is still pre-broadcast. Refresh once, re-run every quote,
+            # reverse-route and cost check, and fail closed if still unsafe.
+            log.warning("Jupiter BUY cost preflight rejected first quote; refreshing once mint=%s reason=%s",
+                        mint, code)
+            order = await _jupiter_get_order(
+                public_key=public_key, mint=mint, amount=amount,
+                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+                side="buy",
+            )
+            order, min_tokens, quoted_at = await _validate_dex_buy_quote_with_retry(
+                order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
+                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+                entry_reference_price_sol=entry_reference_price_sol,
+                require_reference_price=require_reference_price,
+            )
+            simulation, _ = await asyncio.gather(
+                _simulate_jupiter_order(order),
+                _check_dex_reverse_quote(
+                    mint=mint, min_tokens_raw=min_tokens,
+                    buy_lamports=_dex_exact_sol_lamports(amount),
+                    max_slippage_bps=max_slippage_bps,
+                ),
+            )
+            if time.monotonic() - quoted_at > 5:
+                raise LiveExecutionError("jupiter_dex_buy_quote_expired")
+            if simulation.get("ok") is not True:
+                raise LiveExecutionError("jupiter_dex_buy_preflight_failed")
+            signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
+            await _guard_jupiter_buy_cost(
+                signed_bytes, public_key=public_key, mint=mint, amount=amount,
+                max_slippage_bps=max_slippage_bps,
+            )
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
     signature = None
     if signed_transaction.signatures:
@@ -2750,15 +2805,23 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
 
 
 def _jupiter_buy_error_allows_pumpportal_fallback(error_code: str) -> bool:
-    """Only explicit pre-broadcast no-route responses may use the PumpPortal fallback."""
+    """Allow only failures proven to occur before signing/broadcast; never retry an ambiguous BUY."""
+    code = str(error_code or "")
+    if code == "jupiter_dex_reverse_quote_unavailable":
+        return True  # Quote/preflight only; no BUY transaction has been signed or sent.
     allowed_suffixes = {
         "no_route",
         "token_not_tradable",
         "insufficient_liquidity",
         "unsupported_token",
     }
-    match = re.fullmatch(r"jupiter_order_http_(?:400|404)_([a-z0-9_]+)", str(error_code or ""))
-    return bool(match and match.group(1) in allowed_suffixes)
+    match = re.fullmatch(r"jupiter_order_http_(400|404)_([a-z0-9_]+)", code)
+    # A generic HTTP 400 from /order is a pre-transaction provider rejection.
+    # Do not extend this to 429/5xx, slippage, fee, price, simulation or execute errors.
+    return bool(match and (
+        match.group(2) in allowed_suffixes
+        or (match.group(1) == "400" and match.group(2) == "provider_rejected")
+    ))
 
 
 async def execute_pumpportal_local_trade(
