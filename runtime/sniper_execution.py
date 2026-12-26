@@ -899,52 +899,65 @@ async def _resolve_message_v0_account_keys(message: MessageV0) -> list[Pubkey]:
     return _expand_message_v0_account_keys(message, lookup_addresses)
 
 
+async def _pumpportal_post_unsigned(session, trade_url: str, *, json_payload=None, form_payload=None):
+    """Fetch an unsigned transaction payload; retry only transient provider failures once."""
+    headers = (
+        {"Content-Type": "application/x-www-form-urlencoded"}
+        if form_payload is not None else {"Content-Type": "application/json"}
+    )
+    kwargs = {"data": form_payload} if form_payload is not None else {"json": json_payload}
+    for attempt in range(2):
+        try:
+            async with session.post(trade_url, **kwargs, headers=headers) as response:
+                raw = await response.read()
+                status = response.status
+                content_type = response.content_type
+                retry_after = response.headers.get("Retry-After")
+        except (asyncio.TimeoutError, OSError) as exc:
+            if attempt == 0:
+                log.warning("PumpPortal unsigned build transport error; retrying once error_type=%s", type(exc).__name__)
+                await asyncio.sleep(0.15)
+                continue
+            raise LiveExecutionError("pumpportal_transport_error") from exc
+        if status not in {429, 500, 502, 503, 504} or attempt == 1:
+            return raw, status, content_type
+        try:
+            delay = min(max(float(retry_after or 0.15), 0.05), 0.5)
+        except (TypeError, ValueError):
+            delay = 0.15
+        log.warning("PumpPortal transient HTTP response; retrying unsigned build once http=%s delay_ms=%s", status, int(delay * 1000))
+        await asyncio.sleep(delay)
+    raise LiveExecutionError("pumpportal_transport_error")
+
+
 async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: Pubkey):
     """Fetch and safely amend an unsigned PumpPortal message; never signs or broadcasts."""
     trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
     if not trade_url.startswith("https://"):
         raise LiveExecutionError("pumpportal_trade_local_url_invalid")
-    async with session.post(
-        trade_url, json=trade_request, headers={"Content-Type": "application/json"},
-    ) as response:
-        raw = await response.read()
-        status = response.status
-        content_type = response.content_type
+    raw, status, content_type = await _pumpportal_post_unsigned(
+        session, trade_url, json_payload=trade_request,
+    )
     # PumpPortal's official Python example submits form-encoded data, while its
     # JavaScript example submits JSON. Some upstream edges accept only one parser
-    # path and answer a generic 400 for the other. Building a local transaction
-    # has no on-chain side effect, so retry this exact request once as form data.
+    # path and answer a generic 400 for the other. A build request is unsigned
+    # and has no on-chain side effect, so retry this exact request as form data.
     if status == 400:
-        async with session.post(
-            trade_url, data=trade_request,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        ) as response:
-            raw = await response.read()
-            status = response.status
-            content_type = response.content_type
+        raw, status, content_type = await _pumpportal_post_unsigned(
+            session, trade_url, form_payload=trade_request,
+        )
     # BUY requests omit pool and use PumpPortal's documented default.
     # Only SELL may need an explicit Raydium route after the default route fails.
     # Never probe undocumented pool names or send "auto" as a provider value.
     if status == 400 and trade_request.get("action") in {"buy", "sell"} and "pool" not in trade_request:
-        # Pump is the default route. If it cannot build a transaction, try the
-        # documented Raydium venue once while still unsigned; BUY fallback can
-        # recover graduated tokens without weakening amount/slippage controls.
         candidate_request = {**trade_request, "pool": "raydium"}
-        async with session.post(
-            trade_url, json=candidate_request,
-            headers={"Content-Type": "application/json"},
-        ) as response:
-            candidate_raw = await response.read()
-            candidate_status = response.status
-            candidate_content_type = response.content_type
+        candidate_raw, candidate_status, candidate_content_type = await _pumpportal_post_unsigned(
+            session, trade_url, json_payload=candidate_request,
+        )
         if candidate_status == 400:
-            async with session.post(
-                trade_url, data=candidate_request,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            ) as response:
-                candidate_raw = await response.read()
-                candidate_status = response.status
-                candidate_content_type = response.content_type
+            candidate_raw, candidate_status, candidate_content_type = await _pumpportal_post_unsigned(
+                session, trade_url, form_payload=candidate_request,
+            )
         if candidate_status == 200:
             trade_request["pool"] = "raydium"
             raw, status, content_type = candidate_raw, candidate_status, candidate_content_type
