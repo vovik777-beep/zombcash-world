@@ -23,8 +23,6 @@ class JupiterBuyFallbackTests(unittest.TestCase):
             "jupiter_execute_outcome_unknown",
             "jupiter_order_http_400_slippage",
             "jupiter_order_http_429_rate_limited",
-            "jupiter_order_http_400_slippage",
-            "jupiter_order_http_429_rate_limited",
             "live_execution_failed",
         ):
             with self.subTest(code=code):
