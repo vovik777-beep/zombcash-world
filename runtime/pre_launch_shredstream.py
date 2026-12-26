@@ -84,8 +84,10 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
             try:
                 out.put_nowait((create, now_ms))
             except queue.Full:
-                state["preLaunchShredDropped"] = int(state.get("preLaunchShredDropped", 0)) + 1
-                log.error("[Sniper] Pre-Launch ShredStream queue full; CREATE event dropped")
+                dropped = int(state.get("preLaunchShredDropped", 0)) + 1
+                state["preLaunchShredDropped"] = dropped
+                if dropped == 1 or dropped % 100 == 0:
+                    log.warning("[Sniper] Pre-Launch ShredStream queue full; dropped=%s", dropped)
         state["preLaunchShredStatus"] = "stream_ended"
         log.warning("[Sniper] Pre-Launch ShredStream iterator ended")
     except Exception as exc:
