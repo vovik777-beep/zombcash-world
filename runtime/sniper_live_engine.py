@@ -2284,6 +2284,34 @@ def _dex_idle_exit_due(row: dict, current: datetime) -> bool:
         return False
 
 
+def _stagnant_momentum_decision(stats: dict | None) -> str:
+    """Return hold, accelerate, or neutral from a 30s real-trade snapshot."""
+    if not isinstance(stats, dict):
+        return "neutral"
+    try:
+        buys = int(stats.get("buy_count") or 0)
+        buyers = int(stats.get("unique_buyers") or 0)
+        sells = int(stats.get("sell_count") or 0)
+        buy_sol = float(stats.get("buy_sol") or 0)
+        sell_sol = float(stats.get("sell_sol") or 0)
+        first = float(stats.get("first_price_sol") or 0)
+        last = float(stats.get("last_price_sol") or 0)
+        values = (buy_sol, sell_sol, first, last)
+        if not all(math.isfinite(value) for value in values):
+            return "neutral"
+    except (TypeError, ValueError, OverflowError):
+        return "neutral"
+    # Require at least two independent buyers and materially positive flow.
+    if (buyers >= 2 and buys > sells and buy_sol >= max(sell_sol * 1.25, 0.000001)
+            and first > 0 and last >= first * 0.98):
+        return "hold"
+    # Accelerate only on a clear sell imbalance plus a measurable price decline.
+    if (sells >= 2 and sells > buys and sell_sol >= max(buy_sol * 1.20, 0.000001)
+            and first > 0 and last <= first * 0.98):
+        return "accelerate"
+    return "neutral"
+
+
 def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | None:
     """Pure price-trigger evaluation, also used under the position lock."""
     net_pct = float(row.get("net_pnl_pct"))
@@ -2431,6 +2459,37 @@ async def process_live_exit_positions(
         str(item.get("mint")) for item in flash_dump_rows
         if isinstance(item, dict) and item.get("mint")
     } if isinstance(flash_dump_rows, list) else set()
+    # One bounded batch query per sweep, only for positions whose idle timer is due.
+    momentum_by_mint = {}
+    momentum_mints = []
+    for candidate in rows if isinstance(rows, list) else []:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_mint = str(candidate.get("mint") or "")
+        if not candidate_mint or candidate_mint in flash_dump_mints:
+            continue
+        try:
+            idle_seconds = int(candidate.get("idle_exit_seconds") or 0)
+            moved_at = _parse_datetime(candidate.get("last_movement_at")) or _parse_datetime(candidate.get("opened_at"))
+            if idle_seconds > 0 and moved_at and current_time := (now or datetime.now(timezone.utc)).astimezone(timezone.utc):
+                if current_time >= moved_at + timedelta(seconds=idle_seconds):
+                    momentum_mints.append(candidate_mint)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    momentum_mints = sorted(set(momentum_mints))[:100]
+    if momentum_mints:
+        try:
+            momentum_rows = await supabase_request(
+                "POST", "rpc/sniper_live_exit_momentum",
+                payload={"p_mints": momentum_mints},
+            )
+            if isinstance(momentum_rows, list):
+                momentum_by_mint = {
+                    str(item.get("mint") or ""): item
+                    for item in momentum_rows if isinstance(item, dict) and item.get("mint")
+                }
+        except Exception as exc:
+            log.warning("[Sniper] Stagnant momentum snapshot unavailable; preserving timer policy (%s)", type(exc).__name__)
     if not isinstance(rows, list):
         return {"checked": 0, "triggered": 0, "stale": 0, "errors": 1}
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -2516,7 +2575,15 @@ async def process_live_exit_positions(
                         idle_seconds = int(row.get("idle_exit_seconds") or 0)
                         last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                         if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
-                            reason = "stagnant"
+                            momentum = _stagnant_momentum_decision(momentum_by_mint.get(mint_for_recovery))
+                            idle_age = (current - last_movement_at).total_seconds() - idle_seconds
+                            if momentum == "hold" and idle_age < 60:
+                                log.info("[Sniper] Stagnant exit deferred by positive trade flow mint=%s idle_age_s=%s",
+                                         mint_for_recovery, int(idle_age))
+                            elif momentum == "accelerate":
+                                reason = "stagnant_negative_flow"
+                            else:
+                                reason = "stagnant"
             elif row.get("execution_route") != "jupiter":
                 # Missing/stale price must not disable the independent idle-exit
                 # timer. SL/TP/trailing checks remain fail-closed without a fresh mark.
