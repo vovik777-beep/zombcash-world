@@ -1152,7 +1152,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         status = None
         for attempt in range(4):
             try:
-                status = await fetch_signature_status(signature)
+                status = await fetch_signature_status(signature, pre_launch=True)
             except Exception:
                 status = None
             if isinstance(status, dict) and status.get("confirmationStatus") in {"confirmed", "finalized"}:
