@@ -28,7 +28,7 @@ from solders.transaction import Transaction
 
 from sniper_rent_reclaim import (
     WALLET, MAX_BATCH, MAX_FEE, ReclaimRejected, _accounts, _instructions,
-    _verified_account,
+    _verified_account, _account_diagnostic_reasons,
 )
 from sniper_wallet_withdrawal import TOKEN_PROGRAM, TOKEN_2022_PROGRAM
 from sniper_wallet_reconciliation import wallet_transaction_delta
@@ -430,11 +430,15 @@ def _account_inventory(results, eligible_mints, tracked_mints, safe_items=None, 
                 status = "tracked_not_reclaimable"
                 bucket = "PROTECTED / NOT RECLAIMABLE"
                 counts["protectedOrUnsupported"] += 1
+            diagnostic_item = {"address": address, "mint": mint, "program": program,
+                               "amount": amount, "decimals": decimals, "rent": lamports}
+            diagnostic_reasons = _account_diagnostic_reasons(diagnostic_item, account)
             rows.append({"address": address, "mint": mint, "program": program,
                          "amount": amount, "decimals": decimals, "lamports": lamports,
                          "rentLamports": lamports,
                          "rentSol": f"{lamports / 1_000_000_000:.9f}",
                          "state": state, "positionStatuses": position_state,
+                         "diagnosticReasons": diagnostic_reasons,
                          "status": status, "bucket": bucket, "safeToClose": safe})
     return {"counts": counts, "accounts": rows, "safeAccounts": [r for r in rows if r.get("safeToClose")],
             "hasUnknown": unknown}
