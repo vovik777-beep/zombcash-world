@@ -1214,11 +1214,14 @@ def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int
     return minimum
 
 
-async def _check_dex_reverse_quote(*, mint: str, min_tokens_raw: int, buy_lamports: str,
+async def _check_dex_reverse_quote(*, mint: str, quoted_tokens_raw: int, buy_lamports: str,
                                   max_slippage_bps: int) -> None:
+    # Use the BUY quote's expected output, not its slippage-reduced minimum.
+    # Passing otherAmountThreshold here applies the BUY slippage haircut a second
+    # time before evaluating the reverse SELL route.
     # Quote only (no taker, no transaction); a future sale still is not guaranteed.
     # Retry one transient provider/network failure before classifying it as unavailable.
-    params = {"inputMint": mint, "outputMint": SOL_MINT, "amount": str(min_tokens_raw),
+    params = {"inputMint": mint, "outputMint": SOL_MINT, "amount": str(quoted_tokens_raw),
               "slippageBps": str(max_slippage_bps)}
     quote = None
     for attempt in range(2):
@@ -1244,8 +1247,14 @@ async def _check_dex_reverse_quote(*, mint: str, min_tokens_raw: int, buy_lampor
     if not isinstance(quote, dict):
         raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
     output, _ = _validate_dex_exact_in_quote(quote, input_mint=mint, output_mint=SOL_MINT,
-                                             amount_raw=str(min_tokens_raw), max_slippage_bps=max_slippage_bps)
-    if Decimal(output) < Decimal(buy_lamports)*Decimal("0.94"):
+                                             amount_raw=str(quoted_tokens_raw), max_slippage_bps=max_slippage_bps)
+    round_trip_floor = Decimal(buy_lamports) * Decimal("0.94")
+    if Decimal(output) < round_trip_floor:
+        ratio_pct = (Decimal(output) / Decimal(buy_lamports) * Decimal(100)) if Decimal(buy_lamports) > 0 else Decimal(0)
+        log.warning(
+            "Jupiter DEX reverse-route cost gate mint=%s reverse_out_lamports=%s buy_in_lamports=%s round_trip_pct=%s floor_pct=94",
+            mint, output, buy_lamports, str(ratio_pct.quantize(Decimal("0.01"))),
+        )
         raise LiveExecutionError("jupiter_dex_round_trip_too_expensive")
 
 
@@ -1574,12 +1583,12 @@ async def diagnose_jupiter_buy_cost(*, public_key: str, secret_key_base58: str, 
     order = await _jupiter_get_order(public_key=public_key, mint=mint, amount=amount,
         max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol, side="buy")
     amount_raw = _dex_exact_sol_lamports(amount)
-    min_tokens, _ = _validate_dex_exact_in_quote(order, input_mint=SOL_MINT, output_mint=mint,
+    quoted_tokens, _ = _validate_dex_exact_in_quote(order, input_mint=SOL_MINT, output_mint=mint,
         amount_raw=amount_raw, max_slippage_bps=max_slippage_bps)
     unsigned_simulation = await _simulate_jupiter_order(order)
     if unsigned_simulation.get("ok") is not True:
         raise LiveExecutionError("jupiter_diagnostic_unsigned_simulation_failed")
-    await _check_dex_reverse_quote(mint=mint, min_tokens_raw=min_tokens, buy_lamports=amount_raw,
+    await _check_dex_reverse_quote(mint=mint, quoted_tokens_raw=quoted_tokens, buy_lamports=amount_raw,
         max_slippage_bps=max_slippage_bps)
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
     cost = await _guard_jupiter_buy_cost(signed_bytes, public_key=public_key, mint=mint,
@@ -1637,7 +1646,7 @@ async def execute_jupiter_local_trade(
         # Retain reverse-route sellability preflight and unsigned simulation.
         simulation, _ = await asyncio.gather(
             _simulate_jupiter_order(order),
-            _check_dex_reverse_quote(mint=mint, min_tokens_raw=min_tokens,
+            _check_dex_reverse_quote(mint=mint, quoted_tokens_raw=int(str(order.get("outAmount") or "0")),
                                       buy_lamports=_dex_exact_sol_lamports(amount),
                                       max_slippage_bps=max_slippage_bps),
         )
