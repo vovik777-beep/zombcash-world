@@ -840,11 +840,13 @@ async def process_live_entry_candidates(
     }
 
 
-async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
+async def _pre_launch_creator_is_holder(creator: str, mint: str, *, received_at_ms: int | None = None) -> bool:
     """Require the CREATE creator to appear among current Solana TOP-20 holder owners."""
     creator, mint = str(creator or "").strip(), str(mint or "").strip()
     if not creator or not mint:
         return False
+    if received_at_ms is not None and not pre_launch_event_is_fresh(received_at_ms):
+        raise RuntimeError("pre_launch_event_stale_during_top20_holder_check")
 
     largest = await _solana_rpc_call(
         "getTokenLargestAccounts", [mint, {"commitment": "confirmed"}], pre_launch=True
@@ -858,6 +860,8 @@ async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
     ]
     if not addresses:
         raise RuntimeError("pre_launch_top20_holders_empty")
+    if received_at_ms is not None and not pre_launch_event_is_fresh(received_at_ms):
+        raise RuntimeError("pre_launch_event_stale_during_top20_holder_check")
 
     parsed = await _solana_rpc_call(
         "getMultipleAccounts",
@@ -954,7 +958,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     continue
                 creator = str(target.get("creator") or "").strip()
                 try:
-                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
+                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint, received_at_ms=received_at_ms)
                 except Exception as exc:
                     state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
                     log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
