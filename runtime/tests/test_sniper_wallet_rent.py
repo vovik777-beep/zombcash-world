@@ -218,6 +218,19 @@ class WalletRentFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(control.await_count,1)
             self.assertEqual(control.await_args.args[2],"status")
 
+    def test_rent_control_migration_does_not_truncate_eligible_mints(self):
+        from pathlib import Path
+        migration = (Path(__file__).resolve().parents[2] / "supabase" / "migrations" /
+                     "20261226170000_remove_wallet_rent_eligible_mint_limit.sql")
+        sql = migration.read_text(encoding="utf-8")
+        self.assertIn("array_agg(mint)", sql)
+        self.assertNotRegex(sql, r"ORDER BY p\\.mint\\s+LIMIT\\s+5000")
+        # Preserve every existing eligibility exclusion in the RPC.
+        self.assertIn("a.status IN ('watching','buy_pending','open','sell_pending','parked')", sql)
+        self.assertIn("o.status IN ('prepared','broadcasting','submitted','unknown')", sql)
+        self.assertIn("b.status IN ('claimed','signed')", sql)
+        self.assertIn("b.expires_at>pg_catalog.now()", sql)
+
 
 if __name__=="__main__":
     unittest.main()
