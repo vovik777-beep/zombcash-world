@@ -1565,4 +1565,9 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(execution.LiveExecutionError, "solana_rpc_request_inconclusive"):
                 await execution._solana_rpc_call("getAccountInfo", ["curve"], pre_launch=True)
         shared_cooldown.assert_not_called()
-        pre_launch_cooldown.assert_called_once_with("publicnode", 429, response.await_args.args[3] if False else None, "60")
+        pre_launch_cooldown.assert_called_once()
+        cooldown_args = pre_launch_cooldown.call_args.args
+        self.assertEqual(cooldown_args[0], "publicnode")
+        self.assertEqual(cooldown_args[1], 429)
+        self.assertEqual(cooldown_args[2]["error"]["message"], "rate limit")
+        self.assertEqual(cooldown_args[3], "60")
