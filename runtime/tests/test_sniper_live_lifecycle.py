@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from sniper_live_lifecycle import (
     _entry_fill_price_drift_bps,
+    _first_launch_event_is_fresh,
     reconcile_confirmed_live_orders,
     reconcile_unknown_live_orders,
     submit_live_order,
@@ -220,6 +221,16 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    def test_first_launch_event_freshness_uses_10s_age_and_5s_future_skew(self):
+        now = datetime(2026, 12, 26, 21, 0, 0, tzinfo=timezone.utc)
+        self.assertTrue(_first_launch_event_is_fresh(now.isoformat(), now=now))
+        self.assertTrue(_first_launch_event_is_fresh((now - timedelta(seconds=10)).isoformat(), now=now))
+        self.assertFalse(_first_launch_event_is_fresh((now - timedelta(seconds=10, microseconds=1)).isoformat(), now=now))
+        self.assertTrue(_first_launch_event_is_fresh((now + timedelta(seconds=5)).isoformat(), now=now))
+        self.assertFalse(_first_launch_event_is_fresh((now + timedelta(seconds=5, microseconds=1)).isoformat(), now=now))
+        self.assertFalse(_first_launch_event_is_fresh("not-a-timestamp", now=now))
+        self.assertFalse(_first_launch_event_is_fresh(None, now=now))
+
     def setUp(self):
         async def verified_safe_curve(mint, force_refresh=False):
             return {
@@ -932,6 +943,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "source_status": "attributed",
                     "candidate_feed": "sniper_first_launch_event_candidates",
                 },
+                entry_event_at=datetime.now(timezone.utc).isoformat(),
             )
         route_index = next(i for i, (path, _) in enumerate(calls)
                            if path == "rpc/sniper_live_order_set_execution_route")
@@ -942,6 +954,28 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         route_payload = calls[route_index][1]
         self.assertEqual(route_payload["p_execution_route"], "first_launch_pumpportal")
         self.assertEqual(result["status"], "confirmed")
+
+    async def test_first_launch_stale_event_stops_before_secret_and_executor(self):
+        request, calls = self.make_supabase()
+        async def executor(**kwargs):
+            raise AssertionError("stale First Launch event must not reach executor")
+        stale_event_at = (datetime.now(timezone.utc) - timedelta(seconds=11)).isoformat()
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok,
+                source_attribution={
+                    "source_keys": ["launch:shrine", "trade:shrine"],
+                    "source_status": "attributed",
+                    "candidate_feed": "sniper_first_launch_event_candidates",
+                },
+                entry_event_at=stale_event_at,
+            )
+        paths = [path for path, _ in calls]
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "first_launch_event_stale_before_broadcast")
+        self.assertNotIn("rpc/sniper_live_order_wallet_secret", paths)
 
     async def test_buy_source_attribution_failure_stops_before_wallet_access(self):
         request, calls = self.make_supabase()
