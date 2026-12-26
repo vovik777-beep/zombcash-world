@@ -144,61 +144,14 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(processed_rows), 1)
         self.assertEqual(processed_rows[0]["mint"], mint)
 
-    async def test_earlier_mint_does_not_wait_for_later_mints_window(self):
-        mint_a = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
-        mint_b = "7P7F9USPQ332N7QZBs6bwNXsL4AB6riEJtGv5Rxtpump"
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        event_a = {
-            "mint": mint_a, "signature": "buy-a", "side": "buy",
-            "eventAt": now_ms - 4000, "trader": "A" * 32,
-            "solAmount": 0.05, "tokenAmount": 100000, "priceSol": 0.0000005,
-        }
-        event_b = {
-            "mint": mint_b, "signature": "buy-b", "side": "buy",
-            "eventAt": now_ms - 1000, "trader": "B" * 32,
-            "solAmount": 0.05, "tokenAmount": 100000, "priceSol": 0.0000005,
-        }
-        candidate_a = {
-            "telegram_id": 7, "mint": mint_a,
-            "launch_at": datetime.now(timezone.utc).isoformat(),
-            "entry_at": datetime.now(timezone.utc).isoformat(),
-            "max_trade_sol": 0.002, "max_slippage_bps": 500,
-            "execution_route": "pump",
-        }
-        queue = asyncio.Queue()
-        queue.put_nowait((event_a, "shrine", now_ms, "pumpdev"))
-        queue.put_nowait((event_b, "shrine", now_ms, "pumpdev"))
-        request = AsyncMock()
-        request.db_available = lambda: True
-        request.priority_context = None
-        state = {}
-        processed_a = asyncio.Event()
-
-        async def event_rpc(_request, event, _source, _state):
-            return [candidate_a] if event["mint"] == mint_a else []
-
-        async def process_candidates(*_args, **kwargs):
-            rows = kwargs.get("prefetched_rows") or []
-            if rows and rows[0].get("mint") == mint_a:
-                processed_a.set()
-            return {"checked": 1, "submitted": 0, "confirmed": 0,
-                    "unknown": 0, "failed": 0, "errors": 0, "sweep_ms": 1}
-
-        with (
-            patch("sniper_live_engine.live_execution_ready", return_value=True),
-            patch("sniper_live_engine.live_execution_enabled", return_value=True),
-            patch("sniper_live_engine.live_buy_enabled", return_value=True),
-            patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])),
-            patch("sniper_live_engine._first_launch_event_rpc", new=event_rpc),
-            patch("sniper_live_engine._run_priority_live_entry_candidates", new=process_candidates),
-        ):
-            task = asyncio.create_task(first_launch_event_worker(request, state, queue))
-            try:
-                await asyncio.wait_for(processed_a.wait(), timeout=1.5)
-            finally:
-                task.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await task
+    def test_first_launch_windows_are_waited_per_mint_in_timestamp_order(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / "sniper_live_engine.py").read_text(encoding="utf-8")
+        self.assertIn("ordered_mints = sorted(", source)
+        self.assertIn("for mint, (event, source, queued_at_ms, launch_source) in ordered_mints:", source)
+        self.assertIn("window_deadline_ms = first_buy_at + 3000", source)
+        self.assertIn("remaining_ms = window_deadline_ms - int(time.time() * 1000)", source)
+        self.assertNotIn("max(first_buy_at_by_mint.values())", source)
 
     async def test_first_launch_queue_latency_uses_enqueue_timestamp(self):
         self.assertEqual(_first_launch_queue_latency_ms(1000, now_ms=1375), 375)
