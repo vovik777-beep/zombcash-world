@@ -8,11 +8,27 @@ order lifecycle and its wallet/route/idempotency guards.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Any
 
 
 STRATEGY_KEY = "pre_launch_entry"
 SETTING_KEY = "pre_launch_entry"
+PRE_LAUNCH_MAX_EVENT_AGE_MS = 15_000
+PRE_LAUNCH_MAX_FUTURE_SKEW_MS = 10_000
+
+
+def pre_launch_event_is_fresh(received_at_ms: Any, *, now_ms: int | None = None) -> bool:
+    """Fail closed unless the original CREATE receipt time is within the 15s window."""
+    if isinstance(received_at_ms, bool):
+        return False
+    try:
+        event_ms = int(received_at_ms)
+        current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    age_ms = current_ms - event_ms
+    return -PRE_LAUNCH_MAX_FUTURE_SKEW_MS <= age_ms <= PRE_LAUNCH_MAX_EVENT_AGE_MS
 
 
 @dataclass(frozen=True)
