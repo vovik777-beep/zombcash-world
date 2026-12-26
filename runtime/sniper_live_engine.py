@@ -931,7 +931,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 # status fails closed: never submit a Pre-Launch BUY without verification.
                 exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
                 if exclude_mayhem:
-                    mayhem_status = await _get_pump_curve_mayhem_status(mint)
+                    mayhem_status = await _get_pump_curve_mayhem_status(mint, pre_launch=True)
                     if mayhem_status is True:
                         state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
                         await supabase_request(
