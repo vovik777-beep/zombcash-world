@@ -126,6 +126,8 @@ def _account_diagnostic_reasons(item: dict, account: dict) -> list[str]:
     try:
         owner = Pubkey.from_string(WALLET)
         mint = Pubkey.from_string(item["mint"])
+        if str(mint) == SOL_MINT:
+            reasons.append("native_sol_mint_not_reclaimable")
         program = Pubkey.from_string(item["program"])
         ata, _ = Pubkey.find_program_address(
             [bytes(owner), bytes(program), bytes(mint)],
