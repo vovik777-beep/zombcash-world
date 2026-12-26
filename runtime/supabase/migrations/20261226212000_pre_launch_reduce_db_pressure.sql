@@ -74,6 +74,12 @@ BEGIN
   WHERE e.status IN ('observed','queued','curve_ready')
     AND e.received_at < clock_timestamp()-interval '15 seconds';
 
+  DELETE FROM sniper.pre_launch_create_claims c
+  USING sniper.pre_launch_create_events e
+  WHERE e.id=c.create_id
+    AND e.status='rejected'
+    AND e.received_at < clock_timestamp()-interval '15 seconds';
+
   WITH victims AS (
     SELECT e.ctid
     FROM sniper.pre_launch_create_events e
