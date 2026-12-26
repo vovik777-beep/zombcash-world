@@ -192,12 +192,10 @@ BEGIN
   ) INTO v_definition;
 
   v_old := $old$  v_count := public.sniper_discovery_refresh_metrics();
-
   UPDATE public.sniper_discovery_state
      SET last_metrics_refresh_at = pg_catalog.clock_timestamp(),
          updated_at = pg_catalog.clock_timestamp()
    WHERE state_key = 'metrics';
-
   RETURN v_count;$old$;
   IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
     RAISE EXCEPTION 'discovery_refresh_duplicate_state_update_anchor_missing';
