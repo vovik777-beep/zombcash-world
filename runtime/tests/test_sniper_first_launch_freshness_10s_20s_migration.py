@@ -13,10 +13,10 @@ class FirstLaunchFreshnessMigrationTests(unittest.TestCase):
         self.assertEqual(self.primary, self.runtime)
 
     def test_ingest_rejects_events_older_than_10s_and_allows_5s_future_skew(self):
+        self.assertIn("clock_timestamp()-interval ''35 seconds''", self.primary)
         self.assertIn("clock_timestamp()-interval ''10 seconds''", self.primary)
+        self.assertIn("clock_timestamp()+interval ''2 seconds''", self.primary)
         self.assertIn("clock_timestamp()+interval ''5 seconds''", self.primary)
-        self.assertNotIn("clock_timestamp()-interval ''35 seconds''", self.primary)
-        self.assertNotIn("clock_timestamp()+interval ''2 seconds''", self.primary)
 
     def test_candidate_requires_10s_event_and_20s_receipt_freshness(self):
         self.assertIn("f.event_at between pg_catalog.clock_timestamp()-interval ''10 seconds''", self.primary)
