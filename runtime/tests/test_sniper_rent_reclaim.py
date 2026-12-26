@@ -6,7 +6,7 @@ from sniper_wallet_withdrawal import TOKEN_PROGRAM
 from sniper_wallet_rent import _account_inventory
 from sniper_rent_reclaim import (
     WALLET, _verified_account, _instructions, _verify_approved, _process_new, _reconcile, ReclaimRejected,
-    TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM,
+    TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM, SOL_MINT, _account_diagnostic_reasons,
 )
 
 def fixture(amount=0):
@@ -30,6 +30,12 @@ class ReclaimTests(unittest.TestCase):
         self.assertEqual(row["bucket"], "PROTECTED / NOT RECLAIMABLE")
         self.assertIn("mint_not_reclaim_eligible", row["diagnosticReasons"])
         self.assertFalse(row["safeToClose"])
+
+    def test_diagnostics_report_native_sol_mint_as_not_reclaimable(self):
+        item, account = fixture()
+        item["mint"] = SOL_MINT
+        reasons = _account_diagnostic_reasons(item, account)
+        self.assertIn("native_sol_mint_not_reclaimable", reasons)
 
     def test_diagnostics_name_unsupported_token_2022_extensions(self):
         item, account = fixture()
