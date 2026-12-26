@@ -41,7 +41,7 @@ class ReclaimTests(unittest.TestCase):
         self.assertEqual(inventory["counts"]["protectedOrUnsupported"], 1)
         reasons = {row["reason"]: row["accounts"]
                    for row in inventory["counts"]["protectionReasons"]}
-        self.assertEqual(reasons.get("token_amount_nonzero"), 1)
+        self.assertEqual(reasons.get("mint_not_reclaim_eligible"), 1)
         self.assertEqual(inventory["counts"]["protectionPositionStatuses"],
                          [{"status": "open", "accounts": 1}])
         self.assertFalse(inventory["accounts"][0]["safeToClose"])
