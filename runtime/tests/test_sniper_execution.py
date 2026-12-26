@@ -1595,6 +1595,8 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         signed_transaction = MagicMock()
         signed_transaction.signatures = [keypair.sign_message(b"fixture")]
         guard = AsyncMock(return_value="defer_buy")
+        build = AsyncMock(return_value=b"signed")
+        cost_guard = AsyncMock(return_value=None)
         send = AsyncMock(side_effect=AssertionError("deferred Pre-Launch BUY must not send"))
         session_context = MagicMock()
         session_context.__aenter__ = AsyncMock(return_value=MagicMock())
@@ -1624,6 +1626,10 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
                     pre_launch_received_at_ms=1_800_000_000_000,
                     pre_launch_guard=guard,
                 )
+        build.assert_awaited_once()
+        self.assertTrue(build.await_args.kwargs["pre_launch"])
+        cost_guard.assert_awaited_once()
+        self.assertTrue(cost_guard.await_args.kwargs["pre_launch"])
         guard.assert_awaited_once()
         send.assert_not_awaited()
 
