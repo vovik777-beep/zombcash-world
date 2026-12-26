@@ -216,6 +216,7 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_reverse_route_uses_expected_buy_output_not_slippage_floor(self):
         key = Keypair()
         quote = buy_quote()
+        quote["transaction"] = "mock-unsigned-transaction"
         reverse = AsyncMock()
         with (
             patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "SNIPER_LIVE_BUY_ENABLED": "true"}),
