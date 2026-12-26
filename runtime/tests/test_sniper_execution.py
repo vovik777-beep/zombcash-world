@@ -1587,3 +1587,42 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
             ["11111111111111111111111111111111", {"commitment": "confirmed"}],
             pre_launch=True,
         )
+
+    async def test_pre_launch_executor_runs_vertical_guard_after_build_before_send(self):
+        import sniper_execution as execution
+        keypair = Keypair()
+        secret = base58.b58encode(bytes(keypair)).decode("ascii")
+        signed_transaction = MagicMock()
+        signed_transaction.signatures = [Signature.default()]
+        guard = AsyncMock(return_value="defer_buy")
+        send = AsyncMock(side_effect=AssertionError("deferred Pre-Launch BUY must not send"))
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=MagicMock())
+        session_context.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.dict(os.environ, {"HELIUS_RPC_URL": "https://helius.invalid"}), \
+             patch.object(execution, "live_execution_enabled", return_value=True), \
+             patch.object(execution, "build_pumpportal_trade_request", return_value={"fixture": True}), \
+             patch.object(execution, "_build_signed_pumpportal_transaction", new=AsyncMock(return_value=b"signed")), \
+             patch.object(execution, "_guard_pump_buy_cost", new=AsyncMock(return_value=None)), \
+             patch.object(execution, "VersionedTransaction") as versioned_tx, \
+             patch.object(execution, "ClientSession", return_value=session_context), \
+             patch.object(execution, "_send_signed_rpc", new=send), \
+             patch.object(execution, "pre_launch_event_is_fresh", return_value=True):
+            versioned_tx.from_bytes.return_value = signed_transaction
+            with self.assertRaisesRegex(LiveExecutionError, "pre_launch_vertical_guard_defer_buy"):
+                await execution.execute_pumpportal_local_trade(
+                    public_key=str(keypair.pubkey()),
+                    secret_key_base58=secret,
+                    mint=MINT,
+                    side="buy",
+                    amount=0.01,
+                    max_slippage_bps=500,
+                    priority_fee_sol=0.000001,
+                    pool="pump",
+                    pre_launch=True,
+                    pre_launch_received_at_ms=1_800_000_000_000,
+                    pre_launch_guard=guard,
+                )
+        guard.assert_awaited_once()
+        send.assert_not_awaited()
