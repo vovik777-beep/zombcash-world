@@ -119,7 +119,7 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 
-LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness is capped at 15s in SQL.
+LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 20  # Includes First Launch queue + 3s observation latency.
 
 # Empirical net P/L baselines from attributed, closed Production positions
 # created since the source-attribution rollout (2026-12-21 20:00 UTC).
@@ -215,7 +215,7 @@ def _candidate_profitability_priority(row: dict, now: datetime | None = None) ->
     current_signal_score = _boost_candidate_priority(row, now)
     entry_at = _parse_datetime(row.get("entry_at"))
     route = str(row.get("execution_route") or "pump")
-    max_age = 180.0 if route == "boost_listing" else float(LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS)
+    max_age = 170.0 if route == "boost_listing" else float(LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS)
     freshness_score = 0.0
     # For Pump/Jupiter, entry_at identifies the first independent BUY event;
     # sorting by a newer tick would chase the impulse and undo earliest-first.
@@ -572,16 +572,12 @@ async def process_live_entry_candidates(
                 continue
             route = row.get("execution_route", "pump")
             is_boost_listing = route == "boost_listing"
-            # Boost/Listing freshness is the discovery observation timestamp, not
-            # an external trade tick. The SQL candidate RPC enforces its own
-            # short observation window and the order-prepare RPC revalidates it.
+            # Boost/Listing entry_at is the older of discovery and liquidity
+            # observation timestamps. Keep a 10s margin before its 180s SQL expiry.
             entry_at = _parse_datetime(row.get("entry_at"))
             now = datetime.now(timezone.utc)
-            if is_boost_listing:
-                if entry_at is None or not now - timedelta(seconds=180) <= entry_at <= now + timedelta(seconds=5):
-                    stale += 1
-                    continue
-            elif entry_at is None or not now - timedelta(seconds=LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS) <= entry_at <= now + timedelta(seconds=5):
+            entry_max_age = 170 if is_boost_listing else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+            if entry_at is None or not now - timedelta(seconds=entry_max_age) <= entry_at <= now + timedelta(seconds=5):
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
@@ -670,6 +666,16 @@ async def process_live_entry_candidates(
             if vertical_action == "emergency_exit":
                 vertical_emergency_exit += 1
                 log.error("[Sniper][VerticalGuard] EMERGENCY EXIT signalled mint=%s; existing Live Exit Worker awakened", mint)
+                continue
+            # Recheck freshness after preflight/VerticalGuard immediately before
+            # order preparation so a candidate cannot expire in the queue.
+            final_entry_at = _parse_datetime(row.get("entry_at"))
+            final_now = datetime.now(timezone.utc)
+            final_max_age = 170 if is_boost_listing else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+            if final_entry_at is None or not final_now - timedelta(seconds=final_max_age) <= final_entry_at <= final_now + timedelta(seconds=5):
+                stale += 1
+                log.info("[Sniper] candidate_expired_before_buy mint=%s route=%s max_age_s=%s",
+                         mint, route, final_max_age)
                 continue
             result = await _submit_live_candidate_order(supabase_request, submit_order, row,
                 telegram_id=telegram_id,
@@ -768,7 +774,8 @@ async def process_live_entry_candidates(
                 "dex_mint_safety_unverified", "dex_mint_authority_active",
                 "dex_mint_layout_unverified", "dex_mint_extension_unsafe",
             }
-            reason = detail if detail in safe_codes else type(exc).__name__
+            matched_safe_code = next((code for code in safe_codes if code in detail), None)
+            reason = matched_safe_code or (detail if detail in safe_codes else type(exc).__name__)
             # Include only non-secret candidate context. This is essential for
             # diagnosing last-mile source authorization races without logging
             # wallet data, signed transactions, or provider response bodies.
@@ -777,7 +784,7 @@ async def process_live_entry_candidates(
                 reason,
                 str(row.get("mint") or "")[:64],
                 str(row.get("execution_route") or "pump")[:24],
-                str(row.get("max_trade_sol") or "")[:32],
+                str(amount)[:32],
             )
     return {
         "checked": checked, "submitted": submitted, "confirmed": confirmed,
@@ -3381,7 +3388,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             ):
                                 entry_at = _parse_datetime(candidate.get("entry_at"))
                                 now = datetime.now(timezone.utc)
-                                max_age = 180 if candidate.get("execution_route") == "boost_listing" else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+                                max_age = 170 if candidate.get("execution_route") == "boost_listing" else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
                                 if entry_at is not None and now - timedelta(seconds=max_age) <= entry_at <= now + timedelta(seconds=5):
                                     # Do not discard PENDING candidates here; the async
                                     # entry processor performs the bounded wait + second check.
