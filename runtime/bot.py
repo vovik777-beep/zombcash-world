@@ -2501,7 +2501,7 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
                 heroine_form,
             )
     prompt = (
-        "Create a completely new original ZombieCash zombie-apocalypse image. "
+        "Create a completely new original ZombieCash image in the selected editorial universe. "
         "Scene: " + chosen_scene + ". Visual direction: " + visual_direction + ". "
         "Art style: " + random.choice(styles) + ". Camera: " + composition + ". " +
         ("For HEROINE, preserve the same woman's face, age, facial proportions and the scene's declared HUMAN/TRANSITION/UNDEAD form; deliberately vary location, action, outfit family, silhouette, pose, camera distance, lens, weather, time of day and lighting. The reference is identity-only, never copy its pose or clothes. Never randomize her hair color, eye state or body identity. "
@@ -3536,7 +3536,7 @@ async def _auto_post_job_once(context):
             caption_instruction = (
                 "Write a short, unsettling horror caption tied to the most disturbing concrete detail in the exact scene. "
                 "Rotate formats: forbidden ritual report, witch-coven incident file, vampire sighting, succubus encounter, cursed-object warning, "
-                "demon-queen dossier, haunted-mirror transcript, possession warning, necromancer field note or a brutal dark-humor observation. Make it vivid, specific and memorable; imply a story beyond the frame. "
+                "haunted-mirror transcript, demon-queen dossier, possession warning, necromancer field note, last transmission from a cursed manor or brutal dark-humor observation. Make it vivid, specific and memorable; imply a story beyond the frame. "
                 "Avoid generic horror clichés and vague 'the dead are rising' language. One or two short sentences."
             )
 
