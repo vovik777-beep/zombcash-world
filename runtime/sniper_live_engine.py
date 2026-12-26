@@ -770,7 +770,7 @@ async def process_live_entry_candidates(
                 "pump_buy_cost_over_cap",
                 "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
                 "boost_listing_entry_not_authorized", "boost_listing_candidate_not_currently_authorized",
-                "boost_listing_amount_mismatch",
+                "boost_listing_amount_mismatch", "boost_listing_invalid_order_request",
                 "dex_mint_safety_unverified", "dex_mint_authority_active",
                 "dex_mint_layout_unverified", "dex_mint_extension_unsafe",
             }
