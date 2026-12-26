@@ -1283,7 +1283,10 @@ async def submit_live_order(
         required_sol = execution_fee + 0.0001
 
     try:
-        balance_lamports = await balance_checker(str(wallet["publicKey"]))
+        if pre_launch_entry and balance_checker is get_wallet_sol_balance_lamports:
+            balance_lamports = await balance_checker(str(wallet["publicKey"]), pre_launch=True)
+        else:
+            balance_lamports = await balance_checker(str(wallet["publicKey"]))
         required_lamports = math.ceil(required_sol * 1_000_000_000)
         if not isinstance(balance_lamports, int) or isinstance(balance_lamports, bool) or balance_lamports < required_lamports:
             return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
