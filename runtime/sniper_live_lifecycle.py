@@ -37,6 +37,7 @@ from sniper_execution import (
 )
 from sniper_live_transaction import extract_live_fill
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
+from pre_launch_entry import pre_launch_event_is_fresh
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
@@ -925,6 +926,8 @@ async def submit_live_order(
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
     pre_launch_entry: bool = False,
+    pre_launch_received_at_ms: int | None = None,
+    pre_launch_vertical_guard: Callable[[], Awaitable[str]] | None = None,
     exit_reason: str | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
@@ -947,6 +950,11 @@ async def submit_live_order(
         raise ValueError("invalid_trade_side")
     if side == "buy" and not live_buy_enabled():
         raise LiveExecutionDisabled("live_buys_temporarily_disabled")
+    if pre_launch_entry:
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            raise LiveExecutionDisabled("pre_launch_event_stale_before_order_prepare")
+        if not callable(pre_launch_vertical_guard):
+            raise LiveExecutionDisabled("pre_launch_vertical_guard_unavailable")
     if side == "buy" and pool not in {"auto", "pump", "jupiter", "boost_listing", "zombcash_direct"}:
         raise LiveExecutionDisabled("live_buy_route_not_verified")
     try:
@@ -1373,6 +1381,40 @@ async def submit_live_order(
     if not getattr(supabase_request, "db_available", lambda: True)():
         secret = None
         return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
+
+    if side == "buy" and pre_launch_entry:
+        async def _reject_pre_launch_broadcast(error_code: str) -> dict:
+            try:
+                await _transition(supabase_request, order_id, "failed", error_code=error_code)
+            except Exception:
+                return {
+                    "orderId": order_id,
+                    "status": "unknown",
+                    "errorCode": "pre_launch_broadcast_rejection_transition_failed",
+                }
+            return {"orderId": order_id, "status": "failed", "errorCode": error_code}
+
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            secret = None
+            return await _reject_pre_launch_broadcast("pre_launch_event_stale_before_broadcast")
+        try:
+            vertical_action = await pre_launch_vertical_guard()
+        except Exception as exc:
+            secret = None
+            log.warning(
+                "[Sniper][PreLaunch] last-mile VerticalGuard unavailable mint=%s error=%s",
+                mint[:64], type(exc).__name__,
+            )
+            return await _reject_pre_launch_broadcast("pre_launch_vertical_guard_unavailable")
+        if vertical_action != "allow":
+            secret = None
+            action = str(vertical_action or "unknown").strip().lower()
+            if action not in {"defer_buy", "emergency_exit"}:
+                action = "unavailable"
+            return await _reject_pre_launch_broadcast(f"pre_launch_vertical_guard_{action}")
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            secret = None
+            return await _reject_pre_launch_broadcast("pre_launch_event_stale_before_broadcast")
 
     requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
     try:
