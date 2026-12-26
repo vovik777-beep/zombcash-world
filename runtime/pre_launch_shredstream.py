@@ -175,7 +175,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 if not pre_launch_event_is_fresh(received_at_ms):
                     state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
-                transaction = await fetch_confirmed_transaction(signature, attempts=2)
+                transaction = await fetch_confirmed_transaction(signature, attempts=2, pre_launch=True)
                 if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
                     inconclusive += 1
                     continue
