@@ -2180,80 +2180,59 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
             "cinematic demon-queen horror portrait, practical creature effects and a vast ominous environment"
         ]
     elif style_mode == "CARTOON":
+        # ZOMBIECASH MEMES: genuinely funny gothic absurdism, not recycled crypto-dashboard jokes.
         scenes = [
-            "a glamorous adult gothic zombie countess with violet twin-tails, tiny fangs and a black lace-trimmed corset dress over opaque shorts, dramatically trying to look intimidating while a tiny skeleton valet holds her broken umbrella",
-            "a cute chibi vampire-zombie girl in a heart-shaped black beret and striped thigh-high socks guarding the last brain cupcake like a royal treasure, while a raven steals the cherry",
-            "a stylish adult undead witch in a plum velvet corset coat and tall boots accidentally summoning a tiny army of dancing skeleton accountants instead of a demon",
-            "two adorable gothic zombie girlfriends in elaborate black-and-crimson outfits posing for a dramatic moonlit selfie while a goofy ghost photobombs them with a peace sign",
-            "a glamorous adult zombie queen in a jewel-toned gothic gown trying to ride a tiny shopping cart through a ruined mall, crown flying and bats cheering",
-            "a cute cartoon zombie pin-up heroine with mint-green hair, black bows and opaque lace stockings serving coffee to exhausted skeleton traders in a pastel gothic cafe",
-            "a dramatic adult vampire-zombie heroine in a corset jacket and layered skirt opening a treasure chest that contains one expired coupon and a tiny screaming frog",
-            "a pair of stylish adult gothic undead sisters arguing over who gets the last strawberry brain macaron while a skeleton referee consults a ridiculously tiny rulebook",
-            "a cute chibi undead girl dressed as a gothic maid polishing a golden crypto chart with a feather duster while the chart immediately falls off the wall",
-            "an elegant adult undead geisha in a black-and-jade outfit trying to look mysterious as a tiny ghost keeps tugging her sleeve to ask where the snacks are",
-            "a glamorous adult gothic valkyrie zombie posing heroically on a ruined rooftop while her tiny skeleton horse refuses to move until it gets a carrot",
-            "three cute gothic zombie girls running a luxury apocalypse beauty salon for skeletons, one applying dramatic eyeliner to a skull with no eyelids",
-            "an adult zombie vampire countess in a crimson velvet corset gown hosting a tea party where every guest is a skeleton and the teapot keeps serving bone broth",
-            "a chibi undead girl with oversized boots and a black heart hair clip celebrating a tiny green candle while a cucumber wearing a crown steals the spotlight",
-            "a stylish adult gothic zombie heroine trying to make a grand entrance through a castle door, only to discover it says PUSH in giant cartoon letters",
-            "a cute cartoon witch-zombie in a lace-trimmed black dress brewing a confidence potion that turns every skeleton in the room into an overly enthusiastic motivational speaker",
-            "a glamorous adult undead pirate queen in a fitted black corset and red coat dramatically pointing at a treasure map that is actually a takeaway menu",
-            "a gothic zombie girl band performing on a ruined stage while the skeleton drummer loses the beat because one of his ribs is being used as a drumstick",
-            "a cute chibi zombie princess in a tiny crown negotiating with a raccoon in sunglasses for the return of her stolen wallet",
-            "an adult gothic zombie heroine in a stylish black-and-purple outfit trying to scare a trader, but he asks her to review his portfolio first",
-            "a tiny zombie in a business suit dramatically mourning a portfolio with a flat line, while a skeleton offers tissues",
-            "three goofy zombies fighting over the last cup of coffee in a ruined trading office",
-            "a zombie king sitting on a throne made from broken keyboards and proudly wearing a paper crown",
-            "a skeleton cashier guarding one can of beans like it is the world's greatest treasure",
-            "a cartoon zombie trying to fix a broken Wi-Fi router while tiny ghosts unplug it again",
-            "a goofy undead astronaut discovering a moon full of discarded computer mice",
-            "a zombie chef cooking brain-shaped pancakes while a raven steals the syrup",
-            "a tiny zombie riding a shopping cart through a deserted supermarket, wearing oversized sunglasses",
-            "two undead roommates arguing over who sold the last brain-shaped cookie",
-            "a cartoon monster bursting out of an ATM, surprised to find only one tiny coin inside",
-            "a zombie influencer filming a comeback tutorial while their own arm falls off just outside the frame",
-            "a skeleton refreshing a chart so hard the laptop asks for emotional boundaries",
-            "a zombie day trader celebrating a green candle that turns out to be a cucumber taped to the screen",
-            "a zombie accountant counting beans while a raccoon in sunglasses runs off with the wallet",
-            "a dramatic undead hero kicking open a door only to find a queue for the last phone charger",
-            "a skeleton explaining diversification to three crows that keep stealing the portfolio",
-            "a zombie survivor finally finds a safe bunker, then discovers the password is a CAPTCHA asking it to identify all the zombies",
-            "a zombie wedding where the bride throws a bouquet and every undead guest loses an arm reaching for it",
-            "an exhausted survivor barricading a door with a sign saying 'Do Not Disturb' while a whole horde politely waits outside",
-            "a zombie in a hazmat suit panic-buying toilet paper during the apocalypse while a skeleton calmly takes the last brain-shaped snack",
-            "three zombies trying to take a group selfie, but one keeps photobombing as a detached head rolling into frame",
-            "a zombie office meeting where everyone is dead inside, and one actual skeleton is the only employee showing enthusiasm",
-            "a survivor opens an emergency supply crate and finds 47 charging cables, one sock, and absolutely no food",
-            "a zombie trying to scare a survivor, but the survivor is more frightened by the electricity bill pinned to the bunker wall",
-            "a cartoon horde queuing patiently at a drive-through window that has a sign saying 'Brains sold out — try the salad'",
-            "a zombie trying to enter a seed phrase with one missing finger while the laptop politely says 'try again'",
-            "three skeletons holding an emergency DAO meeting to decide who ate the last brain-shaped donut",
-            "a zombie proudly showing a green candle to its friends, only for them to reveal it is a cucumber",
-            "a survivor opening a legendary loot chest and finding nothing but expired coupons and a single AA battery",
-            "a zombie influencer livestreaming a tutorial titled 'How to stay positive' while a meteor lands behind the bunker",
-            "two undead traders arguing over a chart while a tiny dog calmly walks away with the only working laptop",
-            "a zombie trying to bridge a broken wooden bridge in the apocalypse while holding a crypto wallet and looking confused",
-            "a skeleton carefully diversifying its portfolio across three identical cans of beans",
+            "a glamorous adult vampire countess tries to make a terrifying entrance, but a tiny ghost stage manager keeps holding up cue cards that say TOO MUCH DRAMA",
+            "a zombie princess summons an ancient demon for world domination, but the demon arrives carrying a clipboard and asks whether she has tried turning the apocalypse off and on again",
+            "a skeleton beauty influencer applies seventeen layers of contour makeup to a skull while a raven gives the tutorial a one-star review",
+            "a witch queen's love potion accidentally makes every monster in the crypt fall madly in love with a mop",
+            "a vampire aristocrat poses dramatically beside a coffin, only for the coffin lid to pop open and reveal a tiny skeleton eating popcorn",
+            "a succubus tries to look mysterious in a thunderstorm, but her enormous wings keep knocking over every candle in the castle",
+            "a zombie bride throws her bouquet and every skeleton guest politely removes a hand to catch it",
+            "a demon queen holds a royal audience while her tiny hellhound chews the throne leg and refuses to drop it",
+            "a gothic zombie countess orders a luxury portrait, but the painter is a ghost who keeps forgetting to appear in the mirror",
+            "a coven of witches attempts a perfectly synchronized ritual dance, but one witch's broom keeps auto-parking in the wrong place",
+            "a vampire queen opens an ancient treasure chest and finds a handwritten note saying the real treasure was the friends she accidentally cursed",
+            "a skeleton knight challenges a dragon to a duel, then realizes the dragon is just guarding a very small emotional-support lizard",
+            "a zombie fashion runway show is interrupted when the model's detached head rolls ahead and receives the standing ovation",
+            "a tiny ghost tries to haunt a mansion, but the residents keep leaving it five-star reviews for excellent nighttime ambience",
+            "a gothic vampire couple poses for a romantic portrait while their reflections argue about who gets custody of the castle",
+            "a witch's spell transforms a pumpkin into a luxury sports car, but it still turns into a carriage at midnight and complains about fuel prices",
+            "a zombie queen sits on a throne of bones while a raccoon in a tiny crown presents her with a parking ticket for the apocalypse",
+            "a demon butler serves tea to three terrifying dark queens, but the teapot screams louder than all of them",
+            "a vampire countess tries to hypnotize a room full of skeletons, but they have no eyes to make contact with and she gets increasingly offended",
+            "a group of undead roommates holds a house meeting because the ghost keeps leaving cold spots on the only warm sofa",
+            "a gothic witch opens a portal to the underworld and a very annoyed delivery courier steps out asking who ordered 666 candles",
+            "a zombie pirate captain discovers buried treasure, only to find a chest full of matching socks and one extremely proud crab",
+            "a skeleton royal guard stands at attention while a tiny bat steals the king's crown and wears it upside down",
+            "a vampire queen attempts a seductive dramatic pose, but her cape gets caught in a revolving door and the bats pretend not to know her",
+            "a demon accountant presents the annual apocalypse budget and reveals that 90 percent was spent on fog machines and dramatic entrances",
+            "a zombie chef serves a magnificent banquet to monsters, but the only guest with a working jaw is a very judgmental raven",
+            "a ghost tries to scare a group of zombies by walking through a wall, but they all walk through it too and ask for directions",
+            "a gothic zombie princess rehearses her evil laugh in front of a mirror while the mirror keeps giving her constructive acting notes",
+            "a vampire aristocrat buys an antique portrait and discovers the painted ancestor is making sarcastic faces whenever nobody looks",
+            "a coven of witches summons a world-ending shadow beast, then spends the entire evening arguing over whose turn it is to clean the ritual circle",
+            "a skeleton wedding officiant loses the ring because it slips through his rib cage and lands in the punch bowl",
+            "a zombie influencer records a dramatic transformation video, but the before-and-after photos are exactly the same",
+            "a tiny undead dragon guards a mountain of treasure that consists of three buttons, a bent spoon and one shiny bottle cap",
+            "a demon queen tries to deliver a menacing speech while a flock of pigeons keeps landing on her horns",
+            "a vampire countess opens her castle doors to a terrifying horde, only to discover they are guests arriving six hours early for brunch",
+            "a zombie survival team celebrates finding a safe bunker, then discovers the welcome mat says PLEASE REMOVE YOUR LIMBS"
         ]
         visual_direction = (
-            "beautiful premium animated comedy art with a gothic-cute fashion identity: expressive adult gothic zombie heroines, "
-            "adorable chibi undead sidekicks, stylish skeletons, cheeky ravens and tiny monsters. Make characters visually charming, "
-            "memorable and fashion-forward, with elegant silhouettes, expressive eyes, playful fangs, dramatic hair shapes, bows, "
-            "black lace details, velvet, corset-inspired fully opaque costumes, striped stockings and jewel-tone accessories. "
-            "Keep all human characters unmistakably adult; sensual fashion remains tasteful and fully covered. "
-            "Use polished 2D anime-cartoon illustration, premium 3D animation, cel-shaded graphic novel art and stop-motion-inspired "
-            "textures in rotation. Beautiful color design: midnight black, plum, lavender, rose pink, teal, mint, crimson and gold; "
-            "soft cinematic rim light, rich gradients, crisp linework, appealing shapes and excellent visual hierarchy. "
-            "Every scene needs one instantly readable visual gag, expressive reaction and at least one delightful background detail. "
-            "Playful spooky atmosphere, cute not childish, sophisticated not generic, no text, no logos."
+            "Premium animated gothic dark comedy with adult gothic heroines, vampire aristocrats, witches, demons, expressive skeletons, cheeky ravens, tiny monsters and absurd supernatural side characters. "
+            "Every image must communicate one unmistakable visual joke at a glance: a clear setup, a ridiculous contradiction or reversal, and a strong character reaction. Make the humor genuinely funny, mischievous, irreverent and meme-ready—not merely cute decoration. "
+            "Use expressive faces, theatrical poses, comic timing, readable silhouettes and a richly detailed setting that supports the punchline. Characters may be glamorous and fashion-forward, with velvet, opaque corsets, lace trim, striped stockings, bows, fangs and jewel-tone accessories; keep all human characters unmistakably adult and fully clothed. "
+            "Rotate polished 2D gothic anime comedy, premium 3D animated film stills, cel-shaded graphic-novel panels and tactile stop-motion-inspired miniature sets. Palette: midnight black, plum, lavender, rose pink, teal, mint, crimson and gold; crisp linework, rich gradients and cinematic rim light. "
+            "No generic charts, coffee cups, laptops or repetitive office scenes as default props. No text, captions, logos or watermarks."
         )
         styles = [
-            "premium 2D gothic anime comedy illustration, elegant linework and expressive faces",
-            "high-end 3D animated dark comedy film still, beautiful materials and cinematic lighting",
-            "polished cel-shaded gothic graphic novel panel with vivid jewel-tone colors",
+            "premium 2D gothic anime dark-comedy illustration, elegant linework and expressive faces",
+            "high-end 3D animated dark-comedy film still, beautiful materials and theatrical lighting",
+            "polished cel-shaded gothic graphic-novel panel with vivid jewel-tone colors",
             "stylized stop-motion gothic comedy with tactile miniature sets and charming character design",
-            "luxury chibi anime sticker-art aesthetic with immaculate silhouettes and expressive reactions",
-            "beautiful animated feature-film concept art, rich color scripting and playful visual storytelling",
+            "luxury chibi gothic sticker-art aesthetic with immaculate silhouettes and comic reactions",
+            "beautiful animated feature-film concept art with rich color scripting and visual storytelling"
         ]
 
     elif style_mode == "HEROINE":
