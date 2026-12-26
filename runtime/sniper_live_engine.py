@@ -2312,6 +2312,15 @@ def _stagnant_momentum_decision(stats: dict | None) -> str:
     return "neutral"
 
 
+def _stagnant_exit_reason(stats: dict | None, *, idle_age_seconds: float) -> str | None:
+    decision = _stagnant_momentum_decision(stats)
+    if decision == "hold" and idle_age_seconds < 60:
+        return None
+    if decision == "accelerate":
+        return "stagnant_negative_flow"
+    return "stagnant"
+
+
 def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | None:
     """Pure price-trigger evaluation, also used under the position lock."""
     net_pct = float(row.get("net_pnl_pct"))
@@ -2571,27 +2580,31 @@ async def process_live_exit_positions(
                 if reason is None:
                     if row.get("execution_route") == "jupiter":
                         if _dex_idle_exit_due(row, current):
-                            reason = "dex_stagnant"
+                            moved_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
+                            idle_age = max(0.0, (current - moved_at).total_seconds() - int(row.get("idle_exit_seconds") or 0)) if moved_at else 0.0
+                            reason = _stagnant_exit_reason(momentum_by_mint.get(mint_for_recovery), idle_age_seconds=idle_age)
+                            if reason == "stagnant":
+                                reason = "dex_stagnant"
                     else:
                         idle_seconds = int(row.get("idle_exit_seconds") or 0)
                         last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                         if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
-                            momentum = _stagnant_momentum_decision(momentum_by_mint.get(mint_for_recovery))
                             idle_age = (current - last_movement_at).total_seconds() - idle_seconds
-                            if momentum == "hold" and idle_age < 60:
+                            reason = _stagnant_exit_reason(momentum_by_mint.get(mint_for_recovery), idle_age_seconds=idle_age)
+                            if reason is None:
                                 log.info("[Sniper] Stagnant exit deferred by positive trade flow mint=%s idle_age_s=%s",
                                          mint_for_recovery, int(idle_age))
-                            elif momentum == "accelerate":
-                                reason = "stagnant_negative_flow"
-                            else:
-                                reason = "stagnant"
             elif row.get("execution_route") != "jupiter":
                 # Missing/stale price must not disable the independent idle-exit
                 # timer. SL/TP/trailing checks remain fail-closed without a fresh mark.
                 idle_seconds = int(row.get("idle_exit_seconds") or 0)
                 last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                 if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
-                    reason = "stagnant"
+                    idle_age = (current - last_movement_at).total_seconds() - idle_seconds
+                    reason = _stagnant_exit_reason(momentum_by_mint.get(mint_for_recovery), idle_age_seconds=idle_age)
+                    if reason is None:
+                        log.info("[Sniper] Stale-mark stagnant exit deferred by positive trade flow mint=%s idle_age_s=%s",
+                                 mint_for_recovery, int(idle_age))
             if reason is None and row.get("last_exit_status") != "confirmed":
                 # A previous unknown SELL whose recent-blockhash window expired
                 # is itself an outstanding exit intent. Reconcile its chain age
