@@ -70,11 +70,20 @@ BEGIN
   SELECT pg_catalog.pg_get_functiondef(
     'public.sniper_live_boost_listing_entry_candidates()'::pg_catalog.regprocedure
   ) INTO v_boost;
-  IF pg_catalog.strpos(v_boost, E'       c.last_seen_at,\n       NULL::numeric,') = 0 THEN
+  IF pg_catalog.strpos(v_boost, 'SELECT c.mint, c.first_seen_at, c.last_seen_at, c.source_keys,') = 0
+     OR pg_catalog.strpos(v_boost, E'       c.last_seen_at,\n       NULL::numeric,') = 0 THEN
     RAISE EXCEPTION 'Unexpected Boost/Listing candidate projection';
   END IF;
+  -- Carry liquidity_observed_at out of the CTE; the deployed function
+  -- filtered on the base table but then referenced the missing CTE column
+  -- in its outer SELECT, causing every Boost/Listing candidate RPC to return HTTP 400.
   v_boost_new := pg_catalog.replace(
     v_boost,
+    'SELECT c.mint, c.first_seen_at, c.last_seen_at, c.source_keys,',
+    'SELECT c.mint, c.first_seen_at, c.last_seen_at, c.liquidity_observed_at, c.source_keys,'
+  );
+  v_boost_new := pg_catalog.replace(
+    v_boost_new,
     E'       c.last_seen_at,\n       NULL::numeric,',
     E'       least(c.last_seen_at, c.liquidity_observed_at),\n       NULL::numeric,'
   );
