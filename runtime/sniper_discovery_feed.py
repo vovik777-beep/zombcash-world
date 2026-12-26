@@ -37,6 +37,13 @@ _OTHER_SUBSCRIPTION_TIMES = deque()
 DEX_SOURCE_BACKOFF_UNTIL = 0.0
 DEX_SOURCE_BACKOFF_SECONDS = 180
 
+# GMGN fast and general Discovery collectors share one candidate table.
+# Serialize their writes and coalesce identical observations arriving together.
+_DISCOVERY_INGEST_LOCK = asyncio.Lock()
+_DISCOVERY_INGEST_RECENT: dict[str, tuple[float, str]] = {}
+_DISCOVERY_INGEST_DEDUPE_SECONDS = 5.0
+_DISCOVERY_INGEST_RECENT_MAX = 10000
+
 DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
     "pumpfunnewpools",
@@ -201,12 +208,97 @@ def _remember(bucket, mint, source, detail=None):
     row["sources"].add(source)
     if detail:
         previous = row["details"].get(source) or {}
-        # Timestamp each provider observation independently. The DB candidate row
-        # is shared with GMGN/Smart Money, so global last_seen_at is not proof that
-        # a Boost / Listing source itself was refreshed recently.
+        # Timestamp each provider observation independently, but do not manufacture
+        # a new observation timestamp when the provider payload itself is unchanged.
         observed = {**detail, "observed_at": datetime.now(timezone.utc).isoformat()}
-        if not previous.get("source_message_at") or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"]):
+        is_not_older = (
+            not previous.get("source_message_at")
+            or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"])
+        )
+        previous_content = {key: value for key, value in previous.items() if key != "observed_at"}
+        if is_not_older and previous_content != detail:
             row["details"][source] = observed
+
+
+def _merge_discovery_ingest_rows(rows):
+    """Merge duplicate mints before one INSERT ... ON CONFLICT batch."""
+    merged = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        mint = str(row.get("mint") or "").strip()
+        if not MINT_RE.fullmatch(mint):
+            continue
+        current = merged.setdefault(mint, {"mint": mint})
+        for key, value in row.items():
+            if key == "source_keys":
+                current[key] = sorted(set(current.get(key) or ()) | set(value or ()))
+            elif key == "market_observed_fields":
+                current[key] = sorted(set(current.get(key) or ()) | set(value or ()))
+            elif key == "source_details" and isinstance(value, dict):
+                details = dict(current.get(key) or {})
+                for source, detail in value.items():
+                    if not isinstance(detail, dict):
+                        continue
+                    previous = details.get(source) or {}
+                    previous_at = str(previous.get("source_message_at") or "")
+                    incoming_at = str(detail.get("source_message_at") or "")
+                    if not previous or not previous_at or not incoming_at or incoming_at >= previous_at:
+                        details[source] = detail
+                current[key] = details
+            elif key == "source_mentions":
+                current[key] = max(int(current.get(key) or 0), int(value or 0))
+            elif value is not None or key not in current:
+                current[key] = value
+    return list(merged.values())
+
+
+def _discovery_row_fingerprint(row):
+    """Ignore volatile observation timestamps while retaining meaningful source/market changes."""
+    normalized = dict(row)
+    normalized["source_keys"] = sorted(set(normalized.get("source_keys") or ()))
+    normalized["market_observed_fields"] = sorted(set(normalized.get("market_observed_fields") or ()))
+    details = normalized.get("source_details")
+    if isinstance(details, dict):
+        normalized["source_details"] = {
+            source: {key: value for key, value in detail.items() if key != "observed_at"}
+            if isinstance(detail, dict) else detail
+            for source, detail in details.items()
+        }
+    return json.dumps(normalized, sort_keys=True, separators=(",", ":"), default=str)
+
+
+async def _persist_discovery_batch(supabase_request, rows):
+    """Serialize discovery writers and skip identical cross-worker observations for five seconds."""
+    merged = _merge_discovery_ingest_rows(rows or [])
+    if not merged:
+        return 0
+    async with _DISCOVERY_INGEST_LOCK:
+        now = time.monotonic()
+        if len(_DISCOVERY_INGEST_RECENT) > _DISCOVERY_INGEST_RECENT_MAX:
+            cutoff = now - _DISCOVERY_INGEST_DEDUPE_SECONDS
+            for mint, (seen_at, _) in list(_DISCOVERY_INGEST_RECENT.items()):
+                if seen_at < cutoff:
+                    _DISCOVERY_INGEST_RECENT.pop(mint, None)
+        pending = []
+        fingerprints = {}
+        for row in merged:
+            mint = row["mint"]
+            fingerprint = _discovery_row_fingerprint(row)
+            recent = _DISCOVERY_INGEST_RECENT.get(mint)
+            if recent and now - recent[0] < _DISCOVERY_INGEST_DEDUPE_SECONDS and recent[1] == fingerprint:
+                continue
+            pending.append(row)
+            fingerprints[mint] = fingerprint
+        if not pending:
+            return 0
+        stored = await supabase_request(
+            "POST", "rpc/sniper_discovery_ingest_batch", payload={"p_rows": pending}
+        )
+        stored_at = time.monotonic()
+        for mint, fingerprint in fingerprints.items():
+            _DISCOVERY_INGEST_RECENT[mint] = (stored_at, fingerprint)
+        return stored
 
 
 async def _json(session, url, *, headers=None, params=None):
@@ -724,8 +816,7 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
                     if row.get("pair_address") or key not in fallback_seen:
                         rows_to_store.append(row)
                 if rows_to_store:
-                    stored = await supabase_request(
-                        "POST", "rpc/sniper_discovery_ingest_batch", payload={"p_rows": rows_to_store})
+                    stored = await _persist_discovery_batch(supabase_request, rows_to_store)
                     for row in rows_to_store:
                         mint = row["mint"]
                         key = (mint, _gmgn_event_key(selected[mint]))
@@ -808,10 +899,7 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                 stats["gmgn_unique_mints"] = fast_stats.get("gmgn_unique_mints", 0)
                 rows = await _enrich_candidates(session, bucket)
             if rows:
-                stored = await supabase_request(
-                    "POST", "rpc/sniper_discovery_ingest_batch",
-                    payload={"p_rows": rows},
-                )
+                stored = await _persist_discovery_batch(supabase_request, rows)
                 now_ms = int(time.time() * 1000)
                 ranked_rows = sorted(rows, key=lambda item: (
                     _num(item.get("liquidity_usd")), _num(item.get("volume_h1_usd")),
