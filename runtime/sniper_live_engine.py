@@ -960,9 +960,12 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 try:
                     creator_is_holder = await _pre_launch_creator_is_holder(creator, mint, received_at_ms=received_at_ms)
                 except Exception as exc:
-                    state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
-                    log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
-                                mint[:64], type(exc).__name__)
+                    if "pre_launch_event_stale" in str(exc):
+                        state["preLaunchEntryStaleSkipped"] = int(state.get("preLaunchEntryStaleSkipped", 0)) + 1
+                    else:
+                        state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
+                        log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
+                                    mint[:64], type(exc).__name__)
                     continue
                 if not creator_is_holder:
                     state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
