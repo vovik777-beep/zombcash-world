@@ -41,8 +41,8 @@ history_window_base AS (
    AND t.accounting_status = 'confirmed'
    AND t.net_lamports IS NOT NULL
    AND t.block_time IS NOT NULL
-   AND pg_catalog.to_timestamp(t.block_time) > b.baseline_at
-   AND pg_catalog.to_timestamp(t.block_time) <= v.start_at
+   AND t.block_time > extract(epoch FROM b.baseline_at)
+   AND t.block_time <= extract(epoch FROM v.start_at)
   WHERE b.baseline_at <= v.start_at
   GROUP BY b.baseline_at, b.baseline_lamports, v.start_at
 ),
@@ -73,8 +73,8 @@ history_window_rows AS (
     AND t.accounting_status = 'confirmed'
     AND t.net_lamports IS NOT NULL
     AND t.block_time IS NOT NULL
-    AND pg_catalog.to_timestamp(t.block_time) > greatest(b.baseline_at, v.start_at)
-    AND pg_catalog.to_timestamp(t.block_time) <= pg_catalog.now()
+    AND t.block_time > extract(epoch FROM greatest(b.baseline_at, v.start_at))
+    AND t.block_time <= extract(epoch FROM pg_catalog.now())
 ),
 history_balances AS (
   SELECT h.point_at, h.point_type, h.signature,
