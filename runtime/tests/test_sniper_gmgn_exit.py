@@ -55,6 +55,17 @@ class GmgnExitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_live_price_exit_reason({**row, "execution_route": "jupiter"}, stage=0, staged=True), "take_profit")
         self.assertEqual(_live_price_exit_reason({**row, "net_pnl_pct": 25}, stage=1, staged=True), "take_profit_stage_2")
 
+    def test_35_percent_stop_triggers_before_deep_drawdown(self):
+        row = {
+            "execution_route": "pump", "take_profit_pct": 12,
+            "stop_loss_pct": 35, "max_slippage_bps": 300,
+            "trailing_distance_pct": 9, "peak_net_pnl_pct": 0,
+        }
+        self.assertEqual(_live_price_exit_reason({**row, "net_pnl_pct": -32.5}, stage=0, staged=True), "stop")
+        self.assertIsNone(_live_price_exit_reason({**row, "net_pnl_pct": -30}, stage=0, staged=True))
+        dex = {**row, "execution_route": "jupiter", "net_pnl_pct": -35}
+        self.assertEqual(_live_price_exit_reason(dex, stage=0, staged=True), "stop")
+
     def test_partial_targets_use_original_quantity(self):
         row = {"entry_token_amount": "1000"}
         self.assertEqual(_staged_exit_target_quantity(row, Decimal("900"), 0), Decimal("200"))

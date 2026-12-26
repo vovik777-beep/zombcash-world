@@ -1000,24 +1000,23 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
         self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
 
-    async def test_live_buy_preserves_hard_minimum_point_zero_five_sol_reserve(self):
+    async def test_live_buy_allows_small_wallet_above_trade_plus_ata_rent_reserve(self):
         request, calls = self.make_supabase()
         async def balance_checker(public_key):
-            # 0.06 SOL would leave exactly 0.05 before fees, so the BUY
-            # must be rejected even if the env setting asks for 0.01.
-            return 60_000_000
+            # 0.0135 SOL covers the 0.01 BUY, 0.003 ATA/rent reserve and fee.
+            return 13_500_000
         async def executor(**kwargs):
-            raise AssertionError("BUY must not broadcast below the 0.05 SOL reserve")
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch.dict("os.environ", {"SNIPER_LIVE_RESERVE_SOL": "0.01"}):
+            return {"status": "confirmed", "signature": "small-wallet-buy", "slot": 43}
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.01, supabase_request=request, executor=executor,
                 balance_checker=balance_checker,
                 token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
             )
-        self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
-        self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(result["signature"], "small-wallet-buy")
+        self.assertTrue(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
 
     async def test_sell_requires_native_sol_for_network_and_priority_fees(self):
         request, calls = self.make_supabase()
