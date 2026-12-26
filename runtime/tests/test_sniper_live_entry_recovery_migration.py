@@ -25,7 +25,8 @@ class LiveEntryRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("clock_timestamp()-interval ''35 seconds''", MIGRATION)
         self.assertIn("f.received_at BETWEEN now()-interval ''35 seconds''", MIGRATION)
         self.assertIn("f.event_at BETWEEN now()-interval ''12 seconds'' AND now()", MIGRATION)
-        self.assertIn("LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 20", ENGINE)
+        self.assertIn("LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15", ENGINE)
+        self.assertIn("FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS = 20", ENGINE)
 
     def test_boost_listing_freshness_uses_both_discovery_and_liquidity_times(self):
         self.assertIn("least(c.last_seen_at, c.liquidity_observed_at)", MIGRATION)
