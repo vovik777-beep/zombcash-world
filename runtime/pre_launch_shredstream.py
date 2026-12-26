@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from pre_launch_entry import build_source_attribution, parse_pre_launch_create
+from pre_launch_entry import build_source_attribution, parse_pre_launch_create, pre_launch_event_is_fresh
 from sniper_execution import fetch_confirmed_transaction, fetch_signature_status, _get_pump_curve_state
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
@@ -129,8 +129,8 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 await sleep(2)
                 continue
             rows = await supabase_request(
-                "POST", "rpc/sniper_pre_launch_create_pending",
-                payload={"p_limit": 100},
+                "POST", "rpc/sniper_pre_launch_create_pending_v2",
+                payload={"p_limit": 20},
             )
             if not isinstance(rows, list):
                 raise RuntimeError("pre_launch_pending_rpc_invalid")
@@ -141,8 +141,12 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 mint = str(row.get("mint") or "")
                 signature = str(row.get("creation_signature") or "")
                 creation_slot = row.get("creation_slot")
+                received_at_ms = row.get("received_at_ms")
                 if not mint or not signature or not isinstance(creation_slot, int):
                     inconclusive += 1
+                    continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
                 status = await fetch_signature_status(signature)
                 if not isinstance(status, dict):
@@ -166,6 +170,9 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 if status.get("slot") != creation_slot:
                     # Slot mismatch can be a fork/replay or malformed provider event.
                     inconclusive += 1
+                    continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
                 transaction = await fetch_confirmed_transaction(signature, attempts=2)
                 if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
@@ -196,10 +203,16 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     )
                     rejected += int(isinstance(result, dict) and result.get("ok") is True)
                     continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                    continue
                 curve_state = await _get_pump_curve_state(mint, force_refresh=True)
                 expected_curve = str(row.get("bonding_curve") or "")
                 if not pump_curve_execution_ready(curve_state, expected_curve):
                     inconclusive += 1
+                    continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
                 result = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_confirm",
