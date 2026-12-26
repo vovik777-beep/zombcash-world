@@ -10,6 +10,7 @@ MIGRATION = (
 ).read_text(encoding="utf-8")
 ENGINE = (RUNTIME / "sniper_live_engine.py").read_text(encoding="utf-8")
 EXECUTION = (RUNTIME / "sniper_execution.py").read_text(encoding="utf-8")
+LAUNCH_FEED = (RUNTIME / "sniper_launch_feed.py").read_text(encoding="utf-8")
 
 
 class LiveEntryRecoveryMigrationTests(unittest.TestCase):
@@ -20,6 +21,14 @@ class LiveEntryRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("d.change_m5_pct BETWEEN 0.1 AND 20", MIGRATION)
         self.assertIn("f.buyers>=2", MIGRATION)
         self.assertIn("f.top_buy<=0.80*f.buy_sol", MIGRATION)
+
+    def test_dexscreener_upstream_intake_matches_live_candidate_floor(self):
+        self.assertIn("if liquidity < 1500:", LAUNCH_FEED)
+        self.assertIn("if volume_h1 < 750:", LAUNCH_FEED)
+        self.assertIn("if buys_m5 < 1:", LAUNCH_FEED)
+        self.assertIn("max(1, sells_m5) * 1.25", LAUNCH_FEED)
+        self.assertIn("max_move_pct=20.0", LAUNCH_FEED)
+        self.assertIn("[:12] if capture.enabled else ranked[:12]", LAUNCH_FEED)
 
     def test_first_launch_window_accounts_for_queue_latency(self):
         self.assertIn("clock_timestamp()-interval ''35 seconds''", MIGRATION)
