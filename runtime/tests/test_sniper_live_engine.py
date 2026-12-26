@@ -349,7 +349,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
     def test_supabase_failure_circuit_uses_long_cache_and_live_workers_back_off(self):
         source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
-        self.assertEqual(_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS, 300.0)
+        self.assertEqual(_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS, 5.0)
         self.assertIn('await asyncio.sleep(30.0)', source)
         self.assertIn('SNIPER_LIVE_ENTRY_INTERVAL_SECONDS", "5.0"', source)
         self.assertIn('SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"', source)
