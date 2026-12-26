@@ -989,7 +989,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 }
             return await request(method, path, payload)
 
-        async def curve_state(mint, force_refresh=False):
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
             return {
                 "address": "curve-address",
                 "complete": False,
