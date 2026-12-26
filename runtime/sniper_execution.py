@@ -536,10 +536,15 @@ async def check_execution_rpc() -> bool:
         return False
 
 
-async def get_wallet_sol_balance_lamports(public_key: str) -> int:
+async def get_wallet_sol_balance_lamports(public_key: str, *, pre_launch: bool = False) -> int:
     if not MINT_RE.fullmatch(str(public_key or "")):
         raise ValueError("invalid_wallet_public_key")
-    result = await _solana_rpc_call("getBalance", [public_key, {"commitment": "confirmed"}])
+    if pre_launch:
+        result = await _solana_rpc_call(
+            "getBalance", [public_key, {"commitment": "confirmed"}], pre_launch=True
+        )
+    else:
+        result = await _solana_rpc_call("getBalance", [public_key, {"commitment": "confirmed"}])
     value = result.get("value") if isinstance(result, dict) else None
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise LiveExecutionError("solana_balance_response_invalid")
