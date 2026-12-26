@@ -2642,6 +2642,8 @@ def _supabase_live_prepare_gate_error(path, status, raw):
         "live_entry_sell_pressure",
         "boost_listing_invalid_order_request",
         "boost_listing_candidate_not_currently_authorized",
+        "invalid_live_order_request",
+        "live_order_idempotency_conflict",
         "boost_listing_amount_mismatch",
         "invalid_zombcash_direct_order",
         "zombcash_direct_buy_not_enabled",
@@ -2702,7 +2704,11 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                             # deadlock aborts its transaction, so one bounded replay
                             # is safe and avoids dropping this first-buy event.
                             raise RuntimeError("first_launch_rpc_retryable_deadlock")
-                    raise RuntimeError(_supabase_live_prepare_gate_error(path, response.status, raw) or "Supabase request failed")
+                    gate_error = _supabase_live_prepare_gate_error(path, response.status, raw)
+                    if gate_error:
+                        log.warning("Supabase order-prepare gate path=%s reason=%s",
+                                    path.split("?", 1)[0], gate_error)
+                    raise RuntimeError(gate_error or "Supabase request failed")
                 result = json.loads(raw) if raw else None
         except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
             # Do not replay ambiguous writes. The circuit is disabled, so a
