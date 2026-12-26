@@ -21,6 +21,8 @@ log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
 QUEUE_MAXSIZE = 256
 DEDUP_TTL_SECONDS = 900
 DEDUP_MAXSIZE = 4096
+RECONNECT_BASE_SECONDS = 1.0
+RECONNECT_MAX_SECONDS = 30.0
 
 def pump_curve_execution_ready(state: Any, expected_curve: str = "") -> bool:
     """Fail closed unless the confirmed mint has a live, incomplete Pump curve."""
@@ -250,6 +252,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
     stop = None
     events: queue.Queue = queue.Queue(maxsize=QUEUE_MAXSIZE)
     last_health_log = 0.0
+    reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+    next_reconnect_at = 0.0
     worker_started = False
     while True:
         try:
@@ -263,6 +267,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 and settings["pre_launch_entry"].get("enabled") is True
             )
             if not enabled:
+                reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                next_reconnect_at = 0.0
                 state["preLaunchShredEnabled"] = False
                 state["preLaunchShredStatus"] = "disabled"
                 if time.monotonic() - last_health_log >= 30:
@@ -281,8 +287,18 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
 
             state["preLaunchShredEnabled"] = True
             if thread is not None and not thread.is_alive():
+                intentional_stop = bool(stop is not None and stop.is_set())
                 thread = None
                 stop = None
+                if intentional_stop:
+                    reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                    next_reconnect_at = 0.0
+                else:
+                    next_reconnect_at = time.monotonic() + reconnect_backoff_seconds
+                    reconnect_backoff_seconds = min(
+                        RECONNECT_MAX_SECONDS, reconnect_backoff_seconds * 2
+                    )
+                    state["preLaunchShredReconnectBackoffSeconds"] = int(reconnect_backoff_seconds)
             endpoint = os.getenv("PUMP_SHREDSTREAM_ENDPOINT", "").strip()
             token = os.getenv("PUMP_SHREDSTREAM_TOKEN", "").strip()
             if not endpoint or not token:
@@ -301,11 +317,13 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     log.info("[Sniper] Pre-Launch health status=awaiting_free_feed_fallback missing_raw_shred_credentials=%s settings_status=%s",
                               ",".join(missing), state.get("discoverySourceSettingsStatus", "unknown"))
                     last_health_log = time.monotonic()
+                reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                next_reconnect_at = 0.0
                 await asyncio.sleep(10)
                 continue
 
             state["preLaunchShredMissingEnv"] = []
-            if thread is None or not thread.is_alive():
+            if thread is None and time.monotonic() >= next_reconnect_at:
                 stop = threading.Event()
                 state["preLaunchShredReconnects"] = int(state.get("preLaunchShredReconnects", 0)) + 1
                 state["preLaunchShredStatus"] = "connecting"
@@ -317,6 +335,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     daemon=True,
                 )
                 thread.start()
+            elif thread is None:
+                state["preLaunchShredStatus"] = "reconnect_backoff"
 
             try:
                 create, received_ms = await asyncio.to_thread(events.get, True, 0.5)
@@ -331,6 +351,11 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                              int(state.get("preLaunchShredCreatesSeen", 0)),
                              int(state.get("preLaunchShredReconnects", 0)))
                     last_health_log = time.monotonic()
+            if state.get("preLaunchShredConnected") is True:
+                reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                next_reconnect_at = 0.0
+                state["preLaunchShredReconnectBackoffSeconds"] = 0
+
             if create is not None:
                 now = time.monotonic()
                 seen = {key: ts for key, ts in seen.items() if now - ts < DEDUP_TTL_SECONDS}
