@@ -219,7 +219,7 @@ async def probe_read_rpc_providers() -> dict:
     return outcomes
 
 
-async def _send_signed_rpc(session, payload, signature, *, exclude=()):
+async def _send_signed_rpc(session, payload, signature, *, exclude=(), pre_launch=False):
     """Relay exactly the same signed transaction on provider outage.
 
     A rejected preflight after an ambiguous relay is NOT proof of failure.
@@ -235,7 +235,14 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
     attempted = 0
     # Retry only the identical signed payload. Provider-level diagnostics must
     # never include endpoint URLs, credentials, transaction bytes or signatures.
-    for url, headers, name in _rpc_providers(broadcast=True):
+    providers = _rpc_providers(broadcast=True)
+    if pre_launch:
+        now = time.monotonic()
+        providers = [
+            item for item in providers
+            if now >= _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL.get(item[2], 0)
+        ]
+    for url, headers, name in providers:
         if name in exclude:
             continue
         attempted += 1
@@ -251,7 +258,10 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
                 "Solana broadcast attempt provider=%s attempt=%d outcome=ambiguous reason=%s error_type=%s elapsed_ms=%d",
                 name, attempted, reason, type(exc).__name__, elapsed_ms,
             )
-            _cooldown_provider(name)
+            if pre_launch:
+                _cooldown_pre_launch_provider(name)
+            else:
+                _cooldown_provider(name)
             ambiguous = True
             continue
 
@@ -268,7 +278,10 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
                 "Solana broadcast attempt provider=%s attempt=%d outcome=provider_unavailable http=%s rpc_code=%s elapsed_ms=%d",
                 name, attempted, status, rpc_code, elapsed_ms,
             )
-            _cooldown_provider(name, status, body, retry_after)
+            if pre_launch:
+                _cooldown_pre_launch_provider(name, status, body, retry_after)
+            else:
+                _cooldown_provider(name, status, body, retry_after)
             ambiguous = True
             continue
         if status == 200 and isinstance(body, dict) and not body.get("error"):
@@ -291,7 +304,10 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
                 name, attempted, status, elapsed_ms,
             )
             ambiguous = True
-            _cooldown_provider(name, status, body, retry_after)
+            if pre_launch:
+                _cooldown_pre_launch_provider(name, status, body, retry_after)
+            else:
+                _cooldown_provider(name, status, body, retry_after)
             continue
         log.warning(
             "Solana broadcast attempt provider=%s attempt=%d outcome=rejected http=%s rpc_code=%s ambiguous_before=%s elapsed_ms=%d",
@@ -307,17 +323,30 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
     return 503, None, last_provider
 
 
-async def _simulate_signed_rpc(session, payload, rpc_url):
+async def _simulate_signed_rpc(session, payload, rpc_url, *, pre_launch=False):
     """Maintain the mandatory BUY cost check on the best available execution RPC."""
-    for url, headers, name in _rpc_providers(broadcast=True, explicit_primary=rpc_url):
+    providers = _rpc_providers(broadcast=True, explicit_primary=rpc_url)
+    if pre_launch:
+        now = time.monotonic()
+        providers = [
+            item for item in providers
+            if now >= _PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL.get(item[2], 0)
+        ]
+    for url, headers, name in providers:
         try:
             status, body, retry_after = await _rpc_response_once(
                 session, url, headers, payload, deadline=1.7)
         except Exception:
-            _cooldown_provider(name)
+            if pre_launch:
+                _cooldown_pre_launch_provider(name)
+            else:
+                _cooldown_provider(name)
             continue
         if _rpc_outage(status, body):
-            _cooldown_provider(name, status, body, retry_after)
+            if pre_launch:
+                _cooldown_pre_launch_provider(name, status, body, retry_after)
+            else:
+                _cooldown_provider(name, status, body, retry_after)
             continue
         if status == 200 and isinstance(body, dict) and not body.get("error"):
             return body
@@ -974,15 +1003,22 @@ def _expand_message_v0_account_keys(message: MessageV0, lookup_addresses: dict[s
     return list(message.account_keys) + writable_loaded + readonly_loaded
 
 
-async def _resolve_message_v0_account_keys(message: MessageV0) -> list[Pubkey]:
+async def _resolve_message_v0_account_keys(message: MessageV0, *, pre_launch: bool = False) -> list[Pubkey]:
     """Resolve every ALT used by a v0 message through read-only Solana RPC."""
     lookup_addresses: dict[str, list[Pubkey]] = {}
     for lookup in message.address_table_lookups:
         table_key = str(lookup.account_key)
-        result = await _solana_rpc_call(
-            "getAccountInfo",
-            [table_key, {"encoding": "base64", "commitment": "confirmed"}],
-        )
+        if pre_launch:
+            result = await _solana_rpc_call(
+                "getAccountInfo",
+                [table_key, {"encoding": "base64", "commitment": "confirmed"}],
+                pre_launch=True,
+            )
+        else:
+            result = await _solana_rpc_call(
+                "getAccountInfo",
+                [table_key, {"encoding": "base64", "commitment": "confirmed"}],
+            )
         value = result.get("value") if isinstance(result, dict) else None
         if not isinstance(value, dict) or value.get("owner") != str(ADDRESS_LOOKUP_TABLE_PROGRAM_ID):
             raise LiveExecutionError("address_lookup_table_account_invalid")
@@ -1029,7 +1065,7 @@ async def _pumpportal_post_unsigned(session, trade_url: str, *, json_payload=Non
     raise LiveExecutionError("pumpportal_transport_error")
 
 
-async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: Pubkey):
+async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: Pubkey, *, pre_launch: bool = False):
     """Fetch and safely amend an unsigned PumpPortal message; never signs or broadcasts."""
     trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
     if not trade_url.startswith("https://"):
@@ -1086,7 +1122,7 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
         message = unsigned.message
         resolved_keys = None
         if isinstance(message, MessageV0):
-            resolved_keys = await _resolve_message_v0_account_keys(message)
+            resolved_keys = await _resolve_message_v0_account_keys(message, pre_launch=pre_launch)
             if trade_request.get("action") == "sell":
                 original_message = message
                 message = _append_pump_v2_remaining_account(
@@ -1144,9 +1180,9 @@ async def _build_unsigned_pumpportal_transaction(session, trade_request: dict, u
     return bytes(VersionedTransaction.populate(message, signatures))
 
 
-async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair) -> bytes:
+async def _build_signed_pumpportal_transaction(session, trade_request: dict, keypair: Keypair, *, pre_launch: bool = False) -> bytes:
     """Build the amended PumpPortal message and sign the wallet's exact signer slot."""
-    message = await _build_pumpportal_message(session, trade_request, keypair.pubkey())
+    message = await _build_pumpportal_message(session, trade_request, keypair.pubkey(), pre_launch=pre_launch)
     required = int(message.header.num_required_signatures)
     signer_keys = list(message.account_keys[:required])
     if required != 1 or signer_keys[0] != keypair.pubkey():
@@ -2745,7 +2781,7 @@ def _verified_new_pump_program_account_rent_lamports(
     return verified
 
 
-async def _pump_new_program_account_rent(value: dict, account_keys: list[str]) -> int:
+async def _pump_new_program_account_rent(value: dict, account_keys: list[str], *, pre_launch: bool = False) -> int:
     """Verify rent for new Pump-owned PDAs using post-simulation account state."""
     pre = value.get("preBalances")
     post = value.get("postBalances")
@@ -2768,7 +2804,12 @@ async def _pump_new_program_account_rent(value: dict, account_keys: list[str]) -
                     pass
     minimums = {}
     for length in lengths:
-        result = await _solana_rpc_call("getMinimumBalanceForRentExemption", [length])
+        if pre_launch:
+            result = await _solana_rpc_call(
+                "getMinimumBalanceForRentExemption", [length], pre_launch=True
+            )
+        else:
+            result = await _solana_rpc_call("getMinimumBalanceForRentExemption", [length])
         if isinstance(result, int) and not isinstance(result, bool):
             minimums[length] = result
     return _verified_new_pump_program_account_rent_lamports(
@@ -2869,7 +2910,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
             "jsonrpc": "2.0", "id": 1, "method": "simulateTransaction",
             "params": [base64.b64encode(signed_bytes).decode("ascii"), config],
         }
-        result = await _simulate_signed_rpc(session, payload, rpc_url)
+        result = await _simulate_signed_rpc(session, payload, rpc_url, pre_launch=pre_launch)
         if not isinstance(result, dict) or result.get("error"):
             raise LiveExecutionError("pump_buy_cost_check_unavailable")
         value = (result.get("result") or {}).get("value")
@@ -2912,7 +2953,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         value = await asyncio.wait_for(simulate(), timeout=5.5)
         account_keys = value.get("_pump_simulation_account_keys")
         program_rent = (
-            await _pump_new_program_account_rent(value, account_keys)
+            await _pump_new_program_account_rent(value, account_keys, pre_launch=pre_launch)
             if isinstance(account_keys, list) and account_keys else 0
         )
         cost, rent, gross_debit = _pump_buy_simulated_cost_components(
@@ -2971,6 +3012,9 @@ async def execute_pumpportal_local_trade(
     pool: str = "auto",
     entry_reference_price_sol=None,
     require_reference_price: bool = True,
+    pre_launch: bool = False,
+    pre_launch_received_at_ms: int | None = None,
+    pre_launch_guard=None,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
     if side == "buy" and pool in {"jupiter", "zombcash_direct"}:
@@ -3084,11 +3128,11 @@ async def execute_pumpportal_local_trade(
 
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
-        signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+        signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair, pre_launch=pre_launch)
         if side == "buy":
             try:
                 await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
-                                           mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
+                                           mint=mint, amount=amount, max_slippage_bps=max_slippage_bps, pre_launch=pre_launch)
             except LiveExecutionError as exc:
                 if str(exc) != "pump_buy_cost_simulation_rejected_6002":
                     raise
