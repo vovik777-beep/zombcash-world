@@ -1539,6 +1539,8 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pre_launch_rpc_total_timeout_is_bounded(self):
         import sniper_execution as execution
+        from pre_launch_metrics import snapshot as metrics_snapshot
+        before = metrics_snapshot()
 
         async def slow_rpc(method, params, *, pre_launch=False):
             await asyncio.sleep(0.1)
@@ -1548,6 +1550,10 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
              patch.object(execution, "PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS", 0.001):
             with self.assertRaisesRegex(execution.LiveExecutionError, "pre_launch_rpc_timeout"):
                 await execution._solana_rpc_call("getAccountInfo", ["slow"], pre_launch=True)
+        after = metrics_snapshot()
+        self.assertEqual(after["counters"].get("rpc_timeouts", 0) - before["counters"].get("rpc_timeouts", 0), 1)
+        self.assertEqual(after["counters"].get("rpc_calls", 0) - before["counters"].get("rpc_calls", 0), 1)
+        self.assertGreaterEqual(after["latency_ms"]["rpc_request"]["count"], 1)
 
     async def test_pre_launch_provider_cooldown_does_not_mutate_shared_sell_buy_cooldown(self):
         import sniper_execution as execution
