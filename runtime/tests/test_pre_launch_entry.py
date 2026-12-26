@@ -9,6 +9,7 @@ from pre_launch_entry import (
     parse_pre_launch_create,
     pre_launch_enabled,
     pre_launch_event_is_fresh,
+    pre_launch_supabase_request,
     technical_execution_ready,
 )
 
@@ -31,6 +32,52 @@ class PreLaunchEntryTests(unittest.TestCase):
         self.assertFalse(pre_launch_event_is_fresh(now_ms + 10_001, now_ms=now_ms))
         self.assertFalse(pre_launch_event_is_fresh(None, now_ms=now_ms))
         self.assertFalse(pre_launch_event_is_fresh(True, now_ms=now_ms))
+
+    def test_supabase_adapter_serializes_pre_launch_calls_and_preserves_health(self):
+        async def run():
+            active = 0
+            maximum = 0
+
+            async def request(method, path, payload=None):
+                nonlocal active, maximum
+                active += 1
+                maximum = max(maximum, active)
+                await asyncio.sleep(0.01)
+                active -= 1
+                return path
+
+            request.db_available = lambda: True
+            wrapped = pre_launch_supabase_request(request)
+            results = await asyncio.gather(*[
+                wrapped("POST", f"rpc/prelaunch_{index}") for index in range(4)
+            ])
+            self.assertEqual(maximum, 1)
+            self.assertEqual(len(results), 4)
+            self.assertTrue(wrapped.db_available())
+            self.assertIs(pre_launch_supabase_request(wrapped), wrapped)
+
+        asyncio.run(run())
+
+    def test_supabase_adapter_fails_fast_when_pre_launch_slot_is_busy(self):
+        from unittest.mock import patch
+        import pre_launch_entry as policy
+
+        async def run():
+            async def request(method, path, payload=None):
+                return True
+
+            wrapped = pre_launch_supabase_request(request)
+            loop = asyncio.get_running_loop()
+            gate = policy._PRE_LAUNCH_SUPABASE_GATES[loop]
+            await gate.acquire()
+            try:
+                with patch.object(policy, "PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS", 0.001):
+                    with self.assertRaisesRegex(RuntimeError, "pre_launch_supabase_budget_busy"):
+                        await wrapped("POST", "rpc/prelaunch_busy")
+            finally:
+                gate.release()
+
+        asyncio.run(run())
 
     def test_switch_is_fail_closed(self):
         self.assertFalse(pre_launch_enabled({}))
