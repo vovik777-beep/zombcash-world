@@ -119,7 +119,8 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 
-LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 20  # Includes First Launch queue + 3s observation latency.
+LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness remains tight.
+FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS = 20  # Includes queue delay + the full 3s observation window.
 
 # Empirical net P/L baselines from attributed, closed Production positions
 # created since the source-attribution rollout (2026-12-21 20:00 UTC).
@@ -576,7 +577,12 @@ async def process_live_entry_candidates(
             # observation timestamps. Keep a 10s margin before its 180s SQL expiry.
             entry_at = _parse_datetime(row.get("entry_at"))
             now = datetime.now(timezone.utc)
-            entry_max_age = 170 if is_boost_listing else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+            is_first_launch = str(row.get("_candidate_feed") or "") == "sniper_first_launch_event_candidates"
+            entry_max_age = (
+                170 if is_boost_listing else
+                FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS if is_first_launch else
+                LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+            )
             if entry_at is None or not now - timedelta(seconds=entry_max_age) <= entry_at <= now + timedelta(seconds=5):
                 stale += 1
                 continue
@@ -671,7 +677,12 @@ async def process_live_entry_candidates(
             # order preparation so a candidate cannot expire in the queue.
             final_entry_at = _parse_datetime(row.get("entry_at"))
             final_now = datetime.now(timezone.utc)
-            final_max_age = 170 if is_boost_listing else LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+            is_first_launch = str(row.get("_candidate_feed") or "") == "sniper_first_launch_event_candidates"
+            final_max_age = (
+                170 if is_boost_listing else
+                FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS if is_first_launch else
+                LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS
+            )
             if final_entry_at is None or not final_now - timedelta(seconds=final_max_age) <= final_entry_at <= final_now + timedelta(seconds=5):
                 stale += 1
                 log.info("[Sniper] candidate_expired_before_buy mint=%s route=%s max_age_s=%s",
