@@ -17,7 +17,7 @@ class DiscoveryWriterCoordinationMigrationTests(unittest.TestCase):
 
     def test_candidate_upsert_skips_recent_identical_updates(self):
         self.assertIn("current.last_seen_at < now() - interval '10 seconds'", self.sql)
-        self.assertIn("current.source_details IS DISTINCT FROM current.source_details || excluded.source_details", self.sql)
+        self.assertIn("current.source_details IS DISTINCT FROM (current.source_details || excluded.source_details)", self.sql)
         self.assertIn("current.source_keys IS DISTINCT FROM", self.sql)
 
     def test_metrics_refresh_updates_only_changed_rows(self):
