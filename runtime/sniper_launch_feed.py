@@ -48,7 +48,7 @@ def _update_pre_launch_free_feed_queue_metrics(queue):
             max(0.0, time.time() * 1000 - oldest_received_at_ms) if oldest_received_at_ms else 0.0,
         )
     except Exception:
-        _update_pre_launch_free_feed_queue_metrics(queue)
+        set_gauge("free_feed_queue_depth", queue.qsize())
 
 
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
