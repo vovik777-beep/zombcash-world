@@ -120,7 +120,7 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness remains tight.
-FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS = 20  # Includes queue delay + the full 3s observation window.
+FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS = 10  # Strict event freshness, including queue and execution delay.
 
 # Empirical net P/L baselines from attributed, closed Production positions
 # created since the source-attribution rollout (2026-12-21 20:00 UTC).
@@ -696,6 +696,7 @@ async def process_live_entry_candidates(
                 amount=amount,
                 supabase_request=supabase_request,
                 entry_reference_price_sol=row.get("entry_price_sol"),
+                entry_event_at=row.get("entry_at") if str(row.get("_candidate_feed") or "") == "sniper_first_launch_event_candidates" else None,
                 lp_first_status=lp_first_status,
                 source_attribution={
                     "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
