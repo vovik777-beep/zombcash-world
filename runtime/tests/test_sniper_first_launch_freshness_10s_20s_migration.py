@@ -22,6 +22,7 @@ class FirstLaunchFreshnessMigrationTests(unittest.TestCase):
         self.assertIn("f.event_at between pg_catalog.clock_timestamp()-interval ''10 seconds''", self.primary)
         self.assertIn("f.received_at between pg_catalog.clock_timestamp()-interval ''20 seconds''", self.primary)
         self.assertIn("f.received_at between pg_catalog.clock_timestamp()-interval ''20 seconds''", self.primary)
+        self.assertIn("and pg_catalog.clock_timestamp()+interval ''5 seconds''", self.primary)
 
     def test_three_second_window_and_other_first_launch_gates_are_not_rewritten(self):
         self.assertIn("first_trade.first_buy_at + interval ''3 seconds''", self.primary)
