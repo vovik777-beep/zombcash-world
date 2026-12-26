@@ -1807,7 +1807,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                     "change_m5_pct": item["changeM5Pct"],
                                     "market_cap_usd": item["marketCapUsd"],
                                 })
-                            # In signal-only mode a bounded top-four cohort provides the
+                            # In signal-only mode a bounded top-twelve cohort provides the
                             # short window still required by the existing DEX last-mile gate.
                             if capture.enabled and (item not in qualified_raw or not capture.add_dex(item["mint"])):
                                 continue
