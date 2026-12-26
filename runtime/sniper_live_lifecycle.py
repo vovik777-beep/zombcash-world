@@ -1246,17 +1246,12 @@ async def submit_live_order(
         return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_fee_configuration")
 
     if side == "buy":
-        try:
-            configured_reserve_sol = float(os.getenv("SNIPER_LIVE_RESERVE_SOL", "0.05"))
-        except (TypeError, ValueError):
-            configured_reserve_sol = -1
-        if not math.isfinite(configured_reserve_sol) or not 0 <= configured_reserve_sol <= 1:
-            return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_reserve_configuration")
-        # Hard floor: never allow environment configuration to reduce the
-        # operator's 0.05 SOL safety reserve. Check balance after accounting
-        # for this BUY amount and execution fee; SELL exits keep their own
-        # minimal fee-only requirement below.
-        reserve_sol = max(0.05, configured_reserve_sol)
+        # Remove the legacy 0.05 SOL trading reserve that blocked small wallets.
+        # Keep 0.003 SOL for rent-exempt ATA creation (~0.00204 SOL) and fee
+        # headroom; the exact BUY amount and configured execution fee are still
+        # checked against the live on-chain balance before loading the secret.
+        # The separate 0.05 SOL withdrawal floor is not changed here.
+        reserve_sol = 0.003
         required_sol = numeric_amount + execution_fee + reserve_sol
     else:
         # Sells still need native SOL for the network fee and priority fee.
