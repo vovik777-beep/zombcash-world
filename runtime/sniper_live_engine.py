@@ -3162,7 +3162,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
     """Process first BUYs through a dedicated, event-scoped SQL candidate RPC.
 
     The RPC persists the raw trade and first-launch signal atomically, then
-    applies the authoritative twelve-second event-freshness/three-second BUY-window gate.
+    applies the authoritative ten-second event-freshness/three-second BUY-window gate.
     No broad discovery MUX or enrichment queue is involved.
     """
     while True:
