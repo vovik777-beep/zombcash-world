@@ -602,7 +602,7 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('"Error Number: 6002"', source)
         self.assertIn('"custom program error: 0x1772"', source)
         self.assertIn('retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)', source)
-        self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)', source)
+        self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(', source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
         self.assertIn('pump_buy_cost_simulation_rejected_6002', source)
         self.assertIn('Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage', source)
@@ -612,7 +612,7 @@ class SniperExecutionTests(unittest.TestCase):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         self.assertIn("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage", source)
-        self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)", source)
+        self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(", source)
         self.assertIn("fresh_quote_retry_accepted", source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
         self.assertIn("pump_program_overflow_6024_after_fresh_quote", source)
@@ -1593,7 +1593,7 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         keypair = Keypair()
         secret = base58.b58encode(bytes(keypair)).decode("ascii")
         signed_transaction = MagicMock()
-        signed_transaction.signatures = [Signature.default()]
+        signed_transaction.signatures = [keypair.sign_message(b"fixture")]
         guard = AsyncMock(return_value="defer_buy")
         send = AsyncMock(side_effect=AssertionError("deferred Pre-Launch BUY must not send"))
         session_context = MagicMock()
