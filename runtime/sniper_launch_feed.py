@@ -38,6 +38,19 @@ def _pre_launch_free_dedup_key(launch):
     return f"{mint}:{signature}" if mint and signature else ""
 
 
+def _update_pre_launch_free_feed_queue_metrics(queue):
+    try:
+        queued = list(queue._queue)
+        oldest_received_at_ms = min((int(item[2]) for item in queued), default=0)
+        set_gauge("free_feed_queue_depth", len(queued))
+        set_gauge(
+            "free_feed_queue_oldest_age_ms",
+            max(0.0, time.time() * 1000 - oldest_received_at_ms) if oldest_received_at_ms else 0.0,
+        )
+    except Exception:
+        _update_pre_launch_free_feed_queue_metrics(queue)
+
+
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
     increment("free_feed_events_received")
     key = _pre_launch_free_dedup_key(launch)
@@ -129,7 +142,7 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
                     seen.pop(key, None)
             queue.task_done()
             increment("free_feed_worker_completed")
-            set_gauge("free_feed_queue_depth", queue.qsize())
+            _update_pre_launch_free_feed_queue_metrics(queue)
             set_gauge("free_feed_worker_active", 0)
             state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
 
