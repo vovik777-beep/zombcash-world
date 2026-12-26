@@ -78,14 +78,20 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
                 log.info("[Sniper] Pre-Launch ShredStream connected; receiving events")
             state["preLaunchShredLastEventAt"] = now_ms
             state["preLaunchShredEventsReceived"] = int(state.get("preLaunchShredEventsReceived", 0)) + 1
+            increment("shred_events_received")
             create = parse_pre_launch_create(event)
             if create is None:
                 continue
+            increment("shred_create_events")
             try:
                 out.put_nowait((create, now_ms))
+                increment("shred_create_enqueued")
+                set_gauge("shred_queue_depth", out.qsize())
             except queue.Full:
                 dropped = int(state.get("preLaunchShredDropped", 0)) + 1
                 state["preLaunchShredDropped"] = dropped
+                increment("shred_queue_overflow")
+                set_gauge("shred_queue_depth", out.qsize())
                 if dropped == 1 or dropped % 100 == 0:
                     log.warning("[Sniper] Pre-Launch ShredStream queue full; dropped=%s", dropped)
         state["preLaunchShredStatus"] = "stream_ended"
@@ -328,6 +334,7 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
             if thread is None and time.monotonic() >= next_reconnect_at:
                 stop = threading.Event()
                 state["preLaunchShredReconnects"] = int(state.get("preLaunchShredReconnects", 0)) + 1
+                increment("shred_reconnect_attempts")
                 state["preLaunchShredStatus"] = "connecting"
                 log.info("[Sniper] Pre-Launch ShredStream connection attempt #%s", state["preLaunchShredReconnects"])
                 thread = threading.Thread(
@@ -339,6 +346,7 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 thread.start()
             elif thread is None:
                 state["preLaunchShredStatus"] = "reconnect_backoff"
+                set_gauge("shred_reconnect_backoff_seconds", max(0.0, next_reconnect_at - time.monotonic()))
 
             try:
                 create, received_ms = await asyncio.to_thread(events.get, True, 0.5)
@@ -358,13 +366,29 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 next_reconnect_at = 0.0
                 state["preLaunchShredReconnectBackoffSeconds"] = 0
 
+            set_gauge("shred_active_subscriptions", 1 if thread is not None and thread.is_alive() else 0)
+            set_gauge("shred_queue_depth", events.qsize())
+            try:
+                with events.mutex:
+                    queued_items = list(events.queue)
+                oldest_received = min((int(item[1]) for item in queued_items), default=0)
+                set_gauge(
+                    "shred_queue_oldest_age_ms",
+                    max(0.0, time.time() * 1000 - oldest_received) if oldest_received else 0.0,
+                )
+            except Exception:
+                pass
+
             if create is not None:
+                observe_ms("shred_queue_age", max(0.0, time.time() * 1000 - float(received_ms)))
                 now = time.monotonic()
                 seen = {key: ts for key, ts in seen.items() if now - ts < DEDUP_TTL_SECONDS}
                 key = f"{create.mint}:{create.signature}"
                 if key in seen:
+                    increment("shred_duplicates")
                     continue
                 seen[key] = now
+                increment("shred_unique_creates")
                 while len(seen) > DEDUP_MAXSIZE:
                     seen.pop(next(iter(seen)), None)
                 envelope = {
@@ -381,6 +405,7 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                          create.mint, create.creation_slot, create.signature)
                 if callable(on_create):
                     await on_create(envelope)
+                    increment("shred_forwarded")
         except asyncio.CancelledError:
             if stop is not None:
                 stop.set()
