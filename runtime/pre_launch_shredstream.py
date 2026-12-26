@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from pre_launch_entry import build_source_attribution, parse_pre_launch_create, pre_launch_event_is_fresh
+from pre_launch_entry import build_source_attribution, parse_pre_launch_create, pre_launch_event_is_fresh, pre_launch_supabase_request
 from sniper_execution import fetch_confirmed_transaction, fetch_signature_status, _get_pump_curve_state
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
@@ -116,6 +116,7 @@ def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bo
 async def pre_launch_confirmation_worker(supabase_request, state: dict,
                                            settings_loader=None, *, sleep=asyncio.sleep) -> None:
     """Confirm persisted CREATE signatures; never creates or submits BUY orders."""
+    supabase_request = pre_launch_supabase_request(supabase_request)
     while True:
         try:
             settings = await settings_loader() if callable(settings_loader) else {}
