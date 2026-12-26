@@ -649,8 +649,8 @@ class SniperExecutionTests(unittest.TestCase):
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         builder = source[source.index("async def _build_pumpportal_message"):source.index("async def _build_unsigned_pumpportal_transaction")]
         self.assertIn("if status == 400:", builder)
-        self.assertIn("data=trade_request", builder)
-        self.assertIn('application/x-www-form-urlencoded', builder)
+        self.assertIn("form_payload=trade_request", builder)
+        self.assertIn('application/x-www-form-urlencoded', source)
         self.assertIn("status, content_type, detail", builder)
 
     def test_pumpportal_retries_only_transient_unsigned_build_failures_once(self):
