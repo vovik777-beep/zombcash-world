@@ -1,8 +1,10 @@
+import asyncio
 import queue
+import time
 import threading
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pre_launch_shredstream as shred
 
@@ -48,6 +50,44 @@ class ShredStreamHealthTests(unittest.TestCase):
         self.assertIn("preLaunchShredConnectedAt", state)
         self.assertEqual(state["preLaunchShredEventsReceived"], 1)
         self.assertEqual(output.qsize(), 1)
+
+    def test_confirmation_worker_drops_stale_rows_before_signature_rpc(self):
+        async def run():
+            state = {}
+            paths = []
+            received_at_ms = int(time.time() * 1000) - 16_000
+
+            async def settings():
+                return {"pre_launch_entry": {"enabled": True}}
+
+            async def request(method, path, payload=None):
+                paths.append(path)
+                if path == "rpc/sniper_pre_launch_create_pending_v2":
+                    return [{
+                        "mint": "11111111111111111111111111111111",
+                        "creation_signature": "stale-signature",
+                        "creation_slot": 123,
+                        "bonding_curve": "curve",
+                        "received_at_ms": received_at_ms,
+                    }]
+                raise AssertionError(path)
+
+            async def stop_after_one_batch(_seconds):
+                raise asyncio.CancelledError()
+
+            with patch.object(
+                shred, "fetch_signature_status",
+                new=AsyncMock(side_effect=AssertionError("stale event must not trigger RPC")),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await shred.pre_launch_confirmation_worker(
+                        request, state, settings_loader=settings, sleep=stop_after_one_batch
+                    )
+
+            self.assertEqual(paths, ["rpc/sniper_pre_launch_create_pending_v2"])
+            self.assertEqual(state["preLaunchConfirmStaleSkipped"], 1)
+
+        asyncio.run(run())
 
     def test_missing_credentials_are_reported_by_worker(self):
         async def run():
