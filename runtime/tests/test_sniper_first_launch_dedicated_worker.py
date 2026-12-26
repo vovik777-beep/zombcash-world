@@ -170,6 +170,7 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         queue.put_nowait((event_b, "shrine", now_ms, "pumpdev"))
         request = AsyncMock()
         request.db_available = lambda: True
+        request.priority_context = None
         state = {}
         processed_a = asyncio.Event()
 
