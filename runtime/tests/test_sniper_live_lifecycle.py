@@ -1049,7 +1049,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 }
             return await request(method, path, payload)
 
-        async def curve_state(mint, force_refresh=False):
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
             return {
                 "address": "curve-address",
                 "complete": False,
@@ -1342,7 +1342,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "enabled": True, "mode": "live", "live_armed": True,
             "exclude_mayhem": True, "max_slippage_bps": 300,
         })
-        async def curve_state(mint, force_refresh=False):
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
             self.assertEqual(mint, MINT)
             self.assertTrue(force_refresh)
             return {
@@ -1366,7 +1366,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "enabled": True, "mode": "live", "live_armed": True,
             "exclude_mayhem": True, "max_slippage_bps": 300,
         })
-        async def curve_state(mint, force_refresh=False):
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
             return None
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
              patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
