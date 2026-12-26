@@ -21,6 +21,7 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
+from pre_launch_entry import pre_launch_event_is_fresh
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader, to_bytes_versioned
@@ -1672,7 +1673,7 @@ async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint:
         transaction = VersionedTransaction.from_bytes(signed_bytes)
         message = transaction.message
         if isinstance(message, MessageV0):
-            resolved_keys = await _resolve_message_v0_account_keys(message)
+            resolved_keys = await _resolve_message_v0_account_keys(message, pre_launch=pre_launch)
         else:
             resolved_keys = list(message.account_keys)
         account_keys = [str(key) for key in resolved_keys]
@@ -2883,7 +2884,7 @@ def _pump_buy_simulated_cost(value: dict, wallet: str, mint: str) -> int:
 
 async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
                               public_key: str, mint: str, amount: float,
-                              max_slippage_bps: int) -> None:
+                              max_slippage_bps: int, pre_launch: bool = False) -> None:
     """Reject verified excessive BUY costs before relay; preserve old RPC compatibility."""
     async def simulate():
         transaction = VersionedTransaction.from_bytes(signed_bytes)
@@ -3043,6 +3044,13 @@ async def execute_pumpportal_local_trade(
                 mint, code,
             )
             pool = "auto" if direct_zombcash else "pump"
+    if pre_launch:
+        if side != "buy":
+            raise LiveExecutionDisabled("pre_launch_buy_only")
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            raise LiveExecutionError("pre_launch_event_stale_before_executor")
+        if not callable(pre_launch_guard):
+            raise LiveExecutionError("pre_launch_vertical_guard_unavailable")
     if side == "buy":
         if pool == "zombcash_direct":
             raise LiveExecutionDisabled("live_buy_route_not_verified")
@@ -3144,10 +3152,13 @@ async def execute_pumpportal_local_trade(
                     "Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage mint=%s",
                     mint,
                 )
-                signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                signed_bytes = await _build_signed_pumpportal_transaction(
+                    session, trade_request, keypair, pre_launch=pre_launch
+                )
                 await _guard_pump_buy_cost(
                     session, rpc_url, signed_bytes, public_key=public_key,
                     mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                    pre_launch=pre_launch,
                 )
         prepare_signed_ms = (time.perf_counter() - execution_started) * 1000
         log.info(
@@ -3173,10 +3184,32 @@ async def execute_pumpportal_local_trade(
                 },
             ],
         }
+        async def _pre_launch_last_mile_guard():
+            if not pre_launch:
+                return
+            if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+                raise LiveExecutionError("pre_launch_event_stale_before_broadcast")
+            try:
+                action = await pre_launch_guard()
+            except Exception as exc:
+                log.warning(
+                    "[Sniper][PreLaunch] executor last-mile VerticalGuard unavailable mint=%s error=%s",
+                    mint[:64], type(exc).__name__,
+                )
+                raise LiveExecutionError("pre_launch_vertical_guard_unavailable") from exc
+            if action != "allow":
+                reason = str(action or "unknown").strip().lower()
+                if reason not in {"defer_buy", "emergency_exit"}:
+                    reason = "unavailable"
+                raise LiveExecutionError(f"pre_launch_vertical_guard_{reason}")
+            if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+                raise LiveExecutionError("pre_launch_event_stale_before_broadcast")
+
+        await _pre_launch_last_mile_guard()
         try:
             broadcast_started = time.perf_counter()
             response_status, rpc_result, execution_provider = await _send_signed_rpc(
-                session, rpc_payload, local_signature
+                session, rpc_payload, local_signature, pre_launch=pre_launch
             )
             primary_broadcast_ms = (time.perf_counter() - broadcast_started) * 1000
             log.info(
@@ -3223,10 +3256,15 @@ async def execute_pumpportal_local_trade(
                     retry_reason = "buy quote moved (6002)" if side == "buy" else "sell overflow (6024)"
                     log.warning("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage mint=%s", retry_reason, mint)
                     try:
-                        retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                        retry_signed = await _build_signed_pumpportal_transaction(
+                            session, trade_request, keypair, pre_launch=pre_launch
+                        )
                         if side == "buy":
-                            await _guard_pump_buy_cost(session, rpc_url, retry_signed, public_key=public_key,
-                                                       mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
+                            await _guard_pump_buy_cost(
+                                session, rpc_url, retry_signed, public_key=public_key,
+                                mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                                pre_launch=pre_launch,
+                            )
                         retry_transaction = VersionedTransaction.from_bytes(retry_signed)
                         retry_signature = str(retry_transaction.signatures[0]) if retry_transaction.signatures else None
                         if not retry_signature or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", retry_signature):
@@ -3239,8 +3277,9 @@ async def execute_pumpportal_local_trade(
                                 {"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 3},
                             ],
                         }
+                        await _pre_launch_last_mile_guard()
                         retry_http, retry_result, execution_provider = await _send_signed_rpc(
-                            session, retry_payload, local_signature
+                            session, retry_payload, local_signature, pre_launch=pre_launch
                         )
                         retry_error = retry_result.get("error") if isinstance(retry_result, dict) else None
                         if retry_http == 200 and not retry_error and isinstance(retry_result, dict) and retry_result.get("result"):
@@ -3319,8 +3358,10 @@ async def execute_pumpportal_local_trade(
                     )
                     # Original preflight was definitive. Try the same signed bytes with
                     # another available provider, preserving ambiguity if any send times out.
+                    await _pre_launch_last_mile_guard()
                     fallback_status, fallback_result, fallback_provider = await _send_signed_rpc(
-                        session, rpc_payload, local_signature, exclude=(execution_provider,)
+                        session, rpc_payload, local_signature, exclude=(execution_provider,),
+                        pre_launch=pre_launch,
                     )
                     fallback_error = fallback_result.get("error") if isinstance(fallback_result, dict) else None
                     if fallback_status == 200 and not fallback_error and isinstance(fallback_result, dict) and fallback_result.get("result"):
