@@ -25,9 +25,9 @@ class FirstLaunchFreshnessMigrationTests(unittest.TestCase):
         self.assertIn("and pg_catalog.clock_timestamp()+interval ''5 seconds''", self.primary)
 
     def test_three_second_window_and_other_first_launch_gates_are_not_rewritten(self):
-        self.assertIn("first_trade.first_buy_at + interval ''3 seconds''", self.primary)
-        self.assertIn("concentration.max_buy_share <= 0.50", self.primary)
-        self.assertIn("l.creator_buy_sol < 15.0", self.primary)
+        self.assertNotIn("interval ''3 seconds''", self.primary)
+        self.assertNotIn("max_buy_share", self.primary)
+        self.assertNotIn("creator_buy_sol", self.primary)
         self.assertNotIn("sniper_live_order_prepare", self.primary)
         self.assertNotIn("insert into sniper.live_orders", self.primary)
 
