@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+from pre_launch_metrics import increment, observe_ms
 import time
 from typing import Any
 import weakref
@@ -49,6 +50,7 @@ def pre_launch_supabase_request(request, *, priority: str = "background"):
         from supabase_priority import _current_priority
 
         priority_token = _current_priority.set(priority)
+        admission_started = time.monotonic()
         try:
             try:
                 await asyncio.wait_for(
@@ -56,23 +58,52 @@ def pre_launch_supabase_request(request, *, priority: str = "background"):
                     timeout=PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError as exc:
+                admission_ms = (time.monotonic() - admission_started) * 1000
+                observe_ms("db_admission_wait", admission_ms)
+                observe_ms(f"db_admission_wait_{priority}", admission_ms)
+                increment("db_budget_busy")
+                increment(f"db_budget_busy_{priority}")
                 log.warning(
                     "[PreLaunch] Supabase admission busy priority=%s path=%s",
                     priority, str(path)[:96],
                 )
                 raise RuntimeError("pre_launch_supabase_budget_busy") from exc
+            admission_ms = (time.monotonic() - admission_started) * 1000
+            observe_ms("db_admission_wait", admission_ms)
+            observe_ms(f"db_admission_wait_{priority}", admission_ms)
+            increment("db_calls")
+            increment(f"db_calls_{priority}")
+            request_started = time.monotonic()
             try:
                 try:
-                    return await asyncio.wait_for(
+                    result = await asyncio.wait_for(
                         base_request(method, path, payload=payload),
                         timeout=PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS,
                     )
+                    request_ms = (time.monotonic() - request_started) * 1000
+                    observe_ms("db_request", request_ms)
+                    observe_ms(f"db_request_{priority}", request_ms)
+                    increment("db_success")
+                    increment(f"db_success_{priority}")
+                    return result
                 except asyncio.TimeoutError as exc:
+                    request_ms = (time.monotonic() - request_started) * 1000
+                    observe_ms("db_request", request_ms)
+                    observe_ms(f"db_request_{priority}", request_ms)
+                    increment("db_timeouts")
+                    increment(f"db_timeouts_{priority}")
                     log.warning(
                         "[PreLaunch] Supabase request timeout priority=%s path=%s",
                         priority, str(path)[:96],
                     )
                     raise RuntimeError("pre_launch_supabase_timeout") from exc
+                except Exception:
+                    request_ms = (time.monotonic() - request_started) * 1000
+                    observe_ms("db_request", request_ms)
+                    observe_ms(f"db_request_{priority}", request_ms)
+                    increment("db_errors")
+                    increment(f"db_errors_{priority}")
+                    raise
             finally:
                 gate.release()
         finally:
