@@ -535,7 +535,7 @@ def _dexscreener_discovery_mints(payload):
     return result[:90]
 
 
-def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
+def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=20.0):
     def reject(reason):
         if isinstance(diagnostics, dict):
             diagnostics[reason] = diagnostics.get(reason, 0) + 1
@@ -565,19 +565,19 @@ def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=12.0):
     market_cap_usd = _safe_number(pair.get("marketCap"))
     if market_cap_usd is not None and market_cap_usd <= 0:
         market_cap_usd = None
-    # Third scenario discovery: modest positive 5m impulse, real two-sided activity,
-    # enough liquidity/volume to avoid the thinnest pairs. On-chain confirmation
-    # remains mandatory in the LIVE candidate SQL.
-    if liquidity < 2000:
-        return reject("liquidity_below_2k")
-    if volume_h1 < 1500:
-        return reject("volume_h1_below_1_5k")
-    if buys_m5 < 2:
-        return reject("fewer_than_2_buys_m5")
-    if buys_m5 < max(1, sells_m5) * 1.5:
-        return reject("buy_sell_ratio_below_1_5")
-    if change_m5 < 0.3:
-        return reject("m5_change_below_0_3pct")
+    # Early impulse intake: keep a modest liquidity floor and positive net
+    # demand, while leaving independent-wallet and on-chain flow confirmation
+    # to the LIVE candidate SQL rather than requiring a mature market move here.
+    if liquidity < 1500:
+        return reject("liquidity_below_1_5k")
+    if volume_h1 < 750:
+        return reject("volume_h1_below_750")
+    if buys_m5 < 1:
+        return reject("fewer_than_1_buy_m5")
+    if buys_m5 < max(1, sells_m5) * 1.25:
+        return reject("buy_sell_ratio_below_1_25")
+    if change_m5 < 0.1:
+        return reject("m5_change_below_0_1pct")
     if change_m5 > max_move_pct:
         return reject("m5_change_above_12pct" if max_move_pct == 12.0 else "m5_change_above_discovery_limit")
     return {
@@ -1743,7 +1743,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                             pairs = await response.json(content_type=None)
                         pairs_seen += len(pairs) if isinstance(pairs, list) else 0
                         for pair in pairs if isinstance(pairs, list) else []:
-                            item = _dexscreener_pair_activity(pair, rejected, max_move_pct=40.0)
+                            item = _dexscreener_pair_activity(pair, rejected, max_move_pct=20.0)
                             if not item:
                                 continue
                             prev = best_by_mint.get(item["mint"])
@@ -1766,7 +1766,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     # mint-specific stream; PumpDev discovery is Pump-launch centric.
                     dex_helius_queued = 0
                     qualified_raw = [item for item in ranked if item["dexId"] in {"raydium","orca","meteora","pumpswap","pump-amm"}
-                                     and item["liquidityUsd"] >= 5000 and item["volumeH1Usd"] >= 5000][:4] if capture.enabled else ranked[:4]
+                                     and item["liquidityUsd"] >= 1500 and item["volumeH1Usd"] >= 750
+                                     and item["buysM5"] >= 1
+                                     and item["buysM5"] >= max(1, item["sellsM5"]) * 1.25
+                                     and 0.1 <= item["changeM5Pct"] <= 20][:12] if capture.enabled else ranked[:12]
                     if capture.enabled and live_execution_enabled() and live_buy_enabled():
                         for lp_item in qualified_raw:
                             LP_GUARD.prewarm(lp_item["mint"], lp_item["dexId"], lp_item.get("pair"))
