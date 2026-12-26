@@ -3,12 +3,13 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = Path(__file__).resolve().parents[1]
 MIGRATION = (
     ROOT / "supabase" / "migrations"
     / "20261226050000_live_entry_candidates_recovery.sql"
 ).read_text(encoding="utf-8")
-ENGINE = (ROOT / "sniper_live_engine.py").read_text(encoding="utf-8")
-EXECUTION = (ROOT / "sniper_execution.py").read_text(encoding="utf-8")
+ENGINE = (RUNTIME / "sniper_live_engine.py").read_text(encoding="utf-8")
+EXECUTION = (RUNTIME / "sniper_execution.py").read_text(encoding="utf-8")
 
 
 class LiveEntryRecoveryMigrationTests(unittest.TestCase):
