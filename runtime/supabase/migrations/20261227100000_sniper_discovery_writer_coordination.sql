@@ -98,6 +98,13 @@ BEGIN
      OR current.source_mentions IS DISTINCT FROM greatest(current.source_mentions, excluded.source_mentions);$new$;
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
 
+  v_old := $old$    source_keys = (select array_agg(distinct s) from unnest(current.source_keys || excluded.source_keys) s),$old$;
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'discovery_upsert_source_key_order_anchor_missing';
+  END IF;
+  v_new := $new$    source_keys = (select array_agg(distinct s order by s) from unnest(current.source_keys || excluded.source_keys) s),$new$;
+  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+
   EXECUTE v_definition;
 END;
 $discovery_upsert_order_and_noop_guard$;
