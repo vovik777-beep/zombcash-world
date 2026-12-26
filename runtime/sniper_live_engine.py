@@ -3171,34 +3171,39 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
 
             matched = []
             rpc_no_candidate_events = 0
-            ordered_mints = sorted(
-                latest_event_by_mint.items(),
-                key=lambda item: first_buy_at_by_mint.get(
-                    item[0], int(item[1][0].get("eventAt") or 0)
-                ),
-            )
-            for mint, (event, source, queued_at_ms, launch_source) in ordered_mints:
+            # Close each mint's independent 3-second observation window concurrently.
+            # The previous serial loop added up to 3 seconds per preceding mint.
+            first_launch_rpc_semaphore = asyncio.Semaphore(4)
+
+            async def _resolve_first_launch_mint(item):
+                mint, (event, source, queued_at_ms, launch_source) = item
                 first_buy_at = first_buy_at_by_mint.get(mint)
                 if first_buy_at is not None:
                     window_deadline_ms = first_buy_at + 3000
                     remaining_ms = window_deadline_ms - int(time.time() * 1000)
                     if remaining_ms > 0:
                         await asyncio.sleep(remaining_ms / 1000.0)
-                signature = str(event.get("signature") or "")
                 if launch_enabled is not None and not launch_enabled.is_set():
-                    break
+                    return [], False
+                signature = str(event.get("signature") or "")
                 event_payload = dict(event)
                 event_payload["source"] = source
-                query_started = time.monotonic()
-                rows = await _first_launch_event_rpc(
-                    supabase_request, event_payload, source, state
-                )
-                query_ms = int((time.monotonic() - query_started) * 1000)
+                async with first_launch_rpc_semaphore:
+                    query_started = time.monotonic()
+                    rows = await _first_launch_event_rpc(
+                        supabase_request, event_payload, source, state
+                    )
+                    query_ms = int((time.monotonic() - query_started) * 1000)
                 if not isinstance(rows, list):
-                    state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
-                    log.warning("[Sniper][FirstLaunch] direct candidate RPC unavailable mint=%s query_ms=%s", mint, query_ms)
-                    continue
-                event_matched = False
+                    state["firstLaunchWorkerQueryErrors"] = int(
+                        state.get("firstLaunchWorkerQueryErrors", 0)
+                    ) + 1
+                    log.warning(
+                        "[Sniper][FirstLaunch] direct candidate RPC unavailable mint=%s query_ms=%s",
+                        mint, query_ms,
+                    )
+                    return [], False
+                candidates = []
                 for row in rows:
                     if not isinstance(row, dict) or str(row.get("mint") or "") != mint:
                         continue
@@ -3215,16 +3220,39 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                             "trade_source": source,
                         }
                     }
-                    matched.append((candidate, queued_at_ms))
-                    event_matched = True
-                if not event_matched:
-                    rpc_no_candidate_events += 1
+                    candidates.append((candidate, queued_at_ms))
                 log.info(
                     "[Sniper][FirstLaunch] direct_event mint=%s launch_source=%s trade_source=%s candidate=%s query_ms=%s",
-                    mint, launch_source or source,
-                    source, sum(1 for row, _queued_at_ms in matched if row.get("mint") == mint),
-                    query_ms,
+                    mint, launch_source or source, source, len(candidates), query_ms,
                 )
+                return candidates, bool(candidates)
+
+            ordered_mints = sorted(
+                latest_event_by_mint.items(),
+                key=lambda item: first_buy_at_by_mint.get(
+                    item[0], int(item[1][0].get("eventAt") or 0)
+                ),
+            )
+            # Each token's observation timer now advances independently. Limit
+            # concurrent RPCs to four to protect Supabase and keep BUY priority.
+            resolved = await asyncio.gather(
+                *(_resolve_first_launch_mint(item) for item in ordered_mints),
+                return_exceptions=True,
+            )
+            for item, result in zip(ordered_mints, resolved):
+                if isinstance(result, BaseException):
+                    state["firstLaunchWorkerQueryErrors"] = int(
+                        state.get("firstLaunchWorkerQueryErrors", 0)
+                    ) + 1
+                    log.warning(
+                        "[Sniper][FirstLaunch] candidate resolve failed mint=%s error=%s",
+                        item[0], type(result).__name__,
+                    )
+                    continue
+                candidates, event_matched = result
+                matched.extend(candidates)
+                if not event_matched:
+                    rpc_no_candidate_events += 1
 
             state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
             state["firstLaunchWorkerCandidates"] = int(state.get("firstLaunchWorkerCandidates", 0)) + len(matched)
