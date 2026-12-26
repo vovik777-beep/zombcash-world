@@ -2127,112 +2127,164 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         raise RuntimeError("POLLINATIONS_API_KEY is not configured")
 
     if style_mode == "HORROR":
-        # NIGHTMARE & HORROR: occult dark fantasy and supernatural horror.
+        # NIGHTMARE & HORROR: relentless infected-outbreak cinema and survival terror.
         scenes = [
-            "an adult witch queen in a thorn-crowned black veil conducts a forbidden moon ritual inside a flooded cathedral as the saints in stained glass turn toward her",
-            "a coven of adult witches gathers around a cracked obsidian mirror in a ruined manor; the reflection contains one extra witch who is not in the room",
-            "a beautiful adult vampire queen with corpse-pale skin and garnet eyes rises from an open stone sarcophagus as every candle extinguishes in sequence",
-            "an adult succubus with dark feathered wings and glowing infernal sigils appears in a crypt corridor, her shadow growing into a horned monster across the ceiling",
-            "a demon empress in ornate black armor and a crown of broken halos sits on a throne of charred stone while ghostly hands reach from the floor",
-            "an adult plague sorceress wearing a crown of black thorns pours luminous liquid into a ritual bowl as dead flowers bloom with pale eyes",
-            "a spectral bride in a torn antique wedding veil floats through a ruined ballroom while invisible dancers leave wet footprints around her",
-            "an adult vampire huntress in a blood-red cloak follows black roses through a rain-soaked cemetery; every statue has turned to watch her",
-            "a coven of adult witches performs a midnight summoning in a forest clearing as a vast antlered spirit unfolds between the trees",
-            "a horned forest goddess with bark-like skin and ember eyes steps from an ancient standing-stone circle as roots twist into human shapes",
-            "an adult necromancer opens a forbidden grimoire in an underground chapel; skeletal fingers emerge from the pages and reach toward the candle flame",
-            "a cursed porcelain oracle levitates above an abandoned theatre stage, its painted smile splitting while its shadow crawls up velvet curtains",
-            "a demon queen with luminous eyes stands beneath a ruined palace dome as black feathers form a gigantic winged shape behind her",
-            "an adult witch with silver hair and ritual tattoos summons ghostly ravens above a plague-era hospital courtyard, every window glowing from within",
-            "a faceless spirit wrapped in funeral silk manifests inside a candlelit crypt; all flames bend toward it and the stone walls begin to weep dark water",
-            "an adult vampire duchess in a black lace mourning gown opens a hidden door behind a cathedral altar, revealing stairs descending into impossible darkness",
-            "a coven of adult sorceresses seals a possessed mirror with chains and wax, but a second set of hands presses outward from the glass",
-            "a horned succubus queen stands in a ruined imperial bathhouse surrounded by floating candles and black water, her reflection smiling independently",
-            "an ancient lich-priest in decayed ceremonial robes raises a crown above kneeling stone statues as blue fire runs through the floor",
-            "an adult witch hunter discovers empty shoes arranged around a ritual fire; a veiled figure stands behind him in the reflection of his blade",
-            "a vampire countess with elegant fangs and luminous crimson eyes walks through a snow-covered graveyard while graves open in a perfect spiral",
-            "a cursed forest chapel hangs with hundreds of tiny bells; an adult witch reaches for one as every bell begins ringing without moving",
-            "a demon familiar with too many jointed limbs crawls out of an antique mirror in a decaying aristocratic bedroom, leaving frost on the wallpaper",
-            "an adult occult priestess conducts a ritual in a candlelit observatory as a gigantic eye opens among the stars",
-            "a ghostly queen in tarnished silver armor stands at the end of a submerged palace hall, her crown floating above her head",
-            "an adult sorceress in a raven-feather mantle tears a page from a forbidden book; the ink rises into a swarm of living black moths",
-            "a haunted monastery library rearranges itself around an adult nun-turned-witch while an antlered shadow waits between the shelves",
-            "an adult demon queen opens a bronze gate beneath a ruined city, revealing an infernal cathedral filled with distant silhouettes",
-            "a witch coven gathers on a rooftop during an eclipse; their joined shadows form a many-eyed creature across the city below",
-            "a revenant knight in corroded ceremonial armor kneels before an empty throne as a pale hand emerges from the crown",
-            "a cursed portrait of an adult vampire aristocrat changes expression while the real woman stands beside it holding a black rose",
-            "an adult spirit medium sees a second face appear over her own in a dark window while the room behind her remains empty",
-            "a plague demon with a porcelain mask and long black antlers emerges from dead flowers beneath a blood-red moon",
-            "an adult witch queen in a sheer black mourning veil stands before a mirror altar, surrounded by floating candles and ghostly hands",
-            "a ruined opera house hosts a silent coven ceremony; the chandelier hangs upside down and every audience seat holds a faceless spirit"
+            "a lone cyclist races through a deserted London-style avenue at dawn as a distant wave of sprinting infected pours around the corner behind him, abandoned buses and red emergency flares filling the street",
+            "inside a dark underground station, survivors hide beneath the platform while infected hands slap against the glass doors of a stalled train, one pale face suddenly appearing inches from the lens",
+            "a hospital emergency ward has collapsed into chaos: overturned beds, flickering triage lights, a blood-smeared curtain pulled aside by a fast-moving infected doctor",
+            "a terrified survivor sprints through a supermarket aisle as a pack of rage-infected crashes through the entrance, shelves toppling in a chain reaction",
+            "a military checkpoint at the edge of a burning city is overrun, soldiers retreat behind concrete barriers while dozens of sprinting infected spill through smoke",
+            "a family car is trapped in a traffic jam on a rain-soaked motorway, infected figures running between motionless vehicles and pounding on the windows",
+            "a first-person flashlight view inside a pitch-black apartment stairwell, an infected face lunges from the landing above as the beam catches its cloudy eyes and torn cheek",
+            "a survivor climbs onto the roof of a double-decker bus surrounded by infected clawing at the windows, dawn light revealing a city-wide column of smoke",
+            "a deserted primary-school corridor after evacuation, tiny chairs overturned and drawings scattered, a single adult infected teacher silhouette standing at the far end; no children present",
+            "an abandoned shopping mall atrium where hundreds of infected stand motionless beneath a broken skylight until one turns and the entire crowd begins running",
+            "a cramped safe-house kitchen at night, survivors argue in whispers while a recently bitten man hides a trembling hand beneath the table",
+            "a rescue helicopter hovers above a hospital roof as survivors wave burning flares, while infected flood the stairwell access door behind them",
+            "a bloodied paramedic barricades an ambulance from inside as infected slam against its rear doors, red-blue emergency lights flashing across their distorted faces",
+            "a narrow country lane at blue dusk, a lone survivor with a backpack hears running footsteps behind the hedgerow as a dozen infected burst into the road",
+            "a subway maintenance tunnel flooded ankle-deep, a survivor's torch reveals a packed mass of infected crouched silently along the ceiling pipes",
+            "an abandoned cinema auditorium, the emergency screen glow reveals rows of infected seated perfectly still before they all rise at once",
+            "a ruined apartment block seen from across the street, one window after another lights up as infected silhouettes begin running from room to room",
+            "a survivor hides beneath a hospital gurney while infected feet race past, one creature suddenly stopping and slowly crouching to look underneath",
+            "a rain-lashed petrol station at night, a lone attendant locks the glass doors as infected sprint across the forecourt between burning pumps",
+            "a rescue convoy crosses a bridge at sunrise while a massive infected crowd pours down the river embankment toward the vehicles",
+            "a field hospital tent in a muddy evacuation camp, a doctor discovers that a supposedly dead patient is breathing and beginning to convulse",
+            "an underground car park lit only by hazard lights, survivors squeeze between vehicles while a fast infected figure runs across the ceiling ramp above them",
+            "a train carriage stopped in open countryside, passengers hold their breath as bloody fingerprints appear one by one on the fogged windows from outside",
+            "a lone soldier in a deserted city square reloads a flare pistol as infected emerge from every side street, smoke and ash blowing through harsh morning light",
+            "a survivor reaches a rooftop radio mast and sees the surrounding blocks erupt into motion as thousands of infected begin running toward the sound",
+            "an abandoned ferry terminal during an evacuation, luggage and life jackets scattered across wet concrete as infected sprint out of the fog between boarding gates",
+            "a close practical-effects portrait of an adult infected runner with milky eyes, cracked lips, torn skin prosthetics and rainwater streaking across the face",
+            "a survivor crawls through a ventilation shaft above a hospital ward while infected pound and shriek below, dust falling from the metal panels",
+            "a derailed commuter train in a dark cutting, emergency doors hanging open and infected passengers spilling onto the tracks beneath a red signal",
+            "a deserted football stadium after an outbreak, thousands of infected fill the pitch beneath dead floodlights while one survivor watches from the press gantry",
+            "a nighttime evacuation bus pulls away from a checkpoint as infected swarm over the barriers and chase it down the wet road",
+            "a lone woman survivor stands in a ruined pharmacy doorway clutching medicine while an infected crowd rounds the far end of the street, no heroic glamour, pure panic",
+            "a close view through a cracked riot shield as an infected horde slams into the police line, faces distorted by impact and rain",
+            "a hospital morgue drawer slides open by itself; a grey hand grips the metal edge as a frightened mortuary worker backs toward the exit",
+            "a survivor opens a freezer door in a deserted grocery store and finds an infected face pressed against the frosted glass from inside",
+            "a collapsed highway tunnel filled with abandoned cars, infected figures sprinting over the roofs toward a flare-lit survivor at the far end",
+            "a crowded evacuation shelter moments before panic, a guard notices one silent infected among the exhausted survivors as the lights flicker",
+            "a lone radio operator broadcasts from a barricaded police station while dozens of infected hammer at the shutters and dust falls from the ceiling",
+            "an infected runner bursts through a glass bus shelter in a spray of safety glass, captured in a raw handheld documentary frame",
+            "a deserted hospital laundry room, industrial washers thump violently as an infected patient crawls out from behind a linen cart",
+            "a survivor wades through a flooded underground passage as pale infected shapes move beneath the black water toward the camera",
+            "a military transport plane sits abandoned on a runway, its cargo ramp open and a trail of bloody footprints leading into the dark fuselage",
+            "a small group of survivors crosses a rooftop garden while infected climb the fire escape behind them, city skyline swallowed by smoke",
+            "a close-up of a trembling hand pressing a radio transmit button, reflected in the glass behind it is an infected face standing impossibly close",
+            "an abandoned motorway service station at grey dawn, a crowd of infected runs between parked lorries as a lone flare burns in the foreground",
+            "a survivor wedges a metal bar across a stairwell door while dozens of infected slam into it from the other side, hinges beginning to bend",
+            "a ruined museum security room, CCTV monitors show infected entering every corridor at once while the lone guard realizes the exit camera has gone dark",
+            "a night train races through a black countryside as infected cling to the exterior windows, their hands streaking condensation across the glass",
+            "a survivor reaches a church bell tower and sees a silent crowd below; one infected hears the bell rope move and the whole square erupts into a sprint",
+            "a blood-streaked emergency room with overturned crash carts, a fast infected nurse appears at the end of the corridor under a swinging fluorescent light",
+            "a family photograph lies in a puddle on an empty street while a horde of infected rushes past in the background, shallow focus and raw grief",
+            "a deserted airport baggage hall, conveyor belts still moving as infected emerge from behind stacked suitcases and chase a fleeing airport worker",
+            "a survivor hides in a phone booth as infected race past in the rain, one suddenly turns and stares directly through the glass",
+            "a barricaded supermarket roof at sunrise, exhausted survivors watch an enormous infected crowd move through the car park like a human flood",
+            "a close shot of an infected mouth snarling behind a cracked motorcycle visor, rain droplets and practical prosthetic detail in sharp focus",
+            "an abandoned coastal town under storm clouds, infected sprint along the promenade as a lighthouse beam sweeps across their faces",
+            "a rescue team descends into a subway tunnel and finds hundreds of shoes abandoned in a perfect line, then hears running feet from the darkness",
+            "a survivor slams a fire door shut just as an infected pack hits it, the camera trapped on the safe side with the handle violently shaking",
+            "a ruined broadcast studio, an emergency presenter still sits at the desk as infected pound against the soundproof glass behind the ON AIR light",
+            "a lone survivor crosses a field of wrecked cars at first light while distant infected figures race over the hill in a wide desolate frame"
         ]
         visual_direction = (
-            "NIGHTMARE & HORROR is a dark supernatural-fantasy universe, not a routine zombie outbreak gallery. At least three quarters of scenes center on witches, covens, vampire queens, succubi, demon empresses, cursed spirits, necromancers, occult priestesses or ancient entities. "
-            "Show a clear supernatural event: forbidden rituals, summoning, possession, curses, haunted mirrors, spectral manifestations, occult bargains, necromancy or impossible transformations. "
-            "Give every entity a distinctive frightening silhouette and signature: horns, antlers, veils, fangs, unnatural reflections, spectral eyes, ritual markings, levitating objects or impossible shadows. "
-            "Keep the mood terrifying, decadent, mysterious and cinematic. All human characters are adults. No children, sexual violence, explicit sexual activity, real victims, text, logos or watermarks."
+            "Create uncompromising, photorealistic zombie-apocalypse survival horror with the raw urgency of gritty early-2000s British outbreak thrillers: handheld 35mm documentary energy, desaturated cold daylight, dirty practical locations, hard contrast, natural motion blur and oppressive silence before sudden violence. Do not recreate any specific film frame, actor or copyrighted character. "
+            "The infected are terrifyingly fast, feral, unpredictable and physically plausible: sudden sprinting, violent impacts against barriers, unnatural stillness before explosive movement, cloudy eyes, torn clothing, sweat, rain, grime and restrained practical-effects wounds. They must look like infected humans, not fantasy demons, vampires or elegant monsters. "
+            "Favor human-scale panic and believable survival stakes: desperate escapes, failed evacuations, overwhelmed checkpoints, hospitals, transit systems, motorways, safe houses, rooftops, shelters, dark interiors and vast infected crowds. Every frame needs a clear immediate threat and a strong visual story. "
+            "Use authentic practical lighting, smoke, wet concrete, emergency strobes, flares, dust, damaged vehicles, abandoned personal belongings and lived-in environments. Mix intimate close-up terror, frantic handheld action, wide crowd reveals and quiet dread. "
+            "All depicted people are adults. No sexual content, no children shown, no text, logos or watermarks. Fictional cinematic horror only."
         )
         styles = [
-            "photorealistic occult horror film still, ritual candlelight, anamorphic cinema lens and oppressive shadows",
-            "prestige supernatural dark-fantasy cinematography, lifelike creatures and richly detailed gothic production design",
-            "photorealistic vampire-horror frame, practical makeup, cold moonlight and natural film grain",
-            "high-budget witchcraft horror sequence, realistic smoke, levitating relics and dramatic chiaroscuro",
-            "dark gothic supernatural thriller still, haunted architecture, tactile costumes and unsettling reflections",
-            "cinematic demon-queen horror portrait, practical creature effects and a vast ominous environment"
+            "gritty photorealistic early-2000s British outbreak-thriller cinematography, handheld 35mm grain and desaturated daylight",
+            "raw handheld survival-horror film still, natural motion blur, dirty practical locations and harsh available light",
+            "photorealistic infected-creature practical makeup close-up, wet skin texture, cloudy eyes and oppressive shadows",
+            "bleak post-apocalyptic documentary frame, cold overcast light, realistic crowd movement and subtle film grain",
+            "high-intensity outbreak action still, anamorphic lens, emergency strobes and physically believable motion",
+            "claustrophobic urban survival horror cinematography, flashlight beams, deep shadows and tactile environmental detail"
         ]
     elif style_mode == "CARTOON":
-        # ZOMBIECASH MEMES: genuinely funny gothic absurdism, not recycled crypto-dashboard jokes.
+        # ZOMBIECASH MEMES: new absurdist horror-comedy scenes with a readable visual punchline.
         scenes = [
-            "a glamorous adult vampire countess tries to make a terrifying entrance, but a tiny ghost stage manager keeps holding up cue cards that say TOO MUCH DRAMA",
-            "a zombie princess summons an ancient demon for world domination, but the demon arrives carrying a clipboard and asks whether she has tried turning the apocalypse off and on again",
-            "a skeleton beauty influencer applies seventeen layers of contour makeup to a skull while a raven gives the tutorial a one-star review",
-            "a witch queen's love potion accidentally makes every monster in the crypt fall madly in love with a mop",
-            "a vampire aristocrat poses dramatically beside a coffin, only for the coffin lid to pop open and reveal a tiny skeleton eating popcorn",
-            "a succubus tries to look mysterious in a thunderstorm, but her enormous wings keep knocking over every candle in the castle",
-            "a zombie bride throws her bouquet and every skeleton guest politely removes a hand to catch it",
-            "a demon queen holds a royal audience while her tiny hellhound chews the throne leg and refuses to drop it",
-            "a gothic zombie countess orders a luxury portrait, but the painter is a ghost who keeps forgetting to appear in the mirror",
-            "a coven of witches attempts a perfectly synchronized ritual dance, but one witch's broom keeps auto-parking in the wrong place",
-            "a vampire queen opens an ancient treasure chest and finds a handwritten note saying the real treasure was the friends she accidentally cursed",
-            "a skeleton knight challenges a dragon to a duel, then realizes the dragon is just guarding a very small emotional-support lizard",
-            "a zombie fashion runway show is interrupted when the model's detached head rolls ahead and receives the standing ovation",
-            "a tiny ghost tries to haunt a mansion, but the residents keep leaving it five-star reviews for excellent nighttime ambience",
-            "a gothic vampire couple poses for a romantic portrait while their reflections argue about who gets custody of the castle",
-            "a witch's spell transforms a pumpkin into a luxury sports car, but it still turns into a carriage at midnight and complains about fuel prices",
-            "a zombie queen sits on a throne of bones while a raccoon in a tiny crown presents her with a parking ticket for the apocalypse",
-            "a demon butler serves tea to three terrifying dark queens, but the teapot screams louder than all of them",
-            "a vampire countess tries to hypnotize a room full of skeletons, but they have no eyes to make contact with and she gets increasingly offended",
+            "a zombie lawyer argues that his client is technically not dead, while the judge quietly removes his own skull to check the paperwork",
+            "a vampire queen orders a dramatic blood-red wedding cake, but the skeleton baker delivers a stack of ribs with tiny candles",
+            "a witch opens a portal to summon an ancient god and accidentally gets a customer-support chatbot wearing a goat mask",
+            "a skeleton gym influencer flexes in a mirror, but the mirror shows a fully muscular human and refuses to explain",
+            "a zombie pirate finds a treasure chest full of gold, then a tiny crab steals the key and demands a percentage",
+            "a demon landlord shows a haunted apartment to three ghosts and insists the screaming is included in the rent",
+            "a vampire at a restaurant orders the rarest steak, then gets offended when the waiter asks how well done",
+            "a skeleton detective interrogates a suspect by dramatically rattling his own bones until the suspect confesses out of embarrassment",
+            "a zombie queen tries to take a royal family portrait, but every skeleton in the family keeps losing a different bone",
+            "a witch's broom refuses to fly until she updates its terms and conditions and accepts 47 pages of magical cookies",
+            "a tiny ghost hides in a closet to scare a monster, but the monster opens the door and asks if the room is available",
+            "a demon accountant presents the apocalypse budget: ninety percent spent on dramatic fog, ten percent on actual world domination",
+            "a vampire tries to hypnotize a chicken, but the chicken hypnotizes the entire castle and becomes prime minister",
+            "a zombie chef proudly serves brain soup, then discovers the only customer is a vegan zombie",
+            "a skeleton wedding planner arranges a perfect ceremony, but the bride's bouquet is caught by a headless guest",
+            "a werewolf barber gives a customer a tiny trim and accidentally shaves the moon-shaped patch into the wrong side",
+            "a witch turns a pumpkin into a carriage, but the pumpkin files a workplace complaint about unpaid overtime",
+            "a vampire countess practices her terrifying laugh, while the castle gargoyle keeps giving her acting notes",
+            "a zombie survival group celebrates finding a bunker, then reads the welcome sign: 'No refunds after resurrection'",
+            "a demon prince arrives for a fearsome duel carrying a tiny umbrella because the hero said there might be light rain",
+            "a ghost tries to possess a smart fridge, but the fridge keeps ordering groceries and asking the ghost to leave a review",
+            "a skeleton knight challenges a dragon, then realizes the dragon is guarding a pile of very small emotional-support lizards",
+            "a zombie influencer films a makeup tutorial, but every product label says 'industrial rust remover'",
+            "a witch coven argues over a cauldron recipe while the summoned monster patiently holds a number ticket",
+            "a vampire's coffin bed arrives flat-packed with 900 screws and one tiny wooden stake-shaped Allen key",
+            "a monster at a job interview is rejected for having too many references from the underworld",
+            "a zombie tries to scare a group of tourists, but they ask him to pose for a selfie and tip him",
+            "a demon queen's evil throne is occupied by a very confident house cat that refuses to move",
+            "a skeleton orchestra performs a dramatic symphony, but the percussionist keeps dropping his rib cage",
+            "a cursed mirror gives brutally honest dating advice to every monster who walks past",
+            "a mummy unwraps itself for a glamorous reveal, only to discover it has been wearing the bandage tag outside the whole time",
+            "a vampire countess orders a midnight snack and receives a delivery bag containing one single garlic bread with a handwritten apology",
+            "a zombie traffic cop directs a horde through a roundabout, but all the infected keep following the wrong arm",
+            "a witch's black cat becomes the coven leader after correctly predicting every spell failure",
+            "a skeleton pirate captain finds a map marked X, digs there and uncovers the exact same map with a note saying 'keep looking'",
+            "a demon opens a luxury spa for monsters, but the first customer is a fire elemental who melts the entire reception desk",
+            "a ghost tries to scare a security guard, who calmly hands it a broom and asks it to finish the night shift",
+            "a vampire royal family poses for a portrait, but the artist paints everyone with garlic necklaces for 'historical accuracy'",
+            "a zombie chef enters a cooking competition and wins because the judges cannot tell whether the dish is raw or undead",
+            "a werewolf tries to return a full moon at a customer service desk because it arrived too bright",
+            "a skeleton bodyguard blocks an entrance with great menace, while a tiny mouse simply walks through his rib cage",
+            "a witch summons a giant demon to help clean the castle, and the demon immediately asks for a union contract",
+            "a zombie couple attends couples therapy, and the therapist is a scarecrow who has never had a relationship",
+            "a vampire buys an invisibility cloak, but only the cloak disappears and leaves him standing awkwardly in the shop",
+            "a haunted elevator opens on every floor except the one where the ghost actually lives",
+            "a demon queen gives a speech about absolute power while her toddler-sized hellhound steals the microphone",
+            "a skeleton chef carefully plates a gourmet meal, then realizes the restaurant has no customers because it is inside a cemetery",
+            "a zombie tries to use a dating app, but every profile says 'looking for someone with a pulse'",
+            "a witch's potion turns every broom in the castle into a horse, and the horses immediately demand better working conditions",
+            "a monster hunter proudly displays a captured beast, but the beast is holding up a tiny sign saying 'I live here'",
+            "a vampire countess dramatically opens a coffin and finds her own duplicate inside, scrolling on a phone",
+            "a ghost gets trapped in a vacuum cleaner and starts haunting the dust bag from the inside",
+            "a skeleton king issues a royal decree banning bad jokes, then his own court jester tells one and the entire kingdom collapses laughing",
+            "a zombie walks into a luxury boutique asking for a new face, and the mannequin points to the clearance section",
+            "a demon butler serves tea to terrifying monsters, but the teapot screams louder than all of them",
+            "a witch's enchanted cauldron starts rating her spells out of five stars and gives every attempt one star for 'poor stirring'",
+            "a vampire tries to enter a nightclub but the bouncer asks for proof of life",
+            "a skeleton marathon runner crosses the finish line first, then loses because he left his legs at the starting line",
+            "a zombie landlord inspects a haunted flat and complains that the ghost has been making the walls cold without permission",
+            "a tiny dragon steals a demon queen's crown and wears it like a serving bowl",
             "a group of undead roommates holds a house meeting because the ghost keeps leaving cold spots on the only warm sofa",
-            "a gothic witch opens a portal to the underworld and a very annoyed delivery courier steps out asking who ordered 666 candles",
-            "a zombie pirate captain discovers buried treasure, only to find a chest full of matching socks and one extremely proud crab",
-            "a skeleton royal guard stands at attention while a tiny bat steals the king's crown and wears it upside down",
-            "a vampire queen attempts a seductive dramatic pose, but her cape gets caught in a revolving door and the bats pretend not to know her",
-            "a demon accountant presents the annual apocalypse budget and reveals that 90 percent was spent on fog machines and dramatic entrances",
-            "a zombie chef serves a magnificent banquet to monsters, but the only guest with a working jaw is a very judgmental raven",
-            "a ghost tries to scare a group of zombies by walking through a wall, but they all walk through it too and ask for directions",
-            "a gothic zombie princess rehearses her evil laugh in front of a mirror while the mirror keeps giving her constructive acting notes",
-            "a vampire aristocrat buys an antique portrait and discovers the painted ancestor is making sarcastic faces whenever nobody looks",
-            "a coven of witches summons a world-ending shadow beast, then spends the entire evening arguing over whose turn it is to clean the ritual circle",
-            "a skeleton wedding officiant loses the ring because it slips through his rib cage and lands in the punch bowl",
-            "a zombie influencer records a dramatic transformation video, but the before-and-after photos are exactly the same",
-            "a tiny undead dragon guards a mountain of treasure that consists of three buttons, a bent spoon and one shiny bottle cap",
-            "a demon queen tries to deliver a menacing speech while a flock of pigeons keeps landing on her horns",
-            "a vampire countess opens her castle doors to a terrifying horde, only to discover they are guests arriving six hours early for brunch",
-            "a zombie survival team celebrates finding a safe bunker, then discovers the welcome mat says PLEASE REMOVE YOUR LIMBS"
+            "a monster tries to scare a baby pumpkin, but the pumpkin turns out to be the scariest thing in the room"
         ]
         visual_direction = (
-            "Premium animated gothic dark comedy with adult gothic heroines, vampire aristocrats, witches, demons, expressive skeletons, cheeky ravens, tiny monsters and absurd supernatural side characters. "
-            "Every image must communicate one unmistakable visual joke at a glance: a clear setup, a ridiculous contradiction or reversal, and a strong character reaction. Make the humor genuinely funny, mischievous, irreverent and meme-ready—not merely cute decoration. "
-            "Use expressive faces, theatrical poses, comic timing, readable silhouettes and a richly detailed setting that supports the punchline. Characters may be glamorous and fashion-forward, with velvet, opaque corsets, lace trim, striped stockings, bows, fangs and jewel-tone accessories; keep all human characters unmistakably adult and fully clothed. "
-            "Rotate polished 2D gothic anime comedy, premium 3D animated film stills, cel-shaded graphic-novel panels and tactile stop-motion-inspired miniature sets. Palette: midnight black, plum, lavender, rose pink, teal, mint, crimson and gold; crisp linework, rich gradients and cinematic rim light. "
-            "No generic charts, coffee cups, laptops or repetitive office scenes as default props. No text, captions, logos or watermarks."
+            "Create genuinely funny, highly shareable gothic horror-comedy images. Each frame must contain one immediately readable visual joke with a setup, a surprising reversal and a strong reaction. Do not make a merely cute monster portrait: the absurd situation itself is the punchline. "
+            "Use expressive adult monster characters, exaggerated but coherent facial reactions, precise comic timing, funny props and clear visual hierarchy. Make the joke understandable without any text in the image. "
+            "Rotate visual comedy forms: deadpan absurdism, slapstick mishaps, status reversal, ridiculous bureaucracy, misunderstood magic, overconfident villain failure, awkward social situations, visual irony and escalating nonsense. Do not repeat the same gag structure or recurring prop in consecutive posts. "
+            "Premium 2D gothic comic illustration, polished 3D animated film stills, expressive cel-shaded graphic-novel art and tactile stop-motion miniature comedy may rotate. Rich color, crisp silhouettes, theatrical lighting and detailed environments. "
+            "All human characters are adults and fully clothed. No text, captions, logos, watermarks or generic crypto-dashboard jokes."
         )
         styles = [
-            "premium 2D gothic anime dark-comedy illustration, elegant linework and expressive faces",
-            "high-end 3D animated dark-comedy film still, beautiful materials and theatrical lighting",
-            "polished cel-shaded gothic graphic-novel panel with vivid jewel-tone colors",
-            "stylized stop-motion gothic comedy with tactile miniature sets and charming character design",
-            "luxury chibi gothic sticker-art aesthetic with immaculate silhouettes and comic reactions",
-            "beautiful animated feature-film concept art with rich color scripting and visual storytelling"
+            "premium 2D gothic comedy illustration, crisp expressive linework and impeccable visual timing",
+            "high-end 3D animated horror-comedy film still, rich materials and theatrical character acting",
+            "polished cel-shaded graphic-novel comedy panel with bold silhouettes and jewel-tone colors",
+            "tactile stop-motion gothic comedy miniature, handcrafted props and expressive creature design",
+            "cinematic animated feature-film concept art with absurdist visual storytelling and rich color scripting",
+            "premium editorial cartoon illustration with dramatic composition and sharply readable punchline"
         ]
 
     elif style_mode == "HEROINE":
@@ -2323,81 +2375,110 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
             "dynamic 28mm action frame with controlled perspective and physically believable movement",
         ]
     else:
-        # UNDEAD AFTER DARK: bold adult gothic pin-up, vampire-zombie fantasy and implied-nude fine-art editorial.
+        # UNDEAD AFTER DARK: daring adult fantasy-erotic editorial across many cultures and supernatural species.
         scenes = [
-            "an unmistakably adult vampire countess in a sheer black lace corset and open silk robe reclines on a velvet chaise in a ruined palace boudoir, fangs catching candlelight",
-            "an adult succubus queen with dark wings and garnet eyes stands in a shadowed cathedral wearing a daring structured corset, translucent sleeves and a flowing crimson robe",
-            "an adult undead empress with porcelain-pale skin and silver hair poses beside a moonlit throne in an open-back black satin gown with a dramatic slit and antique body jewelry",
-            "an adult vampire aristocrat in a semi-transparent lace gown over secure opaque coverage stands before a gothic mirror, her reflection revealing luminous fangs and eyes",
-            "an adult dark-fantasy elf queen wears a sculpted silver armored-bra breastplate, ornate hip armor and a sheer detached-sleeve cloak inside a ruined moon temple",
-            "an adult vampire-zombie duchess in black floral lace lingerie, garter details and a loosely draped velvet robe sits at the edge of a carved stone bed in a candlelit crypt",
-            "an adult demon queen with obsidian horns wears a daring black corset with translucent mesh panels and a long open crimson cape before a throne of volcanic glass",
-            "an adult vampire huntress in a high-slit oxblood silk gown and long gloves leans against a rain-streaked palace window",
-            "an adult gothic sorceress in a sheer embroidered robe over strategically placed opaque costume panels performs a spell in a luxurious ruined bath chamber",
-            "an adult undead countess with elegant fangs and amethyst eyes wears a black lace bodysuit beneath an open satin robe, framed by antique mirrors and candle smoke",
-            "an adult succubus aristocrat in a structured velvet corset, translucent sleeves and ornate waist chains sits on a carved throne, her shadow spreading into wings",
-            "an adult vampire queen in a daring deep-jade corset gown with an open back and thigh-high slit stands beneath a broken rose window",
-            "an adult gothic pin-up vampire with pale skin and dark curls wears a lace-and-satin lingerie-inspired set with secure opaque lining and a long silk robe",
-            "an adult warrior elf queen wears sculpted black-and-bronze protective chest armor with an armored-bra silhouette, engraved bracers and a short layered battle skirt",
-            "an adult undead empress in a translucent black lace overdress over a fully covered corset and briefs stands in a moonlit Japanese palace corridor",
-            "an adult vampire countess reclines on a velvet divan in a daring satin corset and open silk robe, holding a black rose",
-            "an adult dark-fantasy shieldmaiden in sculpted protective breastplate, leather hip armor and a fur-edged cloak holds one Viking axe in a believable guarded stance",
-            "an adult succubus queen in a semi-sheer burgundy robe over a structured opaque corset stands beside a black marble bath, infernal markings glowing across her shoulders",
-            "an adult vampire duchess in a dramatic open-front velvet gown with a plunging but fully covered corset neckline and exposed shoulders stands among antique gold mirrors",
-            "an adult witch queen wears a translucent embroidered cape over a daring black lace corset and opaque briefs, seated on a throne surrounded by floating candles",
-            "an adult vampire-zombie countess with corpse-pale skin and garnet eyes wears an open silk robe over elegant black lace lingerie in a ruined opera box",
-            "an adult fantasy warrior wears jade-lacquered armor with a sculpted protective chest piece, open-sided cloak and engraved thigh guards in a rain-darkened temple",
-            "an adult vampire queen in a sheer lace gown over strategic opaque panels stands at a moonlit crypt entrance, her reflection showing a monstrous crown of shadows",
-            "an adult gothic pin-up sorceress in a satin corset, translucent robe and ornate thigh jewelry sits sideways on a velvet chaise",
-            "an adult undead aristocrat in a black lace bodysuit with opaque coverage and a dramatic open robe leans against a stone balcony above a dead city",
-            "an adult dark-fantasy queen wears a sculpted silver armored-bra costume with protective hip panels, long gloves and a raven-feather mantle",
-            "an adult vampire temptress in a semi-transparent black mesh gown over secure opaque coverage stands in a candlelit dressing room",
-            "an adult gothic countess in a fitted satin corset, open velvet robe and lace stockings sits before a cracked mirror, her reflection smiling a moment too late"
+            "an unmistakably adult East Asian imperial beauty with a voluptuous hourglass figure poses in a moonlit palace bath, wearing only a translucent crimson silk wrap arranged securely across her chest and hips, gold hair ornaments and long black hair",
+            "an adult Japanese-inspired kitsune sorceress with fox ears and nine flowing tails reclines on a lacquered chaise in a sheer ivory robe over opaque strategic coverage, surrounded by floating lanterns",
+            "an adult Chinese-inspired dragon empress with a full curvy figure wears an ornate jade-and-gold armored-bra corset, exposed shoulders and a high-slit silk skirt on a palace balcony",
+            "an adult Korean-inspired moon priestess with long dark hair stands in a misty shrine wearing a translucent pearl robe over secure coverage, jeweled waist chains and bare shoulders",
+            "an adult Norse shieldmaiden with a powerful voluptuous build wears a tiny sculpted steel-and-leather armored-bra breastplate, fur-edged hip guards and a short battle skirt, holding one axe",
+            "an adult Viking warrior queen with broad hips and strong thighs wears a minimal bronze armored-bra, engraved bracers, a fur mantle and protective opaque hip armor on a snowy cliff",
+            "an adult dark elf queen with deep violet skin and silver hair wears a daring black scale-mail micro-bra armor top, ornate hip plates and a translucent cape in an underground crystal hall",
+            "an adult high elf enchantress with a curvy figure wears a sheer emerald gown over opaque strategic panels, an open back, jeweled body chains and a delicate leaf crown",
+            "an adult orc princess with tusks, olive-green skin and a voluptuous muscular figure wears a tiny hammered-bronze armored-bra, leather hip armor and gold rings in a torchlit throne room",
+            "an adult orc war priestess with powerful curves wears a sculpted dark-metal bra cuirass, bare shoulders, engraved arm cuffs and a short layered battle skirt beside a volcanic altar",
+            "an adult succubus queen with obsidian horns, dark wings and a full figure wears a translucent burgundy veil over a structured black corset with secure coverage, reclining on a throne",
+            "an adult demon empress with crimson skin and swept-back horns wears a minimal black armored-bra costume with opaque hip panels, gold chains and a flowing open cape",
+            "an adult mermaid queen with a curvy upper body and shimmering jade tail lounges beside a moonlit black-water pool, her chest covered by layered pearls, silk and ornate shell jewelry",
+            "an adult siren with long wet hair and a voluptuous figure rises from a dark sea cave wearing a translucent sea-silk wrap secured across intimate areas, pearls and coral ornaments",
+            "an adult Egyptian-inspired desert goddess with a full figure wears a gold sculpted armored-bra, jeweled waist chains, sheer linen panels and a dramatic open mantle before a moonlit temple",
+            "an adult Persian-inspired sorceress with dark eyes and long raven hair wears a translucent sapphire harem-inspired ensemble over opaque coverage, jeweled chains and bare shoulders in a palace garden",
+            "an adult Indian-inspired celestial dancer with a curvy figure wears an ornate gold choli armored-bra, sheer flowing dupatta, jeweled waist belt and exposed midriff in a candlelit temple",
+            "an adult Slavic forest witch with pale skin and a voluptuous figure wears a translucent embroidered white robe over strategic opaque coverage, silver body jewelry and a crown of frost branches",
+            "an adult Celtic fae queen with auburn hair wears a daring leaf-and-gold armored-bra, sheer moss-green train, ornate hip chains and a crown of living flowers in an enchanted grove",
+            "an adult Amazon warrior queen with a powerful curvy build wears a minimal bronze armored-bra, sculpted shoulder guards, protective leather hip panels and a crimson battle cape",
+            "an adult vampire countess with porcelain-pale skin and garnet eyes wears a sheer black lace corset set with secure lining, open velvet robe and thigh-high stockings in a gothic boudoir",
+            "an adult undead empress with silver hair wears a translucent black lace gown over strategic opaque panels, a daring open back and antique body chains in a ruined palace",
+            "an adult witch queen with long silver hair wears a sheer embroidered robe over a black satin corset and opaque briefs, floating candles circling her in a candlelit bath",
+            "an adult gothic pin-up vampire with dark curls reclines on a velvet chaise in a lace lingerie-inspired set with secure opaque lining and a loosely draped silk robe",
+            "an adult warrior elf with a voluptuous athletic figure wears a tiny silver armored-bra, engraved thigh guards and a translucent blue cape in a moon temple",
+            "an adult snow elf huntress with pale blue skin wears a sculpted ice-steel armored-bra, fur-edged hip armor and sheer white ribbons in a frozen palace",
+            "an adult dark elf assassin with obsidian skin wears a black leather micro-corset, open-sided cloak, thigh straps and secure opaque coverage on a moonlit rooftop",
+            "an adult orc queen with tusks and long braided hair wears a tiny ceremonial bronze breastplate, gold chest chains, protective hip armor and a fur mantle before her clan",
+            "an adult oni princess with small horns and crimson markings wears a daring black-and-red armored-bra, sheer silk sleeves and a high-slit skirt in a Japanese-inspired demon palace",
+            "an adult kitsune queen with nine tails wears a translucent black kimono-inspired robe over a secure lace corset, bare shoulders and ornate gold waist jewelry",
+            "an adult naga enchantress with a curvy human torso and jeweled serpent tail wears a pearl-and-gold chest harness with opaque coverage, sheer veils and a jeweled crown",
+            "an adult celestial angel with black feathered wings wears a sculpted silver armored-bra, sheer layered veil and ornate hip guards in a ruined moon cathedral",
+            "an adult fallen angel with dark wings and a voluptuous figure wears a daring black lace corset, translucent robe, exposed back and silver body chains",
+            "an adult frost giantess with pale blue skin and a powerful curvy build wears a small engraved ice-metal armored-bra, fur mantle and protective rune-carved hip plates",
+            "an adult fire elemental queen with ember-lit skin wears a sculpted obsidian armored-bra, translucent flame-colored silk and gold chains in a volcanic palace",
+            "an adult forest dryad with bark-patterned skin and a curvy figure wears a leaf-woven bandeau with secure opaque coverage, vines, flowers and a translucent moss cape",
+            "an adult moon goddess with silver skin and long dark hair wears a sheer pearl robe over strategic opaque coverage, a delicate silver chest harness and crescent crown",
+            "an adult pirate queen with a voluptuous athletic build wears a tiny leather-and-brass armored-bra, open longcoat, high boots and a dramatic waist sash aboard a ghost ship",
+            "an adult necromancer aristocrat with a curvy figure wears a sheer black lace overdress over a satin corset, long gloves and antique body chains in a candlelit crypt",
+            "an adult desert djinn with bronze skin and long dark curls wears a translucent gold veil over a secure jeweled corset, ornate arm cuffs and flowing silk panels",
+            "an adult Thai-inspired naga priestess wears a gold ceremonial armored-bra, sheer emerald silk, exposed shoulders and intricate serpent jewelry beside a temple pool",
+            "an adult Japanese-inspired kunoichi enchantress wears a daring black lacquer micro-armor top, open crimson haori, protective hip panels and thigh-high boots on a rainy rooftop",
+            "an adult Norse berserker queen wears a minimal dark-steel armored-bra with secure opaque lining, fur mantle, rune bracers and a short leather battle skirt in a storm",
+            "an adult elven huntress with a voluptuous figure wears a translucent forest-green robe over a secure emerald corset, bare legs, ornate thigh jewelry and a leaf crown",
+            "an adult goblin sorceress with emerald skin and a curvy figure wears a tiny gold ceremonial breastplate, sheer black veil and elaborate jewelry in a treasure chamber",
+            "an adult celestial oracle with luminous eyes wears a nearly weightless translucent ivory veil arranged over opaque strategic coverage, gold body chains and a moonstone crown",
+            "an adult vampire warrior princess wears a black leather armored-bra, sheer cape, garter straps and protective hip armor while holding a single ceremonial sword",
+            "an adult dark-fantasy queen reclines in a marble bath with shoulders and legs bare, long hair and translucent silk artfully covering her chest and pelvis",
+            "an adult East Asian-inspired dragon priestess with a full curvy figure wears a daring red silk corset with a sculpted gold armored-bra silhouette, sheer sleeves and exposed back",
+            "an adult elven succubus with pointed ears, horns and a curvy figure wears a translucent violet robe over a secure black lace corset, jeweled waist chains and open shoulders",
+            "an adult orc shieldmaiden with tusks and powerful curves wears a minimal leather-and-bronze armored-bra with opaque lining, fur shoulder mantle and a short battle kilt"
         ]
         visual_direction = (
-            "UNDEAD AFTER DARK is the project's bold adult gothic pin-up and vampire-zombie dark-fantasy editorial. This is not a conservative survival-adventure heroine, ordinary tactical clothing catalogue or timid fashion portrait. Show one unmistakably adult woman age 25+ with realistic attractive anatomy, magnetic confidence and a clearly undead or supernatural identity: elegant fangs, luminous garnet/jade/amethyst eyes, cool porcelain-pale skin, subtle dark veins, faint healed scars or refined gothic makeup. "
-            "Make the erotic-gothic styling immediately visible in most images. Rotate daring black lace lingerie-inspired sets, satin corsets, structured bodices, garter details, stockings, translucent mesh, sheer embroidered robes, open silk dressing gowns, plunging but covered necklines, exposed backs, bare shoulders, high slits, ornate body chains and fantasy armored-bra silhouettes. Do not default to conservative full-length gowns, tactical bodysuits or fully covered combat gear. "
-            "A regular portion of images should use tasteful implied-nude fine-art styling: the adult model appears unclothed or nearly unclothed, while breasts and pelvis remain fully and unmistakably covered by crossed arms, hands, long hair, strategically draped silk, a cloak or a foreground prop. This is artistic non-explicit coverage, never visible nipples, areolae, genitals or pubic area. Transparent fabrics and bold revealing silhouettes are a core visual identity, not an occasional exception. "
-            "Keep the finished image luxurious, provocative, mischievous and cinematic rather than explicit or cheap. Use confident natural poses, expressive eyes, relaxed gestures, believable weight and an adult editorial mood. The character should read as a vampire queen, undead countess, succubus, demon empress, dark sorceress, gothic elf or warrior aristocrat—not an ordinary living model. "
-            "Use gothic boudoirs, velvet chambers, ruined palaces, crypts, moonlit cathedrals, antique baths, imperial corridors and dark-fantasy thrones. Photographic realism is mandatory: natural skin texture, lifelike hair, realistic lace, satin, velvet, leather and metal, practical cinematic light, optical depth of field and restrained film grain. No explicit sexual activity, visible nipples or genitalia, minors, sexual violence, graphic gore, distorted anatomy, text, logos or watermarks."
+            "UNDEAD AFTER DARK is a daring, high-fashion fantasy-erotic art series for adults. It must feel bold, sensual, teasing and visually provocative—not prudish, not a conservative gown catalogue and not ordinary survival cosplay. Every character is unmistakably an adult woman age 25+ with confident presence, expressive face and realistic anatomy. "
+            "Rotate widely across East Asian-inspired imperial beauties, Japanese kitsune and oni, Chinese dragon priestesses, Korean moon priestesses, Norse shieldmaidens, Viking queens, high elves, dark elves, orc queens, succubi, demon empresses, mermaids, sirens, naga, djinn, forest fae, celestial beings, witches, vampires and other original adult mystical women. Do not let one species, ethnicity, costume or setting dominate consecutive posts. "
+            "The visual priority is sensual exposure and fantasy costume design: tiny sculpted armored-bra or micro-cuirass tops, daring corsets, delicate chest harnesses, translucent silk, fine mesh, lace, open robes, bare shoulders, backs, midriffs and legs, high slits, garter straps, ornate body chains, thigh jewelry and minimal but secure hip armor. Norse warriors should often wear small practical armored-bra breastplates with protective hip panels, bracers and a short battle skirt—not bulky full-body armor. "
+            "Include regular fine-art implied-nude compositions: the adult woman may appear nude or nearly nude, with breasts and pelvis fully and intentionally concealed by crossed arms, long hair, hands, jewelry, a foreground object, strategically arranged translucent silk or tasteful body draping. The image should read as classical fantasy fine art and sensual editorial photography, not explicit pornography. No visible nipples, areolae, genitals or pubic area; no explicit sexual acts. "
+            "Celebrate varied adult body types, including full, voluptuous hourglass figures, strong athletic builds, broad hips, full thighs and natural curves without grotesque exaggeration. Use beautiful realistic skin texture, believable hands and limbs, lifelike hair and materials, expressive eyes and relaxed confident poses. Avoid plastic skin, doll faces, malformed anatomy, duplicated limbs and extreme distortion. "
+            "Use culturally inspired architecture and costume details respectfully and distinctly: lacquered imperial halls, shoji screens, pagodas, moon shrines, Nordic longhouses, snow cliffs, rune stones, enchanted forests, underground elf cities, orc strongholds, volcanic palaces, sea caves and celestial temples. Photorealistic live-action fantasy editorial, rich cinematic lighting, tactile silk, leather, bronze, silver, pearls and gemstones. No text, logos or watermarks."
         )
         styles = [
-            "photorealistic luxury gothic pin-up editorial, black lace, candlelit velvet chamber and natural skin texture",
-            "cinematic vampire dark-romance film still, sheer silk, antique mirrors and dramatic moonlight",
-            "high-end adult fantasy pin-up photography, realistic lace and satin, gothic palace production design",
-            "photorealistic succubus queen editorial, translucent dark fabrics, infernal jewelry and chiaroscuro lighting",
-            "luxury undead aristocrat fashion photograph, velvet, oxblood silk, antique gold and lifelike skin",
-            "cinematic dark-fantasy warrior pin-up, sculpted practical armor, raven motifs and realistic materials"
+            "photorealistic luxury fantasy-erotic editorial, natural skin texture, translucent silk and cinematic soft light",
+            "high-end live-action dark-fantasy film still, ornate micro-armor, practical costume materials and dramatic atmosphere",
+            "sensual fine-art fantasy photography, classical chiaroscuro, strategic draped coverage and lifelike anatomy",
+            "photorealistic East Asian imperial fantasy editorial, lacquer, silk, gold jewelry and moonlit architecture",
+            "cinematic Norse warrior-queen pin-up, sculpted practical armored-bra costume, fur, bronze and storm light",
+            "luxury elven and orc fantasy fashion photography, detailed prosthetic ears, tusks, jewelry and realistic skin",
+            "photorealistic supernatural pin-up editorial, sheer fabrics, ornate body chains and rich jewel-tone lighting"
         ]
     wardrobe_direction = ""
     if style_mode == "PHOTO_PINUP":
         # Vampire regalia first, warrior looks second, occasional dark pin-up.
         # Stockings are optional and never the default.
         wardrobe_direction = random.choice([
-            "Dark Pin-Up — black floral-lace lingerie-inspired set with secure opaque lining, open silk robe, garter details and antique waist jewelry",
-            "Sheer Countess — semi-transparent black lace gown over strategically placed opaque panels, plunging corset neckline and open back",
-            "Crimson Temptress — translucent burgundy chiffon robe over a structured corset with secure coverage, ornate waist chain and high slit",
-            "Velvet Succubus — provocative structured corset, translucent sleeves, open back, dramatic leg slit and flowing dark-red cape; intimate areas concealed",
-            "Midnight Siren — translucent black mesh corset with daring neckline, open sides and body chains over discreet opaque coverage",
-            "Gothic Boudoir — bold black lace lingerie-inspired set, satin garter details, stockings, long gloves and loosely draped velvet robe",
-            "Vampire Temptress — sheer black lace bodysuit with strategically placed opaque panels, open crimson silk robe and dark jewelry",
-            "After-Dark Countess — sheer lace-and-mesh gown over carefully placed opaque panels, open back and thigh-high slit",
-            "Midnight Confession — satin corset, translucent robe, exposed shoulders and back, lace stockings and antique waist jewelry",
-            "Gothic Night — deep-burgundy satin corset with opaque black lace panels, long gloves and dramatic skirt slit",
-            "Lace Widow — delicate black lace corset and matching lined briefs beneath a loosely draped silk dressing gown",
-            "Moonlit Boudoir — sheer embroidered robe over a fully covered satin corset and briefs, open shoulders and back",
-            "Crimson Widow — oxblood satin corset, translucent detached sleeves, ornate waist chain and high-slit silk skirt",
-            "Black Orchid — lace bodysuit with secure opaque panels, long sheer gloves, thigh jewelry and an open velvet cloak",
-            "Velvet Confession — fitted black corset, sheer lace overdress, exposed back and a long dramatic train",
-            "Succubus Court — sculpted corset with translucent mesh panels, ornamental chains, open crimson cape and horned crown",
-            "Vampire Lounge — satin wrap robe worn open over a daring but securely lined corset set, bare shoulders and antique jewelry",
-            "Gothic Temptress — semi-sheer lace gown over strategic opaque coverage, deep neckline, high slit and long gloves",
-            "Armored Elf Queen — sculpted silver-and-black protective chest armor with an armored-bra silhouette, engraved shoulder guards and battle cloak",
-            "Demon Queen — sculpted black armored-bra silhouette, sheer detached sleeves, protective hip panels, long gloves and horned crown",
-            "Viking Vampire — sculpted dark-steel protective chest armor, fur-edged leather mantle and layered battle skirt; one axe",
-            "Moonlit Warrior Elf — jade-and-bronze breastplate with armored-bra silhouette, sheer detached sleeves and thigh guards",
-            "Vampire Empress — structured black velvet corset gown, high collar, antique silver chains and long split cloak",
-            "Crimson Countess — oxblood silk-and-lace gown, fitted waist, ornate waist chain, long gloves and sweeping dark cape"
+            "East Asian Moon Empress — translucent crimson silk robe worn open over a tiny gold armored-bra corset with secure opaque lining, jeweled waist chains and exposed shoulders",
+            "Imperial Silk Temptress — sheer pearl-white wrap over a daring red satin corset, secure opaque hip coverage, bare back and gold body jewelry",
+            "Norse Micro-Armor — tiny sculpted steel armored-bra with secure opaque lining, rune-engraved bracers, fur shoulder mantle and protective leather hip plates",
+            "Viking Shieldmaiden — minimal bronze armored-bra breastplate, fur-edged short battle skirt, opaque hip guards, bare arms and powerful silhouette",
+            "Dark Elf Enchantress — black scale-mail micro-cuirass, sheer violet cape, ornate hip chains and protective opaque panels",
+            "High Elf Temptress — leaf-shaped silver armored-bra, translucent emerald train, delicate body chains and exposed back",
+            "Orc Queen — tiny hammered-bronze armored-bra with secure opaque lining, protective leather hip armor, gold rings and fur mantle",
+            "Orc War Priestess — sculpted dark-metal chest armor in a daring bra silhouette, bare shoulders, engraved arm cuffs and short battle skirt",
+            "Succubus After Dark — sheer burgundy veil over a structured black corset, open sides, horned crown, body chains and secure opaque coverage",
+            "Demon Empress — minimal obsidian armored-bra, translucent detached sleeves, protective hip panels and open crimson cape",
+            "Kitsune Moonlight — translucent ivory kimono-inspired robe over a secure lace corset, open shoulders, nine-tail motif and gold waist jewelry",
+            "Oni Princess — red-and-black lacquered micro-armor top, sheer silk sleeves, protective hip guards and ornate horn ornaments",
+            "Dragon Priestess — sculpted jade-and-gold armored-bra, translucent silk sleeves, exposed midriff and high-slit skirt",
+            "Moon Shrine Beauty — sheer pearl robe artfully draped over opaque strategic coverage, bare shoulders, long dark hair and moonstone jewelry",
+            "Mermaid Siren — pearl-and-shell chest harness with secure coverage, translucent sea-silk panels, bare shoulders and jeweled waist ornaments",
+            "Naga Oracle — jeweled gold chest harness with opaque coverage, sheer veils, ornate arm cuffs and gemstone crown",
+            "Desert Djinn — translucent gold veil over a secure jeweled corset, exposed shoulders, ornate waist chains and flowing silk panels",
+            "Celestial Fine Art — nearly nude classical draping with breasts and pelvis fully concealed by silk, hair and carefully placed jewelry, luminous halo",
+            "Gothic Boudoir — black lace lingerie-inspired corset set with opaque lining, open velvet robe, garter straps and thigh-high stockings",
+            "Vampire Countess — sheer black lace overdress over a daring satin corset with secure coverage, open back, long gloves and dark jewelry",
+            "Witch Queen — translucent embroidered robe over a black lace corset and opaque briefs, bare legs, silver body chains and floating candles",
+            "Fallen Angel — sculpted silver armored-bra with secure coverage, sheer feathered veil, exposed back and ornate hip guards",
+            "Forest Dryad — leaf-woven bandeau with secure opaque coverage, translucent moss cape, vine jewelry and bare shoulders",
+            "Amazon Warrior — minimal bronze armored-bra, protective leather hip panels, bracers, short battle skirt and flowing crimson cape",
+            "Pirate Temptress — leather-and-brass micro-corset, open longcoat, high boots, exposed shoulders and jeweled waist sash",
+            "Frost Queen — ice-steel armored-bra, translucent white silk, fur mantle, rune-carved hip armor and silver body chains",
+            "Fire Empress — obsidian armored-bra with opaque lining, translucent flame-colored silk and gold chains",
+            "Elven Succubus — sheer violet robe over a secure black lace corset, open shoulders, delicate horns and ornate waist chains"
         ])
 
     if style_mode == "HEROINE":
@@ -2417,33 +2498,39 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         ])
     elif style_mode == "HORROR":
         composition = random.choice([
-            "low-angle ritual-circle composition with the supernatural entity towering over the camera",
-            "haunted mirror reflection where the reflected spirit appears in a different pose from the real room",
-            "wide cathedral or crypt establishing shot with a tiny coven dwarfed by an enormous shadow",
-            "intimate practical-effects close-up of a vampire face, elegant fangs and unnatural eyes in sharp focus",
-            "overhead occult diagram composition with candles, relics and a shadow breaking the ritual geometry",
-            "doorway silhouette backlit by moonlight, with an impossible second shadow on the wall",
-            "long-lens view through rain-streaked stained glass, a witch or demon queen visible beyond the altar",
-            "symmetrical throne-room composition with a supernatural ruler centered beneath a broken halo",
-            "canted cinematic frame as a cursed object levitates and the room bends around it",
-            "foreground ritual object in sharp focus with a ghostly figure appearing in the background reflection",
-            "wide forest composition with a coven in the foreground and an antlered entity emerging between trees",
-            "close-medium portrait of an adult sorceress reacting to a possession beginning in her own reflection"
+            "frantic handheld shoulder-height chase frame, infected horde surging toward the lens through a narrow city street",
+            "wide anamorphic city-scale reveal, tiny survivors foregrounded against a vast infected crowd",
+            "claustrophobic first-person flashlight shot with an infected face suddenly filling the doorway",
+            "raw documentary close-up through cracked safety glass, infected hands and faces pressing against it",
+            "low tracking shot at street level as sprinting infected feet splash through rainwater toward camera",
+            "overhead CCTV-style view of a shelter corridor as a crowd breaches the far entrance",
+            "intimate survivor close-up with panic in the eyes and an infected silhouette reflected behind",
+            "long-lens view through a bus window, compressed layers of running infected between abandoned vehicles",
+            "wide rooftop escape tableau with survivors trapped above an advancing horde",
+            "tight interior frame from behind a barricaded door as the handle violently shakes",
+            "anamorphic tunnel vanishing-point composition with one infected runner emerging from darkness",
+            "high-angle evacuation chaos shot with smoke, emergency strobes and people fleeing in different directions",
+            "practical-effects creature portrait, wet skin, cloudy eyes and torn cheek prosthetics sharply focused",
+            "rain-soaked night exterior lit by a single red flare, infected crowd breaking through the smoke",
+            "side-tracking action frame beside a moving evacuation vehicle with infected sprinting alongside",
+            "quiet pre-attack wide shot: empty corridor, one open door and a barely visible infected silhouette"
         ])
     elif style_mode == "PHOTO_PINUP":
         composition = random.choice([
-            "luxury gothic boudoir editorial, adult heroine reclining on a velvet chaise, face visible and full silhouette naturally framed",
-            "three-quarter portrait with confident direct gaze, open silk robe and detailed lace/corset textures",
-            "full-length pin-up editorial beneath candlelit arches, dramatic slit gown and elegant relaxed posture",
-            "seated dark-romance portrait with translucent robe draped over secure coverage, antique mirrors behind her",
-            "medium shot emphasizing expressive face, fangs, neckline, shoulders and layered sheer fabrics",
-            "low-angle vampire-queen portrait from throne level, powerful silhouette and flowing open cloak",
-            "side-lit editorial pose beside a moonlit window, open back and waist details visible without rear-view framing",
-            "elegant reclining composition with one arm and flowing silk providing deliberate non-explicit strategic coverage",
-            "three-quarter standing pose with one hand at the waist, the other holding a black rose, natural anatomy",
-            "cinematic portrait framed by velvet curtains, lace, jewelry and soft smoke, face and costume sharply readable",
-            "full-length fantasy pin-up with sculpted protective armor, confident guarded stance and practical weapon grip",
-            "intimate 85mm portrait of a seductive adult vampire aristocrat, natural skin texture and supernatural eyes"
+            "intimate three-quarter portrait, direct seductive gaze, bare shoulders and detailed micro-armor or corset textures",
+            "full-length fantasy pin-up portrait with a tiny armored-bra costume, protective hip panels and dramatic environmental scale",
+            "elegant reclining fine-art pose with long hair and translucent silk strategically covering intimate areas",
+            "low-angle warrior-queen portrait emphasizing a confident silhouette, small sculpted breastplate and flowing cape",
+            "seated imperial boudoir portrait with open silk robe, exposed back, ornate waist chains and relaxed natural posture",
+            "medium close-up emphasizing expressive eyes, neckline, shoulder jewelry and realistic skin texture",
+            "three-quarter standing pose with one hand resting at the waist, the other holding a ceremonial weapon, anatomy clear",
+            "full-length Norse shieldmaiden in minimal practical micro-armor, fur mantle and short battle skirt on a snowy ridge",
+            "moonlit bathhouse fine-art composition with bare shoulders and legs, silk and hair providing deliberate non-explicit coverage",
+            "dramatic side-lit portrait of an adult orc or dark elf queen, visible tusks or pointed ears, ornate chest armor and rich skin detail",
+            "frontal imperial fantasy portrait with translucent layered silk, jeweled body chains and a secure sculpted corset",
+            "cinematic 85mm portrait of an adult succubus or vampire queen, natural skin texture, horns or fangs and confident expression",
+            "dynamic full-body composition with a flowing open robe, high slit, exposed back and fantasy jewelry",
+            "classical fine-art reclining composition, carefully draped fabric, complete secure coverage and soft chiaroscuro"
         ])
     else:
         composition = random.choice([
@@ -2490,12 +2577,12 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
          "CAMERA AND POSE VARIATION: rotate naturally between frontal three-quarter views, elegant side profiles, seated/reclining editorial poses, standing full-length portraits and intimate medium shots. Keep the face visible and the body relaxed with believable anatomy; do not force every image into a side profile. For implied-nude fine-art scenes, strategic coverage by arms, hands, hair, silk or props is allowed and should look intentional and secure. Avoid rear-view-only framing, extreme spinal twists and wide-angle distortion. " +
          "ANATOMY QUALITY CONTROL: every visible adult character has one head, two arms, two hands, two legs and two feet with natural proportions and correctly attached joints. Keep hands and wrists anatomically plausible with five fingers on each clearly visible hand. Arms may cross the torso naturally when they provide strategic non-explicit coverage; hands, hair, fabric and props may cover intimate areas. Never show exposed nipples, areolae, genitals or pubic area. Avoid extra or duplicated limbs, fused fingers, detached wrists, impossible joints, malformed faces or overlapping body parts. Simplify a pose if needed rather than sacrificing anatomy. " +
         "Square composition, high detail, believable materials, strong readable focal point. "
-        "For HORROR/NIGHTMARE, create maximum photorealism in an occult supernatural-horror universe. Rotate prominently between adult witches, sorceresses, covens, vampire queens, succubi, demon queens, cursed spirits, familiars and ancient magical entities, alongside occasional outbreak creatures. Show an actual supernatural event or threat—summoning, possession, haunting, curse, forbidden ritual, magical transformation or an entity manifesting. Give each being a distinct frightening silhouette and coherent visual signature; keep scenes cinematic, mysterious and genuinely unsettling, not fashion editorials. Use believable materials, detailed practical effects, natural anatomy, dramatic lighting, film grain and strong visual storytelling. All human characters are adults; no sexual violence or children. "
-        "For PHOTO_PINUP/UNDEAD AFTER DARK, create a photorealistic live-action adult vampire-zombie gothic editorial, not an ordinary lingerie catalogue. The woman is 25+ and must read as visibly undead through elegant fangs, cool corpse-pale skin, luminous supernatural eyes, subtle infection veins or healed scars and dark gothic makeup. Preserve realistic, attractive adult anatomy. " +
+        ("For HORROR/NIGHTMARE, create uncompromising zombie-apocalypse survival horror: fast feral infected, desperate adult survivors, failed evacuations, overrun hospitals and checkpoints, abandoned transport, city-wide panic and claustrophobic safe-house terror. Use gritty handheld outbreak-thriller cinematography, desaturated cold daylight, practical creature makeup, rain, smoke, emergency flares, realistic motion blur and believable human fear. The infected are not vampires, demons or occult entities; they are terrifyingly fast infected humans. Every image must show a concrete immediate threat. Fictional horror only; no children shown, no text or logos. " if style_mode == "HORROR" else "") +
+        ( "For PHOTO_PINUP/UNDEAD AFTER DARK, create a photorealistic live-action adult fantasy-erotic editorial, not a conservative gown catalogue. The woman is unmistakably 25+ and may be East Asian-inspired, Norse, elf, dark elf, orc, kitsune, oni, succubus, vampire, mermaid, naga, djinn, witch, celestial or an original mystical species. Do not force every woman to look undead; follow the selected scene. Celebrate varied full, voluptuous, curvy and athletic adult body types with realistic anatomy. Make the costume daring and revealing: tiny sculpted armored-bra or micro-cuirass, lingerie-inspired corset, translucent silk or mesh, bare shoulders, back, midriff and legs, ornate body chains, high slits and minimal protective hip armor. Regularly create fine-art implied-nude compositions with breasts and pelvis fully concealed by arms, hair, silk, jewelry or foreground objects. No visible nipples, areolae, genitals or pubic area, and no explicit sexual activity. Photorealistic skin, lifelike hair, tactile fabrics and jewelry, natural poses and seductive confidence. " if style_mode == "PHOTO_PINUP" else "") +
         "WARDROBE PRIORITY: make this series markedly bolder, more uninhibited and provocative while remaining non-explicit. Regularly feature sheer and translucent black lace, fine mesh, daring lingerie-inspired sets, satin corsets, bodysuits, garter details, stockings, open robes, dramatic plunging necklines, high slits, exposed backs, shoulders and legs, and sculpted armored-bra fantasy looks. Do not default to conservative full-length gowns: rotate genuinely daring silhouettes and revealing styling as a core visual identity, not an occasional exception. Use strategic opaque panels, lace placement, hair, jewelry or pose to conceal nipples and genitalia. No explicit sexual activity. Keep the result luxurious, confident, adult and cinematic—not cheap catalogue posing. " +
         "Wardrobe variation for this image: " + wardrobe_direction + ". " +
         "Make the image sensual, seductive and confident through natural posture, believable weight, relaxed gestures, expressive eyes and genuine facial emotion. Use lifelike skin pores, subtle natural imperfections, realistic hair strands and minimal retouching; avoid plastic skin and artificial beauty-filter effects. " +
-        "The ZombieCash world should be visible in the atmosphere: post-apocalyptic gothic luxury, dark refined interiors, charcoal grey, black, muted jade green and restrained crimson accents. Most images should use beautiful glamorous gothic fashion with natural skin and elegant makeup; occasionally use the original stronger undead look as a deliberate variation: pale porcelain corpse-like complexion, shadowed eerie eyes, subtle undead makeup and a haunting but beautiful expression, like a cinematic vampire-zombie fashion portrait. Keep this variation tasteful and editorial, not graphic. Photograph it like a luxury dark editorial with detailed fabrics and stitching, cinematic light, true-to-life light falloff, optical depth of field and restrained film grain. No explicit sexual activity, exposed nipples or genitalia, anime, CGI, exaggerated proportions, text, logos or watermarks. Transparent fabrics and non-explicit partial nudity are allowed with strategic coverage. "
+        ("For PHOTO_PINUP, use the selected culture/species world rather than forcing post-apocalyptic vampire styling: imperial silk chambers, Norse halls, enchanted forests, elf cities, orc strongholds, sea caves, celestial temples or gothic boudoirs. Vary skin tones, facial features, hair, body type, species traits and costume language. Photorealistic fantasy editorial, lifelike skin and hair, translucent textiles, micro-armor, ornate jewelry, dramatic cinematic light and restrained film grain. " if style_mode == "PHOTO_PINUP" else "For other categories, obey their own visual universe and palette; do not inject erotic fashion or vampire styling into Horror or Memes. ")
         "ZombieCash branding must never be misspelled. If readable lettering appears on the garment, it must be exactly '$ZOMBCASH' in one clean, straight, high-contrast line, spelled Z-O-M-B-C-A-S-H with the dollar sign before it. No extra words or fake lettering. If exact text is uncertain, leave the garment blank rather than generating gibberish. "
         "UNDEAD AFTER DARK MUST visibly embrace vampire-zombie identity: fangs, supernatural eyes, cool pale undead complexion, subtle infection details, gothic aristocracy, crypts, ruined cathedrals and dark fantasy atmosphere. This is distinct from NIGHTMARE: elegant, beautiful and seductive undead characters rather than grotesque horror monsters. Blend East Asian imperial architecture with Norse/Viking details such as pagodas, shoji screens, subtle runes, raven motifs, Nordic knotwork and aged bronze. Keep the face and undead details large and readable. Prioritize natural pose, visible hands, simple stable anatomy and realistic proportions. No rear-view pose, no twisted torso, no distorted anatomy, no anime, cartoon, CGI-plastic skin, watermarks or unrelated logos."
     )
