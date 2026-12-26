@@ -579,7 +579,7 @@ def _dexscreener_pair_activity(pair, diagnostics=None, *, max_move_pct=20.0):
     if change_m5 < 0.1:
         return reject("m5_change_below_0_1pct")
     if change_m5 > max_move_pct:
-        return reject("m5_change_above_12pct" if max_move_pct == 12.0 else "m5_change_above_discovery_limit")
+        return reject(f"m5_change_above_{int(max_move_pct)}pct")
     return {
         "mint": mint,
         "name": str(base.get("name") or "")[:96],
