@@ -811,9 +811,6 @@ def _normalize_pumpportal_trade_event(payload):
     }
 
 
-_PRE_LAUNCH_METRICS_TASK = None
-
-
 async def _pre_launch_metrics_publisher(state):
     loop = asyncio.get_running_loop()
     expected_tick = loop.time() + 1.0
@@ -832,9 +829,9 @@ async def _pre_launch_metrics_publisher(state):
 
 
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
-    global _PRE_LAUNCH_METRICS_TASK
-    if _PRE_LAUNCH_METRICS_TASK is None or _PRE_LAUNCH_METRICS_TASK.done():
-        _PRE_LAUNCH_METRICS_TASK = asyncio.create_task(_pre_launch_metrics_publisher(FEED_STATE))
+    metrics_task = app.get("pre_launch_metrics_task")
+    if metrics_task is None or metrics_task.done():
+        app["pre_launch_metrics_task"] = asyncio.create_task(_pre_launch_metrics_publisher(FEED_STATE))
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
@@ -2189,6 +2186,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         pre_launch_confirmation_task = application.get("pre_launch_confirmation_task")
         pre_launch_entry_task = application.get("pre_launch_entry_task")
         pre_launch_free_feed_task = application.get("pre_launch_free_feed_task")
+        pre_launch_metrics_task = application.get("pre_launch_metrics_task")
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -2218,6 +2216,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
             first_buy_task, first_launch_entry_task, pre_launch_shred_task,
             pre_launch_confirmation_task, pre_launch_entry_task, pre_launch_free_feed_task,
+            pre_launch_metrics_task,
             position_subscription_task, trade_batch_task, launch_batch_task,
             task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,
