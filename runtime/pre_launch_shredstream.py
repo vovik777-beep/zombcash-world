@@ -147,6 +147,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             if not isinstance(rows, list):
                 raise RuntimeError("pre_launch_pending_rpc_invalid")
             confirmed = rejected = inconclusive = 0
+            set_gauge("confirmation_batch_size", len(rows))
             for row in rows:
                 if not isinstance(row, dict):
                     continue
@@ -154,88 +155,130 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 signature = str(row.get("creation_signature") or "")
                 creation_slot = row.get("creation_slot")
                 received_at_ms = row.get("received_at_ms")
-                if not mint or not signature or not isinstance(creation_slot, int):
-                    inconclusive += 1
-                    continue
-                if not pre_launch_event_is_fresh(received_at_ms):
-                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
-                    continue
-                status = await fetch_signature_status(signature, pre_launch=True)
-                if not isinstance(status, dict):
-                    inconclusive += 1
-                    continue
-                if status.get("err") is not None:
+                processing_started = time.monotonic()
+                outcome = "inconclusive"
+                increment("confirmations_started")
+                set_gauge("confirmations_active", 1)
+                try:
+                    if not mint or not signature or not isinstance(creation_slot, int):
+                        inconclusive += 1
+                        continue
+                    if not pre_launch_event_is_fresh(received_at_ms):
+                        state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                        increment("confirmations_stale")
+                        inconclusive += 1
+                        continue
+                    status = await fetch_signature_status(signature, pre_launch=True)
+                    if not isinstance(status, dict):
+                        inconclusive += 1
+                        continue
+                    if status.get("err") is not None:
+                        result = await supabase_request(
+                            "POST", "rpc/sniper_pre_launch_create_confirm",
+                            payload={
+                                "p_mint": mint, "p_creation_signature": signature,
+                                "p_creation_slot": creation_slot, "p_status": "rejected",
+                                "p_confirmation_slot": status.get("slot"),
+                                "p_error": "signature_status_chain_error",
+                            },
+                        )
+                        rejected_now = int(isinstance(result, dict) and result.get("ok") is True)
+                        rejected += rejected_now
+                        if rejected_now:
+                            outcome = "rejected"
+                        continue
+                    if status.get("confirmationStatus") not in {"confirmed", "finalized"}:
+                        inconclusive += 1
+                        continue
+                    if status.get("slot") != creation_slot:
+                        # Slot mismatch can be a fork/replay or malformed provider event.
+                        inconclusive += 1
+                        continue
+                    if not pre_launch_event_is_fresh(received_at_ms):
+                        state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                        increment("confirmations_stale")
+                        inconclusive += 1
+                        continue
+                    transaction = await fetch_confirmed_transaction(signature, attempts=2, pre_launch=True)
+                    if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
+                        inconclusive += 1
+                        continue
+                    meta = transaction.get("meta")
+                    message = (transaction.get("transaction") or {}).get("message") or {}
+                    keys = message.get("accountKeys") or []
+                    normalized = [
+                        x if isinstance(x, str) else x.get("pubkey")
+                        for x in keys if isinstance(x, (str, dict))
+                    ]
+                    loaded = (meta or {}).get("loadedAddresses") or {}
+                    if isinstance(loaded, dict):
+                        normalized.extend(
+                            x for group in ("writable", "readonly")
+                            for x in (loaded.get(group) or []) if isinstance(x, str)
+                        )
+                    if not isinstance(meta, dict) or meta.get("err") is not None or mint not in normalized:
+                        result = await supabase_request(
+                            "POST", "rpc/sniper_pre_launch_create_confirm",
+                            payload={
+                                "p_mint": mint, "p_creation_signature": signature,
+                                "p_creation_slot": creation_slot, "p_status": "rejected",
+                                "p_confirmation_slot": transaction.get("slot"),
+                                "p_error": "confirmed_transaction_missing_mint_or_failed",
+                            },
+                        )
+                        rejected_now = int(isinstance(result, dict) and result.get("ok") is True)
+                        rejected += rejected_now
+                        if rejected_now:
+                            outcome = "rejected"
+                        continue
+                    if not pre_launch_event_is_fresh(received_at_ms):
+                        state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                        increment("confirmations_stale")
+                        inconclusive += 1
+                        continue
+                    curve_state = await _get_pump_curve_state(mint, force_refresh=True, pre_launch=True)
+                    expected_curve = str(row.get("bonding_curve") or "")
+                    if not pump_curve_execution_ready(curve_state, expected_curve):
+                        inconclusive += 1
+                        continue
+                    if not pre_launch_event_is_fresh(received_at_ms):
+                        state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                        increment("confirmations_stale")
+                        inconclusive += 1
+                        continue
                     result = await supabase_request(
                         "POST", "rpc/sniper_pre_launch_create_confirm",
                         payload={
                             "p_mint": mint, "p_creation_signature": signature,
-                            "p_creation_slot": creation_slot, "p_status": "rejected",
-                            "p_confirmation_slot": status.get("slot"),
-                            "p_error": "signature_status_chain_error",
-                        },
-                    )
-                    rejected += int(isinstance(result, dict) and result.get("ok") is True)
-                    continue
-                if status.get("confirmationStatus") not in {"confirmed", "finalized"}:
-                    inconclusive += 1
-                    continue
-                if status.get("slot") != creation_slot:
-                    # Slot mismatch can be a fork/replay or malformed provider event.
-                    inconclusive += 1
-                    continue
-                if not pre_launch_event_is_fresh(received_at_ms):
-                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
-                    continue
-                transaction = await fetch_confirmed_transaction(signature, attempts=2, pre_launch=True)
-                if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
-                    inconclusive += 1
-                    continue
-                meta = transaction.get("meta")
-                message = (transaction.get("transaction") or {}).get("message") or {}
-                keys = message.get("accountKeys") or []
-                normalized = [
-                    x if isinstance(x, str) else x.get("pubkey")
-                    for x in keys if isinstance(x, (str, dict))
-                ]
-                loaded = (meta or {}).get("loadedAddresses") or {}
-                if isinstance(loaded, dict):
-                    normalized.extend(
-                        x for group in ("writable", "readonly")
-                        for x in (loaded.get(group) or []) if isinstance(x, str)
-                    )
-                if not isinstance(meta, dict) or meta.get("err") is not None or mint not in normalized:
-                    result = await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_create_confirm",
-                        payload={
-                            "p_mint": mint, "p_creation_signature": signature,
-                            "p_creation_slot": creation_slot, "p_status": "rejected",
+                            "p_creation_slot": creation_slot, "p_status": "curve_ready",
                             "p_confirmation_slot": transaction.get("slot"),
-                            "p_error": "confirmed_transaction_missing_mint_or_failed",
+                            "p_error": None,
                         },
                     )
-                    rejected += int(isinstance(result, dict) and result.get("ok") is True)
-                    continue
-                if not pre_launch_event_is_fresh(received_at_ms):
-                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
-                    continue
-                curve_state = await _get_pump_curve_state(mint, force_refresh=True, pre_launch=True)
-                expected_curve = str(row.get("bonding_curve") or "")
-                if not pump_curve_execution_ready(curve_state, expected_curve):
+                    confirmed_now = int(isinstance(result, dict) and result.get("ok") is True)
+                    confirmed += confirmed_now
+                    if confirmed_now:
+                        outcome = "confirmed"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    outcome = "failed"
                     inconclusive += 1
-                    continue
-                if not pre_launch_event_is_fresh(received_at_ms):
-                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
-                    continue
-                result = await supabase_request(
-                    "POST", "rpc/sniper_pre_launch_create_confirm",
-                    payload={
-                        "p_mint": mint, "p_creation_signature": signature,
-                        "p_creation_slot": creation_slot, "p_status": "curve_ready",
-                        "p_confirmation_slot": transaction.get("slot"),
-                        "p_error": None,
-                    },
-                )
-                confirmed += int(isinstance(result, dict) and result.get("ok") is True)
+                    log.warning(
+                        "[Sniper][PreLaunch] confirmation item failed mint=%s error=%s",
+                        mint[:48], type(exc).__name__,
+                    )
+                finally:
+                    increment(f"confirmations_{outcome}")
+                    observe_ms("confirmation_processing", (time.monotonic() - processing_started) * 1000)
+                    try:
+                        observe_ms(
+                            "confirmation_event_age",
+                            max(0.0, time.time() * 1000 - float(received_at_ms)),
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                    set_gauge("confirmations_active", 0)
 
             state["preLaunchConfirmConfirmed"] = confirmed
             state["preLaunchConfirmRejected"] = rejected
