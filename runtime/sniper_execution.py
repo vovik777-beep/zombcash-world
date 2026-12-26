@@ -18,7 +18,7 @@ import threading
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientSession, ClientTimeout
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
@@ -913,7 +913,7 @@ async def _pumpportal_post_unsigned(session, trade_url: str, *, json_payload=Non
                 status = response.status
                 content_type = response.content_type
                 retry_after = response.headers.get("Retry-After")
-        except (asyncio.TimeoutError, OSError) as exc:
+        except (asyncio.TimeoutError, OSError, ClientError) as exc:
             if attempt == 0:
                 log.warning("PumpPortal unsigned build transport error; retrying once error_type=%s", type(exc).__name__)
                 await asyncio.sleep(0.15)
