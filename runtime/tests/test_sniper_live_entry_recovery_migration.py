@@ -31,7 +31,7 @@ class LiveEntryRecoveryMigrationTests(unittest.TestCase):
     def test_boost_listing_freshness_uses_both_discovery_and_liquidity_times(self):
         self.assertIn("least(c.last_seen_at, c.liquidity_observed_at)", MIGRATION)
         self.assertIn("THEN dcc.last_seen_at ELSE m.entry_at END", MIGRATION)
-        self.assertIn("final_max_age = 170 if is_boost_listing", ENGINE)
+        self.assertIn("170 if is_boost_listing else", ENGINE)
         self.assertIn("candidate_expired_before_buy", ENGINE)
 
     def test_jupiter_cost_retry_is_prebroadcast_and_fails_closed(self):
