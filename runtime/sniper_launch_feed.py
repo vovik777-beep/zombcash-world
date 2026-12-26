@@ -19,7 +19,7 @@ from sniper_live_engine import live_entry_worker, live_exit_worker, parked_posit
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
-from pre_launch_entry import PreLaunchCreate, build_source_attribution
+from pre_launch_entry import PreLaunchCreate, build_source_attribution, pre_launch_supabase_request
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
@@ -1143,6 +1143,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
 
     async def _persist_pre_launch_free_feed_create(launch, source, received_at_ms):
         """Persist a free-feed CREATE; called only by isolated queue worker."""
+        pre_launch_request = pre_launch_supabase_request(supabase_request)
         mint = str((launch or {}).get("mint") or "").strip()
         signature = str((launch or {}).get("signature") or "").strip()
         if not mint or not signature:
@@ -1173,7 +1174,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             "source_attribution": build_source_attribution(create, event_source=source),
         }
         attribution = envelope["source_attribution"]
-        result = await supabase_request(
+        result = await pre_launch_request(
             "POST", "rpc/sniper_pre_launch_create_upsert",
             payload={
                 "p_mint": create.mint,
@@ -1988,9 +1989,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         async def _pre_launch_create_observed(envelope):
             # Persist the raw CREATE identity before exposing it to any later worker.
             # This callback is observation-only; it never submits BUY orders.
+            pre_launch_request = pre_launch_supabase_request(supabase_request)
             create = envelope["create"]
             attribution = envelope.get("source_attribution") or {}
-            result = await supabase_request(
+            result = await pre_launch_request(
                 "POST", "rpc/sniper_pre_launch_create_upsert",
                 payload={
                     "p_mint": create.mint,
