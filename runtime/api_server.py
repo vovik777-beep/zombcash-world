@@ -2619,6 +2619,7 @@ def _supabase_live_prepare_gate_error(path, status, raw):
     if path not in {
         "rpc/sniper_live_order_prepare",
         "rpc/sniper_live_zombcash_direct_order_prepare",
+        "rpc/sniper_live_boost_listing_order_prepare",
     } or status != 400:
         return None
     try:
@@ -2631,9 +2632,19 @@ def _supabase_live_prepare_gate_error(path, status, raw):
     allowed_messages = {
         "live_max_open_positions_reached",
         "live_daily_loss_limit_reached",
+        "live_trading_not_armed",
+        "active_managed_wallet_required",
+        "live_order_exceeds_max_trade",
+        "live_position_already_open",
+        "live_buy_already_pending_or_unreconciled",
+        "repeat_buy_not_allowed_after_loss_or_unknown",
+        "live_entry_signal_stale_or_reversed",
+        "live_entry_sell_pressure",
+        "boost_listing_invalid_order_request",
+        "boost_listing_candidate_not_currently_authorized",
+        "boost_listing_amount_mismatch",
         "invalid_zombcash_direct_order",
         "zombcash_direct_buy_not_enabled",
-        "live_trading_not_armed",
         "zombcash_direct_amount_mismatch",
     }
     return message if message in allowed_messages else None
