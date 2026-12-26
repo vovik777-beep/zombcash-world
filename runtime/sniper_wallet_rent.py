@@ -447,6 +447,36 @@ def _account_inventory(results, eligible_mints, tracked_mints, safe_items=None, 
                          "state": state, "positionStatuses": position_state,
                          "diagnosticReasons": diagnostic_reasons,
                          "status": status, "bucket": bucket, "safeToClose": safe})
+    # Public Preview removes individual account rows, so expose only an
+    # aggregate explanation for protected rows. Counts intentionally overlap:
+    # one account may fail more than one independent safety/policy check.
+    protection_reason_counts = {}
+    protection_position_counts = {}
+    for account_row in rows:
+        if account_row.get("bucket") != "PROTECTED / NOT RECLAIMABLE":
+            continue
+        reasons = account_row.get("diagnosticReasons")
+        if not isinstance(reasons, list) or not reasons:
+            reasons = ["no_diagnostic_rejection_found"]
+        for reason in reasons:
+            key = str(reason)[:200]
+            protection_reason_counts[key] = protection_reason_counts.get(key, 0) + 1
+        statuses = account_row.get("positionStatuses")
+        if isinstance(statuses, list):
+            for status in statuses:
+                key = str(status)[:100] or "unknown"
+                protection_position_counts[key] = protection_position_counts.get(key, 0) + 1
+
+    counts["protectionReasons"] = [
+        {"reason": reason, "accounts": count}
+        for reason, count in sorted(protection_reason_counts.items(),
+                                    key=lambda entry: (-entry[1], entry[0]))
+    ]
+    counts["protectionPositionStatuses"] = [
+        {"status": status, "accounts": count}
+        for status, count in sorted(protection_position_counts.items(),
+                                    key=lambda entry: (-entry[1], entry[0]))
+    ]
     return {"counts": counts, "accounts": rows, "safeAccounts": [r for r in rows if r.get("safeToClose")],
             "hasUnknown": unknown}
 
