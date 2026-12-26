@@ -1572,3 +1572,18 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cooldown_args[1], 429)
         self.assertEqual(cooldown_args[2]["error"]["message"], "rate limit")
         self.assertEqual(cooldown_args[3], "60")
+
+    async def test_pre_launch_wallet_balance_uses_isolated_rpc_budget(self):
+        import sniper_execution as execution
+        with patch.object(
+            execution, "_solana_rpc_call", new=AsyncMock(return_value={"value": 123})
+        ) as rpc:
+            result = await execution.get_wallet_sol_balance_lamports(
+                "11111111111111111111111111111111", pre_launch=True
+            )
+        self.assertEqual(result, 123)
+        rpc.assert_awaited_once_with(
+            "getBalance",
+            ["11111111111111111111111111111111", {"commitment": "confirmed"}],
+            pre_launch=True,
+        )
