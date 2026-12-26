@@ -2890,7 +2890,7 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         transaction = VersionedTransaction.from_bytes(signed_bytes)
         message = transaction.message
         if isinstance(message, MessageV0):
-            resolved_keys = await _resolve_message_v0_account_keys(message)
+            resolved_keys = await _resolve_message_v0_account_keys(message, pre_launch=pre_launch)
         else:
             resolved_keys = list(message.account_keys)
         account_addresses = [str(key) for key in resolved_keys]
