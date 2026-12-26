@@ -634,3 +634,17 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
             await worker
         self.assertEqual(called, [])
         self.assertEqual(state["preLaunchFreeFeedDisabledDrops"], 1)
+
+
+class FirstLaunchCaptureFreshnessTests(unittest.TestCase):
+    def test_first_buy_capture_window_matches_database_ingest_tolerance(self):
+        from pathlib import Path
+        source = Path("sniper_launch_feed.py").read_text(encoding="utf-8")
+        self.assertIn('<= 35_000]', source)
+        self.assertNotIn('<= 25_000]', source)
+
+    def test_shrine_workers_use_only_the_free_plan_socket_count(self):
+        from pathlib import Path
+        source = Path("sniper_launch_feed.py").read_text(encoding="utf-8")
+        self.assertIn("for _ in range(SHRINE_SOCKET_SHARDS)", source)
+        self.assertNotIn("for _ in range(2)]", source)
