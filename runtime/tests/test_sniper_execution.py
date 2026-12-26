@@ -626,7 +626,7 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn("_append_pump_v2_remaining_account(", source)
         self.assertLess(source.index("_append_pump_v2_remaining_account(", source.index("async def _build_pumpportal_message")), source.index("return message", source.index("async def _build_pumpportal_message")))
         self.assertIn("await _resolve_message_v0_account_keys(message)", source)
-        self.assertIn("message = await _build_pumpportal_message(session, trade_request, keypair.pubkey())", source)
+        self.assertIn("message = await _build_pumpportal_message(session, trade_request, keypair.pubkey(), pre_launch=pre_launch)", source)
 
     def test_pumpportal_uses_configured_https_trade_local_endpoint(self):
         from pathlib import Path
