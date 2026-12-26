@@ -1626,3 +1626,28 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 )
         guard.assert_awaited_once()
         send.assert_not_awaited()
+
+    async def test_pre_launch_signed_broadcast_cooldown_isolated_from_shared_provider_state(self):
+        import sniper_execution as execution
+        signature = Signature.default()
+        payload = {
+            "method": "sendTransaction",
+            "params": [base64.b64encode(b"fixture").decode("ascii")],
+        }
+        with patch.object(execution, "_rpc_providers", return_value=[
+            ("https://rpc.invalid", {}, "provider-a")
+        ]), \
+             patch.object(execution, "_rpc_response_once", new=AsyncMock(side_effect=asyncio.TimeoutError())), \
+             patch.object(execution, "VersionedTransaction") as versioned_tx, \
+             patch.object(execution, "_cooldown_provider") as shared_cooldown, \
+             patch.object(execution, "_cooldown_pre_launch_provider") as pre_launch_cooldown:
+            versioned_tx.from_bytes.return_value = MagicMock(signatures=[signature])
+            status, body, provider = await execution._send_signed_rpc(
+                MagicMock(), payload, str(signature), pre_launch=True
+            )
+        self.assertEqual(status, 503)
+        self.assertIsNone(body)
+        self.assertEqual(provider, "provider-a")
+        shared_cooldown.assert_not_called()
+        pre_launch_cooldown.assert_called_once_with("provider-a")
+
