@@ -11,17 +11,26 @@ DECLARE
   v_start integer;
   v_recent integer;
   v_end integer;
+  v_orders integer;
 BEGIN
   SELECT pg_catalog.pg_get_functiondef(
     'public.sniper_live_dashboard_snapshot(bigint)'::regprocedure
   ) INTO v_definition;
 
   v_start := pg_catalog.strpos(v_definition, 'history_rows AS (');
-  v_recent := pg_catalog.strpos(v_definition, 'recent_history AS (', v_start);
-  v_end := pg_catalog.strpos(v_definition, 'SELECT pg_catalog.jsonb_build_object(', v_recent);
-  IF v_start = 0 OR v_recent = 0 OR v_end = 0 THEN
-    RAISE EXCEPTION 'dashboard_history_window_optimization_anchor_missing';
+  IF v_start = 0 THEN
+    RAISE EXCEPTION 'dashboard_history_rows_anchor_missing';
   END IF;
+  v_recent := pg_catalog.strpos(pg_catalog.substr(v_definition, v_start), 'recent_history AS (');
+  IF v_recent = 0 THEN
+    RAISE EXCEPTION 'dashboard_recent_history_anchor_missing';
+  END IF;
+  v_recent := v_recent + v_start - 1;
+  v_end := pg_catalog.strpos(pg_catalog.substr(v_definition, v_recent), 'SELECT pg_catalog.jsonb_build_object(');
+  IF v_end = 0 THEN
+    RAISE EXCEPTION 'dashboard_history_final_select_anchor_missing';
+  END IF;
+  v_end := v_end + v_recent - 1;
 
   v_definition := pg_catalog.substr(v_definition, 1, v_start - 1)
     || $history_ctes$
@@ -112,12 +121,20 @@ $history_ctes$
 
   -- The dashboard renderer only reads fill.orderId to determine whether an
   -- order has a reconciled fill. Keep that contract, not the full fill payload.
-  v_start := pg_catalog.strpos(v_definition, '''orders'',');
-  v_start := pg_catalog.strpos(v_definition, '''fills'',', v_start);
-  v_end := pg_catalog.strpos(v_definition, '''quoteReceipts'',', v_start);
-  IF v_start = 0 OR v_end = 0 THEN
+  v_orders := pg_catalog.strpos(v_definition, '''orders'',');
+  IF v_orders = 0 THEN
+    RAISE EXCEPTION 'dashboard_orders_projection_anchor_missing';
+  END IF;
+  v_start := pg_catalog.strpos(pg_catalog.substr(v_definition, v_orders), '''fills'',');
+  IF v_start = 0 THEN
     RAISE EXCEPTION 'dashboard_fills_projection_anchor_missing';
   END IF;
+  v_start := v_start + v_orders - 1;
+  v_end := pg_catalog.strpos(pg_catalog.substr(v_definition, v_start), '''quoteReceipts'',');
+  IF v_end = 0 THEN
+    RAISE EXCEPTION 'dashboard_quote_receipts_projection_anchor_missing';
+  END IF;
+  v_end := v_end + v_start - 1;
 
   v_definition := pg_catalog.substr(v_definition, 1, v_start - 1)
     || $fill_projection$
