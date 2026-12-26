@@ -98,7 +98,8 @@ BEGIN
   SELECT pg_catalog.pg_get_functiondef(
     'public.sniper_live_entry_candidates_mux_v2()'::pg_catalog.regprocedure
   ) INTO v_mux;
-  IF pg_catalog.length(v_mux) - pg_catalog.length(pg_catalog.replace(v_mux, '<= m.entry_at', '')) <> 2 THEN
+  IF pg_catalog.length(v_mux) - pg_catalog.length(pg_catalog.replace(v_mux, '<= m.entry_at', ''))
+       <> 2 * pg_catalog.length('<= m.entry_at') THEN
     RAISE EXCEPTION 'Unexpected source-aware MUX timestamp predicates';
   END IF;
   v_mux_new := pg_catalog.replace(
