@@ -103,7 +103,7 @@ BEGIN
           SELECT array_agg(DISTINCT source_key ORDER BY source_key)
           FROM unnest(current.source_keys || excluded.source_keys) source_key
         )
-     OR current.source_details IS DISTINCT FROM current.source_details || excluded.source_details
+     OR current.source_details IS DISTINCT FROM (current.source_details || excluded.source_details)
      OR current.source_mentions IS DISTINCT FROM greatest(current.source_mentions, excluded.source_mentions);$new$;
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
 
