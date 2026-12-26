@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import logging
 import time
 from typing import Any
 import weakref
@@ -16,6 +17,8 @@ import weakref
 
 STRATEGY_KEY = "pre_launch_entry"
 SETTING_KEY = "pre_launch_entry"
+log = logging.getLogger("zombcash.pre_launch")
+
 PRE_LAUNCH_MAX_EVENT_AGE_MS = 15_000
 PRE_LAUNCH_MAX_FUTURE_SKEW_MS = 10_000
 PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS = 0.25
@@ -53,6 +56,10 @@ def pre_launch_supabase_request(request, *, priority: str = "background"):
                     timeout=PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError as exc:
+                log.warning(
+                    "[PreLaunch] Supabase admission busy priority=%s path=%s",
+                    priority, str(path)[:96],
+                )
                 raise RuntimeError("pre_launch_supabase_budget_busy") from exc
             try:
                 try:
@@ -61,6 +68,10 @@ def pre_launch_supabase_request(request, *, priority: str = "background"):
                         timeout=PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS,
                     )
                 except asyncio.TimeoutError as exc:
+                    log.warning(
+                        "[PreLaunch] Supabase request timeout priority=%s path=%s",
+                        priority, str(path)[:96],
+                    )
                     raise RuntimeError("pre_launch_supabase_timeout") from exc
             finally:
                 gate.release()
