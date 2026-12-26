@@ -14,7 +14,7 @@ import uuid
 import time
 import json
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from sniper_execution import (
@@ -905,6 +905,7 @@ async def submit_live_order(
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
     entry_reference_price_sol=None,
+    entry_event_at=None,
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
     pre_launch_entry: bool = False,
@@ -1320,6 +1321,26 @@ async def submit_live_order(
                 return await _fail_prepared_order_result(supabase_request, order_id, code)
             pool = selected_pool
             log.info("Live SELL preflight accepted mint=%s pool=%s amount=%s", mint, pool, numeric_amount)
+
+    # First Launch gets one final event-age check after balance/preflight work,
+    # immediately before fetching signing material and entering broadcast.
+    if side == "buy" and isinstance(source_attribution, dict) and str(
+        source_attribution.get("candidate_feed") or ""
+    ) == "sniper_first_launch_event_candidates":
+        try:
+            event_at = datetime.fromisoformat(str(entry_event_at).replace("Z", "+00:00"))
+            if event_at.tzinfo is None:
+                event_at = event_at.replace(tzinfo=timezone.utc)
+            event_at = event_at.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            event_at = None
+        now_utc = datetime.now(timezone.utc)
+        if event_at is None or not (
+            now_utc - timedelta(seconds=10) <= event_at <= now_utc + timedelta(seconds=5)
+        ):
+            return await _fail_prepared_order_result(
+                supabase_request, order_id, "first_launch_event_stale_before_broadcast"
+            )
 
     # Retrieve the Vault secret only after all balance and (for SELL) route
     # preflight checks pass. Never fetch signing material for a rejected order.
