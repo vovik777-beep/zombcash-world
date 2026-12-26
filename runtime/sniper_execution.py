@@ -22,6 +22,7 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 from pre_launch_entry import pre_launch_event_is_fresh
+from pre_launch_metrics import increment, observe_ms
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.message import MessageV0, MessageHeader, to_bytes_versioned
@@ -431,12 +432,17 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
     async with ClientSession(timeout=timeout) as session:
         for rpc_url, headers, provider_name in providers:
             attempted += 1
+            if pre_launch:
+                increment("rpc_provider_attempts")
             started = time.monotonic()
             try:
                 http_status, data, retry_after = await _rpc_response_once(
                     session, rpc_url, headers, payload, deadline=3.0)
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 if _rpc_outage(http_status, data):
+                    if pre_launch:
+                        increment("rpc_provider_errors")
+                        increment("rpc_provider_cooldowns")
                     reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
                     log.warning(
                         "Solana RPC attempt provider=%s method=%s outcome=provider_outage reason=%s http=%s rpc_code=%s elapsed_ms=%d",
@@ -448,6 +454,8 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
                         _cooldown_provider(provider_name, http_status, data, retry_after)
                     continue
                 if http_status != 200 or not isinstance(data, dict) or data.get("error") or "result" not in data:
+                    if pre_launch:
+                        increment("rpc_provider_errors")
                     reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
                     log.warning(
                         "Solana RPC attempt provider=%s method=%s outcome=rejected reason=%s http=%s rpc_code=%s elapsed_ms=%d",
@@ -455,6 +463,8 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
                     )
                     continue
                 successful_response = True
+                if pre_launch:
+                    increment("rpc_provider_success")
                 last_result = data.get("result")
                 empty_history = (
                     method == "getSignatureStatuses"
@@ -484,6 +494,8 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
                     provider_name, method, reason, error_type, elapsed_ms,
                 )
                 if pre_launch:
+                    increment("rpc_provider_errors")
+                    increment("rpc_provider_cooldowns")
                     _cooldown_pre_launch_provider(provider_name)
                 else:
                     _cooldown_provider(provider_name)
@@ -521,23 +533,43 @@ async def _solana_rpc_call(method: str, params: list, *, pre_launch: bool = Fals
     if gate is None:
         gate = asyncio.Semaphore(1)
         _PRE_LAUNCH_RPC_SEMAPHORES[loop] = gate
+    admission_started = time.monotonic()
     try:
         await asyncio.wait_for(
             gate.acquire(),
             timeout=PRE_LAUNCH_RPC_ADMISSION_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError as exc:
+        admission_ms = (time.monotonic() - admission_started) * 1000
+        observe_ms("rpc_admission_wait", admission_ms)
+        increment("rpc_budget_busy")
         log.warning("[Sniper][PreLaunch] RPC admission busy method=%s", method)
         raise LiveExecutionError("pre_launch_rpc_budget_busy") from exc
+    admission_ms = (time.monotonic() - admission_started) * 1000
+    observe_ms("rpc_admission_wait", admission_ms)
+    increment("rpc_calls")
+    request_started = time.monotonic()
     try:
         try:
-            return await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 _solana_rpc_call_impl(method, params, pre_launch=True),
                 timeout=PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS,
             )
+            request_ms = (time.monotonic() - request_started) * 1000
+            observe_ms("rpc_request", request_ms)
+            increment("rpc_success")
+            return result
         except asyncio.TimeoutError as exc:
+            request_ms = (time.monotonic() - request_started) * 1000
+            observe_ms("rpc_request", request_ms)
+            increment("rpc_timeouts")
             log.warning("[Sniper][PreLaunch] RPC call timed out method=%s", method)
             raise LiveExecutionError("pre_launch_rpc_timeout") from exc
+        except Exception:
+            request_ms = (time.monotonic() - request_started) * 1000
+            observe_ms("rpc_request", request_ms)
+            increment("rpc_errors")
+            raise
     finally:
         gate.release()
 
