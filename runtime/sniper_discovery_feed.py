@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+import weakref
 from collections import deque
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -39,10 +40,19 @@ DEX_SOURCE_BACKOFF_SECONDS = 180
 
 # GMGN fast and general Discovery collectors share one candidate table.
 # Serialize their writes and coalesce identical observations arriving together.
-_DISCOVERY_INGEST_LOCK = asyncio.Lock()
+_DISCOVERY_INGEST_LOCKS = weakref.WeakKeyDictionary()
 _DISCOVERY_INGEST_RECENT: dict[str, tuple[float, str]] = {}
 _DISCOVERY_INGEST_DEDUPE_SECONDS = 5.0
 _DISCOVERY_INGEST_RECENT_MAX = 10000
+
+
+def _discovery_ingest_lock():
+    loop = asyncio.get_running_loop()
+    lock = _DISCOVERY_INGEST_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _DISCOVERY_INGEST_LOCKS[loop] = lock
+    return lock
 
 DEFAULT_TELEGRAM_CHANNELS = (
     "solanatokensnew",
@@ -273,7 +283,7 @@ async def _persist_discovery_batch(supabase_request, rows):
     merged = _merge_discovery_ingest_rows(rows or [])
     if not merged:
         return 0
-    async with _DISCOVERY_INGEST_LOCK:
+    async with _discovery_ingest_lock():
         now = time.monotonic()
         if len(_DISCOVERY_INGEST_RECENT) > _DISCOVERY_INGEST_RECENT_MAX:
             cutoff = now - _DISCOVERY_INGEST_DEDUPE_SECONDS
