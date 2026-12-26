@@ -59,6 +59,27 @@ class PreLaunchEntryTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_pre_launch_supabase_gate_does_not_block_sell_request(self):
+        async def run():
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            async def request(method, path, payload=None):
+                if path == "prelaunch":
+                    entered.set()
+                    await release.wait()
+                return path
+
+            wrapped = pre_launch_supabase_request(request)
+            pre_launch_task = asyncio.create_task(wrapped("POST", "prelaunch"))
+            await asyncio.wait_for(entered.wait(), 0.1)
+            sell_result = await asyncio.wait_for(request("POST", "sell"), 0.1)
+            release.set()
+            self.assertEqual(sell_result, "sell")
+            self.assertEqual(await pre_launch_task, "prelaunch")
+
+        asyncio.run(run())
+
     def test_supabase_adapter_bounds_call_duration_and_releases_slot(self):
         from unittest.mock import patch
         import pre_launch_entry as policy
