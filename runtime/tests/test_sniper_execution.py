@@ -653,6 +653,17 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('application/x-www-form-urlencoded', builder)
         self.assertIn("status, content_type, detail", builder)
 
+    def test_pumpportal_retries_only_transient_unsigned_build_failures_once(self):
+        from pathlib import Path
+        source = Path("sniper_execution.py").read_text(encoding="utf-8")
+        helper = source[source.index("async def _pumpportal_post_unsigned"):source.index("async def _build_pumpportal_message")]
+        self.assertIn("for attempt in range(2):", helper)
+        self.assertIn("{429, 500, 502, 503, 504}", helper)
+        self.assertIn('response.headers.get("Retry-After")', helper)
+        self.assertIn("asyncio.sleep(delay)", helper)
+        self.assertIn("async def _build_pumpportal_message", source)
+        self.assertNotIn("sendTransaction", helper)
+
 
     def test_read_only_sell_simulation_uses_sigverify_false_and_never_broadcasts(self):
         async def run():
