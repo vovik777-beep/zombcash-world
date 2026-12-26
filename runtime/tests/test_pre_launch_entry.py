@@ -59,6 +59,29 @@ class PreLaunchEntryTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_supabase_adapter_bounds_call_duration_and_releases_slot(self):
+        from unittest.mock import patch
+        import pre_launch_entry as policy
+
+        async def run():
+            calls = 0
+
+            async def request(method, path, payload=None):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    await asyncio.sleep(0.1)
+                return "ok"
+
+            wrapped = pre_launch_supabase_request(request)
+            with patch.object(policy, "PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS", 0.001):
+                with self.assertRaisesRegex(RuntimeError, "pre_launch_supabase_timeout"):
+                    await wrapped("POST", "rpc/slow")
+                self.assertEqual(await wrapped("POST", "rpc/recovered"), "ok")
+            self.assertEqual(calls, 2)
+
+        asyncio.run(run())
+
     def test_supabase_adapter_fails_fast_when_pre_launch_slot_is_busy(self):
         from unittest.mock import patch
         import pre_launch_entry as policy
