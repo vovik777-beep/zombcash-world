@@ -619,6 +619,32 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
         self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 1)
 
+    async def test_burst_500_unique_events_never_exceeds_bounded_queue(self):
+        queue = asyncio.Queue(maxsize=256)
+        state = {}
+        accepted = 0
+        for index in range(500):
+            if _enqueue_pre_launch_free_feed(
+                queue, {"mint": MINT, "signature": f"burst-signature-{index}"},
+                "pumpdev", state,
+            ):
+                accepted += 1
+        self.assertEqual(accepted, 256)
+        self.assertEqual(queue.qsize(), 256)
+        self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 244)
+
+    async def test_free_feed_dedup_cache_is_hard_bounded_under_drained_burst(self):
+        queue = asyncio.Queue(maxsize=1)
+        state = {}
+        for index in range(5000):
+            self.assertTrue(_enqueue_pre_launch_free_feed(
+                queue, {"mint": MINT, "signature": f"dedup-signature-{index}"},
+                "pumpdev", state,
+            ))
+            queue.get_nowait()
+            queue.task_done()
+        self.assertLessEqual(len(state["_preLaunchFreeFeedSeen"]), 4096)
+
     async def test_disabled_branch_drops_without_calling_handler(self):
         queue = asyncio.Queue()
         state = {}
