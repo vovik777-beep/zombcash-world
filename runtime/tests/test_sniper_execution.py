@@ -568,7 +568,8 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('https://api.mainnet-beta.solana.com', source)
         self.assertIn('read-only last resort', source)
         self.assertIn('method == "getSignatureStatuses"', source)
-        self.assertIn('_solana_rpc_call(\n                "getTransaction"', source)
+        self.assertIn('result = await _solana_rpc_call("getTransaction", params, pre_launch=True)', source)
+        self.assertIn('result = await _solana_rpc_call("getTransaction", params)', source)
 
     def test_send_transaction_rejection_logs_bounded_rpc_details(self):
         from pathlib import Path
