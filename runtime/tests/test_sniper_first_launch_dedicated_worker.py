@@ -144,13 +144,16 @@ class FirstLaunchDedicatedWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(processed_rows), 1)
         self.assertEqual(processed_rows[0]["mint"], mint)
 
-    def test_first_launch_windows_are_waited_per_mint_in_timestamp_order(self):
+    def test_first_launch_windows_resolve_concurrently_with_bounded_rpc(self):
         from pathlib import Path
         source = (Path(__file__).resolve().parents[1] / "sniper_live_engine.py").read_text(encoding="utf-8")
         self.assertIn("ordered_mints = sorted(", source)
-        self.assertIn("for mint, (event, source, queued_at_ms, launch_source) in ordered_mints:", source)
+        self.assertIn("first_launch_rpc_semaphore = asyncio.Semaphore(4)", source)
+        self.assertIn("async def _resolve_first_launch_mint(item):", source)
+        self.assertIn("await asyncio.gather(", source)
         self.assertIn("window_deadline_ms = first_buy_at + 3000", source)
         self.assertIn("remaining_ms = window_deadline_ms - int(time.time() * 1000)", source)
+        self.assertIn("async with first_launch_rpc_semaphore:", source)
         self.assertNotIn("max(first_buy_at_by_mint.values())", source)
 
     async def test_first_launch_queue_latency_uses_enqueue_timestamp(self):
