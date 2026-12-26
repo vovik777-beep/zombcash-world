@@ -896,7 +896,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
     from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
 
-    supabase_request = pre_launch_supabase_request(supabase_request)
+    base_supabase_request = supabase_request
+    supabase_request = pre_launch_supabase_request(base_supabase_request, priority="background")
+    buy_supabase_request = pre_launch_supabase_request(base_supabase_request, priority="buy")
     while True:
         try:
             source_settings = await settings_loader()
@@ -1013,7 +1015,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 "event_at": datetime.now(timezone.utc).isoformat(),
                             }
                             return await _live_vertical_reversal_guard(
-                                supabase_request, mint, state, vertical_source_details
+                                buy_supabase_request, mint, state, vertical_source_details
                             )
 
                         result = await submit_live_order(
@@ -1022,7 +1024,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             mint=mint,
                             side="buy",
                             amount=amount,
-                            supabase_request=supabase_request,
+                            supabase_request=buy_supabase_request,
                             pool="pump",
                             source_attribution=attribution,
                             pre_launch_entry=True,
