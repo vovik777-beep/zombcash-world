@@ -90,12 +90,13 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
             if not isinstance(branch, dict) or branch.get("enabled") is not True:
                 state["preLaunchFreeFeedDisabledDrops"] = int(state.get("preLaunchFreeFeedDisabledDrops", 0)) + 1
                 continue
-            await asyncio.wait_for(
+            handled = await asyncio.wait_for(
                 handler(launch, source, received_at_ms),
                 timeout=PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS,
             )
-            succeeded = True
-            state["preLaunchFreeFeedHandled"] = int(state.get("preLaunchFreeFeedHandled", 0)) + 1
+            succeeded = handled is not False
+            if succeeded:
+                state["preLaunchFreeFeedHandled"] = int(state.get("preLaunchFreeFeedHandled", 0)) + 1
         except asyncio.CancelledError:
             raise
         except Exception as exc:
