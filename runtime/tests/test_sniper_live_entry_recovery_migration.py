@@ -11,16 +11,28 @@ MIGRATION = (
 ENGINE = (RUNTIME / "sniper_live_engine.py").read_text(encoding="utf-8")
 EXECUTION = (RUNTIME / "sniper_execution.py").read_text(encoding="utf-8")
 LAUNCH_FEED = (RUNTIME / "sniper_launch_feed.py").read_text(encoding="utf-8")
+DEX_SINGLE_BUYER_MIGRATION = (
+    ROOT / "supabase" / "migrations"
+    / "20261226080000_sniper_dex_single_buyer_early_entry.sql"
+).read_text(encoding="utf-8")
 
 
 class LiveEntryRecoveryMigrationTests(unittest.TestCase):
-    def test_dex_early_filters_are_relaxed_without_removing_independent_buyers(self):
+    def test_dex_early_market_filters_are_relaxed_and_multi_buyer_concentration_is_kept(self):
         self.assertIn("d.liquidity_usd >= 1500", MIGRATION)
         self.assertIn("d.volume_h1_usd >= 750", MIGRATION)
         self.assertIn("coalesce(d.buys_m5,0) >= 1", MIGRATION)
         self.assertIn("d.change_m5_pct BETWEEN 0.1 AND 20", MIGRATION)
         self.assertIn("f.buyers>=2", MIGRATION)
         self.assertIn("f.top_buy<=0.80*f.buy_sol", MIGRATION)
+
+    def test_dex_single_substantial_buyer_can_start_an_early_entry(self):
+        self.assertIn("WHERE f.buyers>=1", DEX_SINGLE_BUYER_MIGRATION)
+        self.assertIn("f.buyers=1 OR f.top_buy<=0.80*f.buy_sol", DEX_SINGLE_BUYER_MIGRATION)
+        self.assertIn("d.buyers>=greatest(1,coalesce(s.min_buy_count,1))", DEX_SINGLE_BUYER_MIGRATION)
+        self.assertIn("f.buy_sol>=greatest(0.01::numeric,1.25*f.sell_sol)", DEX_SINGLE_BUYER_MIGRATION)
+        self.assertIn("f.last_at>=pg_catalog.now()-interval ''10 seconds''", DEX_SINGLE_BUYER_MIGRATION)
+        self.assertIn("f.last_price BETWEEN f.initial_buy_price*1.002 AND f.initial_buy_price*1.20", DEX_SINGLE_BUYER_MIGRATION)
 
     def test_dexscreener_upstream_intake_matches_live_candidate_floor(self):
         self.assertIn("if liquidity < 1500:", LAUNCH_FEED)
