@@ -217,7 +217,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             state["preLaunchConfirmInconclusive"] = inconclusive
             state["preLaunchConfirmLastAt"] = int(time.time() * 1000)
             state["preLaunchConfirmStatus"] = "ready"
-            await sleep(1 if rows else 3)
+            await sleep(2 if rows else 5)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
