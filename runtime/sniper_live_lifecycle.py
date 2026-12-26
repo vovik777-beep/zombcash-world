@@ -1000,7 +1000,7 @@ async def submit_live_order(
         settings, curve_state = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get",
                              payload={"p_telegram_id": telegram_id}),
-            _get_pump_curve_state(mint, force_refresh=True),
+            _get_pump_curve_state(mint, force_refresh=True, pre_launch=True),
         )
     elif side == "buy" and zombcash_direct_buy:
         settings = await supabase_request(
