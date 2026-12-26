@@ -207,7 +207,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 if not pre_launch_event_is_fresh(received_at_ms):
                     state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
-                curve_state = await _get_pump_curve_state(mint, force_refresh=True)
+                curve_state = await _get_pump_curve_state(mint, force_refresh=True, pre_launch=True)
                 expected_curve = str(row.get("bonding_curve") or "")
                 if not pump_curve_execution_ready(curve_state, expected_curve):
                     inconclusive += 1
