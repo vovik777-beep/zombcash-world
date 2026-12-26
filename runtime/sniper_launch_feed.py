@@ -97,7 +97,7 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
             queue_age_ms = max(0.0, time.time() * 1000 - float(received_at_ms))
             observe_ms("free_feed_queue_age", queue_age_ms)
             set_gauge("free_feed_queue_depth", queue.qsize())
-            increment("free_feed_worker_active")
+            set_gauge("free_feed_worker_active", 1)
             settings = await settings_loader()
             branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
             if not isinstance(branch, dict) or branch.get("enabled") is not True:
@@ -130,7 +130,7 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
             queue.task_done()
             increment("free_feed_worker_completed")
             set_gauge("free_feed_queue_depth", queue.qsize())
-            increment("free_feed_worker_active", -1)
+            set_gauge("free_feed_worker_active", 0)
             state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
 
 log = logging.getLogger("zombcash.sniper.launches")
