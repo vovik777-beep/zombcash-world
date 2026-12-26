@@ -14,6 +14,12 @@ def test_only_authoritative_live_prepare_risk_gates_are_exposed():
     assert _supabase_live_prepare_gate_error(path, 400, 'invalid-json') is None
 
 
+def test_boost_listing_prepare_exposes_order_identity_gate_reasons():
+    path = "rpc/sniper_live_boost_listing_order_prepare"
+    for message in ("invalid_live_order_request", "live_order_idempotency_conflict"):
+        raw = json.dumps({"code": "P0001", "message": message})
+        assert _supabase_live_prepare_gate_error(path, 400, raw) == message
+
 def test_boost_listing_prepare_exposes_only_allowlisted_gate_reasons():
     path = "rpc/sniper_live_boost_listing_order_prepare"
     messages = (
