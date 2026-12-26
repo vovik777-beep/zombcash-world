@@ -22,6 +22,7 @@ from sniper_execution import (
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
+from pre_launch_entry import pre_launch_event_is_fresh, pre_launch_supabase_request
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
@@ -839,13 +840,17 @@ async def process_live_entry_candidates(
     }
 
 
-async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
+async def _pre_launch_creator_is_holder(creator: str, mint: str, *, received_at_ms: int | None = None) -> bool:
     """Require the CREATE creator to appear among current Solana TOP-20 holder owners."""
     creator, mint = str(creator or "").strip(), str(mint or "").strip()
     if not creator or not mint:
         return False
+    if received_at_ms is not None and not pre_launch_event_is_fresh(received_at_ms):
+        raise RuntimeError("pre_launch_event_stale_during_top20_holder_check")
 
-    largest = await _solana_rpc_call("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
+    largest = await _solana_rpc_call(
+        "getTokenLargestAccounts", [mint, {"commitment": "confirmed"}], pre_launch=True
+    )
     accounts = largest.get("value") if isinstance(largest, dict) else None
     if not isinstance(accounts, list):
         raise RuntimeError("pre_launch_top20_holders_response_invalid")
@@ -855,10 +860,13 @@ async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
     ]
     if not addresses:
         raise RuntimeError("pre_launch_top20_holders_empty")
+    if received_at_ms is not None and not pre_launch_event_is_fresh(received_at_ms):
+        raise RuntimeError("pre_launch_event_stale_during_top20_holder_check")
 
     parsed = await _solana_rpc_call(
         "getMultipleAccounts",
         [addresses, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+        pre_launch=True,
     )
     values = parsed.get("value") if isinstance(parsed, dict) else None
     if not isinstance(values, list) or len(values) != len(addresses):
@@ -888,6 +896,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
     from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
 
+    base_supabase_request = supabase_request
+    supabase_request = pre_launch_supabase_request(base_supabase_request, priority="background")
+    buy_supabase_request = pre_launch_supabase_request(base_supabase_request, priority="buy")
     while True:
         try:
             source_settings = await settings_loader()
@@ -902,8 +913,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 continue
 
             targets = await supabase_request(
-                "POST", "rpc/sniper_pre_launch_ready_targets",
-                payload={"p_limit": 100},
+                "POST", "rpc/sniper_pre_launch_ready_targets_v2",
+                payload={"p_limit": 20},
             )
             if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
@@ -917,14 +928,19 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 mint = str(target.get("mint") or "")
                 signature = str(target.get("creation_signature") or "")
                 slot = target.get("creation_slot")
+                received_at_ms = target.get("received_at_ms")
                 if not mint or not signature or not isinstance(slot, int):
                     continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchEntryStaleSkipped"] = int(state.get("preLaunchEntryStaleSkipped", 0)) + 1
+                    continue
+                received_at_ms = int(received_at_ms)
                 base_attribution = target.get("attribution") if isinstance(target.get("attribution"), dict) else {}
                 # Mayhem protection is per-wallet and defaults ON. Unknown RPC
                 # status fails closed: never submit a Pre-Launch BUY without verification.
                 exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
                 if exclude_mayhem:
-                    mayhem_status = await _get_pump_curve_mayhem_status(mint)
+                    mayhem_status = await _get_pump_curve_mayhem_status(mint, pre_launch=True)
                     if mayhem_status is True:
                         state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
                         await supabase_request(
@@ -939,13 +955,19 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
                         log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
                         continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchEntryStaleSkipped"] = int(state.get("preLaunchEntryStaleSkipped", 0)) + 1
+                    continue
                 creator = str(target.get("creator") or "").strip()
                 try:
-                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
+                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint, received_at_ms=received_at_ms)
                 except Exception as exc:
-                    state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
-                    log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
-                                mint[:64], type(exc).__name__)
+                    if "pre_launch_event_stale" in str(exc):
+                        state["preLaunchEntryStaleSkipped"] = int(state.get("preLaunchEntryStaleSkipped", 0)) + 1
+                    else:
+                        state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
+                        log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
+                                    mint[:64], type(exc).__name__)
                     continue
                 if not creator_is_holder:
                     state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
@@ -958,6 +980,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
                     continue
 
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchEntryStaleSkipped"] = int(state.get("preLaunchEntryStaleSkipped", 0)) + 1
+                    continue
                 attribution = {
                     **base_attribution,
                     "strategy": "pre_launch_entry",
@@ -981,16 +1006,30 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             uuid.NAMESPACE_URL,
                             f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
                         ))
+                        async def pre_launch_vertical_guard():
+                            vertical_source_details = (
+                                dict(base_attribution.get("source_details"))
+                                if isinstance(base_attribution.get("source_details"), dict) else {}
+                            )
+                            vertical_source_details["_candidate_entry"] = {
+                                "event_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                            return await _live_vertical_reversal_guard(
+                                buy_supabase_request, mint, state, vertical_source_details
+                            )
+
                         result = await submit_live_order(
                             telegram_id=telegram_id,
                             client_order_id=client_order_id,
                             mint=mint,
                             side="buy",
                             amount=amount,
-                            supabase_request=supabase_request,
+                            supabase_request=buy_supabase_request,
                             pool="pump",
                             source_attribution=attribution,
                             pre_launch_entry=True,
+                            pre_launch_received_at_ms=received_at_ms,
+                            pre_launch_vertical_guard=pre_launch_vertical_guard,
                         )
                         status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
                         order_id = result.get("orderId") if isinstance(result, dict) else None

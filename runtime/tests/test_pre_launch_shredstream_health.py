@@ -1,8 +1,10 @@
+import asyncio
 import queue
+import time
 import threading
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pre_launch_shredstream as shred
 
@@ -48,6 +50,58 @@ class ShredStreamHealthTests(unittest.TestCase):
         self.assertIn("preLaunchShredConnectedAt", state)
         self.assertEqual(state["preLaunchShredEventsReceived"], 1)
         self.assertEqual(output.qsize(), 1)
+
+    def test_shredstream_reconnect_backoff_is_bounded(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "pre_launch_shredstream.py").read_text(encoding="utf-8")
+        self.assertIn("RECONNECT_BASE_SECONDS = 1.0", source)
+        self.assertIn("RECONNECT_MAX_SECONDS = 30.0", source)
+        self.assertIn("next_reconnect_at = time.monotonic() + reconnect_backoff_seconds", source)
+        self.assertIn("min(\n                        RECONNECT_MAX_SECONDS, reconnect_backoff_seconds * 2", source)
+
+    def test_shredstream_dedup_cache_has_hard_memory_cap(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "pre_launch_shredstream.py").read_text(encoding="utf-8")
+        self.assertIn("DEDUP_MAXSIZE = 4096", source)
+        self.assertIn("while len(seen) > DEDUP_MAXSIZE", source)
+
+    def test_confirmation_worker_drops_stale_rows_before_signature_rpc(self):
+        async def run():
+            state = {}
+            paths = []
+            received_at_ms = int(time.time() * 1000) - 16_000
+
+            async def settings():
+                return {"pre_launch_entry": {"enabled": True}}
+
+            async def request(method, path, payload=None):
+                paths.append(path)
+                if path == "rpc/sniper_pre_launch_create_pending_v2":
+                    return [{
+                        "mint": "11111111111111111111111111111111",
+                        "creation_signature": "stale-signature",
+                        "creation_slot": 123,
+                        "bonding_curve": "curve",
+                        "received_at_ms": received_at_ms,
+                    }]
+                raise AssertionError(path)
+
+            async def stop_after_one_batch(_seconds):
+                raise asyncio.CancelledError()
+
+            with patch.object(
+                shred, "fetch_signature_status",
+                new=AsyncMock(side_effect=AssertionError("stale event must not trigger RPC")),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await shred.pre_launch_confirmation_worker(
+                        request, state, settings_loader=settings, sleep=stop_after_one_batch
+                    )
+
+            self.assertEqual(paths, ["rpc/sniper_pre_launch_create_pending_v2"])
+            self.assertEqual(state["preLaunchConfirmStaleSkipped"], 1)
+
+        asyncio.run(run())
 
     def test_missing_credentials_are_reported_by_worker(self):
         async def run():

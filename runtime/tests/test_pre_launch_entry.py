@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 
@@ -8,6 +9,8 @@ from pre_launch_entry import (
     build_source_attribution,
     parse_pre_launch_create,
     pre_launch_enabled,
+    pre_launch_event_is_fresh,
+    pre_launch_supabase_request,
     technical_execution_ready,
 )
 
@@ -21,6 +24,130 @@ def event(kind="PumpFunCreate", mint="Mint111", signature="sig-create", slot=123
 
 
 class PreLaunchEntryTests(unittest.TestCase):
+    def test_received_at_freshness_uses_15s_age_and_10s_future_skew(self):
+        now_ms = 1_800_000_000_000
+        self.assertTrue(pre_launch_event_is_fresh(now_ms, now_ms=now_ms))
+        self.assertTrue(pre_launch_event_is_fresh(now_ms - 15_000, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(now_ms - 15_001, now_ms=now_ms))
+        self.assertTrue(pre_launch_event_is_fresh(now_ms + 10_000, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(now_ms + 10_001, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(None, now_ms=now_ms))
+        self.assertFalse(pre_launch_event_is_fresh(True, now_ms=now_ms))
+
+    def test_supabase_adapter_serializes_pre_launch_calls_and_preserves_health(self):
+        async def run():
+            active = 0
+            maximum = 0
+
+            async def request(method, path, payload=None):
+                nonlocal active, maximum
+                active += 1
+                maximum = max(maximum, active)
+                await asyncio.sleep(0.01)
+                active -= 1
+                return path
+
+            request.db_available = lambda: True
+            wrapped = pre_launch_supabase_request(request)
+            results = await asyncio.gather(*[
+                wrapped("POST", f"rpc/prelaunch_{index}") for index in range(4)
+            ])
+            self.assertEqual(maximum, 1)
+            self.assertEqual(len(results), 4)
+            self.assertTrue(wrapped.db_available())
+            self.assertIs(pre_launch_supabase_request(wrapped), wrapped)
+
+        asyncio.run(run())
+
+    def test_pre_launch_buy_db_lane_bypasses_background_confirmation_lane(self):
+        async def run():
+            from supabase_priority import _current_priority
+            background_entered = asyncio.Event()
+            release_background = asyncio.Event()
+
+            async def request(method, path, payload=None):
+                if path == "background":
+                    background_entered.set()
+                    await release_background.wait()
+                return _current_priority.get()
+
+            background = pre_launch_supabase_request(request, priority="background")
+            buy = pre_launch_supabase_request(request, priority="buy")
+            background_task = asyncio.create_task(background("POST", "background"))
+            await asyncio.wait_for(background_entered.wait(), 0.1)
+            buy_priority = await asyncio.wait_for(buy("POST", "buy"), 0.1)
+            release_background.set()
+            background_priority = await background_task
+            self.assertEqual(buy_priority, "buy")
+            self.assertEqual(background_priority, "background")
+
+        asyncio.run(run())
+
+    def test_pre_launch_supabase_gate_does_not_block_sell_request(self):
+        async def run():
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            async def request(method, path, payload=None):
+                if path == "prelaunch":
+                    entered.set()
+                    await release.wait()
+                return path
+
+            wrapped = pre_launch_supabase_request(request)
+            pre_launch_task = asyncio.create_task(wrapped("POST", "prelaunch"))
+            await asyncio.wait_for(entered.wait(), 0.1)
+            sell_result = await asyncio.wait_for(request("POST", "sell"), 0.1)
+            release.set()
+            self.assertEqual(sell_result, "sell")
+            self.assertEqual(await pre_launch_task, "prelaunch")
+
+        asyncio.run(run())
+
+    def test_supabase_adapter_bounds_call_duration_and_releases_slot(self):
+        from unittest.mock import patch
+        import pre_launch_entry as policy
+
+        async def run():
+            calls = 0
+
+            async def request(method, path, payload=None):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    await asyncio.sleep(0.1)
+                return "ok"
+
+            wrapped = pre_launch_supabase_request(request)
+            with patch.object(policy, "PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS", 0.001):
+                with self.assertRaisesRegex(RuntimeError, "pre_launch_supabase_timeout"):
+                    await wrapped("POST", "rpc/slow")
+                self.assertEqual(await wrapped("POST", "rpc/recovered"), "ok")
+            self.assertEqual(calls, 2)
+
+        asyncio.run(run())
+
+    def test_supabase_adapter_fails_fast_when_pre_launch_slot_is_busy(self):
+        from unittest.mock import patch
+        import pre_launch_entry as policy
+
+        async def run():
+            async def request(method, path, payload=None):
+                return True
+
+            wrapped = pre_launch_supabase_request(request)
+            loop = asyncio.get_running_loop()
+            gate = policy._PRE_LAUNCH_SUPABASE_GATES[loop]["background"]
+            await gate.acquire()
+            try:
+                with patch.object(policy, "PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS", 0.001):
+                    with self.assertRaisesRegex(RuntimeError, "pre_launch_supabase_budget_busy"):
+                        await wrapped("POST", "rpc/prelaunch_busy")
+            finally:
+                gate.release()
+
+        asyncio.run(run())
+
     def test_switch_is_fail_closed(self):
         self.assertFalse(pre_launch_enabled({}))
         self.assertFalse(pre_launch_enabled({"pre_launch_entry": {"enabled": 1}}))

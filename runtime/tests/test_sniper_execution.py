@@ -568,7 +568,8 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('https://api.mainnet-beta.solana.com', source)
         self.assertIn('read-only last resort', source)
         self.assertIn('method == "getSignatureStatuses"', source)
-        self.assertIn('_solana_rpc_call(\n                "getTransaction"', source)
+        self.assertIn('result = await _solana_rpc_call("getTransaction", params, pre_launch=True)', source)
+        self.assertIn('result = await _solana_rpc_call("getTransaction", params)', source)
 
     def test_send_transaction_rejection_logs_bounded_rpc_details(self):
         from pathlib import Path
@@ -601,7 +602,7 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn('"Error Number: 6002"', source)
         self.assertIn('"custom program error: 0x1772"', source)
         self.assertIn('retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)', source)
-        self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)', source)
+        self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(', source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
         self.assertIn('pump_buy_cost_simulation_rejected_6002', source)
         self.assertIn('Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage', source)
@@ -611,7 +612,7 @@ class SniperExecutionTests(unittest.TestCase):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")
         self.assertIn("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage", source)
-        self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)", source)
+        self.assertIn("retry_signed = await _build_signed_pumpportal_transaction(", source)
         self.assertIn("fresh_quote_retry_accepted", source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
         self.assertIn("pump_program_overflow_6024_after_fresh_quote", source)
@@ -625,7 +626,7 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertIn("_append_pump_v2_remaining_account(", source)
         self.assertLess(source.index("_append_pump_v2_remaining_account(", source.index("async def _build_pumpportal_message")), source.index("return message", source.index("async def _build_pumpportal_message")))
         self.assertIn("await _resolve_message_v0_account_keys(message)", source)
-        self.assertIn("message = await _build_pumpportal_message(session, trade_request, keypair.pubkey())", source)
+        self.assertIn("message = await _build_pumpportal_message(session, trade_request, keypair.pubkey(), pre_launch=pre_launch)", source)
 
     def test_pumpportal_uses_configured_https_trade_local_endpoint(self):
         from pathlib import Path
@@ -1477,3 +1478,182 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             with self.assertRaisesRegex(execution.LiveExecutionError, "absence_quorum_not_met"):
                 await execution._solana_rpc_call("getTransaction", ["sig", {"commitment": "confirmed"}])
+
+
+class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pre_launch_rpc_calls_are_serialized(self):
+        import sniper_execution as execution
+        active = 0
+        maximum = 0
+
+        async def fake_rpc(method, params, *, pre_launch=False):
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return method
+
+        with patch.object(execution, "_solana_rpc_call_impl", new=fake_rpc):
+            results = await asyncio.gather(*[
+                execution._solana_rpc_call("getAccountInfo", [str(index)], pre_launch=True)
+                for index in range(4)
+            ])
+        self.assertEqual(maximum, 1)
+        self.assertEqual(results, ["getAccountInfo"] * 4)
+
+    async def test_non_pre_launch_rpc_calls_are_not_throttled_by_pre_launch_gate(self):
+        import sniper_execution as execution
+        active = 0
+        maximum = 0
+
+        async def fake_rpc(method, params):
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return method
+
+        with patch.object(execution, "_solana_rpc_call_impl", new=fake_rpc):
+            await asyncio.gather(
+                execution._solana_rpc_call("getAccountInfo", ["a"]),
+                execution._solana_rpc_call("getAccountInfo", ["b"]),
+            )
+        self.assertEqual(maximum, 2)
+
+    async def test_pre_launch_rpc_fails_fast_when_admission_slot_is_busy(self):
+        import sniper_execution as execution
+        loop = asyncio.get_running_loop()
+        gate = execution._PRE_LAUNCH_RPC_SEMAPHORES.get(loop)
+        if gate is None:
+            gate = asyncio.Semaphore(1)
+            execution._PRE_LAUNCH_RPC_SEMAPHORES[loop] = gate
+        await gate.acquire()
+        try:
+            with patch.object(execution, "PRE_LAUNCH_RPC_ADMISSION_TIMEOUT_SECONDS", 0.001):
+                with self.assertRaisesRegex(execution.LiveExecutionError, "pre_launch_rpc_budget_busy"):
+                    await execution._solana_rpc_call("getAccountInfo", ["busy"], pre_launch=True)
+        finally:
+            gate.release()
+
+    async def test_pre_launch_rpc_total_timeout_is_bounded(self):
+        import sniper_execution as execution
+
+        async def slow_rpc(method, params, *, pre_launch=False):
+            await asyncio.sleep(0.1)
+            return True
+
+        with patch.object(execution, "_solana_rpc_call_impl", new=slow_rpc), \
+             patch.object(execution, "PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS", 0.001):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "pre_launch_rpc_timeout"):
+                await execution._solana_rpc_call("getAccountInfo", ["slow"], pre_launch=True)
+
+    async def test_pre_launch_provider_cooldown_does_not_mutate_shared_sell_buy_cooldown(self):
+        import sniper_execution as execution
+        providers = [("https://publicnode.invalid", {}, "publicnode")]
+        response = AsyncMock(return_value=(
+            429, {"jsonrpc": "2.0", "error": {"code": -32005, "message": "rate limit"}}, "60"
+        ))
+        with patch.object(execution, "_rpc_providers", return_value=providers), \
+             patch.object(execution, "_rpc_response_once", response), \
+             patch.object(execution, "ClientSession") as factory, \
+             patch.object(execution, "_cooldown_provider") as shared_cooldown, \
+             patch.object(execution, "_cooldown_pre_launch_provider") as pre_launch_cooldown:
+            context = factory.return_value
+            context.__aenter__ = AsyncMock(return_value=MagicMock())
+            context.__aexit__ = AsyncMock(return_value=False)
+            with self.assertRaisesRegex(execution.LiveExecutionError, "solana_rpc_request_inconclusive"):
+                await execution._solana_rpc_call("getAccountInfo", ["curve"], pre_launch=True)
+        shared_cooldown.assert_not_called()
+        pre_launch_cooldown.assert_called_once()
+        cooldown_args = pre_launch_cooldown.call_args.args
+        self.assertEqual(cooldown_args[0], "publicnode")
+        self.assertEqual(cooldown_args[1], 429)
+        self.assertEqual(cooldown_args[2]["error"]["message"], "rate limit")
+        self.assertEqual(cooldown_args[3], "60")
+
+    async def test_pre_launch_wallet_balance_uses_isolated_rpc_budget(self):
+        import sniper_execution as execution
+        with patch.object(
+            execution, "_solana_rpc_call", new=AsyncMock(return_value={"value": 123})
+        ) as rpc:
+            result = await execution.get_wallet_sol_balance_lamports(
+                "11111111111111111111111111111111", pre_launch=True
+            )
+        self.assertEqual(result, 123)
+        rpc.assert_awaited_once_with(
+            "getBalance",
+            ["11111111111111111111111111111111", {"commitment": "confirmed"}],
+            pre_launch=True,
+        )
+
+    async def test_pre_launch_executor_runs_vertical_guard_after_build_before_send(self):
+        import sniper_execution as execution
+        keypair = Keypair()
+        secret = base58.b58encode(bytes(keypair)).decode("ascii")
+        signed_transaction = MagicMock()
+        signed_transaction.signatures = [keypair.sign_message(b"fixture")]
+        guard = AsyncMock(return_value="defer_buy")
+        build = AsyncMock(return_value=b"signed")
+        cost_guard = AsyncMock(return_value=None)
+        send = AsyncMock(side_effect=AssertionError("deferred Pre-Launch BUY must not send"))
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=MagicMock())
+        session_context.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.dict(os.environ, {"HELIUS_RPC_URL": "https://helius.invalid"}), \
+             patch.object(execution, "live_execution_enabled", return_value=True), \
+             patch.object(execution, "build_pumpportal_trade_request", return_value={"fixture": True}), \
+             patch.object(execution, "_build_signed_pumpportal_transaction", new=build), \
+             patch.object(execution, "_guard_pump_buy_cost", new=cost_guard), \
+             patch.object(execution, "VersionedTransaction") as versioned_tx, \
+             patch.object(execution, "ClientSession", return_value=session_context), \
+             patch.object(execution, "_send_signed_rpc", new=send), \
+             patch.object(execution, "pre_launch_event_is_fresh", return_value=True):
+            versioned_tx.from_bytes.return_value = signed_transaction
+            with self.assertRaisesRegex(LiveExecutionError, "pre_launch_vertical_guard_defer_buy"):
+                await execution.execute_pumpportal_local_trade(
+                    public_key=str(keypair.pubkey()),
+                    secret_key_base58=secret,
+                    mint=MINT,
+                    side="buy",
+                    amount=0.01,
+                    max_slippage_bps=500,
+                    priority_fee_sol=0.000001,
+                    pool="pump",
+                    pre_launch=True,
+                    pre_launch_received_at_ms=1_800_000_000_000,
+                    pre_launch_guard=guard,
+                )
+        build.assert_awaited_once()
+        self.assertTrue(build.await_args.kwargs["pre_launch"])
+        cost_guard.assert_awaited_once()
+        self.assertTrue(cost_guard.await_args.kwargs["pre_launch"])
+        guard.assert_awaited_once()
+        send.assert_not_awaited()
+
+    async def test_pre_launch_signed_broadcast_cooldown_isolated_from_shared_provider_state(self):
+        import sniper_execution as execution
+        signature = Signature.default()
+        payload = {
+            "method": "sendTransaction",
+            "params": [base64.b64encode(b"fixture").decode("ascii")],
+        }
+        with patch.object(execution, "_rpc_providers", return_value=[
+            ("https://rpc.invalid", {}, "provider-a")
+        ]), \
+             patch.object(execution, "_rpc_response_once", new=AsyncMock(side_effect=asyncio.TimeoutError())), \
+             patch.object(execution, "VersionedTransaction") as versioned_tx, \
+             patch.object(execution, "_cooldown_provider") as shared_cooldown, \
+             patch.object(execution, "_cooldown_pre_launch_provider") as pre_launch_cooldown:
+            versioned_tx.from_bytes.return_value = MagicMock(signatures=[signature])
+            status, body, provider = await execution._send_signed_rpc(
+                MagicMock(), payload, str(signature), pre_launch=True
+            )
+        self.assertEqual(status, 503)
+        self.assertIsNone(body)
+        self.assertEqual(provider, "provider-a")
+        shared_cooldown.assert_not_called()
+        pre_launch_cooldown.assert_called_once_with("provider-a")
+

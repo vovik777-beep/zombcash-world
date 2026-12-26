@@ -134,6 +134,16 @@ class PreLaunchCreatorHolderGateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rpc.await_args_list[0].args[0], "getTokenLargestAccounts")
             self.assertEqual(rpc.await_args_list[1].args[0], "getMultipleAccounts")
 
+    async def test_stale_create_stops_between_top20_holder_rpc_calls(self):
+        largest = {"value": [{"address": "TokenAccount1"}]}
+        with patch("sniper_live_engine._solana_rpc_call", new=AsyncMock(return_value=largest)) as rpc, \
+             patch("sniper_live_engine.pre_launch_event_is_fresh", side_effect=[True, False]):
+            with self.assertRaisesRegex(RuntimeError, "pre_launch_event_stale_during_top20_holder_check"):
+                await _pre_launch_creator_is_holder(
+                    "Creator111", PUMPFUN_MINT, received_at_ms=1_800_000_000_000
+                )
+        self.assertEqual(rpc.await_count, 1)
+
     async def test_creator_not_in_top20_is_rejected(self):
         largest = {"value": [{"address": "TokenAccount1"}]}
         parsed = {"value": [{"data": {"parsed": {"info": {

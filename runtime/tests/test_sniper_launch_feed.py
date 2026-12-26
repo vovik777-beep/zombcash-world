@@ -588,7 +588,8 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         state = {}
         entered = asyncio.Event()
         release = asyncio.Event()
-        async def slow_handler(launch, source):
+        async def slow_handler(launch, source, received_at_ms):
+            self.assertIsInstance(received_at_ms, int)
             entered.set()
             await release.wait()
         async def settings():
@@ -610,7 +611,7 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queue_full_is_nonblocking_and_counted(self):
         queue = asyncio.Queue(maxsize=1)
-        queue.put_nowait(({}, "occupied"))
+        queue.put_nowait(({}, "occupied", 0))
         state = {}
         started = asyncio.get_running_loop().time()
         accepted = _enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "sig"}, "pumpportal", state)
@@ -618,10 +619,38 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
         self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 1)
 
+    async def test_burst_500_unique_events_never_exceeds_bounded_queue(self):
+        queue = asyncio.Queue(maxsize=256)
+        state = {}
+        accepted = 0
+        for index in range(500):
+            if _enqueue_pre_launch_free_feed(
+                queue, {"mint": MINT, "signature": f"burst-signature-{index}"},
+                "pumpdev", state,
+            ):
+                accepted += 1
+        self.assertEqual(accepted, 256)
+        self.assertEqual(queue.qsize(), 256)
+        self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 244)
+
+    async def test_free_feed_dedup_cache_is_hard_bounded_under_drained_burst(self):
+        queue = asyncio.Queue(maxsize=1)
+        state = {}
+        for index in range(5000):
+            self.assertTrue(_enqueue_pre_launch_free_feed(
+                queue, {"mint": MINT, "signature": f"dedup-signature-{index}"},
+                "pumpdev", state,
+            ))
+            queue.get_nowait()
+            queue.task_done()
+        self.assertLessEqual(len(state["_preLaunchFreeFeedSeen"]), 4096)
+
     async def test_disabled_branch_drops_without_calling_handler(self):
         queue = asyncio.Queue()
-        queue.put_nowait(({"mint": MINT, "signature": "sig"}, "pumpdev"))
         state = {}
+        self.assertTrue(_enqueue_pre_launch_free_feed(
+            queue, {"mint": MINT, "signature": "sig"}, "pumpdev", state
+        ))
         called = []
         async def handler(*args):
             called.append(args)
@@ -634,6 +663,53 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
             await worker
         self.assertEqual(called, [])
         self.assertEqual(state["preLaunchFreeFeedDisabledDrops"], 1)
+        self.assertEqual(state["_preLaunchFreeFeedSeen"], {})
+
+    async def test_enqueue_deduplicates_same_mint_and_signature(self):
+        queue = asyncio.Queue(maxsize=4)
+        state = {}
+        launch = {"mint": MINT, "signature": "same-signature"}
+        self.assertTrue(_enqueue_pre_launch_free_feed(queue, launch, "pumpdev", state))
+        self.assertFalse(_enqueue_pre_launch_free_feed(queue, launch, "pumpportal", state))
+        self.assertEqual(queue.qsize(), 1)
+        self.assertEqual(state["preLaunchFreeFeedDuplicates"], 1)
+
+    async def test_worker_preserves_enqueue_receipt_timestamp(self):
+        from unittest.mock import patch
+        import sniper_launch_feed as feed
+
+        queue = asyncio.Queue(maxsize=2)
+        state = {}
+        launch = {"mint": MINT, "signature": "timestamp-signature"}
+        with patch.object(feed.time, "time", return_value=123.456):
+            self.assertTrue(_enqueue_pre_launch_free_feed(queue, launch, "pumpdev", state))
+        seen = []
+        async def handler(received_launch, source, received_at_ms):
+            seen.append((received_launch, source, received_at_ms))
+        async def settings():
+            return {"pre_launch_entry": {"enabled": True}}
+        worker = asyncio.create_task(_run_pre_launch_free_feed_worker(queue, handler, state, settings))
+        await asyncio.wait_for(queue.join(), 0.2)
+        worker.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+        self.assertEqual(seen[0][2], 123456)
+
+    async def test_failed_handler_releases_dedup_key_for_retry(self):
+        queue = asyncio.Queue(maxsize=2)
+        state = {}
+        launch = {"mint": MINT, "signature": "retry-signature"}
+        self.assertTrue(_enqueue_pre_launch_free_feed(queue, launch, "pumpdev", state))
+        async def handler(*args):
+            raise RuntimeError("temporary")
+        async def settings():
+            return {"pre_launch_entry": {"enabled": True}}
+        worker = asyncio.create_task(_run_pre_launch_free_feed_worker(queue, handler, state, settings))
+        await asyncio.wait_for(queue.join(), 0.2)
+        worker.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+        self.assertTrue(_enqueue_pre_launch_free_feed(queue, launch, "pumpdev", state))
 
 
 class FirstLaunchCaptureFreshnessTests(unittest.TestCase):

@@ -14,12 +14,15 @@ import threading
 import time
 from typing import Any
 
-from pre_launch_entry import build_source_attribution, parse_pre_launch_create
+from pre_launch_entry import build_source_attribution, parse_pre_launch_create, pre_launch_event_is_fresh, pre_launch_supabase_request
 from sniper_execution import fetch_confirmed_transaction, fetch_signature_status, _get_pump_curve_state
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
 QUEUE_MAXSIZE = 256
 DEDUP_TTL_SECONDS = 900
+DEDUP_MAXSIZE = 4096
+RECONNECT_BASE_SECONDS = 1.0
+RECONNECT_MAX_SECONDS = 30.0
 
 def pump_curve_execution_ready(state: Any, expected_curve: str = "") -> bool:
     """Fail closed unless the confirmed mint has a live, incomplete Pump curve."""
@@ -81,8 +84,10 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
             try:
                 out.put_nowait((create, now_ms))
             except queue.Full:
-                state["preLaunchShredDropped"] = int(state.get("preLaunchShredDropped", 0)) + 1
-                log.error("[Sniper] Pre-Launch ShredStream queue full; CREATE event dropped")
+                dropped = int(state.get("preLaunchShredDropped", 0)) + 1
+                state["preLaunchShredDropped"] = dropped
+                if dropped == 1 or dropped % 100 == 0:
+                    log.warning("[Sniper] Pre-Launch ShredStream queue full; dropped=%s", dropped)
         state["preLaunchShredStatus"] = "stream_ended"
         log.warning("[Sniper] Pre-Launch ShredStream iterator ended")
     except Exception as exc:
@@ -116,6 +121,7 @@ def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bo
 async def pre_launch_confirmation_worker(supabase_request, state: dict,
                                            settings_loader=None, *, sleep=asyncio.sleep) -> None:
     """Confirm persisted CREATE signatures; never creates or submits BUY orders."""
+    supabase_request = pre_launch_supabase_request(supabase_request)
     while True:
         try:
             settings = await settings_loader() if callable(settings_loader) else {}
@@ -129,8 +135,8 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 await sleep(2)
                 continue
             rows = await supabase_request(
-                "POST", "rpc/sniper_pre_launch_create_pending",
-                payload={"p_limit": 100},
+                "POST", "rpc/sniper_pre_launch_create_pending_v2",
+                payload={"p_limit": 20},
             )
             if not isinstance(rows, list):
                 raise RuntimeError("pre_launch_pending_rpc_invalid")
@@ -141,10 +147,14 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 mint = str(row.get("mint") or "")
                 signature = str(row.get("creation_signature") or "")
                 creation_slot = row.get("creation_slot")
+                received_at_ms = row.get("received_at_ms")
                 if not mint or not signature or not isinstance(creation_slot, int):
                     inconclusive += 1
                     continue
-                status = await fetch_signature_status(signature)
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                    continue
+                status = await fetch_signature_status(signature, pre_launch=True)
                 if not isinstance(status, dict):
                     inconclusive += 1
                     continue
@@ -167,7 +177,10 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     # Slot mismatch can be a fork/replay or malformed provider event.
                     inconclusive += 1
                     continue
-                transaction = await fetch_confirmed_transaction(signature, attempts=2)
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                    continue
+                transaction = await fetch_confirmed_transaction(signature, attempts=2, pre_launch=True)
                 if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
                     inconclusive += 1
                     continue
@@ -196,10 +209,16 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     )
                     rejected += int(isinstance(result, dict) and result.get("ok") is True)
                     continue
-                curve_state = await _get_pump_curve_state(mint, force_refresh=True)
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
+                    continue
+                curve_state = await _get_pump_curve_state(mint, force_refresh=True, pre_launch=True)
                 expected_curve = str(row.get("bonding_curve") or "")
                 if not pump_curve_execution_ready(curve_state, expected_curve):
                     inconclusive += 1
+                    continue
+                if not pre_launch_event_is_fresh(received_at_ms):
+                    state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
                 result = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_confirm",
@@ -235,6 +254,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
     stop = None
     events: queue.Queue = queue.Queue(maxsize=QUEUE_MAXSIZE)
     last_health_log = 0.0
+    reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+    next_reconnect_at = 0.0
     worker_started = False
     while True:
         try:
@@ -248,6 +269,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 and settings["pre_launch_entry"].get("enabled") is True
             )
             if not enabled:
+                reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                next_reconnect_at = 0.0
                 state["preLaunchShredEnabled"] = False
                 state["preLaunchShredStatus"] = "disabled"
                 if time.monotonic() - last_health_log >= 30:
@@ -266,8 +289,18 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
 
             state["preLaunchShredEnabled"] = True
             if thread is not None and not thread.is_alive():
+                intentional_stop = bool(stop is not None and stop.is_set())
                 thread = None
                 stop = None
+                if intentional_stop:
+                    reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                    next_reconnect_at = 0.0
+                else:
+                    next_reconnect_at = time.monotonic() + reconnect_backoff_seconds
+                    reconnect_backoff_seconds = min(
+                        RECONNECT_MAX_SECONDS, reconnect_backoff_seconds * 2
+                    )
+                    state["preLaunchShredReconnectBackoffSeconds"] = int(reconnect_backoff_seconds)
             endpoint = os.getenv("PUMP_SHREDSTREAM_ENDPOINT", "").strip()
             token = os.getenv("PUMP_SHREDSTREAM_TOKEN", "").strip()
             if not endpoint or not token:
@@ -286,11 +319,13 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     log.info("[Sniper] Pre-Launch health status=awaiting_free_feed_fallback missing_raw_shred_credentials=%s settings_status=%s",
                               ",".join(missing), state.get("discoverySourceSettingsStatus", "unknown"))
                     last_health_log = time.monotonic()
+                reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                next_reconnect_at = 0.0
                 await asyncio.sleep(10)
                 continue
 
             state["preLaunchShredMissingEnv"] = []
-            if thread is None or not thread.is_alive():
+            if thread is None and time.monotonic() >= next_reconnect_at:
                 stop = threading.Event()
                 state["preLaunchShredReconnects"] = int(state.get("preLaunchShredReconnects", 0)) + 1
                 state["preLaunchShredStatus"] = "connecting"
@@ -302,6 +337,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     daemon=True,
                 )
                 thread.start()
+            elif thread is None:
+                state["preLaunchShredStatus"] = "reconnect_backoff"
 
             try:
                 create, received_ms = await asyncio.to_thread(events.get, True, 0.5)
@@ -316,6 +353,11 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                              int(state.get("preLaunchShredCreatesSeen", 0)),
                              int(state.get("preLaunchShredReconnects", 0)))
                     last_health_log = time.monotonic()
+            if state.get("preLaunchShredConnected") is True:
+                reconnect_backoff_seconds = RECONNECT_BASE_SECONDS
+                next_reconnect_at = 0.0
+                state["preLaunchShredReconnectBackoffSeconds"] = 0
+
             if create is not None:
                 now = time.monotonic()
                 seen = {key: ts for key, ts in seen.items() if now - ts < DEDUP_TTL_SECONDS}
@@ -323,6 +365,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 if key in seen:
                     continue
                 seen[key] = now
+                while len(seen) > DEDUP_MAXSIZE:
+                    seen.pop(next(iter(seen)), None)
                 envelope = {
                     "create": create,
                     "received_at_ms": received_ms,
