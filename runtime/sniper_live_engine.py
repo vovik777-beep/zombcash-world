@@ -763,10 +763,23 @@ async def process_live_entry_candidates(
                 risk_skips += 1
                 log.info("[Sniper] Entry sweep reached a user's configured daily-loss gate")
                 continue
-            if "live_max_open_positions_reached" in detail:
+            if (
+                "live_max_open_positions_reached" in detail
+                or "live_position_already_open" in detail
+                or "live_buy_already_pending_or_unreconciled" in detail
+            ):
                 blocked_users.add(telegram_id)
                 capacity_skips += 1
-                log.info("[Sniper] Entry sweep reached one user's configured active-position limit")
+                log.info("[Sniper] Entry skipped by final capacity/duplicate-position authorization gate")
+                continue
+            if "boost_listing_candidate_not_currently_authorized" in detail:
+                stale += 1
+                log.info("[Sniper] Boost/Listing candidate expired before final SQL authorization mint=%s", mint)
+                continue
+            if "repeat_buy_not_allowed_after_loss_or_unknown" in detail:
+                risk_blocked_users.add(telegram_id)
+                risk_skips += 1
+                log.info("[Sniper] Entry skipped by final repeat-buy risk authorization gate")
                 continue
             errors += 1
             # Preserve exact safe policy/quality codes, not arbitrary exception text
@@ -782,6 +795,10 @@ async def process_live_entry_candidates(
                 "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
                 "boost_listing_entry_not_authorized", "boost_listing_candidate_not_currently_authorized",
                 "boost_listing_amount_mismatch", "boost_listing_invalid_order_request",
+                "live_order_exceeds_max_trade", "active_managed_wallet_required",
+                "live_position_already_open", "live_buy_already_pending_or_unreconciled",
+                "repeat_buy_not_allowed_after_loss_or_unknown",
+                "live_entry_signal_stale_or_reversed", "live_entry_sell_pressure",
                 "dex_mint_safety_unverified", "dex_mint_authority_active",
                 "dex_mint_layout_unverified", "dex_mint_extension_unsafe",
             }
