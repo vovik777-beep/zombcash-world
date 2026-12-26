@@ -1123,7 +1123,7 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
         message = unsigned.message
         resolved_keys = None
         if isinstance(message, MessageV0):
-            resolved_keys = await _resolve_message_v0_account_keys(message)
+            resolved_keys = await _resolve_message_v0_account_keys(message, pre_launch=pre_launch)
             if trade_request.get("action") == "sell":
                 original_message = message
                 message = _append_pump_v2_remaining_account(
