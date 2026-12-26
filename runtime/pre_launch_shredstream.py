@@ -279,6 +279,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 next_reconnect_at = 0.0
                 state["preLaunchShredEnabled"] = False
                 state["preLaunchShredStatus"] = "disabled"
+                set_gauge("shred_active_subscriptions", 1 if thread is not None and thread.is_alive() else 0)
+                set_gauge("shred_queue_depth", events.qsize())
                 if time.monotonic() - last_health_log >= 30:
                     log.info("[Sniper] Pre-Launch ShredStream health enabled=false settings_status=%s",
                              state.get("discoverySourceSettingsStatus", "unknown"))
@@ -316,6 +318,7 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 if not token:
                     missing.append("PUMP_SHREDSTREAM_TOKEN")
                 state["preLaunchShredConnected"] = False
+                set_gauge("shred_active_subscriptions", 1 if thread is not None and thread.is_alive() else 0)
                 state["preLaunchShredStatus"] = "awaiting_free_feed_fallback"
                 state["preLaunchShredMissingEnv"] = missing
                 if state.get("_preLaunchShredMissingLogged") != tuple(missing):
@@ -404,8 +407,12 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                 log.info("[Sniper] Pre-Launch CREATE observed mint=%s slot=%s signature=%s",
                          create.mint, create.creation_slot, create.signature)
                 if callable(on_create):
-                    await on_create(envelope)
-                    increment("shred_forwarded")
+                    try:
+                        await on_create(envelope)
+                        increment("shred_forwarded")
+                    except Exception:
+                        increment("shred_forward_errors")
+                        raise
         except asyncio.CancelledError:
             if stop is not None:
                 stop.set()
