@@ -1673,7 +1673,7 @@ async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint:
         transaction = VersionedTransaction.from_bytes(signed_bytes)
         message = transaction.message
         if isinstance(message, MessageV0):
-            resolved_keys = await _resolve_message_v0_account_keys(message, pre_launch=pre_launch)
+            resolved_keys = await _resolve_message_v0_account_keys(message)
         else:
             resolved_keys = list(message.account_keys)
         account_keys = [str(key) for key in resolved_keys]
