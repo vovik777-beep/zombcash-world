@@ -20,6 +20,7 @@ from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
 from pre_launch_entry import PreLaunchCreate, build_source_attribution, pre_launch_event_is_fresh, pre_launch_supabase_request
+from pre_launch_metrics import increment, observe_ms, set_gauge
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
@@ -38,9 +39,11 @@ def _pre_launch_free_dedup_key(launch):
 
 
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
+    increment("free_feed_events_received")
     key = _pre_launch_free_dedup_key(launch)
     if not key:
         state["preLaunchFreeFeedMissingIdentity"] = int(state.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
+        increment("free_feed_missing_identity")
         return False
 
     now_mono = time.monotonic()
@@ -57,7 +60,9 @@ def _enqueue_pre_launch_free_feed(queue, launch, source, state):
             seen.pop(seen_key, None)
     if key in seen:
         state["preLaunchFreeFeedDuplicates"] = int(state.get("preLaunchFreeFeedDuplicates", 0)) + 1
+        increment("free_feed_duplicates")
         state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+        set_gauge("free_feed_queue_depth", queue.qsize())
         return False
 
     # Capture producer receipt time before queue wait or signature confirmation.
@@ -66,14 +71,18 @@ def _enqueue_pre_launch_free_feed(queue, launch, source, state):
         queue.put_nowait((dict(launch), str(source), received_at_ms))
     except asyncio.QueueFull:
         state["preLaunchFreeFeedQueueDrops"] = int(state.get("preLaunchFreeFeedQueueDrops", 0)) + 1
+        increment("free_feed_queue_overflow")
         state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+        set_gauge("free_feed_queue_depth", queue.qsize())
         return False
 
     seen[key] = now_mono
     while len(seen) > PRE_LAUNCH_FREE_DEDUP_MAXSIZE:
         seen.pop(next(iter(seen)), None)
     state["preLaunchFreeFeedQueued"] = int(state.get("preLaunchFreeFeedQueued", 0)) + 1
+    increment("free_feed_enqueued")
     state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+    set_gauge("free_feed_queue_depth", queue.qsize())
     return True
 
 
@@ -85,10 +94,15 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
         try:
             launch, source, received_at_ms = item
             key = _pre_launch_free_dedup_key(launch)
+            queue_age_ms = max(0.0, time.time() * 1000 - float(received_at_ms))
+            observe_ms("free_feed_queue_age", queue_age_ms)
+            set_gauge("free_feed_queue_depth", queue.qsize())
+            increment("free_feed_worker_active")
             settings = await settings_loader()
             branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
             if not isinstance(branch, dict) or branch.get("enabled") is not True:
                 state["preLaunchFreeFeedDisabledDrops"] = int(state.get("preLaunchFreeFeedDisabledDrops", 0)) + 1
+                increment("free_feed_disabled_drops")
                 continue
             handled = await asyncio.wait_for(
                 handler(launch, source, received_at_ms),
@@ -97,10 +111,14 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
             succeeded = handled is not False
             if succeeded:
                 state["preLaunchFreeFeedHandled"] = int(state.get("preLaunchFreeFeedHandled", 0)) + 1
+                increment("free_feed_processed")
+            else:
+                increment("free_feed_unhandled")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             state["preLaunchFreeFeedWorkerErrors"] = int(state.get("preLaunchFreeFeedWorkerErrors", 0)) + 1
+            increment("free_feed_worker_errors")
             state["preLaunchFreeFeedLastError"] = type(exc).__name__
             detail = str(exc).replace("\\n", " ")[:160]
             log.warning("[Sniper][PreLaunch] isolated CREATE worker failed (%s): %s", type(exc).__name__, detail or "no detail")
@@ -110,6 +128,9 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
                 if isinstance(seen, dict):
                     seen.pop(key, None)
             queue.task_done()
+            increment("free_feed_worker_completed")
+            set_gauge("free_feed_queue_depth", queue.qsize())
+            increment("free_feed_worker_active", -1)
             state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
 
 log = logging.getLogger("zombcash.sniper.launches")
