@@ -389,6 +389,8 @@ async def _simulate_signed_rpc(session, payload, rpc_url, *, pre_launch=False):
             if pre_launch:
                 increment("rpc_simulation_provider_success")
             return body
+        if pre_launch:
+            increment("rpc_simulation_provider_rejections")
         # If the provider returns a valid RPC error, do not treat it as a
         # successful simulation. Try a separate execution provider only.
     raise LiveExecutionError("pump_buy_cost_check_unavailable")
@@ -465,6 +467,8 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
     inconclusive_empty_responses = 0
     inconclusive_empty_providers = []
     if not providers:
+        if pre_launch:
+            increment("rpc_provider_no_eligible_provider")
         log.warning("Solana RPC failover exhausted method=%s attempted=0 reason=no_eligible_providers", method)
     async with ClientSession(timeout=timeout) as session:
         for rpc_url, headers, provider_name in providers:
@@ -479,7 +483,6 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
                 if _rpc_outage(http_status, data):
                     if pre_launch:
                         increment("rpc_provider_errors")
-                        increment("rpc_provider_cooldowns")
                     reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
                     log.warning(
                         "Solana RPC attempt provider=%s method=%s outcome=provider_outage reason=%s http=%s rpc_code=%s elapsed_ms=%d",
@@ -532,7 +535,8 @@ async def _solana_rpc_call_impl(method: str, params: list, *, pre_launch: bool =
                 )
                 if pre_launch:
                     increment("rpc_provider_errors")
-                    increment("rpc_provider_cooldowns")
+                    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+                        increment("rpc_provider_timeouts")
                     _cooldown_pre_launch_provider(provider_name)
                 else:
                     _cooldown_provider(provider_name)
