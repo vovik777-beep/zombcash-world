@@ -20,7 +20,7 @@ from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
 from pre_launch_entry import PreLaunchCreate, build_source_attribution, pre_launch_event_is_fresh, pre_launch_supabase_request
-from pre_launch_metrics import increment, observe_ms, set_gauge
+from pre_launch_metrics import increment, observe_ms, set_gauge, snapshot as pre_launch_metrics_snapshot
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
@@ -811,7 +811,30 @@ def _normalize_pumpportal_trade_event(payload):
     }
 
 
+_PRE_LAUNCH_METRICS_TASK = None
+
+
+async def _pre_launch_metrics_publisher(state):
+    loop = asyncio.get_running_loop()
+    expected_tick = loop.time() + 1.0
+    last_publish = loop.time()
+    state["preLaunchMetrics"] = pre_launch_metrics_snapshot()
+    while True:
+        await asyncio.sleep(max(0.0, expected_tick - loop.time()))
+        now = loop.time()
+        lag_ms = max(0.0, (now - expected_tick) * 1000)
+        observe_ms("event_loop_lag", lag_ms)
+        set_gauge("event_loop_lag_ms", lag_ms)
+        expected_tick = now + 1.0
+        if now - last_publish >= 30.0:
+            state["preLaunchMetrics"] = pre_launch_metrics_snapshot()
+            last_publish = now
+
+
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
+    global _PRE_LAUNCH_METRICS_TASK
+    if _PRE_LAUNCH_METRICS_TASK is None or _PRE_LAUNCH_METRICS_TASK.done():
+        _PRE_LAUNCH_METRICS_TASK = asyncio.create_task(_pre_launch_metrics_publisher(FEED_STATE))
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
