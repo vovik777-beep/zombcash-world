@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import time
 import zlib
@@ -45,7 +46,13 @@ def _shrine_record_db_pause(feed_state, count=1):
 
 SHRINE_QUOTE_FAILURE_COOLDOWN = 5.0
 
-SHRINE_SOCKET_SHARDS = 2
+try:
+    _shrine_socket_shards = int(os.getenv("SHRINE_SOCKET_SHARDS", "1"))
+except (TypeError, ValueError):
+    _shrine_socket_shards = 1
+# Free Shrine accounts allow one websocket per address. A second shard is
+# opt-in for accounts whose provider plan supports multiple simultaneous sockets.
+SHRINE_SOCKET_SHARDS = max(1, min(2, _shrine_socket_shards))
 SHRINE_LAUNCH_CACHE_LIMIT = 2048
 SHRINE_LAUNCH_SUBSCRIPTION_RESERVE = 1
 SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS = 30
