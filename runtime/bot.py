@@ -2069,8 +2069,8 @@ def clear_pending_auto_post_image(style_mode):
 
 
 
-def choose_fresh_auto_post_scene(style_mode, scenes, recent_limit=8):
-    """Avoid exact scene repeats and balance HEROINE's three visual forms."""
+def choose_fresh_auto_post_scene(style_mode, scenes, recent_limit=48):
+    """Avoid exact scene repeats across a much longer editorial window."""
     import random
 
     state = {}
