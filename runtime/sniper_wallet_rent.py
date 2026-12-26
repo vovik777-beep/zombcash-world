@@ -433,6 +433,13 @@ def _account_inventory(results, eligible_mints, tracked_mints, safe_items=None, 
             diagnostic_item = {"address": address, "mint": mint, "program": program,
                                "amount": amount, "decimals": decimals, "rent": lamports}
             diagnostic_reasons = _account_diagnostic_reasons(diagnostic_item, account)
+            # Separate policy eligibility from account-integrity failures. A
+            # closed-position mint outside the reclaim allowlist stays protected.
+            if (not safe and mint in tracked and amount == "0" and mint not in eligible):
+                diagnostic_reasons = [reason for reason in diagnostic_reasons
+                                      if reason != "no_diagnostic_rejection_found"]
+                diagnostic_reasons.append("mint_not_reclaim_eligible")
+                diagnostic_reasons.sort()
             rows.append({"address": address, "mint": mint, "program": program,
                          "amount": amount, "decimals": decimals, "lamports": lamports,
                          "rentLamports": lamports,
