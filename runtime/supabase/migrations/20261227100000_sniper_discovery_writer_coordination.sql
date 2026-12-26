@@ -123,9 +123,6 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.sniper_discovery_ingest_batch(jsonb) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sniper_discovery_ingest_batch(jsonb) TO service_role;
-
 DO $discovery_metrics_noop_guard$
 DECLARE
   v_definition text;
