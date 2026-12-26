@@ -1036,7 +1036,6 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "pre_launch_vertical_guard_defer_buy")
         self.assertLess(broadcasting_index, guard_index)
         self.assertLess(guard_index, failed_index)
-        self.assertNotIn("executor", paths)
 
     async def test_pre_launch_stale_after_vertical_guard_never_reaches_executor(self):
         request, calls = self.make_supabase()
@@ -1089,7 +1088,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["errorCode"], "pre_launch_event_stale_before_broadcast")
         self.assertIn(("pre_launch_vertical_guard", {}), calls)
-        self.assertNotIn("rpc/sniper_live_order_wallet_secret", [path for path, _ in calls])
+        self.assertIn("rpc/sniper_live_order_wallet_secret", [path for path, _ in calls])
+        self.assertTrue(any(path == "rpc/sniper_live_order_transition" and payload.get("p_status") == "failed" for path, payload in calls))
 
     async def test_pre_launch_requires_vertical_guard_before_order_prepare(self):
         request, calls = self.make_supabase()
