@@ -118,6 +118,8 @@ def _account_diagnostic_reasons(item: dict, account: dict) -> list[str]:
         parsed = data["parsed"]
         info = parsed["info"]
         raw = info["tokenAmount"]
+        if not isinstance(raw, dict):
+            return ["rpc_data_missing_or_malformed"]
     except (KeyError, TypeError, AttributeError):
         return ["rpc_data_missing_or_malformed"]
 
@@ -176,13 +178,14 @@ def _account_diagnostic_reasons(item: dict, account: dict) -> list[str]:
     if not isinstance(extensions, list):
         reasons.append("malformed_extensions")
     else:
-        unsupported = sorted({
-            str(entry.get("extension", "unknown"))
-            for entry in extensions
-            if not isinstance(entry, dict) or entry.get("extension") != "immutableOwner"
-        })
+        unsupported = []
+        for entry in extensions:
+            if not isinstance(entry, dict):
+                unsupported.append("unknown")
+            elif entry.get("extension") != "immutableOwner":
+                unsupported.append(str(entry.get("extension", "unknown")))
         if unsupported:
-            reasons.append("unsupported_extensions:" + ",".join(unsupported)[:160])
+            reasons.append("unsupported_extensions:" + ",".join(sorted(set(unsupported)))[:160])
 
     return sorted(set(reasons)) or ["no_diagnostic_rejection_found"]
 
