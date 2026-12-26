@@ -19,6 +19,7 @@ SETTING_KEY = "pre_launch_entry"
 PRE_LAUNCH_MAX_EVENT_AGE_MS = 15_000
 PRE_LAUNCH_MAX_FUTURE_SKEW_MS = 10_000
 PRE_LAUNCH_SUPABASE_ADMISSION_TIMEOUT_SECONDS = 0.25
+PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS = 4.0
 _PRE_LAUNCH_SUPABASE_GATES = weakref.WeakKeyDictionary()
 
 
@@ -43,7 +44,13 @@ def pre_launch_supabase_request(request):
         except asyncio.TimeoutError as exc:
             raise RuntimeError("pre_launch_supabase_budget_busy") from exc
         try:
-            return await request(method, path, payload=payload)
+            try:
+                return await asyncio.wait_for(
+                    request(method, path, payload=payload),
+                    timeout=PRE_LAUNCH_SUPABASE_CALL_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError("pre_launch_supabase_timeout") from exc
         finally:
             gate.release()
 
