@@ -40,6 +40,22 @@ from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCK
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
+
+def _first_launch_event_is_fresh(value, *, now=None):
+    """Fail closed unless a First Launch event is at most 10s old (future skew <=5s)."""
+    try:
+        event_at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if event_at.tzinfo is None:
+            event_at = event_at.replace(tzinfo=timezone.utc)
+        event_at = event_at.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    return current - timedelta(seconds=10) <= event_at <= current + timedelta(seconds=5)
+
 def _fill_rejection_reason(transaction, *, wallet_public_key, mint, side):
     """Return a precise, non-secret reason when a confirmed transaction has no parsed fill."""
     from decimal import Decimal, InvalidOperation
@@ -1327,17 +1343,7 @@ async def submit_live_order(
     if side == "buy" and isinstance(source_attribution, dict) and str(
         source_attribution.get("candidate_feed") or ""
     ) == "sniper_first_launch_event_candidates":
-        try:
-            event_at = datetime.fromisoformat(str(entry_event_at).replace("Z", "+00:00"))
-            if event_at.tzinfo is None:
-                event_at = event_at.replace(tzinfo=timezone.utc)
-            event_at = event_at.astimezone(timezone.utc)
-        except (TypeError, ValueError, OverflowError):
-            event_at = None
-        now_utc = datetime.now(timezone.utc)
-        if event_at is None or not (
-            now_utc - timedelta(seconds=10) <= event_at <= now_utc + timedelta(seconds=5)
-        ):
+        if not _first_launch_event_is_fresh(entry_event_at):
             return await _fail_prepared_order_result(
                 supabase_request, order_id, "first_launch_event_stale_before_broadcast"
             )
