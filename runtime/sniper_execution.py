@@ -250,6 +250,8 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=(), pre_launc
             continue
         attempted += 1
         last_provider = name
+        if pre_launch:
+            increment("rpc_broadcast_provider_attempts")
         started = time.monotonic()
         try:
             status, body, retry_after = await _rpc_response_once(
@@ -262,6 +264,10 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=(), pre_launc
                 name, attempted, reason, type(exc).__name__, elapsed_ms,
             )
             if pre_launch:
+                observe_ms("rpc_broadcast_provider_request", (time.monotonic() - started) * 1000)
+                increment("rpc_broadcast_provider_errors")
+                if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+                    increment("rpc_broadcast_provider_timeouts")
                 _cooldown_pre_launch_provider(name)
             else:
                 _cooldown_provider(name)
@@ -276,7 +282,11 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=(), pre_launc
         else:
             rpc_code = None
 
+        if pre_launch:
+            observe_ms("rpc_broadcast_provider_request", (time.monotonic() - started) * 1000)
         if _rpc_outage(status, body):
+            if pre_launch:
+                increment("rpc_broadcast_provider_errors")
             log.warning(
                 "Solana broadcast attempt provider=%s attempt=%d outcome=provider_unavailable http=%s rpc_code=%s elapsed_ms=%d",
                 name, attempted, status, rpc_code, elapsed_ms,
@@ -293,15 +303,21 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=(), pre_launc
                     "Solana broadcast attempt provider=%s attempt=%d outcome=accepted http=200 elapsed_ms=%d",
                     name, attempted, elapsed_ms,
                 )
+                if pre_launch:
+                    increment("rpc_broadcast_success")
                 return status, body, name
             # A mismatched signature is unsafe; do not mark terminal success.
             log.error(
                 "Solana broadcast attempt provider=%s attempt=%d outcome=signature_mismatch http=200 elapsed_ms=%d",
                 name, attempted, elapsed_ms,
             )
+            if pre_launch:
+                increment("rpc_broadcast_signature_mismatch")
             ambiguous = True
             continue
         if not isinstance(body, dict):
+            if pre_launch:
+                increment("rpc_broadcast_provider_errors")
             log.warning(
                 "Solana broadcast attempt provider=%s attempt=%d outcome=ambiguous reason=invalid_response http=%s elapsed_ms=%d",
                 name, attempted, status, elapsed_ms,
@@ -312,13 +328,23 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=(), pre_launc
             else:
                 _cooldown_provider(name, status, body, retry_after)
             continue
+        if pre_launch:
+            increment("rpc_broadcast_provider_errors")
+            if rpc_code in {"-32002", "-32003"}:
+                increment("rpc_broadcast_preflight_rejects")
         log.warning(
             "Solana broadcast attempt provider=%s attempt=%d outcome=rejected http=%s rpc_code=%s ambiguous_before=%s elapsed_ms=%d",
             name, attempted, status, rpc_code, ambiguous, elapsed_ms,
         )
         if ambiguous:
+            if pre_launch:
+                increment("rpc_broadcast_unknown")
             return 503, None, name
+        if pre_launch:
+            increment("rpc_broadcast_failed")
         return status, body, name
+    if pre_launch:
+        increment("rpc_broadcast_unknown" if ambiguous else "rpc_broadcast_failed")
     log.warning(
         "Solana broadcast exhausted attempts=%d last_provider=%s outcome=unknown ambiguous=%s",
         attempted, last_provider, ambiguous,
