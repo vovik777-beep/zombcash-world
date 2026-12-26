@@ -31,6 +31,32 @@ class ReclaimTests(unittest.TestCase):
         self.assertIn("mint_not_reclaim_eligible", row["diagnosticReasons"])
         self.assertFalse(row["safeToClose"])
 
+    def test_inventory_exposes_aggregate_protection_reasons_without_account_rows(self):
+        item, account = fixture()
+        result = [{"value": [{"pubkey": item["address"], "account": account}]}]
+        inventory = _account_inventory(
+            result, eligible_mints=set(), tracked_mints={item["mint"]},
+            safe_items=(), position_statuses={item["mint"]: ["open"]},
+        )
+        self.assertEqual(inventory["counts"]["protectedOrUnsupported"], 1)
+        reasons = {row["reason"]: row["accounts"]
+                   for row in inventory["counts"]["protectionReasons"]}
+        self.assertEqual(reasons.get("token_amount_nonzero"), 1)
+        self.assertEqual(inventory["counts"]["protectionPositionStatuses"],
+                         [{"status": "open", "accounts": 1}])
+        self.assertFalse(inventory["accounts"][0]["safeToClose"])
+
+    def test_inventory_aggregate_does_not_count_parked_assets_as_protected(self):
+        item, account = fixture(25)
+        result = [{"value": [{"pubkey": item["address"], "account": account}]}]
+        inventory = _account_inventory(
+            result, eligible_mints=set(), tracked_mints={item["mint"]},
+            safe_items=(), position_statuses={item["mint"]: ["open"]},
+        )
+        self.assertEqual(inventory["counts"]["parkedNonSolAssets"], 1)
+        self.assertEqual(inventory["counts"]["protectionReasons"], [])
+        self.assertEqual(inventory["counts"]["protectionPositionStatuses"], [])
+
     def test_diagnostics_report_native_sol_mint_as_not_reclaimable(self):
         item, account = fixture()
         item["mint"] = SOL_MINT
