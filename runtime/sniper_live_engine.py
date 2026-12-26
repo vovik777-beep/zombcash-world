@@ -22,7 +22,7 @@ from sniper_execution import (
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
-from pre_launch_entry import pre_launch_event_is_fresh
+from pre_launch_entry import pre_launch_event_is_fresh, pre_launch_supabase_request
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
@@ -889,6 +889,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
     from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
 
+    supabase_request = pre_launch_supabase_request(supabase_request)
     while True:
         try:
             source_settings = await settings_loader()
