@@ -842,9 +842,6 @@ async def _pre_launch_metrics_publisher(state):
 
 
 def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_origin: str) -> None:
-    metrics_task = app.get("pre_launch_metrics_task")
-    if metrics_task is None or metrics_task.done():
-        app["pre_launch_metrics_task"] = asyncio.create_task(_pre_launch_metrics_publisher(FEED_STATE))
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
@@ -2004,6 +2001,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         await _run_trade_history_pruner(supabase_request)
 
     async def startup(application: web.Application) -> None:
+        application["pre_launch_metrics_task"] = asyncio.create_task(
+            _pre_launch_metrics_publisher(FEED_STATE), name="pre-launch-metrics"
+        )
         FEED_STATE.setdefault("_liveExitWakeEvent", asyncio.Event())
         FEED_STATE.setdefault("_liveEntryWakeEvent", asyncio.Event())
         application["sniper_feed_state"] = FEED_STATE
