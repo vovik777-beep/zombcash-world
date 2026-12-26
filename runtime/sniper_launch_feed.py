@@ -19,7 +19,7 @@ from sniper_live_engine import live_entry_worker, live_exit_worker, parked_posit
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
 from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
-from pre_launch_entry import PreLaunchCreate, build_source_attribution, pre_launch_supabase_request
+from pre_launch_entry import PreLaunchCreate, build_source_attribution, pre_launch_event_is_fresh, pre_launch_supabase_request
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
@@ -1151,6 +1151,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return False
         status = None
         for attempt in range(4):
+            if not pre_launch_event_is_fresh(received_at_ms):
+                FEED_STATE["preLaunchFreeFeedStaleDrops"] = int(FEED_STATE.get("preLaunchFreeFeedStaleDrops", 0)) + 1
+                return True
             try:
                 status = await fetch_signature_status(signature, pre_launch=True)
             except Exception:
@@ -1159,6 +1162,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 break
             if attempt < 3:
                 await asyncio.sleep(0.35)
+        if not pre_launch_event_is_fresh(received_at_ms):
+            FEED_STATE["preLaunchFreeFeedStaleDrops"] = int(FEED_STATE.get("preLaunchFreeFeedStaleDrops", 0)) + 1
+            return True
         slot = status.get("slot") if isinstance(status, dict) else None
         if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0:
             FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
