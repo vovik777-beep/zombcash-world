@@ -217,12 +217,14 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         key = Keypair()
         quote = buy_quote()
         reverse = AsyncMock()
-        with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "SNIPER_LIVE_BUY_ENABLED": "true"}), \\
-             patch("sniper_execution._get_dex_mint_decimals", new=AsyncMock(return_value=6)), \\
-             patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=quote)), \\
-             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \\
-             patch("sniper_execution._check_dex_reverse_quote", new=reverse), \\
-             patch("sniper_execution._sign_jupiter_transaction", side_effect=LiveExecutionError("stop_before_sign")):
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "SNIPER_LIVE_BUY_ENABLED": "true"}),
+            patch("sniper_execution._get_dex_mint_decimals", new=AsyncMock(return_value=6)),
+            patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=quote)),
+            patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})),
+            patch("sniper_execution._check_dex_reverse_quote", new=reverse),
+            patch("sniper_execution._sign_jupiter_transaction", side_effect=LiveExecutionError("stop_before_sign")),
+        ):
             with self.assertRaisesRegex(LiveExecutionError, "stop_before_sign"):
                 await execute_jupiter_local_trade(
                     public_key=str(key.pubkey()), secret_key_base58=str(key),
