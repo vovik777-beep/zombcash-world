@@ -149,7 +149,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 if not pre_launch_event_is_fresh(received_at_ms):
                     state["preLaunchConfirmStaleSkipped"] = int(state.get("preLaunchConfirmStaleSkipped", 0)) + 1
                     continue
-                status = await fetch_signature_status(signature)
+                status = await fetch_signature_status(signature, pre_launch=True)
                 if not isinstance(status, dict):
                     inconclusive += 1
                     continue
