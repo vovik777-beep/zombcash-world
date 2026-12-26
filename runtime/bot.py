@@ -3573,9 +3573,9 @@ async def _auto_post_job_once(context):
                 "Use the exact visual scene as the setup. Rotate joke engines aggressively: witty dialogue, petty gothic drama, "
                 "absurd luxury problems during the apocalypse, deadpan confession, mock corporate language, fake royal decrees, "
                 "rom-com misunderstanding, skeleton bureaucracy, visual misdirection, overconfident villain failure, cute-creepy contrast, "
-                "crypto-trader pain, unexpected reversal and perfectly timed understatement. Give recurring character types distinct voices. "
+                "everyday inconvenience blown into supernatural catastrophe, awkward social timing, petty rivalries and unexpected reversals. Give recurring character types distinct voices. "
                 "Write a genuinely hilarious, instantly shareable punchline with a strong comic twist. Favor absurd escalation, savage deadpan, ridiculous reversals, awkward misunderstandings, mock-serious drama and unexpected character reactions. Be witty and bold, not generic. Never explain the joke, reuse a recent setup or lean on the same crypto-trader gag. "
-                "Avoid generic 'market is dead' wording."
+                "Avoid generic market jokes, stale meme templates and recycled punchlines."
             )
         elif image_style == "HEROINE":
             caption_instruction = (
