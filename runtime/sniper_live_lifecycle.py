@@ -17,6 +17,8 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
+from pre_launch_metrics import increment, observe_ms
+
 from sniper_execution import (
     LiveExecutionDisabled,
     LiveExecutionError,
@@ -1441,7 +1443,14 @@ async def submit_live_order(
                 "pre_launch_received_at_ms": pre_launch_received_at_ms,
                 "pre_launch_guard": pre_launch_vertical_guard,
             })
-        result = await executor(**executor_kwargs)
+        executor_started = time.monotonic()
+        if pre_launch_entry:
+            increment("buy_executor_calls")
+        try:
+            result = await executor(**executor_kwargs)
+        finally:
+            if pre_launch_entry:
+                observe_ms("buy_executor", (time.monotonic() - executor_started) * 1000)
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
         log.warning(
