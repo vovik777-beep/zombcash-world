@@ -1246,13 +1246,12 @@ async def submit_live_order(
         return await _fail_prepared_order_result(supabase_request, order_id, "invalid_live_fee_configuration")
 
     if side == "buy":
-        # Remove the legacy 0.05 SOL trading reserve that blocked small wallets.
-        # Keep 0.003 SOL for rent-exempt ATA creation (~0.00204 SOL) and fee
-        # headroom; the exact BUY amount and configured execution fee are still
-        # checked against the live on-chain balance before loading the secret.
-        # The separate 0.05 SOL withdrawal floor is not changed here.
+        # Require at least 0.01 SOL in the wallet before any BUY, while also
+        # covering the exact order amount, ATA rent reserve and execution fee.
+        # This is BUY-only: SELL keeps its smaller fee floor so positions can
+        # still be closed when the wallet is depleted.
         reserve_sol = 0.003
-        required_sol = numeric_amount + execution_fee + reserve_sol
+        required_sol = max(0.01, numeric_amount + execution_fee + reserve_sol)
     else:
         # Sells still need native SOL for the network fee and priority fee.
         # Keep this floor small so a depleted wallet can still close positions.
