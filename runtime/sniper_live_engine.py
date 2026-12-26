@@ -900,7 +900,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             )
             if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
-                await sleep(1)
+                await sleep(5)
                 continue
 
             submitted = confirmed = unknown = failed = 0
@@ -1016,7 +1016,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             state["preLaunchEntryFailed"] = failed
             state["preLaunchEntryLastAt"] = int(time.time() * 1000)
             state["preLaunchEntryWorkerStatus"] = "ready"
-            await sleep(1)
+            await sleep(2)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
