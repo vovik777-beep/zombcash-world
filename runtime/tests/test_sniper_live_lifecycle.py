@@ -1000,6 +1000,23 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
         self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
 
+    async def test_live_buy_blocked_when_wallet_balance_below_001_sol_floor(self):
+        request, calls = self.make_supabase()
+        async def balance_checker(public_key):
+            return 9_999_999  # one lamport below the 0.01 SOL minimum
+        async def executor(**kwargs):
+            raise AssertionError("BUY executor must not run below the wallet floor")
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.001, supabase_request=request, executor=executor,
+                balance_checker=balance_checker,
+                token_balance_checker=lambda public_key, mint: asyncio.sleep(0, result={"amount": "1000", "decimals": 0}),
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
+        self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
+
     async def test_live_buy_allows_small_wallet_above_trade_plus_ata_rent_reserve(self):
         request, calls = self.make_supabase()
         async def balance_checker(public_key):
