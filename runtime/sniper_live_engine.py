@@ -846,7 +846,9 @@ async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
     if not creator or not mint:
         return False
 
-    largest = await _solana_rpc_call("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
+    largest = await _solana_rpc_call(
+        "getTokenLargestAccounts", [mint, {"commitment": "confirmed"}], pre_launch=True
+    )
     accounts = largest.get("value") if isinstance(largest, dict) else None
     if not isinstance(accounts, list):
         raise RuntimeError("pre_launch_top20_holders_response_invalid")
@@ -860,6 +862,7 @@ async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
     parsed = await _solana_rpc_call(
         "getMultipleAccounts",
         [addresses, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+        pre_launch=True,
     )
     values = parsed.get("value") if isinstance(parsed, dict) else None
     if not isinstance(values, list) or len(values) != len(addresses):
