@@ -24,6 +24,8 @@ from sniper_live_engine import (
     _verified_retryable_exit_balance,
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
+    _stagnant_momentum_decision,
+    _stagnant_exit_reason,
     _select_live_entry_candidates,
     _is_gecko_gmgn_cto_combo,
     _prioritize_gecko_gmgn_cto,
@@ -39,6 +41,37 @@ from sniper_live_engine import (
     process_live_exit_positions,
     _pre_launch_creator_is_holder,
 )
+
+
+class StagnantMomentumDecisionTests(unittest.TestCase):
+    def test_two_independent_buyers_with_positive_flow_defer_stagnant_exit(self):
+        self.assertEqual(_stagnant_momentum_decision({
+            "buy_count": 4, "unique_buyers": 3, "sell_count": 1,
+            "buy_sol": "0.004", "sell_sol": "0.001",
+            "first_price_sol": "0.00001", "last_price_sol": "0.0000101",
+        }), "hold")
+
+    def test_clear_sell_imbalance_and_price_drop_accelerate_exit(self):
+        self.assertEqual(_stagnant_momentum_decision({
+            "buy_count": 1, "unique_buyers": 1, "sell_count": 4,
+            "buy_sol": "0.001", "sell_sol": "0.004",
+            "first_price_sol": "0.00001", "last_price_sol": "0.0000097",
+        }), "accelerate")
+
+    def test_positive_flow_defers_only_for_maximum_sixty_seconds(self):
+        stats = {"buy_count": 3, "unique_buyers": 2, "sell_count": 0,
+                 "buy_sol": "0.003", "sell_sol": "0",
+                 "first_price_sol": "0.00001", "last_price_sol": "0.00001"}
+        self.assertIsNone(_stagnant_exit_reason(stats, idle_age_seconds=30))
+        self.assertEqual(_stagnant_exit_reason(stats, idle_age_seconds=60), "stagnant")
+
+    def test_weak_or_missing_flow_keeps_neutral_stagnant_policy(self):
+        self.assertEqual(_stagnant_momentum_decision(None), "neutral")
+        self.assertEqual(_stagnant_momentum_decision({
+            "buy_count": 1, "unique_buyers": 1, "sell_count": 1,
+            "buy_sol": "0.001", "sell_sol": "0.001",
+            "first_price_sol": "0.00001", "last_price_sol": "0.00001",
+        }), "neutral")
 
 
 class GeckoGmgnCtoExactComboTests(unittest.TestCase):
