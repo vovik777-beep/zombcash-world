@@ -831,7 +831,7 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
             feed_state["gmgnFastStatus"] = "collecting" if stats.get("gmgn_telegram") != "error" else "unavailable"
             feed_state["gmgnFastLastAt"] = int(time.time() * 1000)
             feed_state["gmgnFastMetrics"] = {**stats, "alerts": len(bucket), "new_subscriptions": queued,
-                "stored": len(rows_to_store), "market_pairs": sum(bool(row.get("pair_address")) for row in rows_to_store)}
+                "stored": int(stored or 0) if isinstance(stored, (int, float)) else len(rows_to_store), "market_pairs": sum(bool(row.get("pair_address")) for row in rows_to_store)}
             if queued or rows_to_store:
                 log.info("[Discovery GMGN] alerts=%s queued=%s stored=%s pairs=%s",
                          len(bucket), queued, len(rows_to_store), feed_state["gmgnFastMetrics"]["market_pairs"])
@@ -909,7 +909,7 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                 feed_state["discoveryLastAt"] = now_ms
                 feed_state["discoverySources"] = stats
                 feed_state["discoveryMintsSeen"] = len(bucket)
-                feed_state["discoveryCandidatesStored"] = len(rows)
+                feed_state["discoveryCandidatesStored"] = int(stored or 0) if isinstance(stored, (int, float)) else len(rows)
                 feed_state["discoverySubscriptionsQueued"] = queued
                 feed_state["discoveryMetricsUpdated"] = int(stored or 0) if isinstance(stored, (int, float)) else stored
                 log.info("[Discovery] Shadow sweep sources=%s mints=%s enriched=%s queued=%s",
