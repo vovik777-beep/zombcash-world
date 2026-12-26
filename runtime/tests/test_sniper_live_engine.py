@@ -25,6 +25,7 @@ from sniper_live_engine import (
     _live_sell_position_lock,
     _effective_stop_loss_trigger_pct,
     _stagnant_momentum_decision,
+    _stagnant_exit_reason,
     _select_live_entry_candidates,
     _is_gecko_gmgn_cto_combo,
     _prioritize_gecko_gmgn_cto,
@@ -56,6 +57,13 @@ class StagnantMomentumDecisionTests(unittest.TestCase):
             "buy_sol": "0.001", "sell_sol": "0.004",
             "first_price_sol": "0.00001", "last_price_sol": "0.0000097",
         }), "accelerate")
+
+    def test_positive_flow_defers_only_for_maximum_sixty_seconds(self):
+        stats = {"buy_count": 3, "unique_buyers": 2, "sell_count": 0,
+                 "buy_sol": "0.003", "sell_sol": "0",
+                 "first_price_sol": "0.00001", "last_price_sol": "0.00001"}
+        self.assertIsNone(_stagnant_exit_reason(stats, idle_age_seconds=30))
+        self.assertEqual(_stagnant_exit_reason(stats, idle_age_seconds=60), "stagnant")
 
     def test_weak_or_missing_flow_keeps_neutral_stagnant_policy(self):
         self.assertEqual(_stagnant_momentum_decision(None), "neutral")
