@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from sniper_live_lifecycle import (
     _entry_fill_price_drift_bps,
+    _first_launch_event_is_fresh,
     reconcile_confirmed_live_orders,
     reconcile_unknown_live_orders,
     submit_live_order,
@@ -220,6 +221,16 @@ class FailedSignedSellReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    def test_first_launch_event_freshness_uses_10s_age_and_5s_future_skew(self):
+        now = datetime(2026, 12, 26, 21, 0, 0, tzinfo=timezone.utc)
+        self.assertTrue(_first_launch_event_is_fresh(now.isoformat(), now=now))
+        self.assertTrue(_first_launch_event_is_fresh((now - timedelta(seconds=10)).isoformat(), now=now))
+        self.assertFalse(_first_launch_event_is_fresh((now - timedelta(seconds=10, microseconds=1)).isoformat(), now=now))
+        self.assertTrue(_first_launch_event_is_fresh((now + timedelta(seconds=5)).isoformat(), now=now))
+        self.assertFalse(_first_launch_event_is_fresh((now + timedelta(seconds=5, microseconds=1)).isoformat(), now=now))
+        self.assertFalse(_first_launch_event_is_fresh("not-a-timestamp", now=now))
+        self.assertFalse(_first_launch_event_is_fresh(None, now=now))
+
     def setUp(self):
         async def verified_safe_curve(mint, force_refresh=False):
             return {
