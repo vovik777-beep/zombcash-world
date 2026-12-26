@@ -874,8 +874,8 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(path, "rpc/sniper_live_engine_health")
             raise TimeoutError("simulated PostgREST queue timeout")
 
-        with patch("sniper_live_engine.live_execution_ready", return_value=True), \\
-             patch("sniper_live_engine.live_execution_enabled", return_value=True), \\
+        with patch("sniper_live_engine.live_execution_ready", return_value=True), \
+             patch("sniper_live_engine.live_execution_enabled", return_value=True), \
              patch("sniper_live_engine._wait_for_live_exit_wake", side_effect=asyncio.CancelledError):
             with self.assertRaises(asyncio.CancelledError):
                 await live_exit_worker(request, state)
