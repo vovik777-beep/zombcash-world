@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 from solders.pubkey import Pubkey
 from solders.keypair import Keypair
 from sniper_wallet_withdrawal import TOKEN_PROGRAM
+from sniper_wallet_rent import _account_inventory
 from sniper_rent_reclaim import (
     WALLET, _verified_account, _instructions, _verify_approved, _process_new, _reconcile, ReclaimRejected,
     TOKEN_2022_PROGRAM, ASSOCIATED_TOKEN_PROGRAM,
@@ -17,6 +18,19 @@ def fixture(amount=0):
     return item,account
 
 class ReclaimTests(unittest.TestCase):
+    def test_inventory_explains_mint_excluded_from_reclaim_allowlist(self):
+        item, account = fixture()
+        account["data"]["parsed"]["info"]["tokenAmount"]["amount"] = "0"
+        result = [{"value": [{"pubkey": item["address"], "account": account}]}]
+        inventory = _account_inventory(
+            result, eligible_mints=set(), tracked_mints={item["mint"]},
+            safe_items=(), position_statuses={item["mint"]: ["closed"]},
+        )
+        row = inventory["accounts"][0]
+        self.assertEqual(row["bucket"], "PROTECTED / NOT RECLAIMABLE")
+        self.assertIn("mint_not_reclaim_eligible", row["diagnosticReasons"])
+        self.assertFalse(row["safeToClose"])
+
     def test_diagnostics_name_unsupported_token_2022_extensions(self):
         item, account = fixture()
         account["data"]["parsed"]["info"]["extensions"] = [
