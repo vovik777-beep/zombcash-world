@@ -213,6 +213,27 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LiveExecutionDisabled,"dex_mint_layout_unverified"):
             _validate_dex_mint_account(MINT,account(valid,SPL_TOKEN_PROGRAM_ID))
 
+    async def test_reverse_route_uses_expected_buy_output_not_slippage_floor(self):
+        key = Keypair()
+        quote = buy_quote()
+        reverse = AsyncMock()
+        with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "SNIPER_LIVE_BUY_ENABLED": "true"}), \\
+             patch("sniper_execution._get_dex_mint_decimals", new=AsyncMock(return_value=6)), \\
+             patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=quote)), \\
+             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \\
+             patch("sniper_execution._check_dex_reverse_quote", new=reverse), \\
+             patch("sniper_execution._sign_jupiter_transaction", side_effect=LiveExecutionError("stop_before_sign")):
+            with self.assertRaisesRegex(LiveExecutionError, "stop_before_sign"):
+                await execute_jupiter_local_trade(
+                    public_key=str(key.pubkey()), secret_key_base58=str(key),
+                    mint=MINT, side="buy", amount=0.02, max_slippage_bps=300,
+                    entry_reference_price_sol="0.00001",
+                )
+        reverse.assert_awaited_once_with(
+            mint=MINT, quoted_tokens_raw=2_000_000_000,
+            buy_lamports="20000000", max_slippage_bps=300,
+        )
+
     async def test_buy_aborts_before_signing_on_reverse_quote_failure(self):
         key=Keypair();q=buy_quote()
         with patch.dict(os.environ,{"SNIPER_LIVE_TRADING_ENABLED":"true","SNIPER_LIVE_BUY_ENABLED":"true"}), \
