@@ -2395,32 +2395,30 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         # Vampire regalia first, warrior looks second, occasional dark pin-up.
         # Stockings are optional and never the default.
         wardrobe_direction = random.choice([
-            "Vampire Empress — structured black velvet gothic corset gown, high collar, antique silver chains, dramatic sleeves and a long split cloak; no stockings",
-            "Crimson Countess — oxblood silk-and-lace evening gown, fitted waist, ornate waist chain, long gloves and a sweeping dark cape",
-            "Crypt Queen — midnight-purple velvet corset dress with black lace panels, antique bronze jewelry, high collar and dark flowing sleeves",
-            "Raven Duchess — black leather-and-velvet gothic bodice, sculpted shoulders, layered skirt panels, raven-feather mantle and silver ornaments",
-            "Plague Bride — distressed ivory-and-black gothic gown, dark lace veil, structured corset, antique jewelry and subtle undead detailing",
-            "Blood Moon Aristocrat — deep-jade velvet dress with a fitted corset, open cloak, ornate belt and dark gemstone necklace",
-            "Undead Sovereign — black satin corset top beneath a long distressed leather coat, fitted trousers, gloves and a dramatic high collar",
-            "Vampire Temptress — daring sheer black lace bodysuit with strategically placed opaque panels, open crimson silk robe, garter details and dark jewelry",
-            "Midnight Siren — translucent black mesh corset with a daring neckline, open sides, high slit and antique body chains over discreet opaque coverage",
-            "Gothic Boudoir — bold black lace lingerie-inspired set, satin garter details, stockings, long gloves and a loosely draped velvet robe",
-            "Velvet Succubus — provocative structured corset, translucent sleeves, open back, dramatic leg slit, ornamental chains and flowing dark-red cape; intimate areas concealed",
-            "After-Dark Countess — sheer lace-and-mesh gown over carefully placed opaque panels, plunging corset neckline, open back and thigh-high slit",
-            "Demon Queen — sculpted black armored-bra silhouette, sheer detached sleeves, high-cut armored hip panels, long gloves and a horned crown",
-            "Midnight Confession — satin corset and translucent robe, exposed shoulders and back, lace stockings and antique waist jewelry",
-            "Armored Elf Queen — sculpted silver-and-black armored bra, engraved shoulder guards, protective hip armor, pointed elven ear jewelry and battle cloak",
-            "Moonlit Warrior Elf — jade-and-bronze breastplate with an armored-bra silhouette, sheer detached sleeves, layered battle skirt and thigh guards",
-            "Viking Vampire — sculpted dark-steel protective chest armor, fur-edged leather mantle, engraved belt, layered battle skirt and thigh guards; wielding one axe",
-            "Raven Berserker — fitted black leather and protective chest armor, braided hair, fur accents and a heavy war hammer held in a stable ready stance",
-            "East-Asian/Norse Spear Warrior — jade-lacquered armor, bronze lamellar panels, silk cords and bracers; holding a long spear in a forward diagonal guard",
-            "Katana Huntress — ornate black-and-jade armor, engraved arm guards, protective hip armor and fitted boots; controlled katana-ready stance",
-            "Undead Shieldmaiden — antique-steel chest armor, leather skirt panels, raven motifs and fur shoulder trim; holding a single short blade in a guarded pose",
-            "Dark Pin-Up — black floral-lace bra and matching high-waisted bottoms with secure opaque lining, open silk robe; stockings optional",
-            "Sheer Countess — semi-transparent black lace gown over a carefully placed opaque corset and briefs, long slit skirt and antique jewelry",
-            "Crimson Temptress — translucent burgundy chiffon robe over a structured lingerie-inspired corset with secure coverage, ornate waist chain and high boots",
-            "Gothic Night — deep-burgundy satin corset top with opaque black lace panels, long gloves, dramatic skirt slit and antique jewelry",
-            "Vampire Lounge — elegant black silk wrap dress with a plunging but fully covered neckline, open back detail, dark lace accents and a long robe"
+            "Dark Pin-Up — black floral-lace lingerie-inspired set with secure opaque lining, open silk robe, garter details and antique waist jewelry",
+            "Sheer Countess — semi-transparent black lace gown over strategically placed opaque panels, plunging corset neckline and open back",
+            "Crimson Temptress — translucent burgundy chiffon robe over a structured corset with secure coverage, ornate waist chain and high slit",
+            "Velvet Succubus — provocative structured corset, translucent sleeves, open back, dramatic leg slit and flowing dark-red cape; intimate areas concealed",
+            "Midnight Siren — translucent black mesh corset with daring neckline, open sides and body chains over discreet opaque coverage",
+            "Gothic Boudoir — bold black lace lingerie-inspired set, satin garter details, stockings, long gloves and loosely draped velvet robe",
+            "Vampire Temptress — sheer black lace bodysuit with strategically placed opaque panels, open crimson silk robe and dark jewelry",
+            "After-Dark Countess — sheer lace-and-mesh gown over carefully placed opaque panels, open back and thigh-high slit",
+            "Midnight Confession — satin corset, translucent robe, exposed shoulders and back, lace stockings and antique waist jewelry",
+            "Gothic Night — deep-burgundy satin corset with opaque black lace panels, long gloves and dramatic skirt slit",
+            "Lace Widow — delicate black lace corset and matching lined briefs beneath a loosely draped silk dressing gown",
+            "Moonlit Boudoir — sheer embroidered robe over a fully covered satin corset and briefs, open shoulders and back",
+            "Crimson Widow — oxblood satin corset, translucent detached sleeves, ornate waist chain and high-slit silk skirt",
+            "Black Orchid — lace bodysuit with secure opaque panels, long sheer gloves, thigh jewelry and an open velvet cloak",
+            "Velvet Confession — fitted black corset, sheer lace overdress, exposed back and a long dramatic train",
+            "Succubus Court — sculpted corset with translucent mesh panels, ornamental chains, open crimson cape and horned crown",
+            "Vampire Lounge — satin wrap robe worn open over a daring but securely lined corset set, bare shoulders and antique jewelry",
+            "Gothic Temptress — semi-sheer lace gown over strategic opaque coverage, deep neckline, high slit and long gloves",
+            "Armored Elf Queen — sculpted silver-and-black protective chest armor with an armored-bra silhouette, engraved shoulder guards and battle cloak",
+            "Demon Queen — sculpted black armored-bra silhouette, sheer detached sleeves, protective hip panels, long gloves and horned crown",
+            "Viking Vampire — sculpted dark-steel protective chest armor, fur-edged leather mantle and layered battle skirt; one axe",
+            "Moonlit Warrior Elf — jade-and-bronze breastplate with armored-bra silhouette, sheer detached sleeves and thigh guards",
+            "Vampire Empress — structured black velvet corset gown, high collar, antique silver chains and long split cloak",
+            "Crimson Countess — oxblood silk-and-lace gown, fitted waist, ornate waist chain, long gloves and sweeping dark cape"
         ])
 
     if style_mode == "HEROINE":
@@ -2440,18 +2438,33 @@ async def _generate_zombiecash_image_unlocked(style_mode="HORROR"):
         ])
     elif style_mode == "HORROR":
         composition = random.choice([
-            "extreme close-up creature reveal with a second horror detail reflected in glass behind it",
-            "wide establishing shot of an abandoned outbreak site, tiny human silhouette dwarfed by the environment",
-            "overhead surveillance-camera angle showing a disturbing pattern of bodies and one figure out of place",
-            "claustrophobic first-person flashlight view into a sealed room",
-            "symmetrical centered composition in a long institutional corridor with one impossible detail at the far end",
-            "low-angle shot looking up from floor level at a towering mutated infected",
-            "forensic evidence-style close shot of a contaminated object with the infected threat softly visible behind",
-            "silhouette framed by a doorway, backlit by a failing emergency lamp",
-            "reflection shot in a cracked mirror where the reflected threat does not match the room",
-            "long-lens view through rain-streaked glass, compressed layers of abandoned vehicles and distant infected",
-            "macro practical-effects portrait focused on decayed skin, cloudy eye and torn creature prosthetics",
-            "wide anamorphic cinema frame with oppressive negative space and a single infected figure",
+            "low-angle ritual-circle composition with the supernatural entity towering over the camera",
+            "haunted mirror reflection where the reflected spirit appears in a different pose from the real room",
+            "wide cathedral or crypt establishing shot with a tiny coven dwarfed by an enormous shadow",
+            "intimate practical-effects close-up of a vampire face, elegant fangs and unnatural eyes in sharp focus",
+            "overhead occult diagram composition with candles, relics and a shadow breaking the ritual geometry",
+            "doorway silhouette backlit by moonlight, with an impossible second shadow on the wall",
+            "long-lens view through rain-streaked stained glass, a witch or demon queen visible beyond the altar",
+            "symmetrical throne-room composition with a supernatural ruler centered beneath a broken halo",
+            "canted cinematic frame as a cursed object levitates and the room bends around it",
+            "foreground ritual object in sharp focus with a ghostly figure appearing in the background reflection",
+            "wide forest composition with a coven in the foreground and an antlered entity emerging between trees",
+            "close-medium portrait of an adult sorceress reacting to a possession beginning in her own reflection"
+        ])
+    elif style_mode == "PHOTO_PINUP":
+        composition = random.choice([
+            "luxury gothic boudoir editorial, adult heroine reclining on a velvet chaise, face visible and full silhouette naturally framed",
+            "three-quarter portrait with confident direct gaze, open silk robe and detailed lace/corset textures",
+            "full-length pin-up editorial beneath candlelit arches, dramatic slit gown and elegant relaxed posture",
+            "seated dark-romance portrait with translucent robe draped over secure coverage, antique mirrors behind her",
+            "medium shot emphasizing expressive face, fangs, neckline, shoulders and layered sheer fabrics",
+            "low-angle vampire-queen portrait from throne level, powerful silhouette and flowing open cloak",
+            "side-lit editorial pose beside a moonlit window, open back and waist details visible without rear-view framing",
+            "elegant reclining composition with one arm and flowing silk providing deliberate non-explicit strategic coverage",
+            "three-quarter standing pose with one hand at the waist, the other holding a black rose, natural anatomy",
+            "cinematic portrait framed by velvet curtains, lace, jewelry and soft smoke, face and costume sharply readable",
+            "full-length fantasy pin-up with sculpted protective armor, confident guarded stance and practical weapon grip",
+            "intimate 85mm portrait of a seductive adult vampire aristocrat, natural skin texture and supernatural eyes"
         ])
     else:
         composition = random.choice([
@@ -3522,7 +3535,7 @@ async def _auto_post_job_once(context):
         else:
             caption_instruction = (
                 "Write a short, unsettling horror caption tied to the most disturbing concrete detail in the exact scene. "
-                "Rotate formats: classified outbreak incident, survivor's last transmission, forensic note, quarantine warning, "
+                "Rotate formats: forbidden ritual report, witch-coven incident file, vampire sighting, succubus encounter, cursed-object warning, "
                 "demon-queen dossier, haunted-mirror transcript, possession warning, necromancer field note or a brutal dark-humor observation. Make it vivid, specific and memorable; imply a story beyond the frame. "
                 "Avoid generic horror clichés and vague 'the dead are rising' language. One or two short sentences."
             )
