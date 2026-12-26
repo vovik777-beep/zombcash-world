@@ -29,6 +29,7 @@ class LiveEntryRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS = 20", ENGINE)
 
     def test_boost_listing_freshness_uses_both_discovery_and_liquidity_times(self):
+        self.assertIn("c.liquidity_observed_at, c.source_keys", MIGRATION)
         self.assertIn("least(c.last_seen_at, c.liquidity_observed_at)", MIGRATION)
         self.assertIn("THEN dcc.last_seen_at ELSE m.entry_at END", MIGRATION)
         self.assertIn("170 if is_boost_listing else", ENGINE)
