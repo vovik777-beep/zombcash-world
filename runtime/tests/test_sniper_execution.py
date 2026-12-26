@@ -1485,7 +1485,7 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         active = 0
         maximum = 0
 
-        async def fake_rpc(method, params):
+        async def fake_rpc(method, params, *, pre_launch=False):
             nonlocal active, maximum
             active += 1
             maximum = max(maximum, active)
@@ -1539,7 +1539,7 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_pre_launch_rpc_total_timeout_is_bounded(self):
         import sniper_execution as execution
 
-        async def slow_rpc(method, params):
+        async def slow_rpc(method, params, *, pre_launch=False):
             await asyncio.sleep(0.1)
             return True
 
@@ -1547,3 +1547,22 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
              patch.object(execution, "PRE_LAUNCH_RPC_CALL_TIMEOUT_SECONDS", 0.001):
             with self.assertRaisesRegex(execution.LiveExecutionError, "pre_launch_rpc_timeout"):
                 await execution._solana_rpc_call("getAccountInfo", ["slow"], pre_launch=True)
+
+    async def test_pre_launch_provider_cooldown_does_not_mutate_shared_sell_buy_cooldown(self):
+        import sniper_execution as execution
+        providers = [("https://publicnode.invalid", {}, "publicnode")]
+        response = AsyncMock(return_value=(
+            429, {"jsonrpc": "2.0", "error": {"code": -32005, "message": "rate limit"}}, "60"
+        ))
+        with patch.object(execution, "_rpc_providers", return_value=providers), \
+             patch.object(execution, "_rpc_response_once", response), \
+             patch.object(execution, "ClientSession") as factory, \
+             patch.object(execution, "_cooldown_provider") as shared_cooldown, \
+             patch.object(execution, "_cooldown_pre_launch_provider") as pre_launch_cooldown:
+            context = factory.return_value
+            context.__aenter__ = AsyncMock(return_value=MagicMock())
+            context.__aexit__ = AsyncMock(return_value=False)
+            with self.assertRaisesRegex(execution.LiveExecutionError, "solana_rpc_request_inconclusive"):
+                await execution._solana_rpc_call("getAccountInfo", ["curve"], pre_launch=True)
+        shared_cooldown.assert_not_called()
+        pre_launch_cooldown.assert_called_once_with("publicnode", 429, response.await_args.args[3] if False else None, "60")
