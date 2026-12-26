@@ -2692,8 +2692,20 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     if path == "rpc/sniper_signal_capture_config" and response.status == 404:
                         # The staged worker can run against a pre-migration schema.
                         raise RuntimeError("signal_capture_rpc_missing")
-                    log.warning("Supabase request rejected: method=%s path=%s HTTP=%s",
-                                method, path.split("?", 1)[0], response.status)
+                    try:
+                        error_body = json.loads(raw)
+                    except (ValueError, TypeError):
+                        error_body = None
+                    error_code = error_body.get("code") if isinstance(error_body, dict) else None
+                    if (
+                        not isinstance(error_code, str)
+                        or not error_code.isascii()
+                        or not error_code.isalnum()
+                        or len(error_code) > 8
+                    ):
+                        error_code = "unknown"
+                    log.warning("Supabase request rejected: method=%s path=%s HTTP=%s code=%s",
+                                method, path.split("?", 1)[0], response.status, error_code)
                     if path == "rpc/sniper_first_launch_event_candidates" and response.status >= 500:
                         try:
                             error_body = json.loads(raw)
