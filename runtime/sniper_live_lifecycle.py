@@ -1446,11 +1446,16 @@ async def submit_live_order(
         executor_started = time.monotonic()
         if pre_launch_entry:
             increment("buy_executor_calls")
+        elif side == "sell":
+            increment("sell_executor_calls")
         try:
             result = await executor(**executor_kwargs)
         finally:
+            executor_ms = (time.monotonic() - executor_started) * 1000
             if pre_launch_entry:
-                observe_ms("buy_executor", (time.monotonic() - executor_started) * 1000)
+                observe_ms("buy_executor", executor_ms)
+            elif side == "sell":
+                observe_ms("sell_executor", executor_ms)
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
         log.warning(
