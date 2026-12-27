@@ -120,7 +120,7 @@ class PreLaunchEntryTests(unittest.TestCase):
                 if gate.snapshot()["queued"] == 3:
                     break
                 await asyncio.sleep(0.002)
-            self.assertEqual(gate.snapshot()["waiting"], 3)
+            self.assertEqual(gate.snapshot()["queued"], 3)
             release_background.set()
             await asyncio.gather(background_task, buy_task, sell_task, emergency_task)
             self.assertEqual(order, ["background", "emergency", "sell", "buy"])
