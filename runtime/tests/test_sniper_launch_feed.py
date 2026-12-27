@@ -633,6 +633,18 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue.qsize(), 256)
         self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 244)
 
+    async def test_burst_500_events_drops_duplicate_signatures_before_queueing(self):
+        queue = asyncio.Queue(maxsize=256)
+        state = {}
+        accepted = 0
+        for index in range(250):
+            launch = {"mint": MINT, "signature": f"duplicate-burst-{index}"}
+            accepted += int(_enqueue_pre_launch_free_feed(queue, launch, "pumpdev", state))
+            accepted += int(_enqueue_pre_launch_free_feed(queue, launch, "pumpdev", state))
+        self.assertEqual(accepted, 250)
+        self.assertEqual(queue.qsize(), 250)
+        self.assertEqual(state["preLaunchFreeFeedDuplicates"], 250)
+
     async def test_free_feed_dedup_cache_is_hard_bounded_under_drained_burst(self):
         queue = asyncio.Queue(maxsize=1)
         state = {}
