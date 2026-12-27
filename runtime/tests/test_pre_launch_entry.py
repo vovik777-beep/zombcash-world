@@ -82,10 +82,6 @@ class PreLaunchEntryTests(unittest.TestCase):
             self.assertEqual(background_priority, "background")
 
         asyncio.run(run())
-        after = metrics_snapshot()
-        self.assertEqual(after["counters"].get("db_timeouts", 0) - before["counters"].get("db_timeouts", 0), 1)
-        self.assertEqual(after["counters"].get("db_success", 0) - before["counters"].get("db_success", 0), 1)
-        self.assertGreaterEqual(after["latency_ms"]["db_request"]["count"], 2)
 
     def test_pre_launch_supabase_gate_does_not_block_sell_request(self):
         async def run():
@@ -133,6 +129,10 @@ class PreLaunchEntryTests(unittest.TestCase):
             self.assertEqual(calls, 2)
 
         asyncio.run(run())
+        after = metrics_snapshot()
+        self.assertEqual(after["counters"].get("db_timeouts", 0) - before["counters"].get("db_timeouts", 0), 1)
+        self.assertEqual(after["counters"].get("db_success", 0) - before["counters"].get("db_success", 0), 1)
+        self.assertGreaterEqual(after["latency_ms"]["db_request"]["count"], 2)
 
     def test_supabase_adapter_fails_fast_when_pre_launch_slot_is_busy(self):
         from unittest.mock import patch
