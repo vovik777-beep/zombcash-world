@@ -1579,6 +1579,31 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cooldown_args[2]["error"]["message"], "rate limit")
         self.assertEqual(cooldown_args[3], "60")
 
+    async def test_pre_launch_rpc_recovers_after_provider_cooldown_expires(self):
+        import time
+        import sniper_execution as execution
+
+        result_payload = {"context": {"slot": 123}, "value": {"lamports": 456}}
+        response = AsyncMock(side_effect=[
+            (200, {"jsonrpc": "2.0", "result": result_payload}, None),
+            (200, {"jsonrpc": "2.0", "result": result_payload}, None),
+        ])
+        providers = [
+            ("https://rpc-a.invalid", {}, "rpc-a"),
+            ("https://rpc-b.invalid", {}, "rpc-b"),
+        ]
+        expired = time.monotonic() - 1.0
+        with patch.object(execution, "_rpc_providers", return_value=providers), \
+             patch.object(execution, "_rpc_response_once", response), \
+             patch.object(execution, "ClientSession") as factory, \
+             patch.dict(execution._PRE_LAUNCH_PROVIDER_COOLDOWN_UNTIL, {"rpc-a": expired, "rpc-b": expired}, clear=True):
+            context = factory.return_value
+            context.__aenter__ = AsyncMock(return_value=MagicMock())
+            context.__aexit__ = AsyncMock(return_value=False)
+            result = await execution._solana_rpc_call("getAccountInfo", ["curve"], pre_launch=True)
+        self.assertEqual(result, result_payload)
+        self.assertEqual(response.await_count, 2)
+
     async def test_pre_launch_wallet_balance_uses_isolated_rpc_budget(self):
         import sniper_execution as execution
         with patch.object(
