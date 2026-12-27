@@ -6,6 +6,8 @@ import contextvars
 import heapq
 import itertools
 import time
+
+from pre_launch_metrics import increment, observe_ms
 from contextlib import asynccontextmanager
 
 _PRIORITY = {"emergency_sell": 0, "sell": 1, "buy_top": 2, "buy": 3, "buy_low": 4, "background": 5}
@@ -51,6 +53,9 @@ class PriorityRequestGate:
         self.wait_count += 1
         self.total_wait_ms += waited_ms
         self.max_wait_ms = max(self.max_wait_ms, waited_ms)
+        observe_ms("supabase_priority_wait", waited_ms)
+        observe_ms(f"supabase_priority_wait_{priority}", waited_ms)
+        increment(f"supabase_priority_acquires_{priority}")
         return waited_ms
 
     async def release(self) -> None:

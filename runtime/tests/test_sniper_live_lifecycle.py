@@ -977,6 +977,194 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "first_launch_event_stale_before_broadcast")
         self.assertNotIn("rpc/sniper_live_order_wallet_secret", paths)
 
+    async def test_pre_launch_vertical_guard_runs_after_broadcast_claim_and_blocks_buy(self):
+        request, calls = self.make_supabase()
+        async def pre_launch_request(method, path, payload=None):
+            if path == "rpc/sniper_live_pre_launch_order_prepare":
+                calls.append((path, payload or {}))
+                return {
+                    "orderId": "22222222-2222-4222-8222-222222222222",
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "status": "prepared",
+                }
+            return await request(method, path, payload)
+
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
+            return {
+                "address": "curve-address",
+                "complete": False,
+                "quote_mint": "So11111111111111111111111111111111111111112",
+                "real_token_reserves": 1_000_000_000,
+                "real_quote_reserves": 1_000_000_000,
+            }
+
+        async def vertical_guard():
+            calls.append(("pre_launch_vertical_guard", {}))
+            return "defer_buy"
+
+        async def executor(**kwargs):
+            raise AssertionError("VerticalGuard-deferred Pre-Launch BUY must not reach executor")
+
+        with patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state), \
+             patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1,
+                client_order_id=ORDER_ID,
+                mint=MINT,
+                side="buy",
+                amount=0.01,
+                supabase_request=pre_launch_request,
+                executor=executor,
+                balance_checker=self.balance_ok,
+                pool="pump",
+                source_attribution={"strategy": "pre_launch_entry", "event_source": "pumpdev"},
+                pre_launch_entry=True,
+                pre_launch_received_at_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
+                pre_launch_vertical_guard=vertical_guard,
+            )
+
+        paths = [path for path, _ in calls]
+        broadcasting_index = next(i for i, (path, payload) in enumerate(calls)
+                                   if path == "rpc/sniper_live_order_transition"
+                                   and payload.get("p_status") == "broadcasting")
+        guard_index = paths.index("pre_launch_vertical_guard")
+        failed_index = next(i for i, (path, payload) in enumerate(calls)
+                            if path == "rpc/sniper_live_order_transition"
+                            and payload.get("p_status") == "failed")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "pre_launch_vertical_guard_defer_buy")
+        self.assertLess(broadcasting_index, guard_index)
+        self.assertLess(guard_index, failed_index)
+
+    async def test_pre_launch_stale_after_vertical_guard_never_reaches_executor(self):
+        request, calls = self.make_supabase()
+        async def pre_launch_request(method, path, payload=None):
+            if path == "rpc/sniper_live_pre_launch_order_prepare":
+                calls.append((path, payload or {}))
+                return {
+                    "orderId": "22222222-2222-4222-8222-222222222222",
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "status": "prepared",
+                }
+            return await request(method, path, payload)
+
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
+            return {
+                "address": "curve-address",
+                "complete": False,
+                "quote_mint": "So11111111111111111111111111111111111111112",
+                "real_token_reserves": 1_000_000_000,
+                "real_quote_reserves": 1_000_000_000,
+            }
+
+        async def vertical_guard():
+            calls.append(("pre_launch_vertical_guard", {}))
+            return "allow"
+
+        async def executor(**kwargs):
+            raise AssertionError("Expired Pre-Launch event must not reach executor")
+
+        with patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state), \
+             patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.pre_launch_event_is_fresh", side_effect=[True, True, False]):
+            result = await submit_live_order(
+                telegram_id=1,
+                client_order_id=ORDER_ID,
+                mint=MINT,
+                side="buy",
+                amount=0.01,
+                supabase_request=pre_launch_request,
+                executor=executor,
+                balance_checker=self.balance_ok,
+                pool="pump",
+                source_attribution={"strategy": "pre_launch_entry", "event_source": "pumpdev"},
+                pre_launch_entry=True,
+                pre_launch_received_at_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
+                pre_launch_vertical_guard=vertical_guard,
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "pre_launch_event_stale_before_broadcast")
+        self.assertIn(("pre_launch_vertical_guard", {}), calls)
+        self.assertIn("rpc/sniper_live_order_wallet_secret", [path for path, _ in calls])
+        self.assertTrue(any(path == "rpc/sniper_live_order_transition" and payload.get("p_status") == "failed" for path, payload in calls))
+
+    async def test_pre_launch_passes_final_guard_and_receipt_time_to_canonical_executor(self):
+        request, calls = self.make_supabase()
+        async def pre_launch_request(method, path, payload=None):
+            if path == "rpc/sniper_live_pre_launch_order_prepare":
+                calls.append((path, payload or {}))
+                return {
+                    "orderId": "22222222-2222-4222-8222-222222222222",
+                    "walletId": "33333333-3333-4333-8333-333333333333",
+                    "status": "prepared",
+                }
+            return await request(method, path, payload)
+
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
+            return {
+                "address": "curve-address",
+                "complete": False,
+                "quote_mint": "So11111111111111111111111111111111111111112",
+                "real_token_reserves": 1_000_000_000,
+                "real_quote_reserves": 1_000_000_000,
+            }
+
+        async def vertical_guard():
+            return "allow"
+
+        received_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        executor = AsyncMock(return_value={
+            "status": "confirmed",
+            "signature": "1" * 88,
+            "executionRoute": "pumpportal",
+        })
+        with patch("sniper_live_lifecycle._get_pump_curve_state", new=curve_state), \
+             patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.execute_pumpportal_local_trade", executor):
+            result = await submit_live_order(
+                telegram_id=1,
+                client_order_id=ORDER_ID,
+                mint=MINT,
+                side="buy",
+                amount=0.01,
+                supabase_request=pre_launch_request,
+                executor=executor,
+                balance_checker=self.balance_ok,
+                pool="pump",
+                source_attribution={"strategy": "pre_launch_entry", "event_source": "pumpdev"},
+                pre_launch_entry=True,
+                pre_launch_received_at_ms=received_at_ms,
+                pre_launch_vertical_guard=vertical_guard,
+            )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertTrue(executor.await_args.kwargs["pre_launch"])
+        self.assertEqual(executor.await_args.kwargs["pre_launch_received_at_ms"], received_at_ms)
+        self.assertIs(executor.await_args.kwargs["pre_launch_guard"], vertical_guard)
+
+    async def test_pre_launch_requires_vertical_guard_before_order_prepare(self):
+        request, calls = self.make_supabase()
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            with self.assertRaises(LiveExecutionDisabled):
+                await submit_live_order(
+                    telegram_id=1,
+                    client_order_id=ORDER_ID,
+                    mint=MINT,
+                    side="buy",
+                    amount=0.01,
+                    supabase_request=request,
+                    balance_checker=self.balance_ok,
+                    pool="pump",
+                    pre_launch_entry=True,
+                    pre_launch_received_at_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
+                )
+        self.assertEqual(calls, [])
+
     async def test_buy_source_attribution_failure_stops_before_wallet_access(self):
         request, calls = self.make_supabase()
         async def failing_request(method, path, payload=None):
@@ -1209,7 +1397,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "enabled": True, "mode": "live", "live_armed": True,
             "exclude_mayhem": True, "max_slippage_bps": 300,
         })
-        async def curve_state(mint, force_refresh=False):
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
             self.assertEqual(mint, MINT)
             self.assertTrue(force_refresh)
             return {
@@ -1233,7 +1421,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "enabled": True, "mode": "live", "live_armed": True,
             "exclude_mayhem": True, "max_slippage_bps": 300,
         })
-        async def curve_state(mint, force_refresh=False):
+        async def curve_state(mint, force_refresh=False, pre_launch=False):
             return None
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
              patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \

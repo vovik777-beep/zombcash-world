@@ -2,6 +2,7 @@ import asyncio
 import unittest
 
 from supabase_priority import PriorityRequestGate, priority_context
+from pre_launch_metrics import snapshot as metrics_snapshot
 
 
 class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
@@ -69,6 +70,28 @@ class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
         async with gate.slot("buy"):
             self.assertEqual(gate.snapshot()["active"], 1)
         self.assertEqual(gate.snapshot()["active"], 0)
+
+    async def test_priority_wait_metrics_are_recorded_by_lane(self):
+        before = metrics_snapshot()
+        gate = PriorityRequestGate(1)
+        async with gate.slot("sell"):
+            pass
+        async with gate.slot("emergency_sell"):
+            pass
+        after = metrics_snapshot()
+        self.assertEqual(
+            after["counters"].get("supabase_priority_acquires_sell", 0)
+            - before["counters"].get("supabase_priority_acquires_sell", 0),
+            1,
+        )
+        self.assertEqual(
+            after["counters"].get("supabase_priority_acquires_emergency_sell", 0)
+            - before["counters"].get("supabase_priority_acquires_emergency_sell", 0),
+            1,
+        )
+        self.assertGreaterEqual(
+            after["latency_ms"]["supabase_priority_wait_sell"]["count"], 1
+        )
 
     async def test_priority_context_is_inherited_by_gate_acquire(self):
         gate = PriorityRequestGate(1)

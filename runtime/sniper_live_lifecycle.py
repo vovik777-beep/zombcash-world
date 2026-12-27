@@ -17,6 +17,8 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
+from pre_launch_metrics import increment, observe_ms
+
 from sniper_execution import (
     LiveExecutionDisabled,
     LiveExecutionError,
@@ -37,6 +39,7 @@ from sniper_execution import (
 )
 from sniper_live_transaction import extract_live_fill
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
+from pre_launch_entry import pre_launch_event_is_fresh
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
 
@@ -925,6 +928,8 @@ async def submit_live_order(
     lp_first_status: str | None = None,
     source_attribution: dict | None = None,
     pre_launch_entry: bool = False,
+    pre_launch_received_at_ms: int | None = None,
+    pre_launch_vertical_guard: Callable[[], Awaitable[str]] | None = None,
     exit_reason: str | None = None,
 ) -> dict:
     """Prepare, lock, sign, broadcast and record one idempotent Live order.
@@ -947,6 +952,11 @@ async def submit_live_order(
         raise ValueError("invalid_trade_side")
     if side == "buy" and not live_buy_enabled():
         raise LiveExecutionDisabled("live_buys_temporarily_disabled")
+    if pre_launch_entry:
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            raise LiveExecutionDisabled("pre_launch_event_stale_before_order_prepare")
+        if not callable(pre_launch_vertical_guard):
+            raise LiveExecutionDisabled("pre_launch_vertical_guard_unavailable")
     if side == "buy" and pool not in {"auto", "pump", "jupiter", "boost_listing", "zombcash_direct"}:
         raise LiveExecutionDisabled("live_buy_route_not_verified")
     try:
@@ -992,7 +1002,7 @@ async def submit_live_order(
         settings, curve_state = await asyncio.gather(
             supabase_request("POST", "rpc/sniper_user_settings_get",
                              payload={"p_telegram_id": telegram_id}),
-            _get_pump_curve_state(mint, force_refresh=True),
+            _get_pump_curve_state(mint, force_refresh=True, pre_launch=True),
         )
     elif side == "buy" and zombcash_direct_buy:
         settings = await supabase_request(
@@ -1275,7 +1285,10 @@ async def submit_live_order(
         required_sol = execution_fee + 0.0001
 
     try:
-        balance_lamports = await balance_checker(str(wallet["publicKey"]))
+        if pre_launch_entry and balance_checker is get_wallet_sol_balance_lamports:
+            balance_lamports = await balance_checker(str(wallet["publicKey"]), pre_launch=True)
+        else:
+            balance_lamports = await balance_checker(str(wallet["publicKey"]))
         required_lamports = math.ceil(required_sol * 1_000_000_000)
         if not isinstance(balance_lamports, int) or isinstance(balance_lamports, bool) or balance_lamports < required_lamports:
             return await _fail_prepared_order_result(supabase_request, order_id, "insufficient_wallet_sol_balance")
@@ -1374,20 +1387,75 @@ async def submit_live_order(
         secret = None
         return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
 
+    if side == "buy" and pre_launch_entry:
+        async def _reject_pre_launch_broadcast(error_code: str) -> dict:
+            try:
+                await _transition(supabase_request, order_id, "failed", error_code=error_code)
+            except Exception:
+                return {
+                    "orderId": order_id,
+                    "status": "unknown",
+                    "errorCode": "pre_launch_broadcast_rejection_transition_failed",
+                }
+            return {"orderId": order_id, "status": "failed", "errorCode": error_code}
+
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            secret = None
+            return await _reject_pre_launch_broadcast("pre_launch_event_stale_before_broadcast")
+        try:
+            vertical_action = await pre_launch_vertical_guard()
+        except Exception as exc:
+            secret = None
+            log.warning(
+                "[Sniper][PreLaunch] last-mile VerticalGuard unavailable mint=%s error=%s",
+                mint[:64], type(exc).__name__,
+            )
+            return await _reject_pre_launch_broadcast("pre_launch_vertical_guard_unavailable")
+        if vertical_action != "allow":
+            secret = None
+            action = str(vertical_action or "unknown").strip().lower()
+            if action not in {"defer_buy", "emergency_exit"}:
+                action = "unavailable"
+            return await _reject_pre_launch_broadcast(f"pre_launch_vertical_guard_{action}")
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            secret = None
+            return await _reject_pre_launch_broadcast("pre_launch_event_stale_before_broadcast")
+
     requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
     try:
-        result = await executor(
-            public_key=str(wallet["publicKey"]),
-            secret_key_base58=secret,
-            mint=mint,
-            side=side,
-            amount=numeric_amount,
-            max_slippage_bps=max_slippage_bps,
-            priority_fee_sol=float(execution_fee),
-            pool=requested_execution_pool,
-            **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
-            **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy) else {}),
-        )
+        executor_kwargs = {
+            "public_key": str(wallet["publicKey"]),
+            "secret_key_base58": secret,
+            "mint": mint,
+            "side": side,
+            "amount": numeric_amount,
+            "max_slippage_bps": max_slippage_bps,
+            "priority_fee_sol": float(execution_fee),
+            "pool": requested_execution_pool,
+        }
+        if dex_buy:
+            executor_kwargs["entry_reference_price_sol"] = entry_reference_price_sol
+        if boost_listing_buy or zombcash_direct_buy:
+            executor_kwargs["require_reference_price"] = False
+        if pre_launch_entry and executor is execute_pumpportal_local_trade:
+            executor_kwargs.update({
+                "pre_launch": True,
+                "pre_launch_received_at_ms": pre_launch_received_at_ms,
+                "pre_launch_guard": pre_launch_vertical_guard,
+            })
+        executor_started = time.monotonic()
+        if pre_launch_entry:
+            increment("buy_executor_calls")
+        elif side == "sell":
+            increment("sell_executor_calls")
+        try:
+            result = await executor(**executor_kwargs)
+        finally:
+            executor_ms = (time.monotonic() - executor_started) * 1000
+            if pre_launch_entry:
+                observe_ms("buy_executor", executor_ms)
+            elif side == "sell":
+                observe_ms("sell_executor", executor_ms)
     except LiveExecutionDisabled as exc:
         code = str(exc)[:100] or "live_execution_disabled"
         log.warning(
