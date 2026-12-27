@@ -2313,6 +2313,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     "lpGuard": LP_GUARD.snapshot(),
                     "lpDexSkipped": FEED_STATE.get("lpDexSkipped"),
                     "liveEntryLastError": FEED_STATE.get("liveEntryLastError"),
+                    "preLaunchMetrics": FEED_STATE.get("preLaunchMetrics", {}),
                     "liveExitStatus": FEED_STATE.get("liveExitStatus"),
                     "liveExitLastAt": FEED_STATE.get("liveExitLastAt"),
                     "liveExitLastSweep": FEED_STATE.get("liveExitLastSweep"),
