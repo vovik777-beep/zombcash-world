@@ -3091,6 +3091,18 @@ async def execute_pumpportal_local_trade(
     pre_launch_guard=None,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
+    if pre_launch:
+        # Pre-Launch is strictly PumpPortal-only. Validate before any route
+        # dispatch so a malformed caller cannot escape the isolated BUY guard
+        # through the Jupiter branch below.
+        if side != "buy":
+            raise LiveExecutionDisabled("pre_launch_buy_only")
+        if pool not in {"auto", "pump"}:
+            raise LiveExecutionDisabled("pre_launch_buy_route_not_verified")
+        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
+            raise LiveExecutionError("pre_launch_event_stale_before_executor")
+        if not callable(pre_launch_guard):
+            raise LiveExecutionError("pre_launch_vertical_guard_unavailable")
     if side == "buy" and pool in {"jupiter", "zombcash_direct"}:
         # Jupiter is the primary BUY route for non-First-Launch strategies and
         # the direct ZOMBCASH cycle. PumpPortal is a fallback ONLY when Jupiter
@@ -3117,13 +3129,6 @@ async def execute_pumpportal_local_trade(
                 mint, code,
             )
             pool = "auto" if direct_zombcash else "pump"
-    if pre_launch:
-        if side != "buy":
-            raise LiveExecutionDisabled("pre_launch_buy_only")
-        if not pre_launch_event_is_fresh(pre_launch_received_at_ms):
-            raise LiveExecutionError("pre_launch_event_stale_before_executor")
-        if not callable(pre_launch_guard):
-            raise LiveExecutionError("pre_launch_vertical_guard_unavailable")
     if side == "buy":
         if pool == "zombcash_direct":
             raise LiveExecutionDisabled("live_buy_route_not_verified")
@@ -3492,7 +3497,7 @@ async def execute_pumpportal_local_trade(
         # status reads even though sendTransaction had returned a signature.
         for attempt in range(4):
             try:
-                status = await fetch_signature_status(signature)
+                status = await fetch_signature_status(signature, pre_launch=pre_launch)
                 classification = classify_signature_status(status)
                 if classification == "failed":
                     log.info(
