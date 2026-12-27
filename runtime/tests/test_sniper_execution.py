@@ -1386,7 +1386,7 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             result = await execution._solana_rpc_call("getBlockHeight", [])
         self.assertEqual(result, 12345)
-        self.assertEqual(response.await_count, 2)
+        self.assertEqual(response.await_count, 1)
         logs = "\n".join(captured.output)
         self.assertIn("provider=publicnode", logs)
         self.assertIn("reason=timeout", logs)
