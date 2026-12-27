@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from pre_launch_entry import build_source_attribution, parse_pre_launch_create, pre_launch_event_is_fresh, pre_launch_supabase_request
+from pre_launch_metrics import increment, observe_ms, set_gauge
 from sniper_execution import fetch_confirmed_transaction, fetch_signature_status, _get_pump_curve_state
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
