@@ -23,6 +23,7 @@ from sniper_execution import (
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 from pre_launch_entry import pre_launch_event_is_fresh, pre_launch_supabase_request
+from pre_launch_metrics import increment, observe_ms, set_gauge
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
