@@ -83,6 +83,50 @@ class PreLaunchEntryTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_global_sell_priorities_remain_ahead_of_pre_launch_buy(self):
+        async def run():
+            from supabase_priority import PriorityRequestGate, _current_priority
+
+            gate = PriorityRequestGate(1)
+            background_entered = asyncio.Event()
+            release_background = asyncio.Event()
+            order = []
+
+            async def base_request(method, path, payload=None):
+                async with gate.acquire():
+                    order.append(path)
+                    if path == "background":
+                        background_entered.set()
+                        await release_background.wait()
+                    return path
+
+            background = pre_launch_supabase_request(base_request, priority="background")
+            buy = pre_launch_supabase_request(base_request, priority="buy")
+
+            async def prioritized(path, priority):
+                token = _current_priority.set(priority)
+                try:
+                    return await base_request("POST", path)
+                finally:
+                    _current_priority.reset(token)
+
+            background_task = asyncio.create_task(background("POST", "background"))
+            await asyncio.wait_for(background_entered.wait(), 0.1)
+            buy_task = asyncio.create_task(buy("POST", "buy"))
+            sell_task = asyncio.create_task(prioritized("sell", "sell"))
+            emergency_task = asyncio.create_task(prioritized("emergency", "emergency_sell"))
+
+            for _ in range(50):
+                if gate.snapshot()["waiting"] == 3:
+                    break
+                await asyncio.sleep(0.002)
+            self.assertEqual(gate.snapshot()["waiting"], 3)
+            release_background.set()
+            await asyncio.gather(background_task, buy_task, sell_task, emergency_task)
+            self.assertEqual(order, ["background", "emergency", "sell", "buy"])
+
+        asyncio.run(run())
+
     def test_pre_launch_supabase_gate_does_not_block_sell_request(self):
         async def run():
             entered = asyncio.Event()
