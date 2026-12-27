@@ -25,26 +25,6 @@ DEDUP_MAXSIZE = 4096
 RECONNECT_BASE_SECONDS = 1.0
 RECONNECT_MAX_SECONDS = 30.0
 
-def pump_curve_execution_ready(state: Any, expected_curve: str = "") -> bool:
-    """Fail closed unless the confirmed mint has a live, incomplete Pump curve."""
-    if not isinstance(state, dict):
-        return False
-    address = str(state.get("address") or "").strip()
-    if expected_curve and address != str(expected_curve).strip():
-        return False
-    if state.get("complete") is not False:
-        return False
-    try:
-        token_reserves = int(state.get("real_token_reserves", 0))
-        quote_reserves = int(state.get("real_quote_reserves", 0))
-        virtual_token = int(state.get("virtual_token_reserves", 0))
-        virtual_quote = int(state.get("virtual_quote_reserves", 0))
-    except (TypeError, ValueError):
-        return False
-    return min(token_reserves, quote_reserves, virtual_token, virtual_quote) > 0
-
-
-
 
 def _event_name(event: Any) -> str:
     kind = getattr(event, "type", None)
