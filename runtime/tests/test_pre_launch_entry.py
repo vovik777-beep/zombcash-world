@@ -93,7 +93,7 @@ class PreLaunchEntryTests(unittest.TestCase):
             order = []
 
             async def base_request(method, path, payload=None):
-                async with gate.acquire():
+                async with gate.slot():
                     order.append(path)
                     if path == "background":
                         background_entered.set()
@@ -117,7 +117,7 @@ class PreLaunchEntryTests(unittest.TestCase):
             emergency_task = asyncio.create_task(prioritized("emergency", "emergency_sell"))
 
             for _ in range(50):
-                if gate.snapshot()["waiting"] == 3:
+                if gate.snapshot()["queued"] == 3:
                     break
                 await asyncio.sleep(0.002)
             self.assertEqual(gate.snapshot()["waiting"], 3)
