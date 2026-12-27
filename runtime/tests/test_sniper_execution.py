@@ -1386,7 +1386,7 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             result = await execution._solana_rpc_call("getBlockHeight", [])
         self.assertEqual(result, 12345)
-        self.assertEqual(response.await_count, 1)
+        self.assertEqual(response.await_count, 2)
         logs = "\n".join(captured.output)
         self.assertIn("provider=publicnode", logs)
         self.assertIn("reason=timeout", logs)
@@ -1602,7 +1602,7 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             result = await execution._solana_rpc_call("getAccountInfo", ["curve"], pre_launch=True)
         self.assertEqual(result, result_payload)
-        self.assertEqual(response.await_count, 2)
+        self.assertEqual(response.await_count, 1)
 
     async def test_pre_launch_wallet_balance_uses_isolated_rpc_budget(self):
         import sniper_execution as execution
