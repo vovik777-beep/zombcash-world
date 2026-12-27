@@ -1688,3 +1688,28 @@ class PreLaunchRpcAdmissionTests(unittest.IsolatedAsyncioTestCase):
         shared_cooldown.assert_not_called()
         pre_launch_cooldown.assert_called_once_with("provider-a")
 
+
+
+class PreLaunchRouteIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pre_launch_rejects_jupiter_before_route_dispatch(self):
+        import sniper_execution as execution
+        jupiter = AsyncMock(side_effect=AssertionError("Pre-Launch must not enter Jupiter"))
+        guard = AsyncMock(return_value="allow")
+        with patch.object(execution, "execute_jupiter_local_trade", new=jupiter):
+            with self.assertRaisesRegex(
+                LiveExecutionDisabled, "pre_launch_buy_route_not_verified"
+            ):
+                await execution.execute_pumpportal_local_trade(
+                    public_key="",
+                    secret_key_base58="",
+                    mint=MINT,
+                    side="buy",
+                    amount=0.01,
+                    max_slippage_bps=500,
+                    pool="jupiter",
+                    pre_launch=True,
+                    pre_launch_received_at_ms=1_800_000_000_000,
+                    pre_launch_guard=guard,
+                )
+        jupiter.assert_not_awaited()
+        guard.assert_not_awaited()
