@@ -921,7 +921,6 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 # Market writes/confirmed CREATE wake this worker, with a quiet
                 # fallback poll; never busy-loop for a 3-second signal window.
                 wake = state.get("_preLaunchReadyWakeEvent")
-                await sleep(0.5)
                 if isinstance(wake,asyncio.Event):
                     try:
                         await asyncio.wait_for(wake.wait(), timeout=2.5)
@@ -938,11 +937,14 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             state["preLaunchEntryTargetClaims"] = int(state.get("preLaunchEntryTargetClaims",0))+len(targets[:4])
             submitted = confirmed = unknown = failed = 0
             for target in targets[:4]:
-                current = await settings_loader()
+                if callable(admission):
+                    current, admitted = await asyncio.gather(settings_loader(), admission())
+                else:
+                    current, admitted = await settings_loader(), True
                 current_branch = current.get("pre_launch_entry") if isinstance(current,dict) else None
                 if (not isinstance(current_branch,dict) or current_branch.get("enabled") is not True
                         or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
-                        or (callable(admission) and not await admission())):
+                        or not admitted):
                     break
                 if not isinstance(target, dict):
                     continue
@@ -956,38 +958,50 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                     continue
-                # Mayhem protection is per-wallet and defaults ON. Unknown RPC
-                # status fails closed: never submit a Pre-Launch BUY without verification.
+                # Mayhem and creator-holder are independent read-only chain checks.
+                # Run them concurrently so the slower RPC path does not serialize the BUY.
                 exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
+                mayhem_status = False
                 if exclude_mayhem:
                     flag = state.get("_preLaunchVerifiedMayhem",{}).get(mint)
                     if flag and time.monotonic()-flag[0] <= 1.0 and isinstance(flag[1],bool):
                         mayhem_status = flag[1]
                         state["preLaunchMayhemChecksReused"] = int(state.get("preLaunchMayhemChecksReused",0))+1
+                        mayhem_task = None
                     else:
-                        mayhem_status = await _get_pump_curve_mayhem_status(mint)
-                    if mayhem_status is True:
-                        state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
-                        await supabase_request(
-                            "POST", "rpc/sniper_pre_launch_claim_complete",
-                            payload={"p_create_id": int(target.get("create_id")),
-                                      "p_telegram_id": int(target.get("telegram_id")),
-                                      "p_order_id": None},
-                        )
-                        log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
-                        continue
-                    if mayhem_status is None:
-                        state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
-                        log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
-                        continue
+                        mayhem_task = asyncio.create_task(_get_pump_curve_mayhem_status(mint))
+                else:
+                    mayhem_task = None
                 creator = str(target.get("creator") or "").strip()
-                try:
-                    creator_is_holder = await _pre_launch_creator_is_holder(creator, mint)
-                except Exception as exc:
+                holder_task = asyncio.create_task(_pre_launch_creator_is_holder(creator, mint))
+                if mayhem_task is not None:
+                    mayhem_result, holder_result = await asyncio.gather(
+                        mayhem_task, holder_task, return_exceptions=True
+                    )
+                    mayhem_status = None if isinstance(mayhem_result, BaseException) else mayhem_result
+                else:
+                    holder_result = await asyncio.gather(holder_task, return_exceptions=True)
+                    holder_result = holder_result[0]
+                if exclude_mayhem and mayhem_status is True:
+                    state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
+                    await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_claim_complete",
+                        payload={"p_create_id": int(target.get("create_id")),
+                                  "p_telegram_id": int(target.get("telegram_id")),
+                                  "p_order_id": None},
+                    )
+                    log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
+                    continue
+                if exclude_mayhem and mayhem_status is None:
+                    state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
+                    log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
+                    continue
+                if isinstance(holder_result, BaseException):
                     state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
                     log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
-                                mint[:64], type(exc).__name__)
+                                mint[:64], type(holder_result).__name__)
                     continue
+                creator_is_holder = holder_result
                 if not creator_is_holder:
                     state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
                     await supabase_request(
