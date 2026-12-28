@@ -12,11 +12,12 @@ from unittest.mock import AsyncMock, patch, MagicMock
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-# Ensure LINE_ENABLED for tests
-os.environ.setdefault("LINE_ENABLED", "true")
-os.environ.setdefault("LINE_CHANNEL_SECRET", "test_secret_123")
-os.environ.setdefault("LINE_CHANNEL_ACCESS_TOKEN", "test_token_abc")
-os.environ.setdefault("GEMINI_API_KEY", "")
+# Make LINE tests deterministic even when CI provides production-like env vars.
+# These tests must exercise the enabled webhook path with a known signing secret.
+os.environ["LINE_ENABLED"] = "true"
+os.environ["LINE_CHANNEL_SECRET"] = "test_secret_123"
+os.environ["LINE_CHANNEL_ACCESS_TOKEN"] = "test_token_abc"
+os.environ["GEMINI_API_KEY"] = ""
 
 import line_integration as li
 
