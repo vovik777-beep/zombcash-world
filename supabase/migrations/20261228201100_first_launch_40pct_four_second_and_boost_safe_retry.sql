@@ -56,7 +56,8 @@ DECLARE
   v_effective_client_order_id uuid := p_client_order_id;
 BEGIN
   IF p_telegram_id IS NULL OR p_client_order_id IS NULL
-     OR p_legacy_client_order_id IS NULL OR p_mint IS NULL
+     OR p_legacy_client_order_id IS NULL OR p_client_order_id = p_legacy_client_order_id
+     OR p_mint IS NULL
      OR p_side IS DISTINCT FROM 'buy' OR p_amount_unit IS DISTINCT FROM 'sol'
      OR p_amount IS NULL OR p_amount <= 0 THEN
     RAISE EXCEPTION 'boost_listing_invalid_order_request';
