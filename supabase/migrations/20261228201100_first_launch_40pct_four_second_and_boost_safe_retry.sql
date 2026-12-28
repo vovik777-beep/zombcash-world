@@ -72,8 +72,7 @@ BEGIN
   SELECT *
     INTO v_legacy_order
     FROM sniper.live_orders
-   WHERE client_order_id = p_legacy_client_order_id
-   FOR UPDATE;
+   WHERE client_order_id = p_legacy_client_order_id;
 
   IF FOUND THEN
     IF v_legacy_order.telegram_id IS DISTINCT FROM p_telegram_id
