@@ -12,6 +12,9 @@ FIRST_BUY_CAPTURE_WINDOW_MS = 3_000
 LAUNCH_MAX_AGE_MS = 60_000
 DEX_WINDOW_MS = 45_000
 MAX_TRACKED = 4096
+PRE_LAUNCH_WINDOW_MS = 15_000
+PRE_LAUNCH_MAX_MINTS = 16
+PRE_LAUNCH_MAX_BUYS = 64
 
 
 class SignalCapturePolicy:
@@ -31,6 +34,7 @@ class SignalCapturePolicy:
         self.first_buy_window_until = OrderedDict()
         self.first_window_signatures = OrderedDict()
         self.dex = OrderedDict()
+        self.pre_launch = OrderedDict()
 
     @property
     def enabled(self):
@@ -125,10 +129,75 @@ class SignalCapturePolicy:
         signatures.add(signature)
         return True
 
+    def _pre_launch_on(self):
+        settings = self.state.get("discoverySourceSettings")
+        branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+        return (isinstance(branch, dict) and branch.get("enabled") is True
+                and not (self.state.get("preLaunchAdmissionAvailable") is False
+                         and time.monotonic() < self.state.get("_preLaunchAdmissionUntil", 0)))
+
+    def register_pre_launch(self, launch):
+        """At most 16 CREATE mints, 15s from actual event; never extend on duplicate."""
+        if not self.enabled:
+            return True  # legacy capture already covers this, do not expand it
+        if not self._pre_launch_on() or not isinstance(launch, dict):
+            return False
+        mint, creator = str(launch.get("mint") or ""), str(launch.get("creator") or "")
+        if (not MINT_RE.fullmatch(mint) or not MINT_RE.fullmatch(creator)
+                or launch.get("eventType") not in {"create", "new_token"}):
+            return False
+        try:
+            event_at = int(launch["eventAt"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        now = self.now_ms()
+        if not now - PRE_LAUNCH_WINDOW_MS <= event_at <= now + 2_000:
+            return False
+        for old in list(self.pre_launch):
+            if self.pre_launch[old][0] < now:
+                self.pre_launch.pop(old, None)
+        if mint in self.pre_launch:
+            return True
+        if len(self.pre_launch) >= PRE_LAUNCH_MAX_MINTS:
+            self.state["preLaunchMarketWindowLimitDrops"] = int(self.state.get("preLaunchMarketWindowLimitDrops", 0)) + 1
+            return False
+        self.pre_launch[mint] = (min(now,event_at)+PRE_LAUNCH_WINDOW_MS, creator, set())
+        return True
+
+    def pre_launch_window_open(self, mint):
+        item = self.pre_launch.get(mint)
+        return bool(self._pre_launch_on() and item and item[0] >= self.now_ms())
+
+    def pre_launch_buy_wanted(self, event, *, claim=False):
+        """Only independent BUY ticks for a registered fresh CREATE; no SELL tape."""
+        if not isinstance(event, dict) or event.get("side") != "buy":
+            return False
+        mint, trader = str(event.get("mint") or ""), str(event.get("trader") or "")
+        signature = str(event.get("signature") or "")
+        if not self.pre_launch_window_open(mint) or not MINT_RE.fullmatch(trader) or not signature:
+            return False
+        deadline, creator, signatures = self.pre_launch[mint]
+        try:
+            event_at = int(event["eventAt"])
+            values = [float(event[k]) for k in ("solAmount","tokenAmount","priceSol")]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if (trader == creator or not all(math.isfinite(v) and v>0 for v in values)
+                or not deadline-PRE_LAUNCH_WINDOW_MS <= event_at <= deadline
+                or not self.now_ms()-5_000 <= event_at <= self.now_ms()+2_000):
+            return False
+        if not claim:
+            return signature in signatures
+        if signature in signatures or len(signatures) >= PRE_LAUNCH_MAX_BUYS:
+            return False
+        signatures.add(signature)
+        self.state["preLaunchMarketBuysCaptured"] = int(self.state.get("preLaunchMarketBuysCaptured", 0)) + 1
+        return True
+
     def needs_subscription(self, mint):
         if not self.enabled:
             return True
-        if self._position(mint) or self._dex_active(mint) or self.first_buy_window_open(mint):
+        if self._position(mint) or self._dex_active(mint) or self.first_buy_window_open(mint) or self.pre_launch_window_open(mint):
             return True
         launch = self.launches.get(mint)
         return bool(launch and mint not in self.first and self._source_on(launch)

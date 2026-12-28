@@ -884,7 +884,7 @@ async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
 
 
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
-                                 *, sleep=asyncio.sleep) -> None:
+                                 *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
     from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
 
@@ -901,17 +901,44 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 await sleep(2)
                 continue
 
+            if (not getattr(supabase_request,"db_available",lambda:True)()
+                    or not getattr(supabase_request,"market_storage_available",lambda:True)()
+                    or (callable(admission) and not await admission())):
+                state["preLaunchEntryWorkerStatus"] = "capacity_or_storage_wait"
+                await sleep(2)
+                continue
             targets = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_ready_targets",
-                payload={"p_limit": 100},
+                payload={"p_limit": 4},
             )
             if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
-                await sleep(5)
+                # Market writes/confirmed CREATE wake this worker, with a quiet
+                # fallback poll; never busy-loop for a 3-second signal window.
+                wake = state.get("_preLaunchReadyWakeEvent")
+                await sleep(0.5)
+                if isinstance(wake,asyncio.Event):
+                    try:
+                        await asyncio.wait_for(wake.wait(), timeout=2.5)
+                    except asyncio.TimeoutError:
+                        pass
+                    wake.clear()
+                else:
+                    await sleep(2.5)
                 continue
 
+            wake = state.get("_preLaunchReadyWakeEvent")
+            if isinstance(wake,asyncio.Event):
+                wake.clear()
+            state["preLaunchEntryTargetClaims"] = int(state.get("preLaunchEntryTargetClaims",0))+len(targets[:4])
             submitted = confirmed = unknown = failed = 0
-            for target in targets:
+            for target in targets[:4]:
+                current = await settings_loader()
+                current_branch = current.get("pre_launch_entry") if isinstance(current,dict) else None
+                if (not isinstance(current_branch,dict) or current_branch.get("enabled") is not True
+                        or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
+                        or (callable(admission) and not await admission())):
+                    break
                 if not isinstance(target, dict):
                     continue
                 mint = str(target.get("mint") or "")
@@ -920,11 +947,20 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 if not mint or not signature or not isinstance(slot, int):
                     continue
                 base_attribution = target.get("attribution") if isinstance(target.get("attribution"), dict) else {}
+                received_ms = base_attribution.get("pre_launch_received_at_ms")
+                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
+                    state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
+                    continue
                 # Mayhem protection is per-wallet and defaults ON. Unknown RPC
                 # status fails closed: never submit a Pre-Launch BUY without verification.
                 exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
                 if exclude_mayhem:
-                    mayhem_status = await _get_pump_curve_mayhem_status(mint)
+                    flag = state.get("_preLaunchVerifiedMayhem",{}).get(mint)
+                    if flag and time.monotonic()-flag[0] <= 1.0 and isinstance(flag[1],bool):
+                        mayhem_status = flag[1]
+                        state["preLaunchMayhemChecksReused"] = int(state.get("preLaunchMayhemChecksReused",0))+1
+                    else:
+                        mayhem_status = await _get_pump_curve_mayhem_status(mint)
                     if mayhem_status is True:
                         state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
                         await supabase_request(
@@ -958,6 +994,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
                     continue
 
+                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
+                    state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
+                    continue
                 attribution = {
                     **base_attribution,
                     "strategy": "pre_launch_entry",
@@ -1019,11 +1058,12 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 mint[:64], type(exc).__name__)
             state["preLaunchEntrySubmitted"] = submitted
             state["preLaunchEntryConfirmed"] = confirmed
+            state["preLaunchEntryConfirmedTotal"] = int(state.get("preLaunchEntryConfirmedTotal",0))+confirmed
             state["preLaunchEntryUnknown"] = unknown
             state["preLaunchEntryFailed"] = failed
             state["preLaunchEntryLastAt"] = int(time.time() * 1000)
             state["preLaunchEntryWorkerStatus"] = "ready"
-            await sleep(2)
+            await sleep(0.5)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
