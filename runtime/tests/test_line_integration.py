@@ -1,5 +1,6 @@
 """Tests for LINE Japan integration."""
 import os
+import importlib
 import json
 import hmac
 import hashlib
@@ -20,6 +21,9 @@ os.environ["LINE_CHANNEL_ACCESS_TOKEN"] = "test_token_abc"
 os.environ["GEMINI_API_KEY"] = ""
 
 import line_integration as li
+# The full test suite may import this module before this file sets its test env.
+# Reload after installing deterministic test-only values so module constants refresh.
+li = importlib.reload(li)
 
 
 class TestSignatureVerification(unittest.TestCase):
