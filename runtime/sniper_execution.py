@@ -1261,11 +1261,11 @@ async def _check_dex_reverse_quote(*, mint: str, quoted_tokens_raw: int, buy_lam
         raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
     output, _ = _validate_dex_exact_in_quote(quote, input_mint=mint, output_mint=SOL_MINT,
                                              amount_raw=str(quoted_tokens_raw), max_slippage_bps=max_slippage_bps)
-    round_trip_floor = Decimal(buy_lamports) * Decimal("0.94")
+    round_trip_floor = Decimal(buy_lamports) * Decimal("0.97")
     if Decimal(output) < round_trip_floor:
         ratio_pct = (Decimal(output) / Decimal(buy_lamports) * Decimal(100)) if Decimal(buy_lamports) > 0 else Decimal(0)
         log.warning(
-            "Jupiter DEX reverse-route cost gate mint=%s reverse_out_lamports=%s buy_in_lamports=%s round_trip_pct=%s floor_pct=94",
+            "Jupiter DEX reverse-route cost gate mint=%s reverse_out_lamports=%s buy_in_lamports=%s round_trip_pct=%s floor_pct=97",
             mint, output, buy_lamports, str(ratio_pct.quantize(Decimal("0.01"))),
         )
         raise LiveExecutionError("jupiter_dex_round_trip_too_expensive")
@@ -1717,7 +1717,7 @@ async def execute_jupiter_local_trade(
             simulation, _ = await asyncio.gather(
                 _simulate_jupiter_order(order),
                 _check_dex_reverse_quote(
-                    mint=mint, min_tokens_raw=min_tokens,
+                    mint=mint, quoted_tokens_raw=int(str(order.get("outAmount") or "0")),
                     buy_lamports=_dex_exact_sol_lamports(amount),
                     max_slippage_bps=max_slippage_bps,
                 ),

@@ -131,37 +131,68 @@ def _parse_datetime(value: Any) -> datetime | None:
 LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS = 15  # DEX event/receipt freshness remains tight.
 FIRST_LAUNCH_MAX_EVENT_AGE_SECONDS = 10  # Strict event freshness, including queue and execution delay.
 
-# Empirical net P/L baselines from attributed, closed Production positions
-# created since the source-attribution rollout (2026-12-21 20:00 UTC).
-# Values are average net P/L percentage and sample count. Small samples are
-# shrunk toward neutral so a handful of lucky trades cannot dominate the queue.
-_LIVE_ROUTE_PERFORMANCE = {
-    "jupiter": (-3.16, 92),
-    "boost_listing": (-4.32, 1718),
-    "pump": (-10.41, 156),
-    "first_launch": (-5.11, 1372),
-}
-_LIVE_SOURCE_PERFORMANCE = {
-    "dex_latest_ads": (6.70, 24),
-    "launch:pumpportal": (2.04, 49),
-    "gmgn_ath": (-2.46, 10),
-    "gmgn_cto": (-2.08, 227),
-    "gmgn_kol_buy": (-3.56, 52),
-    "dex_boost": (-4.05, 365),
-    "gmgn_dex_social_update": (-3.02, 313),
-    "gmgn_smart_money_fomo": (-5.56, 389),
-    "geckoterminal_new_pools": (-5.32, 908),
-    "gmgn_featured_signal": (-3.84, 1397),
-    "launch:dexscreener": (-3.22, 220),
-    "launch:pumpdev": (-3.72, 291),
-    "trade:shrine": (-7.89, 242),
-    "launch:shrine": (-5.26, 820),
-}
-_LIVE_FIRST_LAUNCH_PAIR_PERFORMANCE = {
-    ("launch:shrine", "trade:shrine"): (-4.74, 1260),
-    ("launch:pumpdev", "trade:shrine"): (-7.09, 96),
-    ("launch:pumpportal", "trade:shrine"): (-22.28, 16),
-}
+# Account-scoped scores from the recent attributed closed-trade ledger.
+# A bounded background refresh avoids waiting on analytics in the BUY path.
+_LIVE_PROFITABILITY_CACHE: dict[int, tuple[float, dict]] = {}
+_LIVE_PROFITABILITY_REFRESH_AT = 0.0
+_LIVE_PROFITABILITY_REFRESH_TASK: asyncio.Task | None = None
+_LIVE_PROFITABILITY_REFRESH_SECONDS = 120.0
+_LIVE_PROFITABILITY_TTL = 600.0
+
+
+def _live_performance_snapshot(row: dict) -> dict:
+    try:
+        account = int(row.get("telegram_id") or 0)
+    except (TypeError, ValueError):
+        return {}
+    cached = _LIVE_PROFITABILITY_CACHE.get(account)
+    return cached[1] if cached and cached[0] > time.monotonic() else {}
+
+
+async def _refresh_live_profitability(supabase_request) -> None:
+    try:
+        priority_context = getattr(supabase_request, "priority_context", None)
+        if inspect.isfunction(priority_context) and getattr(priority_context, "__module__", "") == "supabase_priority":
+            async with priority_context("background"):
+                rows = await supabase_request("POST", "rpc/sniper_live_attribution_performance", payload={})
+        else:
+            rows = await supabase_request("POST", "rpc/sniper_live_attribution_performance", payload={})
+        if not isinstance(rows, list):
+            return
+        fresh = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                account = int(row.get("telegram_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if account <= 0:
+                continue
+            fresh[account] = (time.monotonic() + _LIVE_PROFITABILITY_TTL, {
+                key: row.get(key) if isinstance(row.get(key), dict) else {}
+                for key in ("route_scores", "source_scores", "pair_scores")
+            })
+        _LIVE_PROFITABILITY_CACHE.clear()
+        _LIVE_PROFITABILITY_CACHE.update(fresh)
+    except Exception as exc:
+        # Retain a recent snapshot on temporary failure; no hard-coded fallback.
+        log.debug("Live attribution performance refresh unavailable (%s)", type(exc).__name__)
+
+
+def _schedule_live_profitability_refresh(supabase_request) -> None:
+    global _LIVE_PROFITABILITY_REFRESH_AT, _LIVE_PROFITABILITY_REFRESH_TASK
+    now = time.monotonic()
+    if now < _LIVE_PROFITABILITY_REFRESH_AT:
+        return
+    if _LIVE_PROFITABILITY_REFRESH_TASK is not None and not _LIVE_PROFITABILITY_REFRESH_TASK.done():
+        return
+    _LIVE_PROFITABILITY_REFRESH_AT = now + _LIVE_PROFITABILITY_REFRESH_SECONDS
+    _LIVE_PROFITABILITY_REFRESH_TASK = asyncio.create_task(
+        _refresh_live_profitability(supabase_request), name="sniper-live-attribution-performance"
+    )
+
+
 _LIVE_SOURCE_FAMILIES = {
     "gmgn_signal": "gmgn_featured_signal",
     "gmgn_dev_burn": "gmgn_featured_signal",
@@ -172,12 +203,15 @@ _LIVE_SOURCE_FAMILIES = {
 }
 
 
-def _shrunk_live_performance(entry: tuple[float, int] | None) -> float:
-    if not entry:
+def _shrunk_live_performance(entry) -> float:
+    try:
+        mean_pct, sample_count = map(float, entry)
+        if not math.isfinite(mean_pct) or not math.isfinite(sample_count) or sample_count < 10:
+            return 0.0
+        confidence = sample_count / (sample_count + 40.0)
+        return max(-100.0, min(100.0, mean_pct)) * confidence
+    except (TypeError, ValueError, OverflowError):
         return 0.0
-    mean_pct, sample_count = entry
-    confidence = max(0.0, float(sample_count)) / (max(0.0, float(sample_count)) + 40.0)
-    return float(mean_pct) * confidence
 
 
 def _live_candidate_source_keys(row: dict) -> list[str]:
@@ -191,21 +225,24 @@ def _live_candidate_source_keys(row: dict) -> list[str]:
 def _source_profitability_priority(row: dict) -> float:
     """Rank attributed origins by shrunk, observed net P/L; unknown keys stay neutral."""
     keys = _live_candidate_source_keys(row)
+    snapshot = _live_performance_snapshot(row)
+    sources = snapshot.get("source_scores", {})
+    pairs = snapshot.get("pair_scores", {})
     feed = str(row.get("_candidate_feed") or row.get("candidate_feed") or "")
     if feed == "sniper_first_launch_event_candidates":
         launch = next((key for key in keys if key.startswith("launch:")), None)
         trade = next((key for key in keys if key.startswith("trade:")), None)
-        pair_score = _shrunk_live_performance(_LIVE_FIRST_LAUNCH_PAIR_PERFORMANCE.get((launch, trade)))
-        if pair_score:
-            return pair_score
+        pair = pairs.get(f"{launch}|{trade}")
+        if pair is not None:
+            return _shrunk_live_performance(pair)
 
     # This special pair is handled separately by the exact-combo priority gate;
     # do not award either component a synthetic standalone bonus.
     families = {}
     for key in keys:
         family = _LIVE_SOURCE_FAMILIES.get(key, key)
-        if family in _LIVE_SOURCE_PERFORMANCE:
-            families[family] = _LIVE_SOURCE_PERFORMANCE[family]
+        if family in sources:
+            families[family] = sources[family]
     if not families:
         return 0.0
     return sum(_shrunk_live_performance(value) for value in families.values()) / len(families)
@@ -214,7 +251,7 @@ def _source_profitability_priority(row: dict) -> float:
 def _route_profitability_priority(row: dict) -> float:
     feed = str(row.get("_candidate_feed") or row.get("candidate_feed") or "")
     route = "first_launch" if feed == "sniper_first_launch_event_candidates" else str(row.get("execution_route") or "pump")
-    return _shrunk_live_performance(_LIVE_ROUTE_PERFORMANCE.get(route))
+    return _shrunk_live_performance(_live_performance_snapshot(row).get("route_scores", {}).get(route))
 
 
 def _candidate_profitability_priority(row: dict, now: datetime | None = None) -> float:
@@ -2387,6 +2424,27 @@ def _stagnant_exit_reason(stats: dict | None, *, idle_age_seconds: float) -> str
     return "stagnant"
 
 
+def _early_weak_flow_candidate(row: dict, now: datetime) -> bool:
+    """Eligibility only: no timer-only or hidden percentage stop."""
+    if str(row.get("execution_route") or "") not in {"", "pump", "pumpportal", "first_launch_pumpportal"}:
+        return False
+    try:
+        opened_at = _parse_datetime(row.get("opened_at"))
+        mark_at = _parse_datetime(row.get("last_mark_at"))
+        peak = float(row.get("peak_net_pnl_pct") or 0)
+        net = float(row.get("net_pnl_pct"))
+        return bool(opened_at and (now - opened_at).total_seconds() >= 45
+                    and math.isfinite(peak) and math.isfinite(net)
+                    and max(peak, net) < 5 and net <= 0
+                    and mark_at is not None and 0 <= (now - mark_at).total_seconds() <= 10)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _early_weak_flow_exit(row: dict, now: datetime, stats: dict | None) -> bool:
+    return _early_weak_flow_candidate(row, now) and _stagnant_momentum_decision(stats) == "accelerate"
+
+
 def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | None:
     """Pure price-trigger evaluation, also used under the position lock."""
     net_pct = float(row.get("net_pnl_pct"))
@@ -2418,10 +2476,9 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
         return None
     if stop_loss > 0 and net_pct <= -_effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps):
         return "stop"
-    # Boost buys are routed through Jupiter but keep their staged exits. Use
-    # the configured take-profit for stage one instead of silently waiting
-    # for the hardcoded Pump threshold. Keep the existing second-stage floor.
-    first_target = take_profit if row.get("execution_route") == "boost_listing" and take_profit > 0 else 15.0
+    # Use the configured take-profit on Pump/First Launch too. The existing
+    # durable 30%/60% partial-fill stages remain unchanged.
+    first_target = take_profit if take_profit > 0 else 15.0
     second_target = max(25.0, first_target + 10.0)
     if staged and stage == 0 and net_pct >= first_target:
         return "take_profit_stage_1"
@@ -2433,10 +2490,14 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
         # current executable mark still qualifies. This guard also covers a
         # missed/failed first partial and the remainder after stage one.
         retrace = max(8.0, min(10.0, trailing or 9.0))
-        if net_pct <= max(0.0, peak - retrace):
+        if net_pct <= max(0.0, first_target - 5.0, peak - retrace):
             return "profit_lock"
-    if staged and stage >= 2 and peak >= second_target and net_pct <= peak - max(8.0, min(10.0, trailing or 9.0)):
-        return "trailing_profit_exit"
+    if staged and stage >= 2 and peak >= second_target:
+        # Preserve a runner after the partial fills; allow more pullback only
+        # when a large positive peak is established, never below stage-1 target.
+        distance = max(8.0, min(10.0, trailing or 9.0), min(40.0, 0.20 * peak))
+        if net_pct <= max(first_target, peak - distance):
+            return "trailing_profit_exit"
     if not staged and take_profit > 0:
         if net_pct >= take_profit:
             return "take_profit"
@@ -2560,9 +2621,10 @@ async def process_live_exit_positions(
         try:
             idle_seconds = int(candidate.get("idle_exit_seconds") or 0)
             moved_at = _parse_datetime(candidate.get("last_movement_at")) or _parse_datetime(candidate.get("opened_at"))
-            if idle_seconds > 0 and moved_at:
-                if momentum_now >= moved_at + timedelta(seconds=idle_seconds):
-                    momentum_mints.append(candidate_mint)
+            if (_early_weak_flow_candidate(candidate, momentum_now)
+                    or (idle_seconds > 0 and moved_at
+                        and momentum_now >= moved_at + timedelta(seconds=idle_seconds))):
+                momentum_mints.append(candidate_mint)
         except (TypeError, ValueError, OverflowError):
             continue
     momentum_mints = sorted(set(momentum_mints))[:100]
@@ -2656,6 +2718,8 @@ async def process_live_exit_positions(
                 if reason == "stop" and row.get("execution_route") != "jupiter":
                     log.info("[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%s",
                              str(row.get("mint") or ""), row.get("net_pnl_pct"))
+                if reason is None and _early_weak_flow_exit(row, current, momentum_by_mint.get(mint_for_recovery)):
+                    reason = "stagnant_negative_flow"
                 if reason is None:
                     if row.get("execution_route") == "jupiter":
                         if _dex_idle_exit_due(row, current):
@@ -2818,6 +2882,23 @@ async def process_live_exit_positions(
                             "[Sniper] Exit signal expired before SELL mint=%s reason=dex_stagnant",
                             mint,
                         )
+                        continue
+                elif reason == "stagnant_negative_flow":
+                    # Never sell on an expired negative-flow snapshot. Re-read
+                    # only this mint under the position lock, using retained tape.
+                    fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+                    try:
+                        flow_rows = await supabase_request("POST", "rpc/sniper_live_exit_momentum",
+                                                           payload={"p_mints": [mint]})
+                    except Exception:
+                        flow_rows = []
+                    flow = next((x for x in flow_rows if isinstance(x, dict) and str(x.get("mint") or "") == mint), None) if isinstance(flow_rows, list) else None
+                    moved_at = _parse_datetime(fresh_row.get("last_movement_at")) or _parse_datetime(fresh_row.get("opened_at"))
+                    idle_seconds = int(fresh_row.get("idle_exit_seconds") or 0)
+                    idle_due = bool(idle_seconds > 0 and moved_at and fresh_now >= moved_at + timedelta(seconds=idle_seconds))
+                    if not (_early_weak_flow_exit(fresh_row, fresh_now, flow)
+                            or (idle_due and _stagnant_momentum_decision(flow) == "accelerate")):
+                        changed_signal += 1
                         continue
                 elif reason == "stagnant":
                     # The idle clock can advance/change while the worker waits
@@ -3541,6 +3622,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                     elif launch_enabled is not None and not launch_enabled.is_set():
                         state["liveEntryStatus"] = "paused_auto_sniper"
                     else:
+                        _schedule_live_profitability_refresh(supabase_request)
                         rows = await _load_live_entry_candidate_rows(supabase_request, include_dex=True)
                         for key, dex_task in list(dex_tasks.items()):
                             if not dex_task.done():

@@ -18,7 +18,8 @@ class StagedProfitLockTests(unittest.TestCase):
         self.assertEqual(_live_price_exit_reason(self.row(13, 24), stage=1, staged=True), "profit_lock")
 
     def test_no_premature_exit_before_gain(self):
-        self.assertIsNone(_live_price_exit_reason(self.row(-3, 12), stage=0, staged=True))
+        self.assertIsNone(_live_price_exit_reason(self.row(-3, 11.9), stage=0, staged=True))
+        self.assertEqual(_live_price_exit_reason(self.row(-3, 12), stage=0, staged=True), "profit_lock")
 
     def test_existing_stage_priority(self):
         self.assertEqual(_live_price_exit_reason(self.row(16, 16), stage=0, staged=True), "take_profit_stage_1")
