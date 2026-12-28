@@ -23,7 +23,7 @@ BEGIN
 
   IF v_window_anchor_count <> 4
      OR v_share_anchor_count <> 1
-     OR pg_catalog.position('live_entry_flow_quality_v2' IN v_definition) = 0 THEN
+     OR pg_catalog.strpos(v_definition, 'live_entry_flow_quality_v2') = 0 THEN
     RAISE EXCEPTION 'First Launch definition drift: expected four 3s anchors, one 50%% share gate, and current flow-quality checks';
   END IF;
 
