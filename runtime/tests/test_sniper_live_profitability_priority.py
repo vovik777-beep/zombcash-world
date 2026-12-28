@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from sniper_live_engine import (
     _candidate_profitability_priority,
@@ -55,7 +56,7 @@ class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
         self.assertGreater(_source_profitability_priority(shrine), _source_profitability_priority(pumpdev))
         self.assertGreater(_source_profitability_priority(pumpdev), _source_profitability_priority(pumpportal))
 
-    def test_only_exact_gecko_cto_pair_gets_elevated_buy_priority(self):
+    def test_exact_gecko_cto_pair_uses_profitability_rank_without_override(self):
         exact = {
             "execution_route": "jupiter",
             "source_keys": ["geckoterminal_new_pools", "gmgn_cto"],
@@ -77,17 +78,14 @@ class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
             "source_details": {"discovery_source_keys": ["gmgn_cto"]},
             "entry_at": NOW.isoformat(),
         }
-        self.assertEqual(_candidate_request_priority(exact, NOW), "buy_top")
-        self.assertNotEqual(_candidate_request_priority(gecko_only, NOW), "buy_top")
-        self.assertNotEqual(_candidate_request_priority(cto_only, NOW), "buy_top")
-        self.assertGreater(
-            _candidate_priority_sort_key(exact, NOW),
-            _candidate_priority_sort_key(gecko_only, NOW),
-        )
-        self.assertGreater(
-            _candidate_priority_sort_key(exact, NOW),
-            _candidate_priority_sort_key(cto_only, NOW),
-        )
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertNotEqual(_candidate_request_priority(exact, NOW), "buy_top")
+            self.assertNotEqual(_candidate_request_priority(gecko_only, NOW), "buy_top")
+            self.assertNotEqual(_candidate_request_priority(cto_only, NOW), "buy_top")
+            self.assertFalse(_candidate_priority_sort_key(exact, NOW)[0])
+        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
+            self.assertEqual(_candidate_request_priority(exact, NOW), "buy_top")
+            self.assertTrue(_candidate_priority_sort_key(exact, NOW)[0])
 
     def test_underperforming_pump_candidate_is_demoted_below_regular_buy(self):
         weak = {
