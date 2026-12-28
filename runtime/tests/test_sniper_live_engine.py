@@ -1083,6 +1083,29 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["amount"], 0.02)
         self.assertEqual(calls[0]["entry_reference_price_sol"], "0.000000031")
 
+    async def test_entry_order_id_changes_when_configured_lot_changes(self):
+        calls = []
+        candidate_amount = {"value": 0.001}
+        async def request(method, path, payload=None):
+            self.assertEqual(path, "rpc/sniper_live_entry_candidates")
+            return [{
+                "telegram_id": 7, "mint": MINT, "launch_at": "2026-11-28T19:59:00+00:00",
+                "max_trade_sol": candidate_amount["value"], "max_slippage_bps": 300,
+                "entry_at": datetime.now(timezone.utc).isoformat(),
+                "entry_price_sol": "0.000000031",
+            }]
+        async def submit_order(**kwargs):
+            calls.append(kwargs)
+            return {"status": "failed", "errorCode": "insufficient_wallet_sol_balance"}
+        first = await process_live_entry_candidates(request, submit_order=submit_order)
+        candidate_amount["value"] = 0.005
+        second = await process_live_entry_candidates(request, submit_order=submit_order)
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(second["failed"], 1)
+        self.assertNotEqual(calls[0]["client_order_id"], calls[1]["client_order_id"])
+        self.assertEqual(calls[0]["amount"], 0.001)
+        self.assertEqual(calls[1]["amount"], 0.005)
+
     async def test_entry_sweep_reports_candidate_age_and_total_latency(self):
         calls = []
         async def request(method, path, payload=None):
