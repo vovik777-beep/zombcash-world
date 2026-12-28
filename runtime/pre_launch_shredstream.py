@@ -309,11 +309,6 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     inconclusive += 1
                     continue
                 mayhem_mode = item.get("mayhem_mode")
-                if isinstance(mayhem_mode, bool):
-                    flags = state.setdefault("_preLaunchVerifiedMayhem", {})
-                    flags[mint] = (time.monotonic(), mayhem_mode)
-                    while len(flags) > 256:
-                        flags.pop(next(iter(flags)))
                 result = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_confirm",
                     payload={
@@ -324,6 +319,11 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     },
                 )
                 if isinstance(result, dict) and result.get("ok") is True:
+                    if isinstance(mayhem_mode, bool):
+                        flags = state.setdefault("_preLaunchVerifiedMayhem", {})
+                        flags[mint] = (time.monotonic(), mayhem_mode)
+                        while len(flags) > 256:
+                            flags.pop(next(iter(flags)))
                     confirmed += 1
                     wake = state.get("_preLaunchReadyWakeEvent")
                     if isinstance(wake, asyncio.Event):
