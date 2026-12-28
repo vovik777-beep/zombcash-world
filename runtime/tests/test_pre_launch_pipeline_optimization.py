@@ -166,3 +166,40 @@ class MigrationTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class FastHandoffRegressionTests(unittest.TestCase):
+    def test_prelaunch_worker_does_not_sleep_before_consuming_wakeup(self):
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        empty_branch=worker[worker.index("if not isinstance(targets, list) or not targets:"):worker.index("wake = state.get(\"_preLaunchReadyWakeEvent\")",worker.index("if not isinstance(targets, list) or not targets:"))]
+        self.assertNotIn("await sleep(0.5)",empty_branch)
+        self.assertIn("asyncio.wait_for(wake.wait(), timeout=2.5)",worker)
+
+    def test_prelaunch_chain_guards_are_parallel_and_fail_closed(self):
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        self.assertIn("asyncio.gather(\n                        mayhem_task, holder_task, return_exceptions=True",worker)
+        self.assertIn("preLaunchMayhemUnverified",worker)
+        self.assertIn("preLaunchCreatorHolderUnverified",worker)
+        self.assertIn("creator_is_holder = holder_result",worker)
+
+    def test_prelaunch_wallet_lookup_overlaps_attribution_but_not_balance_or_secret(self):
+        source=(RUNTIME/"sniper_live_lifecycle.py").read_text()
+        start=source.index("async def submit_live_order")
+        submit=source[start:]
+        task=submit.index("prelaunch_wallet_task =")
+        attribution=submit.index("rpc/sniper_live_order_set_source_attribution")
+        wallet_await=submit.index("await prelaunch_wallet_task")
+        balance=submit.index("balance_checker(str(wallet[\"publicKey\"]))")
+        secret=submit.index("rpc/sniper_live_order_wallet_secret")
+        broadcast=submit.index('await _transition(supabase_request, order_id, "broadcasting")')
+        self.assertLess(task,attribution)
+        self.assertLess(attribution,wallet_await)
+        self.assertLess(wallet_await,balance)
+        self.assertLess(balance,secret)
+        self.assertLess(secret,broadcast)
