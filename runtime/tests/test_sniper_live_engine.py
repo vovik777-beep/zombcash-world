@@ -91,7 +91,7 @@ class GeckoGmgnCtoExactComboTests(unittest.TestCase):
         self.assertTrue(_is_gecko_gmgn_cto_combo(self.combo))
         with patch.dict("os.environ", {}, clear=True):
             self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.002)
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
+        with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT": "1"}, clear=True):
             self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.004)
 
     def test_gecko_source_alone_does_not_get_priority_or_double_lot(self):
@@ -118,7 +118,7 @@ class GeckoGmgnCtoExactComboTests(unittest.TestCase):
         rows = [ordinary_a, ordinary_b, self.combo]
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(_prioritize_gecko_gmgn_cto(rows), rows)
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
+        with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT": "1"}, clear=True):
             self.assertEqual(_prioritize_gecko_gmgn_cto(rows), [self.combo, ordinary_a, ordinary_b])
 
 
