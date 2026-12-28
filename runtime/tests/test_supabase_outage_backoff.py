@@ -13,6 +13,9 @@ class SupabaseOutageBackoffTests(unittest.TestCase):
         self.assertIn("_SUPABASE_PROBE_TASK = asyncio.create_task(_supabase_recovery_worker()", SOURCE)
         self.assertIn("supabase_hard_outage_reason(response.status, raw)", SOURCE)
         self.assertNotIn("class _DisabledSupabaseCircuit", SOURCE)
+        self.assertIn("_SUPABASE_CIRCUIT.require_initial_probe()", SOURCE)
+        self.assertIn('"sniper_gmgn_signal_events"', SOURCE)
+        self.assertNotIn("response.status == 404 and probing", SOURCE)
 
     def test_request_path_keeps_bounded_queue_and_generation_guard(self):
         transport = SOURCE.split("async def _supabase_request(", 1)[1].split("def _sniper_parse_paper_position", 1)[0]

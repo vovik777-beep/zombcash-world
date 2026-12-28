@@ -1338,7 +1338,7 @@ async def soi_public_report(request):
 
 
 async def health(request):
-    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot()})
+    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot(), "marketStorageAvailable": _market_storage_available()})
 
 
 async def radar(request):
@@ -2572,6 +2572,7 @@ _SUPABASE_REQUEST_GATE = PriorityRequestGate(3)
 # These RPCs write or evaluate new market candidates, never financial ledgers.
 # Raw position-price ticks, execution, reconciliation and retention stay allowed.
 _MARKET_CANDIDATE_RPCS = frozenset({
+    "sniper_gmgn_signal_events",
     "rpc/sniper_first_launch_buy_capture_batch",
     "rpc/sniper_first_launch_buy_snapshot_batch",
     "rpc/sniper_first_launch_enrichment_claim_batch",
@@ -2630,16 +2631,6 @@ async def _supabase_recovery_worker():
                             _MARKET_STORAGE_PRESSURE = pressure
                             ok = not result["read_only"]
                             reason = "postgres_25006" if not ok else None
-                    elif response.status == 404 and probing:
-                        # Staged deployment: old schema may not have the health
-                        # RPC yet. Use a minimal read only for recovery.
-                        async with _SUPABASE_SESSION.get(
-                            base_url + "/rest/v1/survivor_profiles",
-                            params={"select": "telegram_id", "limit": "1"},
-                            headers=headers, timeout=ClientTimeout(total=4, connect=2, sock_read=3),
-                        ) as fallback:
-                            ok = fallback.status == 200 and isinstance(json.loads(await fallback.text()), list)
-                            reason = None if ok else "probe_http_" + str(fallback.status)
                     else:
                         reason = supabase_hard_outage_reason(response.status, raw) or reason
             if not probing and not ok and reason and (reason.startswith("postgres_") or reason == "http_503"):
@@ -2653,6 +2644,8 @@ async def _supabase_recovery_worker():
         except Exception as exc:
             reason = "storage_health_" + type(exc).__name__
         finally:
+            if not ok:
+                _MARKET_STORAGE_PRESSURE = True
             if probing:
                 _SUPABASE_CIRCUIT.finish_probe(generation, ok=ok, reason=reason)
 
@@ -2678,6 +2671,7 @@ async def _start_supabase_session(application):
             raise_for_status=False,
         )
     if application is not None and (_SUPABASE_PROBE_TASK is None or _SUPABASE_PROBE_TASK.done()):
+        _SUPABASE_CIRCUIT.require_initial_probe()
         _SUPABASE_PROBE_TASK = asyncio.create_task(_supabase_recovery_worker(), name="supabase-storage-health")
     log.info("Supabase pooled HTTP client ready")
 

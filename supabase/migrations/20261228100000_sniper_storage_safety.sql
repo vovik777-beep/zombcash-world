@@ -1,4 +1,4 @@
--- Bounded retention and early logical-size warning for the Free project.
+-- Bounded retention and early logical-size warning for the 8 GB Micro project.
 -- Market data only. Never truncate, VACUUM FULL, or delete ledger rows here.
 BEGIN;
 SET LOCAL lock_timeout='2s';
@@ -96,7 +96,7 @@ GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_create_events_prune(integer) 
 
 -- Named schedules are upserts in pg_cron. Each job commits independently.
 -- 61,440 First Launch rows/hour vs the old 1,536; one 1024-row batch/minute.
--- Maintain the existing 3h/48h/7d TTL semantics of the respective RPCs.
+-- Maintain the existing 3h/48h/3d TTL semantics of the respective RPCs.
 SELECT cron.schedule('sniper-first-launch-retention','* * * * *',
   'SET lock_timeout=''1s''; SET statement_timeout=''8s''; SELECT public.sniper_first_launch_buys_prune(1024);');
 SELECT cron.schedule('sniper-token-trades-retention','* * * * *',
@@ -105,6 +105,13 @@ SELECT cron.schedule('sniper-launches-retention','1-59/2 * * * *',
   'SET lock_timeout=''1s''; SET statement_timeout=''8s''; SELECT public.sniper_launch_prune(500);');
 SELECT cron.schedule('sniper-discovery-retention','4-59/5 * * * *',
   'SET lock_timeout=''1s''; SET statement_timeout=''8s''; SELECT public.sniper_discovery_candidates_prune(500);');
+
+SELECT cron.schedule('sniper-gmgn-retention','3-59/5 * * * *',
+  'SET lock_timeout=''1s''; SET statement_timeout=''8s''; SELECT public.sniper_gmgn_events_prune(1000);');
+SELECT cron.schedule('sniper-runtime-ephemeral-retention','0-59/5 * * * *',
+  'SET lock_timeout=''1s''; SET statement_timeout=''8s''; SELECT public.sniper_runtime_ephemeral_prune(2000,2000);');
+SELECT cron.schedule('sniper-discovery-metrics-refresh','* * * * *',
+  'SET lock_timeout=''1s''; SET statement_timeout=''12s''; SELECT public.sniper_discovery_metrics_refresh_job();');
 
 SELECT cron.schedule('sniper-pre-launch-retention','2-59/2 * * * *',
   'SET lock_timeout=''1s''; SET statement_timeout=''8s''; SELECT public.sniper_pre_launch_create_events_prune(500);');
@@ -120,7 +127,9 @@ SELECT cron.schedule('sniper-retention-runlog-prune','17 * * * *',$cron$
     WHERE j.jobname IN (
       'sniper-first-launch-retention','sniper-token-trades-retention',
       'sniper-launches-retention','sniper-discovery-retention',
-      'sniper-pre-launch-retention','sniper-retention-runlog-prune'
+      'sniper-pre-launch-retention','sniper-retention-runlog-prune',
+      'sniper-gmgn-retention','sniper-runtime-ephemeral-retention',
+      'sniper-discovery-metrics-refresh'
     )
       AND d.end_time < now()-interval '48 hours'
     ORDER BY d.end_time LIMIT 1000
@@ -154,7 +163,8 @@ BEGIN
     pg_catalog.to_regclass('sniper.first_launch_buys'),
     pg_catalog.to_regclass('sniper.pre_launch_create_events'),
     pg_catalog.to_regclass('sniper.dex_signal_observations'),
-    pg_catalog.to_regclass('public.sniper_discovery_candidates')
+    pg_catalog.to_regclass('public.sniper_discovery_candidates'),
+    pg_catalog.to_regclass('public.sniper_gmgn_signal_events')
   ]) AS rel(r)
   WHERE r IS NOT NULL;
   -- pg_ls_waldir is Supabase's documented WAL size metric. Managed
@@ -166,9 +176,9 @@ BEGIN
   END;
   RETURN jsonb_build_object(
     'database_bytes',db_bytes,'market_bytes',market_bytes,'wal_bytes',wal_bytes,
-    'pressure',db_bytes >= 288358400 OR market_bytes >= 83886080
-      OR coalesce(wal_bytes >= 268435456,false)
-      OR coalesce(db_bytes+wal_bytes >= 367001600,false),
+    'pressure',db_bytes >= 1073741824 OR market_bytes >= 536870912
+      OR coalesce(wal_bytes >= 3221225472,false)
+      OR coalesce(db_bytes+wal_bytes >= 4294967296,false),
     'read_only',pg_catalog.current_setting('default_transaction_read_only')='on'
       OR pg_catalog.pg_is_in_recovery()
   );
