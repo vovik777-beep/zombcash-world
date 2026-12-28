@@ -1317,7 +1317,14 @@ async def submit_live_order(
     # If PumpPortal's automatic route hits Pump 6024, try explicit supported
     # pools; only the exact pool that passed simulation may be broadcast.
     if side == "sell" and preflight_verified:
-        if pool not in {"auto", "pump", "raydium", "shrine", "jupiter"}:
+        # Shrine may resolve a concrete pool address during the unsigned quote
+        # probe. Accept only the base58 pool form emitted by that trusted
+        # preflight path; arbitrary route strings remain rejected.
+        shrine_pool_route = (
+            isinstance(pool, str)
+            and re.fullmatch(r"shrine:[1-9A-HJ-NP-Za-km-z]{32,44}", pool) is not None
+        )
+        if pool not in {"auto", "pump", "raydium", "shrine", "jupiter"} and not shrine_pool_route:
             return await _fail_prepared_order_result(supabase_request, order_id, "invalid_preflight_route")
     elif side == "sell":
         simulator = preflight_simulator
