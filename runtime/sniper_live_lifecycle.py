@@ -1153,7 +1153,7 @@ async def submit_live_order(
         allowed_exit_reasons = {
             "stop", "take_profit", "profit_lock", "take_profit_stage_1",
             "take_profit_stage_2", "trailing_profit_exit", "flash_dump",
-            "stagnant", "dex_stagnant", "expired_unknown_sell_recovery",
+            "stagnant", "stagnant_negative_flow", "dex_stagnant", "expired_unknown_sell_recovery",
             "manual", "parked_recovery", "unspecified",
         }
         normalized_exit_reason = str(exit_reason or "unspecified").strip().lower()
