@@ -366,6 +366,45 @@ async def _load_dex_sources(session, bucket, stats, feed_state=None):
             log.info("[Discovery] %s unavailable (%s)", source, type(exc).__name__)
 
 
+async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
+    """Collect DexScreener's latest Solana token profiles into the DEX Selection cohort."""
+    global DEX_SOURCE_BACKOFF_UNTIL
+    source = "dexscreener_active"
+    if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
+        stats[source] = "disabled"
+        return
+    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+        stats[source] = "backoff"
+        return
+    try:
+        raw = await _json(session, f"{DEX_API}/token-profiles/latest/v1")
+        rows = raw if isinstance(raw, list) else []
+        accepted = 0
+        for item in rows:
+            if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
+                continue
+            mint = str(item.get("tokenAddress") or "").strip()
+            before = len(bucket)
+            _remember(bucket, mint, source, {
+                "url": str(item.get("url") or "")[:300],
+                "description": str(item.get("description") or "")[:240],
+                "icon": str(item.get("icon") or "")[:300],
+                "header": str(item.get("header") or "")[:300],
+            })
+            if mint in bucket and source in bucket[mint]["sources"]:
+                accepted += 1
+        stats[source] = accepted
+    except Exception as exc:
+        stats[source] = 0
+        message = str(exc).lower()
+        if "rate_limited" in message or "429" in message:
+            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
+            log.warning("[Discovery] DexScreener Active rate-limited; pausing DexScreener calls for %ss",
+                        DEX_SOURCE_BACKOFF_SECONDS)
+        else:
+            log.info("[Discovery] DexScreener Active unavailable (%s)", type(exc).__name__)
+
+
 async def _load_gecko_new_pools(session, bucket, stats, feed_state=None):
     source = "geckoterminal_new_pools"
     if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
@@ -894,6 +933,14 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                 else:
                     for key in ("dex_latest_boost", "dex_top_boost", "dex_latest_ads"):
                         stats[key] = "disabled"
+                if (_source_enabled("SNIPER_SOURCE_DEXSCREENER", True)
+                        and _source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
+                        and discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active")
+                        and (feed_state.get("firstBuyOnlyEnabled") is not True
+                             or feed_state.get("dexLiveCaptureEnabled") is True)):
+                    source_tasks.append(_load_dexscreener_active(session, bucket, stats, feed_state))
+                else:
+                    stats["dexscreener_active"] = "disabled"
                 if _source_enabled("SNIPER_SOURCE_TELEGRAM_PUBLIC", True) and discovery_source_enabled(feed_state, "telegram_social", "telegram_public"):
                     source_tasks.append(_load_telegram_rss(session, bucket, stats, feed_state))
                 else:
