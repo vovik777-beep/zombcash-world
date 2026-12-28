@@ -14,8 +14,12 @@ def test_stagnant_negative_flow_is_allowed_by_python_and_sql():
 
 def test_duplicate_mint_guard_does_not_block_other_account_candidates():
     engine = (ROOT / "sniper_live_engine.py").read_text()
-    block = engine.split('if "live_max_open_positions_reached" in detail:', 1)[1]
-    duplicate = block.split('if "boost_listing_candidate_not_currently_authorized" in detail:', 1)[0]
-    assert 'blocked_users.add(telegram_id)' not in duplicate
-    assert 'live_position_already_open' in duplicate
-    assert 'live_buy_already_pending_or_unreconciled' in duplicate
+    start = engine.index('if "live_max_open_positions_reached" in detail:')
+    duplicate_start = engine.index('if (\n                "live_position_already_open" in detail', start)
+    duplicate_end = engine.index('if "boost_listing_candidate_not_currently_authorized" in detail:', duplicate_start)
+    capacity_branch = engine[start:duplicate_start]
+    duplicate_branch = engine[duplicate_start:duplicate_end]
+    assert 'blocked_users.add(telegram_id)' in capacity_branch
+    assert 'blocked_users.add(telegram_id)' not in duplicate_branch
+    assert 'live_position_already_open' in duplicate_branch
+    assert 'live_buy_already_pending_or_unreconciled' in duplicate_branch
