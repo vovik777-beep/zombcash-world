@@ -28,7 +28,7 @@ class SignalCaptureTests(unittest.TestCase):
                 "signature": "first", "eventAt": NOW, "solAmount": 0.001,
                 "tokenAmount": 1000, "priceSol": 0.000001, **updates}
 
-    def test_first_buy_keeps_subscription_and_raw_capture_for_full_three_second_window(self):
+    def test_first_buy_keeps_subscription_and_raw_capture_for_full_four_second_window(self):
         self.assertTrue(self.policy.register_launch(self.launch()))
         self.assertTrue(self.policy.needs_subscription(MINT))
         self.assertIsNotNone(self.policy.first_buy(self.trade()))
@@ -36,7 +36,9 @@ class SignalCaptureTests(unittest.TestCase):
         self.assertTrue(self.policy.needs_subscription(MINT))
         self.assertTrue(self.policy.raw_wanted(MINT))
         self.assertTrue(self.policy.first_buy_window_open(MINT))
-        self.now += 3001
+        self.now += 3500
+        self.assertTrue(self.policy.raw_wanted(MINT))
+        self.now += 501
         self.assertFalse(self.policy.needs_subscription(MINT))
         self.assertFalse(self.policy.raw_wanted(MINT))
         self.assertFalse(self.policy.first_buy_window_open(MINT))
@@ -50,8 +52,8 @@ class SignalCaptureTests(unittest.TestCase):
         self.assertFalse(self.policy.claim_first_window_buy(second))
         self.assertTrue(self.policy.claim_first_window_buy(self.trade(signature="third")))
         self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="creator", trader=CREATOR)))
-        self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="late", eventAt=NOW + 3001)))
-        self.now += 3001
+        self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="late", eventAt=NOW + 4001)))
+        self.now += 4001
         self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="fourth")))
 
     def test_creation_and_creator_buy_not_independent_buy(self):
