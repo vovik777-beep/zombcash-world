@@ -87,9 +87,12 @@ class GeckoGmgnCtoExactComboTests(unittest.TestCase):
             "source_keys": ["geckoterminal_new_pools", "gmgn_cto"],
         }
 
-    def test_exact_pair_is_recognized_and_gets_double_lot(self):
+    def test_exact_pair_uses_configured_lot_by_default_and_legacy_override_is_explicit(self):
         self.assertTrue(_is_gecko_gmgn_cto_combo(self.combo))
-        self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.004)
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.002)
+        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
+            self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.004)
 
     def test_gecko_source_alone_does_not_get_priority_or_double_lot(self):
         row = {
@@ -109,11 +112,14 @@ class GeckoGmgnCtoExactComboTests(unittest.TestCase):
         self.assertFalse(_is_gecko_gmgn_cto_combo(row))
         self.assertAlmostEqual(_live_entry_lot_size(row), 0.002)
 
-    def test_priority_sort_is_stable_and_only_promotes_exact_pair(self):
+    def test_priority_sort_has_no_exact_pair_override_by_default(self):
         ordinary_a = {"source_details": {"discovery_source_keys": ["gmgn_cto"]}}
         ordinary_b = {"source_details": {"discovery_source_keys": ["geckoterminal_new_pools", "gmgn_signal"]}}
         rows = [ordinary_a, ordinary_b, self.combo]
-        self.assertEqual(_prioritize_gecko_gmgn_cto(rows), [self.combo, ordinary_a, ordinary_b])
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(_prioritize_gecko_gmgn_cto(rows), rows)
+        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
+            self.assertEqual(_prioritize_gecko_gmgn_cto(rows), [self.combo, ordinary_a, ordinary_b])
 
 
 MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
