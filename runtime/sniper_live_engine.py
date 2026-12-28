@@ -21,6 +21,9 @@ from sniper_execution import (
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
+from sniper_experimental_policy import (
+    experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
+)
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_engine")
@@ -234,13 +237,13 @@ def _candidate_profitability_priority(row: dict, now: datetime | None = None) ->
 
 
 def _candidate_priority_sort_key(row: dict, now: datetime | None = None) -> tuple[bool, float]:
-    """The exact GeckoTerminal + GMGN CTO pair alone sorts ahead of other candidates."""
-    return (_is_gecko_gmgn_cto_combo(row), _candidate_profitability_priority(row, now))
+    """Use observed profitability ranking; no unconditional source-pair override."""
+    return (not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row), _candidate_profitability_priority(row, now))
 
 
 def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
-    """Only the exact GeckoTerminal + GMGN CTO pair gets elevated BUY priority."""
-    if _is_gecko_gmgn_cto_combo(row):
+    """Use profitability rank; legacy exact-pair priority is rollback-only."""
+    if not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row):
         return "buy_top"
     return "buy_low" if _candidate_profitability_priority(row, now) <= -5.0 else "buy"
 
@@ -287,14 +290,16 @@ def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
 
 
 def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
-    """Stable priority bump for the exact two-source combination only."""
+    """Legacy-only source-pair priority; disabled unless rollback is requested."""
+    if experimental_entry_enabled():
+        return rows
     return sorted(rows, key=lambda row: not _is_gecko_gmgn_cto_combo(row))
 
 
 def _live_entry_lot_size(row: dict) -> float:
-    """Double the configured candidate lot only for the exact source/signal pair."""
+    """Use the configured lot; exact-pair doubling is disabled by default."""
     amount = float(row.get("max_trade_sol") or 0)
-    return amount * 2.0 if _is_gecko_gmgn_cto_combo(row) else amount
+    return amount * 2.0 if not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row) else amount
 
 
 def _boost_candidate_priority(row: dict, now: datetime) -> float:
@@ -557,7 +562,7 @@ async def process_live_entry_candidates(
             launch_at = str(row.get("launch_at") or "")
             exact_gecko_gmgn_cto = _is_gecko_gmgn_cto_combo(row)
             amount = _live_entry_lot_size(row)
-            if exact_gecko_gmgn_cto:
+            if exact_gecko_gmgn_cto and not experimental_entry_enabled():
                 log.info(
                     "[Sniper] exact GeckoTerminal + GMGN CTO combo: priority boost and double lot mint=%s amount_sol=%.8f",
                     mint, amount,
@@ -2378,6 +2383,19 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
     trailing = float(row.get("trailing_distance_pct") or 0)
     if not all(math.isfinite(x) for x in (net_pct, take_profit, stop_loss, peak, trailing)):
         return None
+    route = str(row.get("execution_route") or "")
+    # A separately armed experiment may use existing durable partial-fill stages
+    # for Jupiter, and let the final non-Jupiter runner track a strong peak.
+    # Preserve legacy behavior if the database stage state is unavailable.
+    if (experimental_runner_enabled() and staged and route in
+            {"jupiter", "pump", "pumpportal", "first_launch_pumpportal", "boost_listing"}
+            and (route != "jupiter" or take_profit > 0)):
+        hard_stop = (stop_loss if route == "jupiter" else
+                     _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)) if stop_loss > 0 else 0.0
+        return runner_price_exit_reason(
+            net_pct=net_pct, peak=peak, take_profit=take_profit,
+            hard_stop=hard_stop, trailing=trailing, route=route, stage=stage,
+        )
     if row.get("execution_route") == "jupiter":
         if stop_loss > 0 and net_pct <= -stop_loss:
             return "stop"
@@ -2771,8 +2789,13 @@ async def process_live_exit_positions(
                     reason = fresh_reason
                 elif reason == "dex_stagnant":
                     fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-                    fresh_price_reason = (_live_price_exit_reason(fresh_row, stage=0, staged=False)
-                                          if _live_mark_is_fresh(fresh_row, fresh_now) else None)
+                    # Revalidate using the same experimental stage state; a
+                    # stale idle decision must never turn a partial into a full TP.
+                    experimental = experimental_runner_enabled() and staged_exit_state_available
+                    fresh_price_reason = (_live_price_exit_reason(
+                        fresh_row, stage=exit_stages.get(position_id, 0) if experimental else 0,
+                        staged=experimental,
+                    ) if _live_mark_is_fresh(fresh_row, fresh_now) else None)
                     if fresh_price_reason:
                         reason = fresh_price_reason
                     elif not _dex_idle_exit_due(fresh_row, fresh_now):
