@@ -22,6 +22,7 @@ BEGIN
   END IF;
 
   v_new := E'    AND d.change_m5_pct BETWEEN 0.1 AND 20\n  UNION ALL\n'
+    || E'  (\n'
     || E'  SELECT c.mint,c.pair_address,c.dex_id,c.quote_mint,c.liquidity_usd,\n'
     || E'         c.volume_h1_usd,c.buys_m5,c.sells_m5,c.change_m5_pct,\n'
     || E'         c.last_seen_at AS observed_at,c.market_cap_usd,\n'
@@ -55,7 +56,10 @@ BEGIN
     || E'        AND coalesce(old.buys_m5,0) >= 1\n'
     || E'        AND coalesce(old.buys_m5,0) >= coalesce(old.sells_m5,0)\n'
     || E'        AND old.change_m5_pct BETWEEN 0.1 AND 20\n'
-    || E'    )\n),\nmarket AS MATERIALIZED (';
+    || E'    )\n'
+    || E'  ORDER BY c.last_seen_at DESC,c.volume_h1_usd DESC,c.mint\n'
+    || E'  LIMIT 50\n'
+    || E'  )\n),\nmarket AS MATERIALIZED (';
 
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
   EXECUTE v_definition;

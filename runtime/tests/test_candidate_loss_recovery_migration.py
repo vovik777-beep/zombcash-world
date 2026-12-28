@@ -13,6 +13,7 @@ class CandidateLossRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("dexscreener_active", migration)
         self.assertIn("geckoterminal_new_pools", migration)
         self.assertIn("c.change_m5_pct BETWEEN 0.1 AND 100", migration)
+        self.assertIn("LIMIT 50", migration)
         self.assertIn("last_observed_at", migration)
         self.assertIn("sniper.dex_signal_observations old", migration)
         self.assertIn("dex_selection_route_ownership", migration)
