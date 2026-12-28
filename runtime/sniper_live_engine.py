@@ -1003,28 +1003,27 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 wake.clear()
             state["preLaunchEntryTargetClaims"] = int(state.get("preLaunchEntryTargetClaims",0))+len(targets[:4])
             submitted = confirmed = unknown = failed = 0
-            for target in targets[:4]:
-                if callable(admission):
-                    current, admitted = await asyncio.gather(settings_loader(), admission())
-                else:
-                    current, admitted = await settings_loader(), True
-                current_branch = current.get("pre_launch_entry") if isinstance(current,dict) else None
-                if (not isinstance(current_branch,dict) or current_branch.get("enabled") is not True
-                        or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
-                        or not admitted):
-                    break
+            # At most two candidate preflights at once (four independent chain
+            # checks). Completed candidates flow immediately into the existing
+            # sequential, locked BUY lifecycle; no full-batch gather barrier.
+            semaphore = asyncio.Semaphore(2)
+
+            async def _preflight(target):
                 if not isinstance(target, dict):
-                    continue
+                    return None
                 mint = str(target.get("mint") or "")
                 signature = str(target.get("creation_signature") or "")
                 slot = target.get("creation_slot")
                 if not mint or not signature or not isinstance(slot, int):
-                    continue
+                    return None
                 base_attribution = target.get("attribution") if isinstance(target.get("attribution"), dict) else {}
                 received_ms = base_attribution.get("pre_launch_received_at_ms")
+                if not isinstance(received_ms, (int, float)):
+                    return None
+                proof_started = time.monotonic()
                 if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
-                    continue
+                    return None
                 # Mayhem and creator-holder are independent read-only chain checks.
                 # Run them concurrently so the slower RPC path does not serialize the BUY.
                 exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
@@ -1033,6 +1032,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     flag = state.get("_preLaunchVerifiedMayhem",{}).get(mint)
                     if flag and time.monotonic()-flag[0] <= 1.0 and isinstance(flag[1],bool):
                         mayhem_status = flag[1]
+                        proof_started = min(proof_started, flag[0])
                         state["preLaunchMayhemChecksReused"] = int(state.get("preLaunchMayhemChecksReused",0))+1
                         mayhem_task = None
                     else:
@@ -1058,16 +1058,16 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                   "p_order_id": None},
                     )
                     log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
-                    continue
+                    return None
                 if exclude_mayhem and mayhem_status is None:
                     state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
                     log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
-                    continue
+                    return None
                 if isinstance(holder_result, BaseException):
                     state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
                     log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
                                 mint[:64], type(holder_result).__name__)
-                    continue
+                    return None
                 creator_is_holder = holder_result
                 if not creator_is_holder:
                     state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
@@ -1078,11 +1078,11 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                   "p_order_id": None},
                     )
                     log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
-                    continue
+                    return None
 
                 if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
-                    continue
+                    return None
                 attribution = {
                     **base_attribution,
                     "strategy": "pre_launch_entry",
@@ -1093,6 +1093,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "creation_slot": slot,
                     "mint": mint,
                     "bonding_curve": target.get("bonding_curve"),
+                    "candidate_feed": "sniper_pre_launch_ready_targets",
+                    "source_keys": ["pre_launch:" + str(base_attribution.get("event_source") or "shredstream")],
+                    "source_status": "attributed",
                     "block0_applicable": None,
                     "block0_fee_sol": None,
                     "block0_fee_status": "awaiting_confirmed_transaction",
@@ -1132,7 +1135,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s",
                         mint[:64], vertical_reason[:96],
                     )
-                    continue
+                    return None
                 if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(
                         state.get("preLaunchEntryStaleDrops", 0)
@@ -1145,52 +1148,115 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             "p_order_id": None,
                         },
                     )
-                    continue
-                try:
-                        telegram_id = int(target.get("telegram_id"))
-                        amount = float(target.get("max_trade_sol"))
-                        if telegram_id <= 0 or not math.isfinite(amount) or amount <= 0:
-                            continue
-                        client_order_id = str(uuid.uuid5(
-                            uuid.NAMESPACE_URL,
-                            f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
-                        ))
-                        result = await submit_live_order(
-                            telegram_id=telegram_id,
-                            client_order_id=client_order_id,
-                            mint=mint,
-                            side="buy",
-                            amount=amount,
-                            supabase_request=supabase_request,
-                            pool="pump",
-                            source_attribution=attribution,
-                            pre_launch_entry=True,
-                        )
-                        status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
-                        order_id = result.get("orderId") if isinstance(result, dict) else None
-                        await supabase_request(
-                            "POST", "rpc/sniper_pre_launch_claim_complete",
-                            payload={
-                                "p_create_id": int(target.get("create_id")),
-                                "p_telegram_id": telegram_id,
-                                "p_order_id": order_id,
-                            },
-                        )
-                        if status in {"prepared", "broadcasting", "submitted"}:
-                            submitted += 1
-                        elif status == "confirmed":
-                            confirmed += 1
-                        elif status in {"failed", "cancelled", "canceled", "expired"}:
-                            failed += 1
-                        else:
-                            unknown += 1
-                except Exception as exc:
-                    detail = str(exc).lower()
-                    if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
+                    return None
+                return target, attribution, received_ms, proof_started
+
+            async def _bounded_preflight(target):
+                async with semaphore:
+                    at = (target.get("attribution") or {}).get("pre_launch_received_at_ms") if isinstance(target, dict) and isinstance(target.get("attribution"), dict) else None
+                    if not isinstance(at, (int, float)):
+                        return None
+                    remaining = (15_000 - (int(time.time()*1000)-at))/1000.0
+                    if remaining <= 0:
+                        return None
+                    try:
+                        return await asyncio.wait_for(_preflight(target), timeout=min(3.0,remaining))
+                    except asyncio.TimeoutError:
+                        state["preLaunchPreflightTimeouts"] = int(state.get("preLaunchPreflightTimeouts",0))+1
+                        return None
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        log.warning("[Sniper][PreLaunch] preflight failed (%s)",type(exc).__name__)
+                        return None
+
+            async def _still_admitted():
+                if callable(admission):
+                    current, admitted = await asyncio.gather(settings_loader(), admission())
+                else:
+                    current, admitted = await settings_loader(), True
+                current_branch = current.get("pre_launch_entry") if isinstance(current,dict) else None
+                if (not isinstance(current_branch,dict) or current_branch.get("enabled") is not True
+                        or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
+                        or not admitted):
+                    return False
+                return bool(getattr(supabase_request,"db_available",lambda:True)() and getattr(supabase_request,"market_storage_available",lambda:True)())
+
+            tasks = [asyncio.create_task(_bounded_preflight(target)) for target in targets[:4]]
+            try:
+                for completion in asyncio.as_completed(tasks):
+                    ready = await completion
+                    if ready is None:
                         continue
-                    failed += 1
-                    log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
-                                mint[:64], type(exc).__name__)
+                    target, attribution, received_ms, proof_started = ready
+                    if not await _still_admitted():
+                        break
+                    # A previous BUY can delay handoff. Never reuse stale
+                    # Mayhem/TOP-20/vertical proof; re-check with the same budget.
+                    if time.monotonic()-proof_started >= 3.0:
+                        ready = await _bounded_preflight(target)
+                        if ready is None:
+                            continue
+                        target, attribution, received_ms, proof_started = ready
+                        if not await _still_admitted():
+                            break
+                    if (time.monotonic()-proof_started >= 3.0
+                            or int(time.time()*1000)-received_ms >= 15_000):
+                        state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
+                        continue
+                    mint = str(target["mint"])
+                    signature = str(target["creation_signature"])
+                    try:
+                            telegram_id = int(target.get("telegram_id"))
+                            amount = float(target.get("max_trade_sol"))
+                            if telegram_id <= 0 or not math.isfinite(amount) or amount <= 0:
+                                continue
+                            client_order_id = str(uuid.uuid5(
+                                uuid.NAMESPACE_URL,
+                                f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
+                            ))
+                            result = await submit_live_order(
+                                telegram_id=telegram_id,
+                                client_order_id=client_order_id,
+                                mint=mint,
+                                side="buy",
+                                amount=amount,
+                                supabase_request=supabase_request,
+                                pool="pump",
+                                source_attribution=attribution,
+                                pre_launch_entry=True,
+                            )
+                            status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+                            order_id = result.get("orderId") if isinstance(result, dict) else None
+                            await supabase_request(
+                                "POST", "rpc/sniper_pre_launch_claim_complete",
+                                payload={
+                                    "p_create_id": int(target.get("create_id")),
+                                    "p_telegram_id": telegram_id,
+                                    "p_order_id": order_id,
+                                },
+                            )
+                            if status in {"prepared", "broadcasting", "submitted"}:
+                                submitted += 1
+                            elif status == "confirmed":
+                                confirmed += 1
+                            elif status in {"failed", "cancelled", "canceled", "expired"}:
+                                failed += 1
+                            else:
+                                unknown += 1
+                    except Exception as exc:
+                        detail = str(exc).lower()
+                        if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
+                            continue
+                        failed += 1
+                        log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
+                                    mint[:64], type(exc).__name__)
+
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
             state["preLaunchEntrySubmitted"] = submitted
             state["preLaunchEntryConfirmed"] = confirmed
             state["preLaunchEntryConfirmedTotal"] = int(state.get("preLaunchEntryConfirmedTotal",0))+confirmed

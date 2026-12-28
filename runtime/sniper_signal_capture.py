@@ -8,9 +8,10 @@ import time
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 FIRST_BUY_MAX_AGE_MS = 25_000
-FIRST_BUY_CAPTURE_WINDOW_MS = 3_000
+FIRST_BUY_CAPTURE_WINDOW_MS = 4_000
 LAUNCH_MAX_AGE_MS = 60_000
 DEX_WINDOW_MS = 45_000
+DEX_MAX_ACTIVE_MINTS = 12
 MAX_TRACKED = 4096
 PRE_LAUNCH_WINDOW_MS = 15_000
 PRE_LAUNCH_MAX_MINTS = 16
@@ -82,7 +83,16 @@ class SignalCapturePolicy:
                 and self.source_enabled(self.state, "dex_selection", source)
                 and MINT_RE.fullmatch(str(mint or ""))):
             return False
-        self._put(self.dex, mint, (self.now_ms() + DEX_WINDOW_MS, source))
+        now = self.now_ms()
+        for key, (deadline, _) in list(self.dex.items()):
+            if deadline < now:
+                self.dex.pop(key, None)
+        if mint in self.dex:
+            # Repeated samples do not prolong the bounded raw tape window.
+            return self._dex_active(mint)
+        if len(self.dex) >= DEX_MAX_ACTIVE_MINTS:
+            return False
+        self._put(self.dex, mint, (now + DEX_WINDOW_MS, source))
         return True
 
     def _position(self, mint):

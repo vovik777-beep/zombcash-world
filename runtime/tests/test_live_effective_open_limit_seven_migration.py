@@ -2,8 +2,8 @@ from pathlib import Path
 
 
 def test_live_effective_open_limit_keeps_seven_slot_cap_under_drawdown():
-    migration = Path(
-        "runtime/supabase/migrations/20261229010000_raise_live_effective_open_limit_to_seven.sql"
+    migration = (Path(__file__).resolve().parents[1] / "supabase" / "migrations" /
+        "20261229010000_raise_live_effective_open_limit_to_seven.sql"
     ).read_text(encoding="utf-8")
     assert "CREATE OR REPLACE FUNCTION sniper.live_effective_open_limit" in migration
     assert "count(*)>=20" in migration
