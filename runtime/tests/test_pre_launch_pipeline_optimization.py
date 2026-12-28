@@ -164,9 +164,6 @@ class MigrationTests(unittest.TestCase):
         self.assertIn('"rpc/sniper_pre_launch_create_confirm"',src)
 
 
-if __name__=="__main__":
-    unittest.main()
-
 
 class FastHandoffRegressionTests(unittest.TestCase):
     def test_prelaunch_worker_does_not_sleep_before_consuming_wakeup(self):
@@ -203,3 +200,7 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertLess(wallet_await,balance)
         self.assertLess(balance,secret)
         self.assertLess(secret,broadcast)
+
+
+if __name__=="__main__":
+    unittest.main()
