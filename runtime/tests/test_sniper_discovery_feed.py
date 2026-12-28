@@ -223,23 +223,41 @@ def test_new_launch_sources_can_be_disabled_independently():
     assert discovery_source_enabled(state, "new_launches", "pumpportal_launches")
 
 
-def test_dexscreener_active_collector_adds_only_solana_token_profiles():
+def test_dexscreener_active_collector_adds_latest_and_recent_solana_profiles():
+    mint_recent = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    calls = []
+
     async def read_profiles(session, url, **kwargs):
-        assert url.endswith("/token-profiles/latest/v1")
+        calls.append(url)
+        if url.endswith("/token-profiles/latest/v1"):
+            return [
+                {"chainId": "solana", "tokenAddress": MINT, "url": "https://dexscreener.com/solana/latest"},
+                {"chainId": "ethereum", "tokenAddress": "0x" + "1" * 40},
+                {"chainId": "solana", "tokenAddress": "not-a-mint"},
+            ]
+        assert url.endswith("/token-profiles/recent-updates/v1")
         return [
-            {"chainId": "solana", "tokenAddress": MINT, "url": "https://dexscreener.com/solana/pair"},
-            {"chainId": "ethereum", "tokenAddress": "0x" + "1" * 40},
-            {"chainId": "solana", "tokenAddress": "not-a-mint"},
+            {"chainId": "solana", "tokenAddress": mint_recent, "url": "https://dexscreener.com/solana/recent"},
         ]
 
-    bucket, stats = {}, {}
+    bucket, stats, state = {}, {}, {}
     with patch("sniper_discovery_feed._json", read_profiles):
-        asyncio.run(_load_dexscreener_active(None, bucket, stats, {}))
+        asyncio.run(_load_dexscreener_active(None, bucket, stats, state))
 
-    assert stats["dexscreener_active"] == 1
-    assert set(bucket) == {MINT}
+    assert stats["dexscreener_active"] == 2
+    assert stats["dexscreener_active_latest"] == 1
+    assert stats["dexscreener_active_recent_updates"] == 1
+    assert set(bucket) == {MINT, mint_recent}
     assert "dexscreener_active" in bucket[MINT]["sources"]
-    assert bucket[MINT]["details"]["dexscreener_active"]["url"].startswith("https://")
+    assert bucket[MINT]["details"]["dexscreener_active"]["url"].endswith("/latest")
+    assert bucket[mint_recent]["details"]["dexscreener_active"]["profile_feeds"] == ["recent_updates"]
+
+    # A second 30-second discovery sweep must not poll recent-updates again.
+    calls.clear()
+    with patch("sniper_discovery_feed._json", read_profiles):
+        asyncio.run(_load_dexscreener_active(None, bucket, stats, state))
+    assert calls == ["https://api.dexscreener.com/token-profiles/latest/v1"]
+    assert stats["dexscreener_active_recent_updates"] == 0
 
 
 def test_dexscreener_active_collector_obeys_source_switch():
