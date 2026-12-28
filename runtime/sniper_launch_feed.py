@@ -18,33 +18,58 @@ from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
-from sniper_execution import live_buy_enabled, live_execution_enabled, fetch_signature_status, probe_read_rpc_providers
+from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready, fetch_signature_status, probe_read_rpc_providers
 from pre_launch_entry import PreLaunchCreate, build_source_attribution
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
 from sniper_signal_capture import SignalCapturePolicy
 
 
-PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 256
-PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS = 5.0
+PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 32
+PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS = 4.0
+PRE_LAUNCH_FRESHNESS_MS = 15_000
+PRE_LAUNCH_DEDUP_MAX = 2048
+PRE_LAUNCH_ADMISSION_TTL = 2.0
 
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
+    """Nonblocking CREATE-only capture; retain original receive time."""
     mint = str((launch or {}).get("mint") or "").strip()
     signature = str((launch or {}).get("signature") or "").strip()
-    if not mint or not signature:
+    kind = str((launch or {}).get("eventType") or (launch or {}).get("txType") or "").lower()
+    if kind not in {"create", "new_token"} or source not in {"pumpdev", "pumpportal"}:
+        state["preLaunchFreeFeedNonCreate"] = int(state.get("preLaunchFreeFeedNonCreate", 0)) + 1
+        return False
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         state["preLaunchFreeFeedMissingIdentity"] = int(state.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
         return False
+    now_ms = int(time.time() * 1000)
     try:
-        queue.put_nowait((dict(launch), str(source)))
+        event_ms = int(launch.get("eventAt") or now_ms)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not now_ms - PRE_LAUNCH_FRESHNESS_MS <= event_ms <= now_ms + 2_000:
+        state["preLaunchFreeFeedStaleDrops"] = int(state.get("preLaunchFreeFeedStaleDrops", 0)) + 1
+        return False
+    key = (mint, signature)
+    seen = state.setdefault("_preLaunchFreeSeen", {})
+    # Insertion-ordered dict; expire oldest keys and bound memory.
+    while seen and (len(seen) >= PRE_LAUNCH_DEDUP_MAX or next(iter(seen.values())) < now_ms-PRE_LAUNCH_FRESHNESS_MS):
+        seen.pop(next(iter(seen)))
+    if key in seen:
+        state["preLaunchFreeFeedDuplicateDrops"] = int(state.get("preLaunchFreeFeedDuplicateDrops", 0)) + 1
+        return False
+    try:
+        queue.put_nowait(({**launch, "_preLaunchReceivedAtMs": min(now_ms,event_ms)}, str(source)))
     except asyncio.QueueFull:
         state["preLaunchFreeFeedQueueDrops"] = int(state.get("preLaunchFreeFeedQueueDrops", 0)) + 1
         state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
         return False
+    seen[key] = now_ms
     state["preLaunchFreeFeedQueued"] = int(state.get("preLaunchFreeFeedQueued", 0)) + 1
     state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
     return True
 
-async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loader):
+async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loader, admission=None):
     while True:
         item = await queue.get()
         try:
@@ -54,18 +79,26 @@ async def _run_pre_launch_free_feed_worker(queue, handler, state, settings_loade
                 state["preLaunchFreeFeedDisabledDrops"] = int(state.get("preLaunchFreeFeedDisabledDrops", 0)) + 1
                 continue
             launch, source = item
-            await asyncio.wait_for(handler(launch, source), timeout=PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS)
-            state["preLaunchFreeFeedHandled"] = int(state.get("preLaunchFreeFeedHandled", 0)) + 1
+            if int(time.time()*1000) - launch["_preLaunchReceivedAtMs"] >= PRE_LAUNCH_FRESHNESS_MS:
+                state["preLaunchFreeFeedStaleDrops"] = int(state.get("preLaunchFreeFeedStaleDrops", 0)) + 1
+                continue
+            if callable(admission) and not await admission():
+                state["preLaunchFreeFeedCapacityDrops"] = int(state.get("preLaunchFreeFeedCapacityDrops", 0)) + 1
+                continue
+            result = await asyncio.wait_for(handler(launch, source), timeout=PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS)
+            if result is not False:
+                state["preLaunchFreeFeedHandled"] = int(state.get("preLaunchFreeFeedHandled", 0)) + 1
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             state["preLaunchFreeFeedWorkerErrors"] = int(state.get("preLaunchFreeFeedWorkerErrors", 0)) + 1
             state["preLaunchFreeFeedLastError"] = type(exc).__name__
-            detail = str(exc).replace("\\n", " ")[:160]
+            detail = str(exc).replace("\n", " ")[:160]
             log.warning("[Sniper][PreLaunch] isolated CREATE worker failed (%s): %s", type(exc).__name__, detail or "no detail")
         finally:
             queue.task_done()
             state["preLaunchFreeFeedQueueDepth"] = queue.qsize()
+
 
 log = logging.getLogger("zombcash.sniper.launches")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -749,6 +782,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
+    FEED_STATE["_preLaunchReadyWakeEvent"] = asyncio.Event()
+    FEED_STATE["_preLaunchConfirmWakeEvent"] = asyncio.Event()
     shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(SHRINE_SOCKET_SHARDS)]
     # Dedicated high-priority DEX queue: DEX signals must not be dropped behind
     # a burst of Pump launch notifications.
@@ -879,7 +914,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 except asyncio.QueueFull:
                     # Never promote another purchase after queue loss.
                     FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
-        wanted = capture.raw_wanted(mint)
+        pre_launch_wanted = capture.pre_launch_buy_wanted(event, claim=True)
+        wanted = capture.raw_wanted(mint) or pre_launch_wanted
         if not wanted:
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
         return wanted
@@ -922,7 +958,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 now_ms = int(time.time() * 1000)
                 retained = [item for item in pending
                             if (now_ms - int(item[0].get("eventAt") or 0) <= 60_000)
-                            and (kind != "trade" or capture.raw_wanted(item[0].get("mint")))]
+                            and (kind != "trade" or capture.raw_wanted(item[0].get("mint")) or capture.pre_launch_buy_wanted(item[0]))]
                 for _ in range(len(pending) - len(retained)):
                     queue.task_done()
                 pending = retained
@@ -944,6 +980,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     for event, _source in pending:
                         if isinstance(event, dict) and str(event.get("side") or "").lower() == "buy":
                             _mark_first_launch_persisted(FEED_STATE, event.get("mint"), event.get("signature"), "trade")
+                            if capture.pre_launch_buy_wanted(event):
+                                FEED_STATE["_preLaunchReadyWakeEvent"].set()
                     FEED_STATE["tradesReceived"] = int(FEED_STATE.get("tradesReceived", 0)) + accepted
                     FEED_STATE["lastTradeAt"] = now_ms
                     FEED_STATE["tradeBatchPersistErrors"] = 0
@@ -1108,6 +1146,32 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE.update({"connected": False, "lastError": None})
             log.info("[Sniper] Launch monitoring stopped; no enabled Auto Sniper users remain opted in")
 
+    pre_launch_admission_lock = asyncio.Lock()
+
+    async def _pre_launch_admission_available():
+        settings = FEED_STATE.get("discoverySourceSettings")
+        branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+        if (not isinstance(branch, dict) or branch.get("enabled") is not True
+                or not getattr(supabase_request, "db_available", lambda: True)()
+                or not getattr(supabase_request, "market_storage_available", lambda: True)()
+                or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()):
+            FEED_STATE["preLaunchAdmissionAvailable"] = False
+            FEED_STATE["_preLaunchAdmissionUntil"] = 0.0
+            return False
+        async with pre_launch_admission_lock:
+            if time.monotonic() < FEED_STATE.get("_preLaunchAdmissionUntil", 0):
+                return FEED_STATE.get("preLaunchAdmissionAvailable") is True
+            try:
+                value = await supabase_request("POST", "rpc/sniper_pre_launch_admission", payload={})
+                allowed = value is True
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                allowed = False
+            FEED_STATE["preLaunchAdmissionAvailable"] = allowed
+            FEED_STATE["_preLaunchAdmissionUntil"] = time.monotonic() + PRE_LAUNCH_ADMISSION_TTL
+            return allowed
+
     async def _persist_pre_launch_free_feed_create(launch, source):
         """Persist a free-feed CREATE; called only by isolated queue worker."""
         mint = str((launch or {}).get("mint") or "").strip()
@@ -1115,20 +1179,33 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if not mint or not signature:
             FEED_STATE["preLaunchFreeFeedMissingIdentity"] = int(FEED_STATE.get("preLaunchFreeFeedMissingIdentity", 0)) + 1
             return False
+        received_ms = launch["_preLaunchReceivedAtMs"]
         status = None
-        for attempt in range(4):
+        for attempt in range(2):
+            if int(time.time()*1000) - received_ms >= PRE_LAUNCH_FRESHNESS_MS:
+                return False
             try:
                 status = await fetch_signature_status(signature)
             except Exception:
                 status = None
-            if isinstance(status, dict) and status.get("confirmationStatus") in {"confirmed", "finalized"}:
+            slot = status.get("slot") if isinstance(status, dict) else None
+            if isinstance(slot, int) and not isinstance(slot, bool) and slot > 0:
                 break
-            if attempt < 3:
-                await asyncio.sleep(0.35)
+            if attempt == 0:
+                await asyncio.sleep(0.25)
         slot = status.get("slot") if isinstance(status, dict) else None
-        if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0:
+        if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0 or status.get("err") is not None:
             FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
             return False
+        if int(time.time()*1000) - received_ms >= PRE_LAUNCH_FRESHNESS_MS:
+            return False
+        # The confirmation worker may reuse this very recent RPC evidence, but
+        # still verifies the confirmed transaction, slot, mint and curve.
+        if status.get("confirmationStatus") in {"confirmed", "finalized"}:
+            cached = FEED_STATE.setdefault("_preLaunchConfirmedStatuses", {})
+            cached[signature] = (time.monotonic(), dict(status))
+            while len(cached) > PRE_LAUNCH_DEDUP_MAX:
+                cached.pop(next(iter(cached)))
         create = PreLaunchCreate(
             mint=mint, signature=signature, creation_slot=slot,
             bonding_curve=str((launch or {}).get("bondingCurve") or ""),
@@ -1136,7 +1213,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         )
         envelope = {
             "create": create,
-            "received_at_ms": int(time.time() * 1000),
+            "received_at_ms": received_ms,
             "source_attribution": build_source_attribution(create, event_source=source),
         }
         attribution = envelope["source_attribution"]
@@ -1153,17 +1230,35 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 "p_attribution": attribution,
             },
         )
+        if isinstance(result, dict) and result.get("reason") == "stale_over_15s":
+            FEED_STATE["preLaunchFreeFeedStaleDrops"] = int(FEED_STATE.get("preLaunchFreeFeedStaleDrops", 0)) + 1
+            return False
         if not isinstance(result, dict) or result.get("ok") is not True:
             FEED_STATE["preLaunchFreeFeedPersistErrors"] = int(FEED_STATE.get("preLaunchFreeFeedPersistErrors", 0)) + 1
             raise RuntimeError("pre_launch_free_feed_persist_failed")
         FEED_STATE["preLaunchFreeFeedCreatesSeen"] = int(FEED_STATE.get("preLaunchFreeFeedCreatesSeen", 0)) + 1
         FEED_STATE["preLaunchFreeFeedLastSource"] = source
+        FEED_STATE["_preLaunchConfirmWakeEvent"].set()
         return True
 
     def _pre_launch_free_feed_create(launch, source):
         settings = FEED_STATE.get("discoverySourceSettings")
         branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
         if not isinstance(branch, dict) or branch.get("enabled") is not True:
+            return False
+        if (not getattr(supabase_request, "db_available", lambda: True)()
+                or not getattr(supabase_request, "market_storage_available", lambda: True)()
+                or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()):
+            return False
+        if time.monotonic() < FEED_STATE.get("_preLaunchAdmissionUntil", 0) and FEED_STATE.get("preLaunchAdmissionAvailable") is False:
+            FEED_STATE["preLaunchFreeFeedCapacityDrops"] = int(FEED_STATE.get("preLaunchFreeFeedCapacityDrops", 0)) + 1
+            return False
+        if pre_launch_free_create_queue.full():
+            FEED_STATE["preLaunchFreeFeedQueueDrops"] = int(FEED_STATE.get("preLaunchFreeFeedQueueDrops",0))+1
+            return False
+        if (not isinstance(launch, dict)
+                or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", str(launch.get("signature") or ""))
+                or not capture.register_pre_launch(launch)):
             return False
         return _enqueue_pre_launch_free_feed(pre_launch_free_create_queue, launch, source, FEED_STATE)
 
@@ -1951,6 +2046,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             # This callback is observation-only; it never submits BUY orders.
             create = envelope["create"]
             attribution = envelope.get("source_attribution") or {}
+            if (int(time.time()*1000) - int(envelope["received_at_ms"]) >= PRE_LAUNCH_FRESHNESS_MS
+                    or not await _pre_launch_admission_available()):
+                return
+            if not capture.register_pre_launch({"mint": create.mint, "creator": create.creator,
+                                                "eventAt": envelope["received_at_ms"], "eventType": "create"}):
+                return
+            enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(create.mint, len(shrine_mint_queues))],
+                                      create.mint, int(time.time()*1000), FEED_STATE)
             result = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_create_upsert",
                 payload={
@@ -1969,6 +2072,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 raise RuntimeError("pre_launch_create_persist_failed")
             FEED_STATE["preLaunchShredPersisted"] = int(FEED_STATE.get("preLaunchShredPersisted", 0)) + 1
             FEED_STATE["preLaunchShredLastPersistedMint"] = create.mint
+            FEED_STATE["_preLaunchConfirmWakeEvent"].set()
 
 
 
@@ -1981,19 +2085,19 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             name="sniper-pre-launch-shredstream",
         )
         application["pre_launch_confirmation_task"] = asyncio.create_task(
-            pre_launch_confirmation_worker(supabase_request, FEED_STATE, _pre_launch_settings_loader),
+            pre_launch_confirmation_worker(supabase_request, FEED_STATE, _pre_launch_settings_loader, admission=_pre_launch_admission_available),
             name="sniper-pre-launch-confirmation",
         )
         application["pre_launch_entry_task"] = asyncio.create_task(
             pre_launch_entry_worker(
-                supabase_request, FEED_STATE, _pre_launch_settings_loader,
+                supabase_request, FEED_STATE, _pre_launch_settings_loader, admission=_pre_launch_admission_available,
             ),
             name="sniper-pre-launch-entry",
         )
         application["pre_launch_free_feed_task"] = asyncio.create_task(
             _run_pre_launch_free_feed_worker(
                 pre_launch_free_create_queue, _persist_pre_launch_free_feed_create,
-                FEED_STATE, _pre_launch_settings_loader,
+                FEED_STATE, _pre_launch_settings_loader, admission=_pre_launch_admission_available,
             ),
             name="sniper-pre-launch-free-feed",
         )

@@ -1,0 +1,168 @@
+"""Tests of the actual production helpers without importing network clients."""
+import ast
+import asyncio
+import logging
+import re
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from sniper_signal_capture import SignalCapturePolicy, PRE_LAUNCH_MAX_MINTS
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT/"runtime"
+SQL = (ROOT/"supabase/migrations/20261228130000_sniper_pre_launch_bounded_pipeline.sql").read_text()
+MINT = "A"*32
+CREATOR = "B"*32
+TRADER = "C"*32
+SIG = "D"*88
+
+
+def extract_helpers(filename, names, extra=None):
+    source = (RUNTIME/filename).read_text()
+    tree = ast.parse(source)
+    nodes = [n for n in tree.body if (
+        isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names
+    ) or (isinstance(n,ast.Assign) and any(
+        isinstance(t,ast.Name) and t.id.startswith("PRE_LAUNCH_") for t in n.targets
+    ))]
+    ns = dict(asyncio=asyncio,re=re,time=time,log=logging.getLogger(__name__))
+    ns.update(extra or {})
+    exec(compile(ast.Module(body=nodes,type_ignores=[]),filename,"exec"),ns)
+    return ns
+
+
+def launch(now, **kw):
+    return dict(mint=MINT,creator=CREATOR,signature=SIG,eventType="create",eventAt=now,source="pumpdev",**kw)
+
+
+class QueueTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ns = extract_helpers("sniper_launch_feed.py",{"_enqueue_pre_launch_free_feed","_run_pre_launch_free_feed_worker"})
+        self.enqueue = self.ns["_enqueue_pre_launch_free_feed"]
+        self.now = int(time.time()*1000)
+        self.queue = asyncio.Queue(maxsize=32)
+        self.state = {}
+
+    async def test_dedupe_across_providers_original_time_and_stale_events(self):
+        data=launch(self.now-1000)
+        self.assertTrue(self.enqueue(self.queue,data,"pumpdev",self.state))
+        self.assertFalse(self.enqueue(self.queue,data,"pumpportal",self.state))
+        item=await self.queue.get()
+        self.assertEqual(item[0]["_preLaunchReceivedAtMs"],self.now-1000)
+        self.assertEqual(self.state["preLaunchFreeFeedDuplicateDrops"],1)
+        self.assertFalse(self.enqueue(self.queue,{**data,"signature":"E"*88,"eventAt":self.now-16000},"pumpdev",self.state))
+        self.assertFalse(self.enqueue(self.queue,{**data,"eventType":"migration"},"pumpdev",self.state))
+        self.assertFalse(self.enqueue(self.queue,{**data,"signature":"invalid"},"pumpportal",self.state))
+
+    async def test_full_queue_does_not_block_or_add_backlog(self):
+        q=asyncio.Queue(maxsize=1)
+        self.assertTrue(self.enqueue(q,launch(self.now),"pumpportal",self.state))
+        self.assertFalse(self.enqueue(q,{**launch(self.now),"signature":"E"*88},"pumpdev",self.state))
+        self.assertEqual(q.qsize(),1)
+
+    async def test_capacity_and_disabled_do_not_call_handler(self):
+        handler=AsyncMock()
+        for enabled,allowed in [(False,True),(True,False)]:
+            q=asyncio.Queue()
+            self.assertTrue(self.enqueue(q,launch(self.now),"pumpdev",{}))
+            settings=AsyncMock(return_value={"pre_launch_entry":{"enabled":enabled}})
+            admission=AsyncMock(return_value=allowed)
+            task=asyncio.create_task(self.ns["_run_pre_launch_free_feed_worker"](q,handler,{},settings,admission))
+            await asyncio.wait_for(q.join(),1)
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+            if not enabled:
+                admission.assert_not_awaited()
+        handler.assert_not_awaited()
+
+
+class CaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.now=1_000_000
+        self.state={"firstBuyOnlyEnabled":True,"discoverySourceSettings":{"pre_launch_entry":{"enabled":True}}}
+        self.capture=SignalCapturePolicy(self.state,lambda *_:True,now_ms=lambda:self.now)
+
+    def buy(self, **kw):
+        return {**dict(mint=MINT,trader=TRADER,signature=SIG,eventAt=self.now,
+                       side="buy",solAmount=0.4,tokenAmount=100,priceSol=0.004),**kw}
+
+    def test_independent_buy_only_bounded_and_not_global_tape(self):
+        self.assertFalse(self.capture.raw_wanted(MINT))
+        self.assertTrue(self.capture.register_pre_launch(launch(self.now)))
+        self.assertTrue(self.capture.needs_subscription(MINT))
+        self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(side="sell"),claim=True))
+        self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(trader=CREATOR),claim=True))
+        self.assertTrue(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
+        self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
+        self.assertTrue(self.capture.pre_launch_buy_wanted(self.buy()))
+        self.assertFalse(self.capture.raw_wanted(MINT))
+        self.now+=15001
+        self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
+        self.assertFalse(self.capture.needs_subscription(MINT))
+
+    def test_duplicate_never_extends_and_disabled_stops_extra_capture(self):
+        self.assertTrue(self.capture.register_pre_launch(launch(self.now)))
+        until=self.capture.pre_launch[MINT][0]
+        self.now+=1000
+        self.assertTrue(self.capture.register_pre_launch(launch(self.now)))
+        self.assertEqual(self.capture.pre_launch[MINT][0],until)
+        self.state["discoverySourceSettings"]["pre_launch_entry"]["enabled"]=False
+        self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
+        self.assertFalse(self.capture.needs_subscription(MINT))
+
+    def test_window_count_is_bounded(self):
+        for i in range(PRE_LAUNCH_MAX_MINTS):
+            self.assertTrue(self.capture.register_pre_launch({**launch(self.now),"mint":"ABCDEFGHJKLMNPQRSTUVWXYZ"[i]*32}))
+        self.assertFalse(self.capture.register_pre_launch({**launch(self.now),"mint":"Z"*32}))
+        self.assertEqual(len(self.capture.pre_launch),PRE_LAUNCH_MAX_MINTS)
+
+
+class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reuse_chain_evidence_and_batch_remaining(self):
+        sigs=["D"*88,"E"*88,"F"*88]
+        rows=[{"creation_signature":sig,"creation_slot":i+1} for i,sig in enumerate(sigs)]
+        status={"slot":1,"confirmationStatus":"confirmed","err":None}
+        state={"_preLaunchConfirmedStatuses":{sigs[0]:(time.monotonic(),status)}}
+        rpc=AsyncMock(return_value={"value":[None,{"slot":3,"confirmationStatus":"confirmed","err":None}]})
+        ns=extract_helpers("pre_launch_shredstream.py",{"_pre_launch_batch_statuses"},{"_solana_rpc_call":rpc})
+        result=await ns["_pre_launch_batch_statuses"](rows,state)
+        rpc.assert_awaited_once_with("getSignatureStatuses",[sigs[1:],{"searchTransactionHistory":True}])
+        self.assertEqual(result[sigs[0]],status)
+        self.assertIsNone(result[sigs[1]])
+        self.assertEqual(state["preLaunchConfirmStatusReused"],1)
+        self.assertEqual(state["preLaunchConfirmStatusBatches"],1)
+
+    async def test_malformed_signature_never_poison_batch(self):
+        rpc=AsyncMock(return_value={"value":[None]})
+        ns=extract_helpers("pre_launch_shredstream.py",{"_pre_launch_batch_statuses"},{"_solana_rpc_call":rpc})
+        await ns["_pre_launch_batch_statuses"]([{"creation_signature":"bad"},{"creation_signature":SIG}],{})
+        rpc.assert_awaited_once_with("getSignatureStatuses",[[SIG],{"searchTransactionHistory":True}])
+
+
+class MigrationTests(unittest.TestCase):
+    def test_early_gate_keeps_canonical_prepare_unmodified(self):
+        self.assertIn("s.independent_buyers_5s >= 3 AND s.independent_buy_sol_3s >= 1",SQL)
+        self.assertIn("interval '3 seconds'",SQL)
+        self.assertIn("interval '5 seconds'",SQL)
+        self.assertIn("t.trader IS DISTINCT FROM p_creator",SQL)
+        self.assertNotIn("CREATE OR REPLACE FUNCTION public.sniper_live_pre_launch_order_prepare",SQL)
+        self.assertIn("u.live_confirmed_at IS NOT NULL",SQL)
+        self.assertIn("r.user_rank <= r.free_slots",SQL)
+        self.assertIn("'prepared','broadcasting','submitted','unknown'",SQL)
+        self.assertIn("'pumpdev','pumpportal','shrine'",SQL)
+        self.assertIn("REVOKE ALL ON FUNCTION public.sniper_pre_launch_admission() FROM PUBLIC,anon,authenticated;",SQL)
+        self.assertNotIn("UPDATE sniper.pre_launch_create_events e\n  SET status = 'rejected'",SQL)
+
+    def test_limits_and_storage_guard(self):
+        self.assertIn("p_limit, 8), 8",SQL)
+        self.assertIn("p_limit,4),4",SQL)
+        self.assertIn("LIMIT 64",SQL)
+        src=(RUNTIME/"api_server.py").read_text()
+        self.assertIn('"rpc/sniper_pre_launch_create_pending"',src)
+        self.assertIn('"rpc/sniper_pre_launch_create_confirm"',src)
+
+
+if __name__=="__main__":
+    unittest.main()
