@@ -3496,15 +3496,15 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
 
             matched = []
             rpc_no_candidate_events = 0
-            # Close each mint's independent 3-second observation window concurrently.
-            # The previous serial loop added up to 3 seconds per preceding mint.
+            # Close each mint's independent 4-second observation window concurrently.
+            # The previous serial loop could wait another full window per preceding mint.
             first_launch_rpc_semaphore = asyncio.Semaphore(4)
 
             async def _resolve_first_launch_mint(item):
                 mint, (event, source, queued_at_ms, launch_source) = item
                 first_buy_at = first_buy_at_by_mint.get(mint)
                 if first_buy_at is not None:
-                    window_deadline_ms = first_buy_at + 3000
+                    window_deadline_ms = first_buy_at + 4000
                     remaining_ms = window_deadline_ms - int(time.time() * 1000)
                     if remaining_ms > 0:
                         await asyncio.sleep(remaining_ms / 1000.0)
