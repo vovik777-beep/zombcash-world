@@ -895,9 +895,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def executor(**kwargs):
             return {"status": "confirmed", "signature": "boost-retry-safe-signature", "slot": 42}
         legacy_id = "44444444-4444-4444-8444-444444444444"
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle._get_pump_curve_mayhem_status", new=AsyncMock(return_value=False)):
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch("sniper_live_lifecycle._get_pump_curve_mayhem_status", new=AsyncMock(return_value=False)):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
                 amount=0.005, supabase_request=request, executor=executor,
