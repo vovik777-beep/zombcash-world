@@ -114,3 +114,22 @@ def supabase_outage_reason(status, raw):
                 "PGRST000", "PGRST001", "PGRST002", "PGRST003"} or code.startswith("08"):
         return "postgres_" + code
     return None
+
+
+def supabase_hard_outage_reason(status, raw):
+    """Global circuit only for definitive unavailability, not query slowness.
+
+    57014, rate limits, and business rejections must never suppress SELL or
+    unrelated requests. 53100 is PostgreSQL disk_full; 25006 is read_only.
+    """
+    try:
+        body = json.loads(raw)
+        code = str(body.get("code", "")) if isinstance(body, dict) else ""
+    except (ValueError, TypeError):
+        code = ""
+    if code in {"53100", "25006", "57P01", "57P02", "57P03", "58030",
+                "PGRST000", "PGRST001", "PGRST002"} or code.startswith("08"):
+        return "postgres_" + code
+    if status == 503 and not code:
+        return "http_503"
+    return None
