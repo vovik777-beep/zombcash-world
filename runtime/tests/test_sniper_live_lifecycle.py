@@ -890,6 +890,17 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(calls, [])
 
+    async def test_boost_listing_without_legacy_id_fails_closed(self):
+        request, calls = self.make_supabase()
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch("sniper_live_lifecycle._get_pump_curve_mayhem_status", new=AsyncMock(return_value=False)):
+            with self.assertRaisesRegex(LiveExecutionError, "boost_listing_retry_identity_required"):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.005, supabase_request=request, pool="boost_listing",
+                    balance_checker=self.balance_ok, lp_first_status="locked",
+                )
+        self.assertFalse(any("boost_listing_order_prepare" in path for path, _ in calls))
+
     async def test_boost_listing_uses_retry_aware_prepare_rpc_and_legacy_id(self):
         request, calls = self.make_supabase()
         async def executor(**kwargs):
