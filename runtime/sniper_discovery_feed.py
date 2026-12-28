@@ -218,28 +218,29 @@ def _remember(bucket, mint, source, detail=None):
     row["sources"].add(source)
     if detail:
         previous = row["details"].get(source) or {}
-        # Keep observed_at as the payload-change time and refresh last_observed_at
-        # whenever the provider confirms the profile is still present.
+        # Provider profile feeds are repeatedly polled. Keep their payload-change
+        # timestamp stable while refreshing a separate last-observed timestamp.
+        # Event/message sources retain their original event freshness semantics.
         observed_at = datetime.now(timezone.utc).isoformat()
-        observed = {
-            **detail,
-            "observed_at": observed_at,
-            "last_observed_at": observed_at,
+        refresh_presence = source in {
+            "dexscreener_active", "geckoterminal_new_pools",
+            "dex_latest_boost", "dex_top_boost", "dex_latest_ads",
         }
+        observed = {**detail, "observed_at": observed_at}
+        if refresh_presence:
+            observed["last_observed_at"] = observed_at
         is_not_older = (
             not previous.get("source_message_at")
             or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"])
         )
+        ignored_timestamps = {"observed_at", "last_observed_at"} if refresh_presence else {"observed_at"}
         previous_content = {
-            key: value for key, value in previous.items()
-            if key not in {"observed_at", "last_observed_at"}
+            key: value for key, value in previous.items() if key not in ignored_timestamps
         }
         if is_not_older and previous_content != detail:
             row["details"][source] = observed
-        elif is_not_older:
-            # observed_at remains the first/changed payload timestamp. This
-            # separate timestamp records that the provider still returned the
-            # profile on the current poll, without making it look newly changed.
+        elif is_not_older and refresh_presence:
+            # This timestamp proves the provider returned the same profile again.
             previous["last_observed_at"] = observed_at
             row["details"][source] = previous
 
