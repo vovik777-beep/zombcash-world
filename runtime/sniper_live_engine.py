@@ -770,6 +770,11 @@ async def process_live_entry_candidates(
                 entry_event_at=row.get("entry_at") if str(row.get("_candidate_feed") or "") == "sniper_first_launch_event_candidates" else None,
                 lp_first_status=lp_first_status,
                 source_attribution={
+                    **(
+                        {"strategy": "first_launch"}
+                        if str(row.get("_candidate_feed") or "") == "sniper_first_launch_event_candidates"
+                        else {}
+                    ),
                     "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
                     "source_details": row.get("source_details") if isinstance(row.get("source_details"), dict) else {},
                     "execution_route": str(route),
