@@ -7,6 +7,7 @@ import math
 import time
 import uuid
 import unittest
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -40,7 +41,7 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_TERMINAL_ENTRY_CYCLES", "_TERMINAL_ENTRY_CYCLE_TTL", "_entry_cycle_key",
             "_entry_cycle_cached", "_remember_terminal_entry_cycle", "_entry_scheduler_eligible",
             "_mayhem_refused", "_remember_mayhem_refusal", "_parse_datetime",
-            "_select_live_entry_candidates", "_is_gecko_gmgn_cto_combo",
+            "_select_live_entry_candidates", "_boost_listing_order_ids", "_is_gecko_gmgn_cto_combo",
             "_live_entry_lot_size", "process_live_entry_candidates",
             "_LIVE_PROFITABILITY_CACHE", "_live_performance_snapshot", "_LIVE_SOURCE_FAMILIES",
             "_shrunk_live_performance", "_live_candidate_source_keys",
