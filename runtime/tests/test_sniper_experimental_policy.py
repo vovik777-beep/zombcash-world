@@ -13,12 +13,14 @@ class ExperimentalRunnerTests(TestCase):
             trailing=trailing, route=route, stage=stage,
         )
 
-    def test_opt_in_flags_default_off(self):
+    def test_runner_off_and_no_double_lot_on_by_default(self):
         with patch.dict("os.environ", {}, clear=True):
             self.assertFalse(experimental_runner_enabled())
-            self.assertFalse(experimental_entry_enabled())
+            self.assertTrue(experimental_entry_enabled())
         with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_EXIT_RUNNER": "true"}):
             self.assertTrue(experimental_runner_enabled())
+        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}):
+            self.assertFalse(experimental_entry_enabled())
 
     def test_losing_trade_early_stop(self):
         self.assertEqual(self.evaluate(-20, 2), "stop")
@@ -32,8 +34,11 @@ class ExperimentalRunnerTests(TestCase):
         self.assertEqual(self.evaluate(25, 25, stage=1, route="jupiter", tp=10), "take_profit_stage_2")
 
     def test_pump_first_and_second_stages(self):
-        self.assertEqual(self.evaluate(15, 15), "take_profit_stage_1")
+        self.assertEqual(self.evaluate(12, 12), "take_profit_stage_1")
         self.assertEqual(self.evaluate(25, 25, stage=1), "take_profit_stage_2")
+
+    def test_12pct_peak_is_protected_before_reversal(self):
+        self.assertEqual(self.evaluate(3, 12, stage=0), "profit_lock")
 
     def test_profit_lock_before_second_stage(self):
         self.assertEqual(self.evaluate(20, 30, stage=0), "take_profit_stage_1")
@@ -66,9 +71,9 @@ class ExperimentalEngineIntegrationTests(TestCase):
         from sniper_live_engine import _live_entry_lot_size, _candidate_request_priority
         row = {"source_keys":["geckoterminal_new_pools", "gmgn_cto"],
                "max_trade_sol":0.002, "execution_route":"jupiter"}
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(_live_entry_lot_size(row), 0.002)
+            self.assertNotEqual(_candidate_request_priority(row), "buy_top")
         with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT":"0"}):
             self.assertEqual(_live_entry_lot_size(row), 0.004)
             self.assertEqual(_candidate_request_priority(row), "buy_top")
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT":"1"}):
-            self.assertEqual(_live_entry_lot_size(row), 0.002)
-            self.assertNotEqual(_candidate_request_priority(row), "buy_top")
