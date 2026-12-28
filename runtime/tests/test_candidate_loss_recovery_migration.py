@@ -15,6 +15,9 @@ class CandidateLossRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("c.change_m5_pct BETWEEN 0.1 AND 100", migration)
         self.assertIn("last_observed_at", migration)
         self.assertIn("sniper.dex_signal_observations old", migration)
+        self.assertIn("dex_selection_route_ownership", migration)
+        self.assertIn("boost_gecko_source_overlap_anchor_missing", migration)
+        self.assertIn("dex_latest_boost", migration)
         self.assertIn("execution_route IN (''boost_listing'',''jupiter'')", migration)
 
     def test_prelaunch_ranking_uses_measured_flow_without_widening_freshness(self):

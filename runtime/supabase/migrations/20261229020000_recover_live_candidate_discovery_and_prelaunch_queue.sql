@@ -62,6 +62,90 @@ BEGIN
 END;
 $dex_discovery_live_candidates$;
 
+-- Route DEX-selection discoveries through the DEX/Jupiter lane rather than
+-- allowing a Telegram co-source to silently capture the mint in Boost/Listing.
+-- Explicit Boost/Ads sources retain their existing priority.
+DO $dex_selection_route_ownership$
+DECLARE
+  v_definition text;
+  v_old text;
+  v_new text;
+  v_count integer;
+BEGIN
+  SELECT pg_catalog.pg_get_functiondef(
+    'public.sniper_live_boost_listing_entry_candidates()'::regprocedure
+  ) INTO v_definition;
+
+  v_old := E'      AND CASE\n'
+    || E'        WHEN pg_catalog.pg_input_is_valid(\n'
+    || E'          NULLIF(c.source_details -> sk.source_key ->> ''observed_at'', ''''),\n'
+    || E'          ''timestamptz''\n'
+    || E'        )\n'
+    || E'        THEN (c.source_details -> sk.source_key ->> ''observed_at'')::timestamptz\n'
+    || E'             BETWEEN pg_catalog.now() - interval ''180 seconds''\n'
+    || E'                 AND pg_catalog.now() + interval ''5 seconds''\n'
+    || E'        ELSE false\n'
+    || E'      END\n'
+    || E'    )';
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'boost_source_freshness_anchor_missing';
+  END IF;
+  v_new := E'      AND CASE\n'
+    || E'        WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> sk.source_key ->> ''last_observed_at'', ''''), ''timestamptz'')\n'
+    || E'        THEN (c.source_details -> sk.source_key ->> ''last_observed_at'')::timestamptz\n'
+    || E'             BETWEEN pg_catalog.now() - interval ''180 seconds'' AND pg_catalog.now() + interval ''5 seconds''\n'
+    || E'        WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> sk.source_key ->> ''observed_at'', ''''), ''timestamptz'')\n'
+    || E'        THEN (c.source_details -> sk.source_key ->> ''observed_at'')::timestamptz\n'
+    || E'             BETWEEN pg_catalog.now() - interval ''180 seconds'' AND pg_catalog.now() + interval ''5 seconds''\n'
+    || E'        ELSE false\n'
+    || E'      END\n'
+    || E'    )';
+  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+
+  v_old := E'          ''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'',\n          ''geckoterminal_new_pools''\n';
+  v_new := E'          ''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads''\n';
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'boost_gecko_source_overlap_anchor_missing';
+  END IF;
+  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+
+  v_old := E'    AND c.last_seen_at BETWEEN pg_catalog.now() - interval ''180 seconds''\n                           AND pg_catalog.now() + interval ''5 seconds''\n    AND EXISTS (';
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'boost_dex_selection_route_anchor_missing';
+  END IF;
+  v_new := E'    AND c.last_seen_at BETWEEN pg_catalog.now() - interval ''180 seconds''\n                           AND pg_catalog.now() + interval ''5 seconds''\n'
+    || E'    AND NOT (\n'
+    || E'      EXISTS (\n'
+    || E'        SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS dsk(source_key)\n'
+    || E'        JOIN public.sniper_smart_money_source_settings cfg ON cfg.singleton IS TRUE\n'
+    || E'        WHERE dsk.source_key IN (''dexscreener_active'',''geckoterminal_new_pools'')\n'
+    || E'          AND cfg.discovery_sources #>> ''{dex_selection,enabled}'' = ''true''\n'
+    || E'          AND cfg.discovery_sources #>> ARRAY[''dex_selection'',''sources'',dsk.source_key] = ''true''\n'
+    || E'          AND CASE\n'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> dsk.source_key ->> ''last_observed_at'',''''), ''timestamptz'')\n'
+    || E'            THEN (c.source_details -> dsk.source_key ->> ''last_observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> dsk.source_key ->> ''observed_at'',''''), ''timestamptz'')\n'
+    || E'            THEN (c.source_details -> dsk.source_key ->> ''observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
+    || E'            ELSE false END\n'
+    || E'      )\n'
+    || E'      AND NOT EXISTS (\n'
+    || E'        SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS bsk(source_key)\n'
+    || E'        WHERE bsk.source_key = ANY (ARRAY[''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'']::text[])\n'
+    || E'          AND CASE\n'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> bsk.source_key ->> ''last_observed_at'',''''), ''timestamptz'')\n'
+    || E'            THEN (c.source_details -> bsk.source_key ->> ''last_observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> bsk.source_key ->> ''observed_at'',''''), ''timestamptz'')\n'
+    || E'            THEN (c.source_details -> bsk.source_key ->> ''observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
+    || E'            ELSE false END\n'
+    || E'      )\n'
+    || E'    )\n'
+    || E'    AND EXISTS (';
+  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+
+  EXECUTE v_definition;
+END;
+$dex_selection_route_ownership$;
+
 -- Discovery provenance can be newer than the matching on-chain BUY trade.
 -- Retain provider observations from the current candidate snapshot and use the
 -- last-observed timestamp for freshness; this does not change order eligibility.
