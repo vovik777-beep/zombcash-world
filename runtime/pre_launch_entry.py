@@ -8,6 +8,7 @@ order lifecycle and its wallet/route/idempotency guards.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -88,3 +89,39 @@ def build_source_attribution(create: PreLaunchCreate, *, event_source: str,
         "block0_fee_sol": None,
         "block0_fee_status": "awaiting_confirmed_transaction",
     }
+
+def build_live_candidate_attribution(base: Any, *, mint: str, signature: str,
+                                     creation_slot: int, received_at_ms: int | None) -> dict:
+    """Attach explicit Pre-Launch source provenance to the eventual Live BUY."""
+    source = str((base or {}).get("event_source") or "").strip().lower() if isinstance(base, dict) else ""
+    known_sources = {"pumpdev", "pumpportal", "shredstream"}
+    source_key = f"pre_launch:{source}" if source in known_sources else None
+    observed_at = None
+    if isinstance(received_at_ms, (int, float)) and received_at_ms > 0:
+        observed_at = datetime.fromtimestamp(received_at_ms / 1000.0, tz=timezone.utc).isoformat()
+    source_details = {}
+    if source_key and observed_at:
+        source_details[source_key] = {
+            "observed_at": observed_at,
+            "event_source": source,
+            "creation_signature": str(signature or ""),
+            "creation_slot": int(creation_slot),
+        }
+    return {
+        **(base if isinstance(base, dict) else {}),
+        "strategy": STRATEGY_KEY,
+        "entry_mode": "pre_launch",
+        "event_type": "CREATE",
+        "event_source": source or "unknown",
+        "creation_signature": str(signature or ""),
+        "creation_slot": int(creation_slot),
+        "mint": str(mint or ""),
+        "candidate_feed": "sniper_pre_launch_ready_targets",
+        "source_keys": [source_key] if source_key and observed_at else [],
+        "source_details": source_details,
+        "source_status": "attributed" if source_key and observed_at else "unattributed",
+        "block0_applicable": None,
+        "block0_fee_sol": None,
+        "block0_fee_status": "awaiting_confirmed_transaction",
+    }
+

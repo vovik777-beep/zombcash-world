@@ -218,16 +218,30 @@ def _remember(bucket, mint, source, detail=None):
     row["sources"].add(source)
     if detail:
         previous = row["details"].get(source) or {}
-        # Timestamp each provider observation independently, but do not manufacture
-        # a new observation timestamp when the provider payload itself is unchanged.
-        observed = {**detail, "observed_at": datetime.now(timezone.utc).isoformat()}
+        # Keep observed_at as the payload-change time and refresh last_observed_at
+        # whenever the provider confirms the profile is still present.
+        observed_at = datetime.now(timezone.utc).isoformat()
+        observed = {
+            **detail,
+            "observed_at": observed_at,
+            "last_observed_at": observed_at,
+        }
         is_not_older = (
             not previous.get("source_message_at")
             or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"])
         )
-        previous_content = {key: value for key, value in previous.items() if key != "observed_at"}
+        previous_content = {
+            key: value for key, value in previous.items()
+            if key not in {"observed_at", "last_observed_at"}
+        }
         if is_not_older and previous_content != detail:
             row["details"][source] = observed
+        elif is_not_older:
+            # observed_at remains the first/changed payload timestamp. This
+            # separate timestamp records that the provider still returned the
+            # profile on the current poll, without making it look newly changed.
+            previous["last_observed_at"] = observed_at
+            row["details"][source] = previous
 
 
 def _merge_discovery_ingest_rows(rows):
@@ -271,7 +285,7 @@ def _discovery_row_fingerprint(row):
     details = normalized.get("source_details")
     if isinstance(details, dict):
         normalized["source_details"] = {
-            source: {key: value for key, value in detail.items() if key != "observed_at"}
+            source: {key: value for key, value in detail.items() if key not in {"observed_at", "last_observed_at"}}
             if isinstance(detail, dict) else detail
             for source, detail in details.items()
         }

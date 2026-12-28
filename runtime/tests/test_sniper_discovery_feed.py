@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _DISCOVERY_INGEST_RECENT
+from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -221,6 +221,26 @@ def test_new_launch_sources_can_be_disabled_independently():
     state = {"discoverySourceSettings": settings}
     assert not discovery_source_enabled(state, "new_launches", "pumpdev")
     assert discovery_source_enabled(state, "new_launches", "pumpportal_launches")
+
+
+def test_remember_refreshes_last_observed_without_rewriting_change_timestamp():
+    bucket = {}
+    mint = "11111111111111111111111111111111"
+    _remember(bucket, mint, "dexscreener_active", {"url": "https://dexscreener.com/solana/test"})
+    first = dict(bucket[mint]["details"]["dexscreener_active"])
+    _remember(bucket, mint, "dexscreener_active", {"url": "https://dexscreener.com/solana/test"})
+    second = bucket[mint]["details"]["dexscreener_active"]
+    assert second["observed_at"] == first["observed_at"]
+    assert second["last_observed_at"] >= first["last_observed_at"]
+    assert _discovery_row_fingerprint({
+        "mint": mint,
+        "source_keys": ["dexscreener_active"],
+        "source_details": {"dexscreener_active": first},
+    }) == _discovery_row_fingerprint({
+        "mint": mint,
+        "source_keys": ["dexscreener_active"],
+        "source_details": {"dexscreener_active": second},
+    })
 
 
 def test_dexscreener_active_collector_adds_latest_and_recent_solana_profiles():

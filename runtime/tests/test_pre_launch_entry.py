@@ -6,6 +6,7 @@ from pre_launch_shredstream import pump_curve_execution_ready
 from pre_launch_entry import (
     PreLaunchCreate,
     build_source_attribution,
+    build_live_candidate_attribution,
     parse_pre_launch_create,
     pre_launch_enabled,
     technical_execution_ready,
@@ -66,6 +67,29 @@ class PreLaunchEntryTests(unittest.TestCase):
         self.assertFalse(pump_curve_execution_ready({**ready, "real_token_reserves": 0}, "Curve111"))
         self.assertFalse(pump_curve_execution_ready({**ready, "real_quote_reserves": 0}, "Curve111"))
         self.assertFalse(pump_curve_execution_ready(None, "Curve111"))
+
+    def test_live_candidate_attribution_preserves_real_create_source(self):
+        received_at_ms = 1_798_500_000_000
+        attr = build_live_candidate_attribution(
+            {"event_source": "pumpdev", "pre_launch_received_at_ms": received_at_ms},
+            mint="Mint111", signature="sig-create", creation_slot=123,
+            received_at_ms=received_at_ms,
+        )
+        self.assertEqual(attr["candidate_feed"], "sniper_pre_launch_ready_targets")
+        self.assertEqual(attr["source_keys"], ["pre_launch:pumpdev"])
+        self.assertEqual(attr["source_status"], "attributed")
+        self.assertEqual(attr["source_details"]["pre_launch:pumpdev"]["event_source"], "pumpdev")
+        self.assertEqual(attr["source_details"]["pre_launch:pumpdev"]["creation_slot"], 123)
+
+    def test_live_candidate_attribution_does_not_invent_unknown_source(self):
+        attr = build_live_candidate_attribution(
+            {}, mint="Mint111", signature="sig-create", creation_slot=123,
+            received_at_ms=None,
+        )
+        self.assertEqual(attr["candidate_feed"], "sniper_pre_launch_ready_targets")
+        self.assertEqual(attr["source_keys"], [])
+        self.assertEqual(attr["source_status"], "unattributed")
+        self.assertEqual(attr["event_source"], "unknown")
 
     def test_attribution_carries_creation_identity_and_unknown_block0_cost(self):
         create = parse_pre_launch_create(event())
