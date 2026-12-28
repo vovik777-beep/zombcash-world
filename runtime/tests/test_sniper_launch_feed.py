@@ -594,7 +594,7 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         async def settings():
             return {"pre_launch_entry": {"enabled": True}}
         started = asyncio.get_running_loop().time()
-        self.assertTrue(_enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "sig"}, "pumpdev", state))
+        self.assertTrue(_enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "D"*88, "eventType": "create"}, "pumpdev", state))
         self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
         worker = asyncio.create_task(_run_pre_launch_free_feed_worker(queue, slow_handler, state, settings))
         await asyncio.wait_for(entered.wait(), 0.2)
@@ -613,7 +613,7 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         queue.put_nowait(({}, "occupied"))
         state = {}
         started = asyncio.get_running_loop().time()
-        accepted = _enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "sig"}, "pumpportal", state)
+        accepted = _enqueue_pre_launch_free_feed(queue, {"mint": MINT, "signature": "D"*88, "eventType": "create"}, "pumpportal", state)
         self.assertFalse(accepted)
         self.assertLess(asyncio.get_running_loop().time() - started, 0.02)
         self.assertEqual(state["preLaunchFreeFeedQueueDrops"], 1)
