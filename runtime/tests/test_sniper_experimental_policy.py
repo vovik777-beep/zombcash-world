@@ -19,8 +19,8 @@ class ExperimentalRunnerTests(TestCase):
             self.assertTrue(experimental_entry_enabled())
         with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_EXIT_RUNNER": "true"}, clear=True):
             self.assertTrue(experimental_runner_enabled())
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
-            self.assertFalse(experimental_entry_enabled())
+        with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT": "1"}, clear=True):
+            self.assertTrue(experimental_entry_enabled())
 
     def test_losing_trade_early_stop(self):
         self.assertEqual(self.evaluate(-20, 2), "stop")
@@ -74,6 +74,6 @@ class ExperimentalEngineIntegrationTests(TestCase):
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(_live_entry_lot_size(row), 0.002)
             self.assertNotEqual(_candidate_request_priority(row), "buy_top")
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT":"0"}):
+        with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT":"1"}, clear=True):
             self.assertEqual(_live_entry_lot_size(row), 0.004)
             self.assertEqual(_candidate_request_priority(row), "buy_top")
