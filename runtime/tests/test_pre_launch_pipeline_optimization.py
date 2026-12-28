@@ -202,5 +202,21 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertLess(secret,broadcast)
 
 
+class ConfirmationThroughputTests(unittest.TestCase):
+    def test_confirmation_batch_validates_rows_concurrently_without_weakening_stale_gate(self):
+        source=(RUNTIME/"pre_launch_shredstream.py").read_text()
+        start=source.index("async def pre_launch_confirmation_worker")
+        end=source.index("\n\nasync def pre_launch_shredstream_worker",start)
+        worker=source[start:end]
+        self.assertIn("asyncio.gather(",worker)
+        self.assertIn("_pre_launch_confirm_evidence(",worker)
+        self.assertIn('payload={"p_limit": 8}',worker)
+        self.assertNotIn("time.monotonic() - started >= 4.0",worker)
+        migration=(ROOT/"supabase/migrations/20261225005000_pre_launch_reject_stale_at_ingest.sql").read_text().lower()
+        self.assertIn("when e.received_at >= clock_timestamp() - interval '15 seconds' then p_status",migration)
+        self.assertIn("else 'rejected'",migration)
+        self.assertIn("then 'stale_over_15s'",migration)
+
+
 if __name__=="__main__":
     unittest.main()
