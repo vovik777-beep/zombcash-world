@@ -2116,7 +2116,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if _source_enabled("SNIPER_SOURCE_SOCIAL_DISCOVERY", True):
             application["sniper_social_discovery_task"] = asyncio.create_task(
                 social_discovery_worker(launch_enabled, supabase_request, shrine_dex_mint_queues,
-                                        FEED_STATE, shard_count=len(shrine_dex_mint_queues))
+                                        FEED_STATE, shard_count=len(shrine_dex_mint_queues), capture_policy=capture)
             )
         else:
             FEED_STATE["discoveryStatus"] = "disabled_by_config"
