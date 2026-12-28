@@ -798,9 +798,10 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
         await asyncio.sleep(5)
 
 
-def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False):
-    """Preserve the old aggregate subscription budget; reserve capacity for each feed."""
-    if feed_state.get("firstBuyOnlyEnabled") is True:
+def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False, capture_policy=None):
+    """Only DB-admitted DEX targets can collect raw tape in signal-only mode."""
+    bounded = feed_state.get("firstBuyOnlyEnabled") is True
+    if bounded and (gmgn or capture_policy is None or feed_state.get("dexLiveCaptureEnabled") is not True):
         return 0
     now_mono = time.monotonic()
     now_ms = int(time.time() * 1000)
@@ -813,7 +814,7 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
     history = _GMGN_SUBSCRIPTION_TIMES if gmgn else _OTHER_SUBSCRIPTION_TIMES
     # 20 GMGN + 10 general per 120 seconds: no increase in provider demand.
     per_source_cap = 20 if gmgn else 10
-    per_sweep_cap = 6 if gmgn else DISCOVERY_SUBSCRIPTION_BATCH
+    per_sweep_cap = 4 if bounded else (6 if gmgn else DISCOVERY_SUBSCRIPTION_BATCH)
     queued = 0
     for row in rows:
         if (queued >= per_sweep_cap or len(history) >= per_source_cap
@@ -822,6 +823,14 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
         mint = row["mint"]
         if _DISCOVERY_SUBSCRIPTION_UNTIL.get(mint, 0) > now_mono:
             continue
+        if bounded:
+            source = row.get("source_key")
+            if source not in {"dexscreener_active", "geckoterminal_new_pools"}:
+                continue
+            if not discovery_source_enabled(feed_state, "dex_selection", source):
+                continue
+            if not capture_policy.add_dex(mint, source):
+                continue
         index = shrine_socket_shard_index(mint, shard_count)
         if enqueue_fresh_launch_mint(dex_mint_queues[index], mint, now_ms, feed_state):
             _DISCOVERY_SUBSCRIPTION_UNTIL[mint] = now_mono + DISCOVERY_SUBSCRIPTION_TTL_SECONDS
@@ -912,10 +921,10 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
         await asyncio.sleep(max(1, GMGN_FAST_POLL_SECONDS - (time.monotonic() - started)))
 
 
-async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, *, shard_count=2):
+async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, *, shard_count=2, capture_policy=None):
     tasks = [
         asyncio.create_task(_gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
-        asyncio.create_task(_general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
+        asyncio.create_task(_general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count, capture_policy=capture_policy)),
         asyncio.create_task(_first_buy_enrichment_retry_worker(launch_enabled, supabase_request, feed_state)),
     ]
     try:
@@ -927,7 +936,7 @@ async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_que
 
 
 async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues,
-                                  feed_state, *, shard_count=2):
+                                  feed_state, *, shard_count=2, capture_policy=None):
     """Collect fresh Boost / Listing events; execution is handled by the dedicated Live lane."""
     timeout = ClientTimeout(total=22, connect=6)
     headers = {"User-Agent": "ZombieCash-SocialDiscovery/1.0", "accept": "application/json"}
@@ -981,7 +990,25 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                 ranked_rows = sorted(rows, key=lambda item: (
                     _num(item.get("liquidity_usd")), _num(item.get("volume_h1_usd")),
                     int(item.get("buys_m5") or 0), len(item.get("source_keys") or [])), reverse=True)
-                queued = _queue_discovery_subscriptions(ranked_rows, dex_mint_queues, feed_state, shard_count)
+                if feed_state.get("firstBuyOnlyEnabled") is True:
+                    # One bounded, read-only admission query per existing poll.
+                    # Without capacity or the migration, do not subscribe.
+                    watch_rows = []
+                    if (capture_policy is not None and feed_state.get("dexLiveCaptureEnabled") is True
+                            and getattr(supabase_request, "market_storage_available", lambda: True)()):
+                        try:
+                            from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
+                            if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
+                                value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
+                                if isinstance(value, list):
+                                    watch_rows = value[:4]
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            log.warning("[Discovery] DEX watch admission unavailable (%s)", type(exc).__name__)
+                    queued = _queue_discovery_subscriptions(watch_rows, dex_mint_queues, feed_state, shard_count, capture_policy=capture_policy)
+                else:
+                    queued = _queue_discovery_subscriptions(ranked_rows, dex_mint_queues, feed_state, shard_count)
                 feed_state["discoveryStatus"] = "shadow_collecting"
                 feed_state["discoveryLastAt"] = now_ms
                 feed_state["discoverySources"] = stats
