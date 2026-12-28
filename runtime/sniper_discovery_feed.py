@@ -367,41 +367,62 @@ async def _load_dex_sources(session, bucket, stats, feed_state=None):
 
 
 async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
-    """Collect DexScreener's latest Solana token profiles into the DEX Selection cohort."""
+    """Collect latest and periodically updated Solana token profiles with bounded polling."""
     global DEX_SOURCE_BACKOFF_UNTIL
     source = "dexscreener_active"
-    if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
+    state = feed_state if isinstance(feed_state, dict) else {}
+    if not discovery_source_enabled(state, "dex_selection", source):
         stats[source] = "disabled"
+        stats[source + "_recent_updates"] = "disabled"
         return
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         stats[source] = "backoff"
+        stats[source + "_recent_updates"] = "backoff"
         return
-    try:
-        raw = await _json(session, f"{DEX_API}/token-profiles/latest/v1")
-        rows = raw if isinstance(raw, list) else []
-        accepted = 0
-        for item in rows:
-            if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
-                continue
-            mint = str(item.get("tokenAddress") or "").strip()
-            _remember(bucket, mint, source, {
-                "url": str(item.get("url") or "")[:300],
-                "description": str(item.get("description") or "")[:240],
-                "icon": str(item.get("icon") or "")[:300],
-                "header": str(item.get("header") or "")[:300],
-            })
-            if mint in bucket and source in bucket[mint]["sources"]:
-                accepted += 1
-        stats[source] = accepted
-    except Exception as exc:
-        stats[source] = 0
-        message = str(exc).lower()
-        if "rate_limited" in message or "429" in message:
-            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
-            log.warning("[Discovery] DexScreener Active rate-limited; pausing DexScreener calls for %ss",
-                        DEX_SOURCE_BACKOFF_SECONDS)
-        else:
-            log.info("[Discovery] DexScreener Active unavailable (%s)", type(exc).__name__)
+
+    # Latest profiles are checked on the existing discovery cadence. Recently
+    # updated profiles add coverage, but are polled at most once per minute.
+    endpoints = [("latest", f"{DEX_API}/token-profiles/latest/v1")]
+    now = time.monotonic()
+    next_recent_at = float(state.get("_dexscreenerRecentUpdatesNextAt", 0) or 0)
+    if now >= next_recent_at:
+        state["_dexscreenerRecentUpdatesNextAt"] = now + 60.0
+        endpoints.append(("recent_updates", f"{DEX_API}/token-profiles/recent-updates/v1"))
+
+    counts = {"latest": 0, "recent_updates": 0}
+    for feed_name, url in endpoints:
+        try:
+            raw = await _json(session, url)
+            rows = raw if isinstance(raw, list) else []
+            for item in rows:
+                if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
+                    continue
+                mint = str(item.get("tokenAddress") or "").strip()
+                if not MINT_RE.fullmatch(mint):
+                    continue
+                previous = (bucket.get(mint) or {}).get("details", {}).get(source) or {}
+                profile_feeds = set(previous.get("profile_feeds") or ())
+                profile_feeds.add(feed_name)
+                _remember(bucket, mint, source, {
+                    "url": str(item.get("url") or "")[:300],
+                    "description": str(item.get("description") or "")[:240],
+                    "icon": str(item.get("icon") or "")[:300],
+                    "header": str(item.get("header") or "")[:300],
+                    "profile_feeds": sorted(profile_feeds),
+                })
+                counts[feed_name] += 1
+        except Exception as exc:
+            message = str(exc).lower()
+            if "rate_limited" in message or "429" in message:
+                DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
+                log.warning("[Discovery] DexScreener Active rate-limited; pausing DexScreener calls for %ss",
+                            DEX_SOURCE_BACKOFF_SECONDS)
+                break
+            log.info("[Discovery] DexScreener Active %s unavailable (%s)", feed_name, type(exc).__name__)
+
+    stats[source] = counts["latest"] + counts["recent_updates"]
+    stats[source + "_latest"] = counts["latest"]
+    stats[source + "_recent_updates"] = counts["recent_updates"]
 
 
 async def _load_gecko_new_pools(session, bucket, stats, feed_state=None):
