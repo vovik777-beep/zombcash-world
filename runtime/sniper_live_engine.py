@@ -598,9 +598,13 @@ async def process_live_entry_candidates(
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
+            # The same launch can be retried after a terminal preflight failure
+            # with a newly configured lot. Include the normalized SOL amount so
+            # the new logical order does not collide with the old order's UUID;
+            # pending/unknown duplicate protection remains enforced by the DB.
             client_order_id = str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
-                f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
+                f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}:amount={amount:.9f}",
             ))
             if route not in {"pump", "jupiter", "boost_listing"}:
                 errors += 1
