@@ -386,14 +386,12 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         message = MessageV0.try_compile(keypair.pubkey(), [], [], Hash.default())
         unsigned = VersionedTransaction.populate(message, [Signature.default()])
         order = {"tx": base64.b64encode(bytes(unsigned)).decode("ascii"), "expectedOut": "12345"}
-                with (
-                    patch("sniper_execution.live_execution_enabled", return_value=True),
-                    patch("sniper_execution._jupiter_api_key", return_value="test"),
-                    patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)),
-                    patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})),
-                    patch("sniper_execution.ClientSession", return_value=session_context),
-                    patch("sniper_execution.fetch_signature_status", new=chain),
-                ):
+        with patch("sniper_execution.live_execution_enabled", return_value=True), \
+             patch("sniper_execution._shrine_get_sell_order", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._prepare_local_trade_order_v2_accounts", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value={"ok": True})), \
+             patch("sniper_execution._broadcast_signed_transaction_via_rpc", new=AsyncMock(return_value={
+                 "signature": "5" * 88, "status": "confirmed", "side": "sell", "mint": MINT,
              })) as broadcast:
             result = await execute_shrine_local_trade(
                 public_key=str(keypair.pubkey()),
