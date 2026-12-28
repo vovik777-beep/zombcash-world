@@ -22,7 +22,7 @@ class SniperLiveSellReconciliationAdvisoryLockMigrationTests(unittest.TestCase):
     def test_external_close_acquires_lock_before_order_row_lock(self):
         s=self.migration.split("d:=pg_catalog.pg_get_functiondef('public.sniper_live_position_close_external_zero_balance",1)[1]
         self.assertLess(s.index("pg_catalog.pg_advisory_xact_lock"), s.index("FOR UPDATE"))
-        self.assertIn("confirmed_sell_fill_pending", s)
+        self.assertIn("live_position_identity_changed_during_reconciliation", s)
 
 if __name__ == "__main__":
     unittest.main()
