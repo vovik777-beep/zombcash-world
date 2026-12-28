@@ -14,7 +14,13 @@ def experimental_runner_enabled() -> bool:
 
 
 def experimental_entry_enabled() -> bool:
-    return _enabled("SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT")
+    """Remove the unsupported exact-pair priority/double-lot by default.
+
+    Set SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT=0 only to restore the legacy behavior.
+    """
+    return os.getenv("SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT", "1").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
 
 
 def runner_price_exit_reason(*, net_pct: float, peak: float, take_profit: float,
@@ -31,7 +37,10 @@ def runner_price_exit_reason(*, net_pct: float, peak: float, take_profit: float,
     if stage not in (0, 1, 2):
         return None
     peak = max(peak, net_pct)
-    first_target = take_profit if route in {"boost_listing", "jupiter"} and take_profit > 0 else 15.0
+    # Production outcome review found 487 positions that peaked >=12% and
+    # closed non-positive. Use 12% as the Pump/First Launch stage-1 trigger;
+    # Boost/Jupiter retain their configured per-position target.
+    first_target = take_profit if route in {"boost_listing", "jupiter"} and take_profit > 0 else 12.0
     second_target = max(25.0, first_target + 10.0)
     # Never relax a configured stop. Test a 20-point cap only before ANY
     # profitable stage; this is a trigger, NOT a guaranteed fill price.
