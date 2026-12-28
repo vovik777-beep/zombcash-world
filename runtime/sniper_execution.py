@@ -1984,6 +1984,42 @@ async def execute_jupiter_local_trade(
         return {"signature": returned_signature, "status": "failed" if definitive else "unknown",
                 "errorCode": "jupiter_dex_buy_chain_failed" if definitive else "jupiter_dex_buy_outcome_unverified",
                 "side": side, "mint": mint}
+    if status == "failed" and side == "sell":
+        # A provider-level failure is not sufficient proof that a signed SELL
+        # did not land. Reconcile the exact signature before releasing the
+        # position's SELL lock or allowing another attempt.
+        try:
+            chain_state = await fetch_signature_status(returned_signature) if returned_signature else None
+        except Exception:
+            chain_state = None
+        chain_classification = classify_signature_status(chain_state)
+        if chain_classification == "confirmed":
+            return {
+                "signature": returned_signature,
+                "status": "confirmed",
+                "errorCode": None,
+                "side": side,
+                "mint": mint,
+                "inputAmount": str(payload.get("totalInputAmount") or ""),
+                "outputAmount": str(payload.get("totalOutputAmount") or ""),
+                "router": str(order.get("router") or ""),
+            }
+        if chain_classification == "failed":
+            return {
+                "signature": returned_signature,
+                "status": "failed",
+                "errorCode": "confirmed_sell_chain_failure",
+                "slot": chain_state.get("slot") if isinstance(chain_state, dict) else None,
+                "side": side,
+                "mint": mint,
+            }
+        return {
+            "signature": returned_signature,
+            "status": "unknown",
+            "errorCode": "jupiter_sell_chain_outcome_unverified",
+            "side": side,
+            "mint": mint,
+        }
     if status == "failed":
         return {
             "signature": returned_signature,
