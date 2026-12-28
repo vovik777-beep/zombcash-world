@@ -2624,8 +2624,9 @@ async def _supabase_recovery_worker():
                         if isinstance(result, dict) and isinstance(result.get("pressure"), bool) and isinstance(result.get("read_only"), bool):
                             pressure = result["pressure"]
                             if pressure != _MARKET_STORAGE_PRESSURE:
-                                log.warning("Supabase market storage pressure=%s database_bytes=%s market_bytes=%s",
-                                            pressure, result.get("database_bytes"), result.get("market_bytes"))
+                                log.warning("Supabase market storage pressure=%s database_bytes=%s market_bytes=%s wal_bytes=%s",
+                                            pressure, result.get("database_bytes"), result.get("market_bytes"),
+                                            result.get("wal_bytes"))
                             _MARKET_STORAGE_PRESSURE = pressure
                             ok = not result["read_only"]
                             reason = "postgres_25006" if not ok else None

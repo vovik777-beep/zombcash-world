@@ -135,7 +135,8 @@ ALTER TABLE sniper.first_launch_buys SET (
 );
 
 -- A constant-cost relation-size check (not COUNT(*) and not a disk-usage
--- measurement). Database size does NOT include WAL. Keep generous headroom.
+-- measurement). Database size does NOT include WAL. Use only the aggregate WAL
+-- size metadata recommended by Supabase (no file names or contents returned).
 -- Return only aggregates; service-role access, never exposed to anon clients.
 CREATE OR REPLACE FUNCTION public.sniper_market_storage_health()
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO ''
@@ -143,6 +144,7 @@ AS $function$
 DECLARE
   db_bytes bigint := pg_catalog.pg_database_size(pg_catalog.current_database());
   market_bytes bigint := 0;
+  wal_bytes bigint := NULL;
 BEGIN
   SELECT coalesce(sum(pg_catalog.pg_total_relation_size(r)),0)::bigint
   INTO market_bytes
@@ -155,9 +157,18 @@ BEGIN
     pg_catalog.to_regclass('public.sniper_discovery_candidates')
   ]) AS rel(r)
   WHERE r IS NOT NULL;
+  -- pg_ls_waldir is Supabase's documented WAL size metric. Managed
+  -- roles may not be allowed; return null instead of dropping the health check.
+  BEGIN
+    SELECT coalesce(sum(size),0)::bigint INTO wal_bytes FROM pg_catalog.pg_ls_waldir();
+  EXCEPTION WHEN insufficient_privilege THEN
+    wal_bytes := NULL;
+  END;
   RETURN jsonb_build_object(
-    'database_bytes',db_bytes,'market_bytes',market_bytes,
-    'pressure',db_bytes >= 419430400 OR market_bytes >= 125829120,
+    'database_bytes',db_bytes,'market_bytes',market_bytes,'wal_bytes',wal_bytes,
+    'pressure',db_bytes >= 419430400 OR market_bytes >= 125829120
+      OR coalesce(wal_bytes >= 629145600,false)
+      OR coalesce(db_bytes+wal_bytes >= 1258291200,false),
     'read_only',pg_catalog.current_setting('default_transaction_read_only')='on'
       OR pg_catalog.pg_is_in_recovery()
   );
