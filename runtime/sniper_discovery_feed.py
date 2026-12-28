@@ -384,7 +384,6 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
             if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
                 continue
             mint = str(item.get("tokenAddress") or "").strip()
-            before = len(bucket)
             _remember(bucket, mint, source, {
                 "url": str(item.get("url") or "")[:300],
                 "description": str(item.get("description") or "")[:240],
