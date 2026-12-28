@@ -1162,6 +1162,15 @@ async def submit_live_order(
                 supabase_request, order_id, "live_exit_reason_persist_failed"
             )
 
+    # Pre-Launch can safely fetch the order-bound managed wallet while its
+    # attribution is being persisted. Both are read-only/metadata operations;
+    # balance verification and secret retrieval remain strictly ordered later.
+    prelaunch_wallet_task = (
+        asyncio.create_task(supabase_request(
+            "POST", "rpc/sniper_live_order_wallet_get",
+            payload={"p_order_id": order_id},
+        )) if pre_launch_entry else None
+    )
     if side == "buy" and isinstance(source_attribution, dict):
         raw_keys = source_attribution.get("source_keys")
         raw_details = source_attribution.get("source_details")
@@ -1206,18 +1215,26 @@ async def submit_live_order(
                 payload={"p_order_id": order_id, "p_source_attribution": attribution},
             )
             if stored_attribution is not True:
+                if prelaunch_wallet_task is not None:
+                    await asyncio.gather(prelaunch_wallet_task, return_exceptions=True)
                 return await _fail_prepared_order_result(
                     supabase_request, order_id, "live_source_attribution_persist_failed"
                 )
         except Exception:
+            if prelaunch_wallet_task is not None:
+                await asyncio.gather(prelaunch_wallet_task, return_exceptions=True)
             return await _fail_prepared_order_result(
                 supabase_request, order_id, "live_source_attribution_persist_failed"
             )
 
-    wallet = await supabase_request(
-        "POST",
-        "rpc/sniper_live_order_wallet_get",
-        payload={"p_order_id": order_id},
+    wallet = (
+        await prelaunch_wallet_task
+        if prelaunch_wallet_task is not None
+        else await supabase_request(
+            "POST",
+            "rpc/sniper_live_order_wallet_get",
+            payload={"p_order_id": order_id},
+        )
     )
     if (
         not isinstance(wallet, dict)
