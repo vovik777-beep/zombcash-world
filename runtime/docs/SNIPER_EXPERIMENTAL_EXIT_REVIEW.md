@@ -2,7 +2,7 @@
 
 **Review branch only.** The exit runner remains disabled by default. The
 unsupported exact GeckoTerminal + GMGN CTO priority/double-lot override is
-removed by default; set `SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT=0` only to restore
+removed by default; set `SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT=1` only to restore
 the legacy behavior. No Production settings, migrations, or wallet actions are
 changed by this patch.
 
@@ -33,7 +33,7 @@ Production cohort review: the exact GeckoTerminal + GMGN CTO combination was
 negative across 130 closed positions in the 7-day review: 98 Boost positions
 at -4.00% ROI (profit factor 0.579) and 32 Jupiter positions at -10.51% ROI
 (profit factor 0.403). Its unconditional priority and double-lot privilege are
-therefore removed by default. Set `SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT=0` only
+therefore removed by default. Set `SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT=1` only
 as a rollback to the legacy behavior. The ordinary profitability ranking remains.
 Order preparation, SQL authorization and actual configured lot are unchanged.
 
