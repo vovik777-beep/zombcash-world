@@ -15,7 +15,7 @@ def experimental_runner_enabled() -> bool:
 
 def experimental_entry_enabled() -> bool:
     """Disable the unsupported source-pair override unless explicitly re-armed."""
-    return _enabled("SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT")
+    return not _enabled("SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT")
 
 
 def runner_price_exit_reason(*, net_pct: float, peak: float, take_profit: float,
