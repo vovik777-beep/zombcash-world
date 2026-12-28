@@ -305,6 +305,20 @@ def _select_live_entry_candidates(rows: list, limit: int) -> list[dict]:
     return ranked[:max(1, min(int(limit), 50))]
 
 
+def _boost_listing_order_ids(telegram_id: int, mint: str, launch_at: Any, amount: Any) -> tuple[str, str]:
+    """Keep legacy Boost identity for lookup, but version new keys by exact SOL amount."""
+    amount_value = Decimal(str(amount))
+    if not amount_value.is_finite() or amount_value <= 0:
+        raise ValueError("invalid_boost_order_amount")
+    legacy_name = f"zombcash-live-entry:{int(telegram_id)}:{str(mint)}:{launch_at}"
+    legacy_order_id = str(uuid.uuid5(uuid.NAMESPACE_URL, legacy_name))
+    amount_key = format(amount_value.normalize(), "f")
+    versioned_order_id = str(uuid.uuid5(
+        uuid.NAMESPACE_URL, f"{legacy_name}:boost-amount:{amount_key}",
+    ))
+    return versioned_order_id, legacy_order_id
+
+
 def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
     """True only when both exact discovery provenance keys are present."""
     details = row.get("source_details")
@@ -635,10 +649,16 @@ async def process_live_entry_candidates(
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
-            client_order_id = str(uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
-            ))
+            legacy_client_order_id = None
+            if is_boost_listing:
+                client_order_id, legacy_client_order_id = _boost_listing_order_ids(
+                    telegram_id, mint, launch_at, amount,
+                )
+            else:
+                client_order_id = str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"zombcash-live-entry:{telegram_id}:{mint}:{launch_at}",
+                ))
             if route not in {"pump", "jupiter", "boost_listing"}:
                 errors += 1
                 continue
@@ -647,7 +667,10 @@ async def process_live_entry_candidates(
                 if not include_dex:
                     errors += 1
                     continue
-                route_kwargs = {"pool": "boost_listing"}
+                route_kwargs = {
+                    "pool": "boost_listing",
+                    "boost_legacy_client_order_id": legacy_client_order_id,
+                }
             if route == "jupiter" and not include_dex:
                 errors += 1
                 continue
@@ -844,6 +867,8 @@ async def process_live_entry_candidates(
                 "helius_execution_rpc_not_configured", "dex_entry_not_authorized",
                 "boost_listing_entry_not_authorized", "boost_listing_candidate_not_currently_authorized",
                 "boost_listing_amount_mismatch", "boost_listing_invalid_order_request",
+                "boost_prior_order_identity_mismatch", "boost_prior_order_not_safely_retryable",
+                "boost_prior_order_execution_ambiguous", "boost_listing_retry_identity_required",
                 "invalid_live_order_request", "live_order_idempotency_conflict",
                 "live_order_exceeds_max_trade", "active_managed_wallet_required",
                 "live_position_already_open", "live_buy_already_pending_or_unreconciled",

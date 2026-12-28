@@ -269,7 +269,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             calls.append((path, payload or {}))
             if path == "rpc/sniper_user_settings_get":
                 return settings or {"enabled": True, "mode": "live", "live_armed": True, "exclude_mayhem": False, "max_slippage_bps": 300}
-            if path == "rpc/sniper_live_order_prepare":
+            if path in {"rpc/sniper_live_order_prepare", "rpc/sniper_live_boost_listing_order_prepare_v2"}:
                 return {"orderId": "22222222-2222-4222-8222-222222222222", "walletId": "33333333-3333-4333-8333-333333333333", "status": prepared_status}
             if path == "rpc/sniper_live_order_set_source_attribution":
                 return True
@@ -889,6 +889,36 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     amount=0.01, supabase_request=request, allow_manual_exit=True,
                 )
         self.assertEqual(calls, [])
+
+    async def test_boost_listing_without_legacy_id_fails_closed(self):
+        request, calls = self.make_supabase()
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch("sniper_live_lifecycle._get_pump_curve_mayhem_status", new=AsyncMock(return_value=False)):
+            with self.assertRaisesRegex(LiveExecutionError, "boost_listing_retry_identity_required"):
+                await submit_live_order(
+                    telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                    amount=0.005, supabase_request=request, pool="boost_listing",
+                    balance_checker=self.balance_ok, lp_first_status="locked",
+                )
+        self.assertFalse(any("boost_listing_order_prepare" in path for path, _ in calls))
+
+    async def test_boost_listing_uses_retry_aware_prepare_rpc_and_legacy_id(self):
+        request, calls = self.make_supabase()
+        async def executor(**kwargs):
+            return {"status": "confirmed", "signature": "boost-retry-safe-signature", "slot": 42}
+        legacy_id = "44444444-4444-4444-8444-444444444444"
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch("sniper_live_lifecycle._get_pump_curve_mayhem_status", new=AsyncMock(return_value=False)):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.005, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok, pool="boost_listing",
+                boost_legacy_client_order_id=legacy_id, lp_first_status="locked",
+            )
+        self.assertEqual(result["status"], "confirmed")
+        self.assertFalse(any(path == "rpc/sniper_live_boost_listing_order_prepare" for path, _ in calls))
+        payload = next(payload for path, payload in calls
+                       if path == "rpc/sniper_live_boost_listing_order_prepare_v2")
+        self.assertEqual(payload["p_client_order_id"], ORDER_ID)
+        self.assertEqual(payload["p_legacy_client_order_id"], legacy_id)
 
     async def test_existing_non_prepared_order_is_never_rebroadcast(self):
         request, calls = self.make_supabase("broadcasting")

@@ -918,6 +918,7 @@ async def submit_live_order(
     priority_fee_sol: float | None = None,
     allow_manual_exit: bool = False,
     pool: str = "auto",
+    boost_legacy_client_order_id: str | None = None,
     preflight_simulator: Callable[..., Awaitable[dict]] | None = None,
     preflight_verified: bool = False,
     entry_reference_price_sol=None,
@@ -960,6 +961,16 @@ async def submit_live_order(
     # all fail-closed checks still run before order preparation.
     dex_buy = side == "buy" and pool == "jupiter"
     boost_listing_buy = side == "buy" and pool == "boost_listing"
+    normalized_boost_legacy_order_id = None
+    if boost_legacy_client_order_id is not None:
+        if not boost_listing_buy:
+            raise LiveExecutionError("invalid_boost_legacy_order_id")
+        try:
+            normalized_boost_legacy_order_id = str(uuid.UUID(str(boost_legacy_client_order_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise LiveExecutionError("invalid_boost_legacy_order_id") from exc
+    if boost_listing_buy and normalized_boost_legacy_order_id is None:
+        raise LiveExecutionError("boost_listing_retry_identity_required")
     zombcash_direct_buy = side == "buy" and pool == "zombcash_direct"
     if zombcash_direct_buy and mint != "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
         raise LiveExecutionDisabled("zombcash_direct_mint_mismatch")
@@ -1105,7 +1116,7 @@ async def submit_live_order(
     prepare_rpc = (
         "rpc/sniper_live_pre_launch_order_prepare" if pre_launch_entry else
         ("rpc/sniper_live_zombcash_direct_order_prepare" if zombcash_direct_buy else
-         ("rpc/sniper_live_boost_listing_order_prepare" if boost_listing_buy else
+         ("rpc/sniper_live_boost_listing_order_prepare_v2" if boost_listing_buy else
           ("rpc/sniper_live_dex_order_prepare" if dex_buy else "rpc/sniper_live_order_prepare")))
     )
     prepare_payload = {
@@ -1121,6 +1132,8 @@ async def submit_live_order(
         "p_amount": numeric_amount,
         "p_amount_unit": amount_unit,
     }
+    if boost_listing_buy and normalized_boost_legacy_order_id is not None:
+        prepare_payload["p_legacy_client_order_id"] = normalized_boost_legacy_order_id
     prepared = await supabase_request("POST", prepare_rpc, payload=prepare_payload)
     if not isinstance(prepared, dict) or not prepared.get("orderId"):
         raise LiveExecutionError("live_order_prepare_unavailable")
