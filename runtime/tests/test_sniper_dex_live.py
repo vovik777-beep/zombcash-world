@@ -310,7 +310,8 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                     expected = "live_lp_unlocked"
                     with self.assertRaisesRegex(LiveExecutionDisabled, expected):
                         await submit_live_order(telegram_id=1,client_order_id=str(uuid.uuid4()),
-                            mint=MINT,side="buy",amount=.002,supabase_request=req,pool=pool,executor=ex)
+                            mint=MINT,side="buy",amount=.002,supabase_request=req,pool=pool,executor=ex,
+                            boost_legacy_client_order_id=str(uuid.uuid4()) if pool == "boost_listing" else None)
                 ex.assert_not_awaited()
                 self.assertFalse(any("order_prepare" in path for path in paths))
 
