@@ -497,12 +497,14 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
                 session_context.__aenter__ = AsyncMock(return_value=session)
                 session_context.__aexit__ = AsyncMock(return_value=None)
                 chain = AsyncMock(return_value=chain_state)
-                with patch("sniper_execution.live_execution_enabled", return_value=True), \\
-                     patch("sniper_execution._jupiter_api_key", return_value="test"), \\
-                     patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)), \\
-                     patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})), \\
-                     patch("sniper_execution.ClientSession", return_value=session_context), \\
-                     patch("sniper_execution.fetch_signature_status", new=chain):
+                with (
+                    patch("sniper_execution.live_execution_enabled", return_value=True),
+                    patch("sniper_execution._jupiter_api_key", return_value="test"),
+                    patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)),
+                    patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})),
+                    patch("sniper_execution.ClientSession", return_value=session_context),
+                    patch("sniper_execution.fetch_signature_status", new=chain),
+                ):
                     result = await execute_jupiter_local_trade(
                         public_key=str(wallet.pubkey()), secret_key_base58=str(wallet),
                         mint=MINT, side="sell", amount=1, max_slippage_bps=300,
