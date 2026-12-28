@@ -28,6 +28,7 @@ from sniper_live_engine import (
     _stagnant_momentum_decision,
     _stagnant_exit_reason,
     _select_live_entry_candidates,
+    _boost_listing_order_ids,
     _is_gecko_gmgn_cto_combo,
     _prioritize_gecko_gmgn_cto,
     _live_entry_lot_size,
@@ -111,6 +112,15 @@ class GeckoGmgnCtoExactComboTests(unittest.TestCase):
         }
         self.assertFalse(_is_gecko_gmgn_cto_combo(row))
         self.assertAlmostEqual(_live_entry_lot_size(row), 0.002)
+
+    def test_boost_order_id_is_amount_versioned_but_keeps_legacy_lookup_id(self):
+        amount_id_a, legacy_a = _boost_listing_order_ids(7, MINT, "2026-12-28T12:00:00Z", "0.001")
+        amount_id_b, legacy_b = _boost_listing_order_ids(7, MINT, "2026-12-28T12:00:00Z", "0.005")
+        amount_id_b_float, legacy_b_float = _boost_listing_order_ids(7, MINT, "2026-12-28T12:00:00Z", 0.005)
+        self.assertNotEqual(amount_id_a, amount_id_b)
+        self.assertEqual(amount_id_b, amount_id_b_float)
+        self.assertEqual(legacy_a, legacy_b)
+        self.assertEqual(legacy_b, legacy_b_float)
 
     def test_priority_sort_has_no_exact_pair_override_by_default(self):
         ordinary_a = {"source_details": {"discovery_source_keys": ["gmgn_cto"]}}
@@ -1043,10 +1053,11 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_boost_listing_candidate_uses_discovery_freshness_and_jupiter_route(self):
         calls = []
+        launch_at = datetime.now(timezone.utc).isoformat()
         async def request(method, path, payload=None):
             return [{
                 "telegram_id": 7, "mint": MINT,
-                "launch_at": datetime.now(timezone.utc).isoformat(),
+                "launch_at": launch_at,
                 "entry_at": (datetime.now(timezone.utc) - timedelta(seconds=90)).isoformat(),
                 "max_trade_sol": 0.002, "max_slippage_bps": 300,
                 "execution_route": "boost_listing",
@@ -1059,8 +1070,11 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             result = await process_live_entry_candidates(
                 request, submit_order=submit_order, include_dex=True,
             )
+        expected_id, legacy_id = _boost_listing_order_ids(7, MINT, launch_at, 0.002)
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(calls[0]["pool"], "boost_listing")
+        self.assertEqual(calls[0]["client_order_id"], expected_id)
+        self.assertEqual(calls[0]["boost_legacy_client_order_id"], legacy_id)
         self.assertIsNone(calls[0]["entry_reference_price_sol"])
         self.assertEqual(calls[0]["source_attribution"]["source_keys"], [])
         self.assertEqual(calls[0]["source_attribution"]["source_status"], "candidate_rpc_source_missing")
@@ -2338,6 +2352,24 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rpc/sniper_live_sell_blocked_mints", calls)
 
 
+
+
+
+class FirstLaunchAndBoostRetryMigrationTests(unittest.TestCase):
+    def test_migration_relaxes_only_first_launch_share_and_window_and_guards_boost_retry(self):
+        migration = (
+            Path(__file__).resolve().parents[2]
+            / "supabase" / "migrations"
+            / "20261228201100_first_launch_40pct_four_second_and_boost_safe_retry.sql"
+        ).read_text()
+        self.assertIn("interval ''3 seconds''", migration)
+        self.assertIn("interval ''4 seconds''", migration)
+        self.assertIn("max_buy_share <= 0.50", migration)
+        self.assertIn("max_buy_share <= 0.40", migration)
+        self.assertIn("live_entry_flow_quality_v2", migration)
+        self.assertIn("broadcast_started_at IS NOT NULL", migration)
+        self.assertIn("boost_prior_order_execution_ambiguous", migration)
+        self.assertIn("TO service_role", migration)
 
 if __name__ == "__main__":
     unittest.main()
