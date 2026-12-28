@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _DISCOVERY_INGEST_RECENT
+from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _DISCOVERY_INGEST_RECENT
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -221,3 +221,55 @@ def test_new_launch_sources_can_be_disabled_independently():
     state = {"discoverySourceSettings": settings}
     assert not discovery_source_enabled(state, "new_launches", "pumpdev")
     assert discovery_source_enabled(state, "new_launches", "pumpportal_launches")
+
+
+def test_dexscreener_active_collector_adds_latest_and_recent_solana_profiles():
+    mint_recent = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    calls = []
+
+    async def read_profiles(session, url, **kwargs):
+        calls.append(url)
+        if url.endswith("/token-profiles/latest/v1"):
+            return [
+                {"chainId": "solana", "tokenAddress": MINT, "url": "https://dexscreener.com/solana/latest"},
+                {"chainId": "ethereum", "tokenAddress": "0x" + "1" * 40},
+                {"chainId": "solana", "tokenAddress": "not-a-mint"},
+            ]
+        assert url.endswith("/token-profiles/recent-updates/v1")
+        return [
+            {"chainId": "solana", "tokenAddress": mint_recent, "url": "https://dexscreener.com/solana/recent"},
+        ]
+
+    bucket, stats, state = {}, {}, {}
+    with patch("sniper_discovery_feed._json", read_profiles):
+        asyncio.run(_load_dexscreener_active(None, bucket, stats, state))
+
+    assert stats["dexscreener_active"] == 2
+    assert stats["dexscreener_active_latest"] == 1
+    assert stats["dexscreener_active_recent_updates"] == 1
+    assert set(bucket) == {MINT, mint_recent}
+    assert "dexscreener_active" in bucket[MINT]["sources"]
+    assert bucket[MINT]["details"]["dexscreener_active"]["url"].endswith("/latest")
+    assert bucket[mint_recent]["details"]["dexscreener_active"]["profile_feeds"] == ["recent_updates"]
+
+    # A second 30-second discovery sweep must not poll recent-updates again.
+    calls.clear()
+    with patch("sniper_discovery_feed._json", read_profiles):
+        asyncio.run(_load_dexscreener_active(None, bucket, stats, state))
+    assert calls == ["https://api.dexscreener.com/token-profiles/latest/v1"]
+    assert stats["dexscreener_active_recent_updates"] == 0
+
+
+def test_dexscreener_active_collector_obeys_source_switch():
+    settings = _discovery_settings_normalize({
+        "dex_selection": {"enabled": True, "sources": {"dexscreener_active": False}},
+    })
+    stats = {}
+
+    async def unexpected_request(*args, **kwargs):
+        raise AssertionError("disabled DexScreener Active source made a provider request")
+
+    with patch("sniper_discovery_feed._json", side_effect=unexpected_request):
+        asyncio.run(_load_dexscreener_active(None, {}, stats, {"discoverySourceSettings": settings}))
+
+    assert stats["dexscreener_active"] == "disabled"
