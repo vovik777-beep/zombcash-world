@@ -35,7 +35,7 @@ class PreLaunchVerticalGuardMigrationTests(unittest.TestCase):
     def test_prelaunch_worker_fails_closed_when_guard_is_unavailable_or_defers(self):
         preflight_start = ENGINE.index("async def _pre_launch_entry_preflight")
         worker_start = ENGINE.index("async def pre_launch_entry_worker")
-        worker_end = ENGINE.index("\\ndef _effective_stop_loss_trigger_pct", worker_start)
+        worker_end = ENGINE.index("\ndef _effective_stop_loss_trigger_pct", worker_start)
         preflight = ENGINE[preflight_start:worker_start]
         worker = ENGINE[worker_start:worker_end]
         self.assertIn('"rpc/sniper_pre_launch_vertical_reversal_guard"', preflight)
