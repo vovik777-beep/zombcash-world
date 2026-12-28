@@ -290,7 +290,7 @@ def _is_gecko_gmgn_cto_combo(row: dict) -> bool:
 
 
 def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
-    """Stable priority bump for the exact two-source combination only."""
+    """Legacy-only source-pair priority; disabled unless rollback is requested."""
     if experimental_entry_enabled():
         return rows
     return sorted(rows, key=lambda row: not _is_gecko_gmgn_cto_combo(row))
