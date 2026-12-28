@@ -1092,6 +1092,55 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "block0_fee_sol": None,
                     "block0_fee_status": "awaiting_confirmed_transaction",
                 }
+                # Reuse the production vertical-exhaustion guard for Pre-Launch.
+                # The wrapper adds the freshest independent BUY price/time so the
+                # same 4x-from-first-buy and reversal checks protect this lane.
+                try:
+                    guard_rows = await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_vertical_reversal_guard",
+                        payload={"p_mint": mint, "p_source_details": attribution},
+                    )
+                    guard_row = guard_rows[0] if isinstance(guard_rows, list) and guard_rows else guard_rows
+                    vertical_action = (
+                        str(guard_row.get("action") or "defer_buy")
+                        if isinstance(guard_row, dict) else "defer_buy"
+                    )
+                    vertical_reason = (
+                        str(guard_row.get("reason") or "guard_unavailable")
+                        if isinstance(guard_row, dict) else "guard_unavailable"
+                    )
+                except Exception as guard_exc:
+                    vertical_action, vertical_reason = "defer_buy", type(guard_exc).__name__
+                if vertical_action != "allow":
+                    state["preLaunchVerticalGuardDeferred"] = int(
+                        state.get("preLaunchVerticalGuardDeferred", 0)
+                    ) + 1
+                    await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_claim_complete",
+                        payload={
+                            "p_create_id": int(target.get("create_id")),
+                            "p_telegram_id": int(target.get("telegram_id")),
+                            "p_order_id": None,
+                        },
+                    )
+                    log.info(
+                        "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s",
+                        mint[:64], vertical_reason[:96],
+                    )
+                    continue
+                if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= 15_000:
+                    state["preLaunchEntryStaleDrops"] = int(
+                        state.get("preLaunchEntryStaleDrops", 0)
+                    ) + 1
+                    await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_claim_complete",
+                        payload={
+                            "p_create_id": int(target.get("create_id")),
+                            "p_telegram_id": int(target.get("telegram_id")),
+                            "p_order_id": None,
+                        },
+                    )
+                    continue
                 try:
                         telegram_id = int(target.get("telegram_id"))
                         amount = float(target.get("max_trade_sol"))
