@@ -30,7 +30,7 @@ class FirstLaunchStrategyHistoryAttributionTests(unittest.TestCase):
         self.assertIn("WHERE p.history_entry_strategy IS NULL", self.sql)
 
     def test_runtime_tags_first_launch_order_explicitly(self):
-        start = ENGINE.index("source_attribution={", ENGINE.index("async def live_entry_worker"))
+        start = ENGINE.index("source_attribution={", ENGINE.index("async def process_live_entry_candidates"))
         end = ENGINE.index("},\n                **route_kwargs", start)
         attribution = ENGINE[start:end]
         self.assertIn('{"strategy": "first_launch"}', attribution)
