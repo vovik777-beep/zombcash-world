@@ -1,4 +1,4 @@
-"""Opt-in review-only policies; defaults preserve existing live behavior."""
+"""Review-driven entry adjustment and opt-in experimental exit policy."""
 from __future__ import annotations
 
 import math
