@@ -83,7 +83,7 @@ class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
             self.assertNotEqual(_candidate_request_priority(gecko_only, NOW), "buy_top")
             self.assertNotEqual(_candidate_request_priority(cto_only, NOW), "buy_top")
             self.assertFalse(_candidate_priority_sort_key(exact, NOW)[0])
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
+        with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT": "1"}, clear=True):
             self.assertEqual(_candidate_request_priority(exact, NOW), "buy_top")
             self.assertTrue(_candidate_priority_sort_key(exact, NOW)[0])
 
