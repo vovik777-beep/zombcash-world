@@ -868,7 +868,7 @@ async def process_live_entry_candidates(
                 "boost_listing_entry_not_authorized", "boost_listing_candidate_not_currently_authorized",
                 "boost_listing_amount_mismatch", "boost_listing_invalid_order_request",
                 "boost_prior_order_identity_mismatch", "boost_prior_order_not_safely_retryable",
-                "boost_prior_order_execution_ambiguous",
+                "boost_prior_order_execution_ambiguous", "boost_listing_retry_identity_required",
                 "invalid_live_order_request", "live_order_idempotency_conflict",
                 "live_order_exceeds_max_trade", "active_managed_wallet_required",
                 "live_position_already_open", "live_buy_already_pending_or_unreconciled",
