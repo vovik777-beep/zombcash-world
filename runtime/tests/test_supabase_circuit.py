@@ -1,4 +1,4 @@
-"""Regression tests: Supabase outages do not activate a request-blocking circuit."""
+"""Regression tests: confirm hard outages, preserve unrelated SELL on query errors."""
 import ast
 import asyncio
 import json
@@ -13,6 +13,7 @@ import aiohttp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supabase_priority import PriorityRequestGate, priority_context, current_priority_name
+from supabase_circuit import SupabaseCircuit, supabase_hard_outage_reason
 
 
 class Response:
@@ -53,18 +54,18 @@ def transport_namespace(session):
     # reading secrets, starting workers, or contacting the live database.
     source = Path(__file__).resolve().parents[1] / "api_server.py"
     tree = ast.parse(source.read_text())
-    names = {"_supabase_request", "_supabase_live_prepare_gate_error"}
-    nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
+    names = {"_supabase_request", "_supabase_live_prepare_gate_error", "_record_supabase_outage", "_market_storage_available"}
+    nodes = [n for n in tree.body if
+             (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names)
+             or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name)
+                 and t.id == "_MARKET_CANDIDATE_RPCS" for t in n.targets))]
     ns = dict(asyncio=asyncio, os=os, time=__import__("time"), json=json, aiohttp=aiohttp,
               ClientTimeout=aiohttp.ClientTimeout, log=logging.getLogger(__name__),
               _SUPABASE_SESSION=session, _SUPABASE_REQUEST_GATE=ImmediateGate(),
               priority_context=priority_context, current_priority_name=current_priority_name,
-              _SUPABASE_CIRCUIT=type("DisabledCircuit", (), {
-                  "available": staticmethod(lambda: True),
-                  "snapshot": staticmethod(lambda: {"state": "disabled", "available": True,
-                      "reason": None, "retryInSeconds": 0, "successfulProbes": 0,
-                      "suppressedRequests": 0})
-              })())
+              _SUPABASE_CIRCUIT=SupabaseCircuit(),
+              _MARKET_STORAGE_PRESSURE=False,
+              supabase_hard_outage_reason=supabase_hard_outage_reason)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), ns)
     return ns
 
@@ -92,6 +93,36 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.calls), 1)
         self.assertEqual(await req("GET", "test_read"), {"ok": True})
         self.assertEqual(len(session.calls), 2)
+
+    async def test_disk_full_opens_circuit_without_replaying(self):
+        session = FakeSession([Response(500, '{"code":"53100"}')])
+        ns = transport_namespace(session)
+        req = ns["_supabase_request"]
+        with self.assertRaisesRegex(RuntimeError, "Supabase timeout backoff active"):
+            await req("POST", "rpc/test_write")
+        self.assertFalse(ns["_SUPABASE_CIRCUIT"].available())
+        with self.assertRaisesRegex(RuntimeError, "Supabase timeout backoff active"):
+            await req("GET", "test_read")
+        self.assertEqual(len(session.calls), 1)
+
+    async def test_pressure_blocks_new_candidates_but_not_sell_or_position_ticks(self):
+        session = FakeSession([Response(200, '{"ok":true}'), Response(200, '{"ok":true}')])
+        ns = transport_namespace(session)
+        ns["_MARKET_STORAGE_PRESSURE"] = True
+        req = ns["_supabase_request"]
+        for path in ns["_MARKET_CANDIDATE_RPCS"]:
+            with self.assertRaisesRegex(RuntimeError, "market storage pressure active"):
+                await req("POST", path, payload={})
+        self.assertEqual(await req("POST", "rpc/sniper_live_order_transition", payload={}), {"ok": True})
+        self.assertEqual(await req("POST", "rpc/sniper_trade_upsert_batch", payload={}), {"ok": True})
+        self.assertEqual(len(session.calls), 2)
+
+    def test_only_definitive_outages_trigger(self):
+        for code in ("53100", "25006", "57P03", "PGRST000", "08006"):
+            self.assertEqual(supabase_hard_outage_reason(500, json.dumps({"code":code})), "postgres_"+code)
+        for code in ("57014", "40P01", "PGRST003", "P0001"):
+            self.assertIsNone(supabase_hard_outage_reason(500, json.dumps({"code":code})))
+        self.assertIsNone(supabase_hard_outage_reason(429, "{}"))
 
     async def test_business_rejection_does_not_pause_database(self):
         session = FakeSession([

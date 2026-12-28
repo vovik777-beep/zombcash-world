@@ -836,9 +836,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     def capture_raw_trade(event, source):
         if not getattr(supabase_request, "db_available", lambda: True)():
             return False
+        mint = str(event.get("mint") or "")
+        if not getattr(supabase_request, "market_storage_available", lambda: True)():
+            # Only retain ticks for the last known open-position set. Do not
+            # enqueue First Launch or DEX candidates during storage pressure.
+            return mint in FEED_STATE.get("_shrineProtectedMints", ())
         if not capture.enabled:
             return True
-        mint = str(event.get("mint") or "")
         first_launch_trade_source = str(source or "").lower() in {"pumpdev", "pumpportal", "shrine"}
         signal = capture.first_buy(event) if first_launch_trade_source else None
         first_window_buy = (
@@ -906,6 +910,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         pending.append(await asyncio.wait_for(queue.get(), timeout=remaining))
                     except asyncio.TimeoutError:
                         break
+            if not getattr(supabase_request, "market_storage_available", lambda: True)():
+                protected = FEED_STATE.get("_shrineProtectedMints", ())
+                retained = [item for item in pending if item[0].get("mint") in protected]
+                for _ in range(len(pending) - len(retained)):
+                    queue.task_done()
+                pending = retained
+                if not pending:
+                    continue
             if capture.enabled:
                 now_ms = int(time.time() * 1000)
                 retained = [item for item in pending

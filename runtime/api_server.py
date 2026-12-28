@@ -21,6 +21,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 import aiohttp
 from sniper_boost_paper import boost_paper_worker
 from supabase_priority import PriorityRequestGate, priority_context, current_priority_name
+from supabase_circuit import SupabaseCircuit, supabase_hard_outage_reason
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zombcash_api")
@@ -1337,7 +1338,7 @@ async def soi_public_report(request):
 
 
 async def health(request):
-    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot()})
+    return web.json_response({"ok": True, "service": "ZombieCash Radar API", "cached": cache["data"] is not None, "parkedBurnRentAtomic": True, "rentBulkReclaim": True, "supabaseCircuit": _SUPABASE_CIRCUIT.snapshot(), "marketStorageAvailable": _market_storage_available()})
 
 
 async def radar(request):
@@ -2561,27 +2562,97 @@ def _read_survivor_session(request):
         return None
 
 
-class _DisabledSupabaseCircuit:
-    """Compatibility health surface; Supabase circuit breaking is intentionally disabled."""
-    @staticmethod
-    def available():
-        return True
-
-    @staticmethod
-    def snapshot():
-        return {"state": "disabled", "available": True, "reason": None,
-                "retryInSeconds": 0, "successfulProbes": 0, "suppressedRequests": 0}
-
-
-_SUPABASE_CIRCUIT = _DisabledSupabaseCircuit()
+_SUPABASE_CIRCUIT = SupabaseCircuit()
 _SUPABASE_SESSION = None
-# Keep bounded concurrency and SELL priority; only the outage circuit is disabled.
+_SUPABASE_PROBE_TASK = None
+_MARKET_STORAGE_PRESSURE = False
+# Keep bounded concurrency and SELL priority. Only hard outages trip the circuit.
 _SUPABASE_REQUEST_GATE = PriorityRequestGate(3)
+
+# These RPCs write or evaluate new market candidates, never financial ledgers.
+# Raw position-price ticks, execution, reconciliation and retention stay allowed.
+_MARKET_CANDIDATE_RPCS = frozenset({
+    "sniper_gmgn_signal_events",
+    "rpc/sniper_first_launch_buy_capture_batch",
+    "rpc/sniper_first_launch_buy_snapshot_batch",
+    "rpc/sniper_first_launch_enrichment_claim_batch",
+    "rpc/sniper_first_launch_event_candidates",
+    "rpc/sniper_discovery_upsert_batch",
+    "rpc/sniper_discovery_ingest_batch",
+    "rpc/sniper_dex_signal_upsert_batch",
+    "rpc/sniper_pre_launch_create_upsert",
+    "rpc/sniper_pre_launch_ready_targets",
+})
+
+
+def _record_supabase_outage(reason, generation):
+    if _SUPABASE_CIRCUIT.fail(reason, generation):
+        log.warning("Supabase hard outage reason=%s cooldown=%ss",
+                    reason, _SUPABASE_CIRCUIT.snapshot()["retryInSeconds"])
+
+
+def _market_storage_available():
+    return not _MARKET_STORAGE_PRESSURE
+
+
+async def _supabase_recovery_worker():
+    """One cheap status RPC/minute; only one probe during hard outages."""
+    global _MARKET_STORAGE_PRESSURE
+    next_health = 0.0
+    while True:
+        await asyncio.sleep(2)
+        probe_generation = _SUPABASE_CIRCUIT.claim_probe()
+        probing = probe_generation is not None
+        if not probing and (not _SUPABASE_CIRCUIT.available() or time.monotonic() < next_health):
+            continue
+        generation = probe_generation if probing else _SUPABASE_CIRCUIT.generation
+        next_health = time.monotonic() + 60
+        ok, reason = False, "storage_health_unavailable"
+        try:
+            base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+            key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+            if not base_url or not key:
+                continue
+            headers = {"apikey": key, "Authorization": "Bearer " + key}
+            async with _SUPABASE_REQUEST_GATE.slot("background"):
+                async with _SUPABASE_SESSION.post(
+                    base_url + "/rest/v1/rpc/sniper_market_storage_health",
+                    json={}, headers=headers, timeout=ClientTimeout(total=5, connect=2, sock_read=4),
+                ) as response:
+                    raw = await response.text()
+                    if response.status == 200:
+                        result = json.loads(raw)
+                        if isinstance(result, dict) and isinstance(result.get("pressure"), bool) and isinstance(result.get("read_only"), bool):
+                            pressure = result["pressure"]
+                            if pressure != _MARKET_STORAGE_PRESSURE:
+                                log.warning("Supabase market storage pressure=%s database_bytes=%s market_bytes=%s wal_bytes=%s",
+                                            pressure, result.get("database_bytes"), result.get("market_bytes"),
+                                            result.get("wal_bytes"))
+                            _MARKET_STORAGE_PRESSURE = pressure
+                            ok = not result["read_only"]
+                            reason = "postgres_25006" if not ok else None
+                    else:
+                        reason = supabase_hard_outage_reason(response.status, raw) or reason
+            if not probing and not ok and reason and (reason.startswith("postgres_") or reason == "http_503"):
+                _record_supabase_outage(reason, generation)
+        except asyncio.CancelledError:
+            raise
+        except aiohttp.ClientConnectorError:
+            if not probing:
+                _record_supabase_outage("transport_connect", generation)
+            reason = "transport_connect"
+        except Exception as exc:
+            reason = "storage_health_" + type(exc).__name__
+        finally:
+            if not ok:
+                _MARKET_STORAGE_PRESSURE = True
+            if probing:
+                _SUPABASE_CIRCUIT.finish_probe(generation, ok=ok, reason=reason)
 
 
 async def _start_supabase_session(application):
     """Create one pooled HTTP client for the lifetime of the API process."""
-    global _SUPABASE_SESSION
+    global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
     if _SUPABASE_SESSION is None or _SUPABASE_SESSION.closed:
         connector = aiohttp.TCPConnector(
             limit=12,
@@ -2599,12 +2670,18 @@ async def _start_supabase_session(application):
             timeout=timeout,
             raise_for_status=False,
         )
-    # No startup probe task: every request reaches Supabase directly.
+    if application is not None and (_SUPABASE_PROBE_TASK is None or _SUPABASE_PROBE_TASK.done()):
+        _SUPABASE_CIRCUIT.require_initial_probe()
+        _SUPABASE_PROBE_TASK = asyncio.create_task(_supabase_recovery_worker(), name="supabase-storage-health")
     log.info("Supabase pooled HTTP client ready")
 
 
 async def _close_supabase_session(application):
-    global _SUPABASE_SESSION
+    global _SUPABASE_SESSION, _SUPABASE_PROBE_TASK
+    if _SUPABASE_PROBE_TASK is not None:
+        _SUPABASE_PROBE_TASK.cancel()
+        await asyncio.gather(_SUPABASE_PROBE_TASK, return_exceptions=True)
+        _SUPABASE_PROBE_TASK = None
     session = _SUPABASE_SESSION
     _SUPABASE_SESSION = None
     if session is not None and not session.closed:
@@ -2659,6 +2736,9 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     if not base_url or not service_key:
         raise RuntimeError("Supabase is not configured")
 
+    if not _market_storage_available() and path.split("?", 1)[0] in _MARKET_CANDIDATE_RPCS:
+        raise RuntimeError("Supabase market storage pressure active")
+    generation = _SUPABASE_CIRCUIT.admit()
     session = _SUPABASE_SESSION
     if session is None or session.closed:
         await _start_supabase_session(None)
@@ -2677,7 +2757,13 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     if queue_wait_ms >= 100.0:
         log.warning("Supabase priority queue wait priority=%s wait_ms=%.1f", current_priority_name(), queue_wait_ms)
     try:
-        # No circuit admission, cooldown, or soft-start delay.
+        # Never dispatch a stale queued write after the circuit changed generation.
+        delay = _SUPABASE_CIRCUIT.dispatch_delay(generation)
+        if delay:
+            await asyncio.sleep(delay)
+        _SUPABASE_CIRCUIT.admit(generation)
+        if not _market_storage_available() and path.split("?", 1)[0] in _MARKET_CANDIDATE_RPCS:
+            raise RuntimeError("Supabase market storage pressure active")
         started = time.monotonic()
         try:
             async with session.request(
@@ -2686,8 +2772,12 @@ async def _supabase_request(method, path, *, payload=None, params=None):
             ) as response:
                 raw = await response.text()
                 if response.status >= 300:
+                    reason = supabase_hard_outage_reason(response.status, raw)
+                    if reason:
+                        _record_supabase_outage(reason, generation)
+                        raise RuntimeError("Supabase timeout backoff active")
                     if response.status >= 500 or response.status in (408, 429):
-                        log.error("Supabase returned HTTP %s for %s; circuit breaker is disabled, request was not retried",
+                        log.error("Supabase returned HTTP %s for %s; request was not retried",
                                   response.status, path.split("?", 1)[0])
                     if path == "rpc/sniper_signal_capture_config" and response.status == 404:
                         # The staged worker can run against a pre-migration schema.
@@ -2723,8 +2813,10 @@ async def _supabase_request(method, path, *, payload=None, params=None):
                     raise RuntimeError(gate_error or "Supabase request failed")
                 result = json.loads(raw) if raw else None
         except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
-            # Do not replay ambiguous writes. The circuit is disabled, so a
-            # later independent request is not blocked by this transport error.
+            # A connection refusal is strong evidence; an isolated query/read
+            # timeout is not. Do not replay writes under either condition.
+            if isinstance(exc, aiohttp.ClientConnectorError):
+                _record_supabase_outage("transport_connect", generation)
             log.error("Supabase transport failure for %s (%s); request was not retried",
                       path.split("?", 1)[0], type(exc).__name__)
             raise RuntimeError("Supabase transport failure") from exc
@@ -2732,7 +2824,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         if elapsed >= 2.0:
             log.warning("Supabase slow request: method=%s path=%s elapsed=%.2fs",
                         method, path.split("?", 1)[0], elapsed)
-        # Requests continue independently; no circuit state is maintained.
+        # An in-flight success cannot reopen an outage circuit.
         return result
     finally:
         await _SUPABASE_REQUEST_GATE.release()
@@ -2745,6 +2837,7 @@ _supabase_request.priority_snapshot = _SUPABASE_REQUEST_GATE.snapshot
 # Local health gate usable by the workers without any database request.
 _supabase_request.db_available = _SUPABASE_CIRCUIT.available
 _supabase_request.db_circuit_snapshot = _SUPABASE_CIRCUIT.snapshot
+_supabase_request.market_storage_available = _market_storage_available
 
 
 def _sniper_parse_paper_position(payload):
