@@ -237,12 +237,12 @@ def _candidate_profitability_priority(row: dict, now: datetime | None = None) ->
 
 
 def _candidate_priority_sort_key(row: dict, now: datetime | None = None) -> tuple[bool, float]:
-    """The exact GeckoTerminal + GMGN CTO pair alone sorts ahead of other candidates."""
+    """Use observed profitability ranking; no unconditional source-pair override."""
     return (not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row), _candidate_profitability_priority(row, now))
 
 
 def _candidate_request_priority(row: dict, now: datetime | None = None) -> str:
-    """Only the exact GeckoTerminal + GMGN CTO pair gets elevated BUY priority."""
+    """Use profitability rank; legacy exact-pair priority is rollback-only."""
     if not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row):
         return "buy_top"
     return "buy_low" if _candidate_profitability_priority(row, now) <= -5.0 else "buy"
@@ -297,7 +297,7 @@ def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
 
 
 def _live_entry_lot_size(row: dict) -> float:
-    """Double the configured candidate lot only for the exact source/signal pair."""
+    """Use the configured lot; exact-pair doubling is disabled by default."""
     amount = float(row.get("max_trade_sol") or 0)
     return amount * 2.0 if not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row) else amount
 
