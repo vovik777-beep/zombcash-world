@@ -840,14 +840,19 @@ async def process_live_entry_candidates(
                 risk_skips += 1
                 log.info("[Sniper] Entry sweep reached a user's configured daily-loss gate")
                 continue
-            if (
-                "live_max_open_positions_reached" in detail
-                or "live_position_already_open" in detail
-                or "live_buy_already_pending_or_unreconciled" in detail
-            ):
+            if "live_max_open_positions_reached" in detail:
                 blocked_users.add(telegram_id)
                 capacity_skips += 1
-                log.info("[Sniper] Entry skipped by final capacity/duplicate-position authorization gate")
+                log.info("[Sniper] Remaining entries skipped: final account capacity is full")
+                continue
+            if (
+                "live_position_already_open" in detail
+                or "live_buy_already_pending_or_unreconciled" in detail
+            ):
+                # A duplicate/in-flight guard is mint-scoped. Do not suppress
+                # unrelated candidates for the same account while slots remain.
+                capacity_skips += 1
+                log.info("[Sniper] Candidate skipped by mint-scoped duplicate/in-flight authorization")
                 continue
             if "boost_listing_candidate_not_currently_authorized" in detail:
                 stale += 1

@@ -463,6 +463,60 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(session.post.call_count, 2)
                 self.assertEqual(chain.await_count, 2)
 
+    async def test_jupiter_failed_sell_requires_chain_proof_for_terminal_status(self):
+        wallet = Keypair()
+        message = MessageV0.try_compile(wallet.pubkey(), [], [], Hash.new_unique())
+        order = {
+            "transaction": base64.b64encode(bytes(VersionedTransaction.populate(
+                message, [Signature.default()]
+            ))).decode("ascii"),
+            "requestId": "request-6024",
+            "router": "metis",
+        }
+        signature = str(VersionedTransaction(message, [wallet]).signatures[0])
+        for chain_state, expected in (
+            ({"confirmationStatus": "confirmed", "err": None, "slot": 201}, "confirmed"),
+            ({"confirmationStatus": "confirmed", "err": {"InstructionError": [0, "Custom"]}, "slot": 202}, "failed"),
+            ({"confirmationStatus": "processed", "err": None, "slot": 203}, "unknown"),
+            (None, "unknown"),
+        ):
+            with self.subTest(expected=expected, chain_state=chain_state):
+                response = MagicMock(status=200)
+                response.json = AsyncMock(return_value={
+                    "status": "Failed", "code": 6024, "signature": signature,
+                    "totalInputAmount": "1000", "totalOutputAmount": "900",
+                })
+                context = MagicMock()
+                context.__aenter__ = AsyncMock(return_value=response)
+                context.__aexit__ = AsyncMock(return_value=None)
+                session = MagicMock()
+                session.post.return_value = context
+                session_context = MagicMock()
+                session_context.__aenter__ = AsyncMock(return_value=session)
+                session_context.__aexit__ = AsyncMock(return_value=None)
+                chain = AsyncMock(return_value=chain_state)
+                with (
+                    patch("sniper_execution.live_execution_enabled", return_value=True),
+                    patch("sniper_execution._jupiter_api_key", return_value="test"),
+                    patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)),
+                    patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})),
+                    patch("sniper_execution.ClientSession", return_value=session_context),
+                    patch("sniper_execution.fetch_signature_status", new=chain),
+                ):
+                    result = await execute_jupiter_local_trade(
+                        public_key=str(wallet.pubkey()), secret_key_base58=str(wallet),
+                        mint=MINT, side="sell", amount=1, max_slippage_bps=300,
+                    )
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(result["signature"], signature)
+                self.assertEqual(chain.await_count, 1)
+                if expected == "failed":
+                    self.assertEqual(result["errorCode"], "confirmed_sell_chain_failure")
+                elif expected == "unknown":
+                    self.assertEqual(result["errorCode"], "jupiter_sell_chain_outcome_unverified")
+                else:
+                    self.assertIsNone(result["errorCode"])
+
     async def test_jupiter_sell_preflight_gets_order_and_simulates_without_signing(self):
         order = {
             "transaction": "dGVzdA==",
