@@ -37,11 +37,9 @@ def runner_price_exit_reason(*, net_pct: float, peak: float, take_profit: float,
     # Boost/Jupiter retain their configured per-position target.
     first_target = take_profit if route in {"boost_listing", "jupiter"} and take_profit > 0 else 12.0
     second_target = max(25.0, first_target + 10.0)
-    # Never relax a configured stop. Test a 20-point cap only before ANY
-    # profitable stage; this is a trigger, NOT a guaranteed fill price.
+    # Respect the configured stop, including the caller's execution buffer.
+    # Do not add a second, hard-coded -20% stop.
     if hard_stop > 0 and net_pct <= -hard_stop:
-        return "stop"
-    if stage == 0 and peak < first_target and net_pct <= -20.0:
         return "stop"
     if stage == 0 and net_pct >= first_target:
         return "take_profit_stage_1"
