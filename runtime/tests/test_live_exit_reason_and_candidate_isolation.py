@@ -23,3 +23,9 @@ def test_duplicate_mint_guard_does_not_block_other_account_candidates():
     assert 'blocked_users.add(telegram_id)' not in duplicate_branch
     assert 'live_position_already_open' in duplicate_branch
     assert 'live_buy_already_pending_or_unreconciled' in duplicate_branch
+
+
+def test_preflighted_sell_accepts_only_concrete_shrine_pool_address():
+    lifecycle = (ROOT / "sniper_live_lifecycle.py").read_text()
+    assert 're.fullmatch(r"shrine:[1-9A-HJ-NP-Za-km-z]{32,44}", pool)' in lifecycle
+    assert 'pool not in {"auto", "pump", "raydium", "shrine", "jupiter"} and not shrine_pool_route' in lifecycle
