@@ -22,9 +22,12 @@ class ExperimentalRunnerTests(TestCase):
         with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT": "1"}, clear=True):
             self.assertFalse(experimental_entry_enabled())
 
-    def test_losing_trade_early_stop(self):
-        self.assertEqual(self.evaluate(-20, 2), "stop")
-        self.assertIsNone(self.evaluate(-19, 2))
+    def test_no_hidden_20_percent_stop(self):
+        for net in (-19, -20, -35, -50, -69):
+            self.assertIsNone(self.evaluate(net, 2, stop=70), net)
+        self.assertEqual(self.evaluate(-70, 2, stop=70), "stop")
+        self.assertEqual(self.evaluate(-20, 2, stop=20), "stop")
+        self.assertIsNone(self.evaluate(-30, 0, route="jupiter", stop=100))
 
     def test_configured_tighter_stop_is_preserved(self):
         self.assertEqual(self.evaluate(-7, 1, stop=7), "stop")

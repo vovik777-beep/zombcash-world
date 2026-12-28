@@ -15,8 +15,9 @@ and positions that briefly reach a profit then reverse can erase those gains.
 With `SNIPER_EXPERIMENTAL_EXIT_RUNNER=1` explicitly set for a reviewed deployment:
 - Preserve existing configured hard stops and all flash-dump, idle, SELL retry,
   reconciliation, fee-floor and position-lock safeguards.
-- Introduce an experimental early-loss trigger at a marked -20% before the
-  first profit target, without relaxing a tighter configured stop.
+- Do not introduce an implicit -20% stop. The configured stop (and existing
+  execution buffer) remains authoritative. Flash-dump and profit protection
+  are distinct signals and are not replaced by widening a hard stop.
 - Use a 12% first target for Pump/First Launch, based on the Production finding
   that 150 First Launch, 139 Boost, 104 Pump and 80 Jupiter positions peaked at
   least 12% but ultimately closed non-positive. Boost/Jupiter retain their
@@ -55,3 +56,26 @@ Order preparation, SQL authorization and actual configured lot are unchanged.
    and exit policy versions, establish a pre-approved daily loss limit, and stop
    the experiment on predetermined adverse results. Roll back by unsetting the
    flags, only after reconciliation of open positions.
+
+## Follow-up: stop review and direction of vertical-reversal ticks
+
+The previous experimental -20% early stop is removed; only the explicitly
+configured hard stop (with its existing execution buffer) may produce a
+price-based `stop` reason. Profit lock and trailing exits remain independent.
+
+The proposed migration `20261228172100_sniper_vertical_reversal_chronology.sql`
+fixes all three existing Vertical Guard signatures. The tape is sorted newest
+first; LEAD is the preceding older tick, whereas LAG is the newer tick.
+The direction and per-second slope are now consistent. A recovered new high
+cannot satisfy the repeated-down-tick reversal, and delayed old events cannot
+pass a recent-event guard solely because of a new receive timestamp.
+Broad 10 SOL flash-dump detection also requires sell volume to exceed buy
+volume. The separate rolling 10% mark drawdown condition is unchanged pending
+adequate mark/tape coverage for a comparative test. Jupiter's independent
+exit-route policy remains unchanged; do not broaden emergency exits to it
+without route-specific review.
+
+Verify the migration fragments before deployment and run
+`runtime/scripts/sniper_vertical_reversal_chronology_regression.sql` as a
+read-only synthetic regression. The fix must not be treated as proof of
+future profitability; it corrects inconsistent direction and stop semantics.
