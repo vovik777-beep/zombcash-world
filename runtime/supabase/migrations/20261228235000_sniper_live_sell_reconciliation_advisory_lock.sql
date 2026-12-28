@@ -69,7 +69,7 @@ BEGIN');
   WHERE id = p_order_id
   FOR UPDATE;', '  SELECT telegram_id, wallet_id, mint INTO v_lock_telegram_id, v_lock_wallet_id, v_lock_mint
     FROM sniper.positions WHERE id = p_position_id;
-  IF NOT FOUND THEN RAISE EXCEPTION ''external_zero_balance_position_not_found''; END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION ''external_zero_balance_position_identity_missing''; END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_lock_telegram_id::text || '':'' || v_lock_wallet_id::text || '':'' || v_lock_mint, 0));
   SELECT * INTO v_order FROM sniper.live_orders WHERE id = p_order_id FOR UPDATE;');
  IF n=d THEN RAISE EXCEPTION 'close lock anchor missing'; END IF; d:=n;
