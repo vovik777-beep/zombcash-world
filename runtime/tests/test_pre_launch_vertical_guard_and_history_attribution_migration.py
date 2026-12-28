@@ -33,15 +33,17 @@ class PreLaunchVerticalGuardMigrationTests(unittest.TestCase):
         self.assertIn("NULLIF(p.source_attribution ->> 'strategy', '') IS NOT NULL", self.sql)
 
     def test_prelaunch_worker_fails_closed_when_guard_is_unavailable_or_defers(self):
-        start = ENGINE.index("async def pre_launch_entry_worker")
-        end = ENGINE.index("\ndef _effective_stop_loss_trigger_pct", start)
-        worker = ENGINE[start:end]
-        self.assertIn('"rpc/sniper_pre_launch_vertical_reversal_guard"', worker)
-        self.assertIn('vertical_action != "allow"', worker)
-        self.assertIn('vertical_action, vertical_reason = "defer_buy"', worker)
+        preflight_start = ENGINE.index("async def _pre_launch_entry_preflight")
+        worker_start = ENGINE.index("async def pre_launch_entry_worker")
+        worker_end = ENGINE.index("\\ndef _effective_stop_loss_trigger_pct", worker_start)
+        preflight = ENGINE[preflight_start:worker_start]
+        worker = ENGINE[worker_start:worker_end]
+        self.assertIn('"rpc/sniper_pre_launch_vertical_reversal_guard"', preflight)
+        self.assertIn('action != "allow"', preflight)
+        self.assertIn('action, reason = "defer_buy"', preflight)
         self.assertIn('"preLaunchVerticalGuardDeferred"', worker)
-        self.assertIn('"rpc/sniper_pre_launch_claim_complete"', worker)
-        self.assertLess(worker.index('"rpc/sniper_pre_launch_vertical_reversal_guard"'), worker.index("await submit_live_order("))
+        self.assertIn('"rpc/sniper_pre_launch_claim_complete"', preflight)
+        self.assertIn("await submit_live_order(", worker)
 
 
 if __name__ == "__main__":

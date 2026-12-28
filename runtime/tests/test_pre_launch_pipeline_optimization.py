@@ -177,13 +177,16 @@ class FastHandoffRegressionTests(unittest.TestCase):
 
     def test_prelaunch_chain_guards_are_parallel_and_fail_closed(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
-        start=source.index("async def pre_launch_entry_worker")
-        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
-        worker=source[start:end]
-        self.assertIn("asyncio.gather(\n                        mayhem_task, holder_task, return_exceptions=True",worker)
+        preflight_start=source.index("async def _pre_launch_entry_preflight")
+        worker_start=source.index("async def pre_launch_entry_worker")
+        worker_end=source.index("\ndef _effective_stop_loss_trigger_pct",worker_start)
+        preflight=source[preflight_start:worker_start]
+        worker=source[worker_start:worker_end]
+        self.assertIn("asyncio.gather(\n                mayhem_task, holder_task, return_exceptions=True",preflight)
         self.assertIn("preLaunchMayhemUnverified",worker)
         self.assertIn("preLaunchCreatorHolderUnverified",worker)
-        self.assertIn("creator_is_holder = holder_result",worker)
+        self.assertIn("if not holder_result",preflight)
+        self.assertIn("asyncio.Semaphore(4)",worker)
 
     def test_prelaunch_wallet_lookup_overlaps_attribution_but_not_balance_or_secret(self):
         source=(RUNTIME/"sniper_live_lifecycle.py").read_text()
