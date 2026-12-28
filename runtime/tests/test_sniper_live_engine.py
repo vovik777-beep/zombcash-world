@@ -2360,7 +2360,7 @@ class FirstLaunchAndBoostRetryMigrationTests(unittest.TestCase):
         migration = (
             Path(__file__).resolve().parents[2]
             / "supabase" / "migrations"
-            / "20261228201100_first_launch_40pct_four_second_and_boost_safe_retry.sql"
+            / "20261228202233_first_launch_40pct_four_second_and_boost_safe_retry.sql"
         ).read_text()
         self.assertIn("interval ''3 seconds''", migration)
         self.assertIn("interval ''4 seconds''", migration)
