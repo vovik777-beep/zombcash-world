@@ -25,7 +25,7 @@ class StorageSafetyTests(unittest.TestCase):
         self.assertIn("sum(size)", SQL)
         self.assertIn("pg_catalog.pg_ls_waldir()", SQL)
         self.assertIn("insufficient_privilege", SQL)
-        self.assertIn("wal_bytes >= 629145600", SQL)
+        self.assertIn("wal_bytes >= 268435456", SQL)
         self.assertIn("REVOKE ALL ON FUNCTION public.sniper_market_storage_health()", SQL)
         self.assertIn('return mint in FEED_STATE.get("_shrineProtectedMints", ())', FEED)
         self.assertIn('item[0].get("mint") in protected', FEED)

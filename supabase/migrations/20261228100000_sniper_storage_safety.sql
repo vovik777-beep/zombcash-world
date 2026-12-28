@@ -166,9 +166,9 @@ BEGIN
   END;
   RETURN jsonb_build_object(
     'database_bytes',db_bytes,'market_bytes',market_bytes,'wal_bytes',wal_bytes,
-    'pressure',db_bytes >= 419430400 OR market_bytes >= 125829120
-      OR coalesce(wal_bytes >= 629145600,false)
-      OR coalesce(db_bytes+wal_bytes >= 1258291200,false),
+    'pressure',db_bytes >= 288358400 OR market_bytes >= 83886080
+      OR coalesce(wal_bytes >= 268435456,false)
+      OR coalesce(db_bytes+wal_bytes >= 367001600,false),
     'read_only',pg_catalog.current_setting('default_transaction_read_only')='on'
       OR pg_catalog.pg_is_in_recovery()
   );
