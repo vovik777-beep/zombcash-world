@@ -46,12 +46,12 @@ class GmgnRankingTests(unittest.TestCase):
 
 
 class GmgnExitTests(unittest.IsolatedAsyncioTestCase):
-    def test_boost_uses_configured_first_target_only(self):
+    def test_all_staged_pump_routes_use_configured_first_target(self):
         row = {"execution_route": "boost_listing", "net_pnl_pct": 12,
                "peak_net_pnl_pct": 12, "take_profit_pct": 12,
                "stop_loss_pct": 60, "max_slippage_bps": 300, "trailing_distance_pct": 9}
         self.assertEqual(_live_price_exit_reason(row, stage=0, staged=True), "take_profit_stage_1")
-        self.assertIsNone(_live_price_exit_reason({**row, "execution_route": "pump"}, stage=0, staged=True))
+        self.assertEqual(_live_price_exit_reason({**row, "execution_route": "pump"}, stage=0, staged=True), "take_profit_stage_1")
         self.assertEqual(_live_price_exit_reason({**row, "execution_route": "jupiter"}, stage=0, staged=True), "take_profit")
         self.assertEqual(_live_price_exit_reason({**row, "net_pnl_pct": 25}, stage=1, staged=True), "take_profit_stage_2")
 
