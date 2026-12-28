@@ -14,13 +14,8 @@ def experimental_runner_enabled() -> bool:
 
 
 def experimental_entry_enabled() -> bool:
-    """Remove the unsupported exact-pair priority/double-lot by default.
-
-    Set SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT=0 only to restore the legacy behavior.
-    """
-    return os.getenv("SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT", "1").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+    """Disable the unsupported source-pair override unless explicitly re-armed."""
+    return _enabled("SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT")
 
 
 def runner_price_exit_reason(*, net_pct: float, peak: float, take_profit: float,
