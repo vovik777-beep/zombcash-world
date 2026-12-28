@@ -522,6 +522,41 @@ def _gmgn_discovery_source_enabled(request):
     sources = branch.get("sources") or {}
     return branch.get("enabled", True) is not False and sources.get("gmgn_telegram", True) is not False
 
+_GMGN_EVENT_SOURCE_KEYS = {
+    "smart_money_fomo": "gmgn_signal_smart_money_fomo",
+    "kol_fomo": "gmgn_signal_kol_fomo",
+    "kol_buy": "gmgn_signal_kol_buy",
+    "heavy_bought": "gmgn_signal_heavy_bought",
+    "fdv_surge": "gmgn_signal_fdv_surge",
+    "dev_burn": "gmgn_signal_dev_burn",
+    "pump_completed": "gmgn_signal_pump_completed",
+    "pump_alert": "gmgn_signal_pump_alert",
+    "cto": "gmgn_signal_cto",
+    "dex_social_update": "gmgn_signal_dex_social_update",
+    "ath": "gmgn_signal_ath",
+    "price_spike": "gmgn_signal_price_spike",
+    "volume_burst": "gmgn_signal_volume_burst",
+    "trade_burst": "gmgn_signal_trade_burst",
+    "buy_alert": "gmgn_signal_buy_alert",
+    "gmgn_other": "gmgn_signal_gmgn_other",
+}
+
+
+def _gmgn_filter_event_types(request, row):
+    """Remove disabled GMGN categories before Shadow storage and candidate attribution."""
+    state = request.app.get("sniper_feed_state") or {}
+    config = state.get("discoverySourceSettings") or {}
+    branch = config.get("telegram_social") or {}
+    sources = branch.get("sources") or {}
+    event_types = row.get("event_types") or []
+    enabled_types = [
+        event_type for event_type in event_types
+        if event_type not in _GMGN_EVENT_SOURCE_KEYS
+        or sources.get(_GMGN_EVENT_SOURCE_KEYS[event_type], True) is not False
+    ]
+    row["event_types"] = enabled_types
+    return bool(enabled_types)
+
 
 async def gmgn_listener_status(request):
     """Authenticated status endpoint used by the optional MTProto listener."""
@@ -607,11 +642,21 @@ async def ingest_gmgn_signal_event(request):
     if not events or len(events) > 100:
         return web.json_response({"error": "Expected between 1 and 100 GMGN events."}, status=400)
     rows = []
+    filtered_count = 0
     for item in events:
         row, error = _normalize_gmgn_event_row(item)
         if error:
             return web.json_response({"error": error}, status=400)
+        if not _gmgn_filter_event_types(request, row):
+            filtered_count += 1
+            continue
         rows.append(row)
+
+    if not rows:
+        log.info("GMGN Shadow batch filtered by signal settings: submitted=%s filtered=%s", len(events), filtered_count)
+        return web.json_response({
+            "ok": True, "submitted": len(events), "stored": 0, "filtered": filtered_count,
+        }, status=202)
 
     try:
         saved = await _supabase_request(
@@ -620,8 +665,8 @@ async def ingest_gmgn_signal_event(request):
             params={"on_conflict": "telegram_chat_id,telegram_message_id"},
         )
         stored_count = len(saved) if isinstance(saved, list) else (1 if saved else 0)
-        log.info("GMGN Shadow event batch stored: submitted=%s stored=%s", len(rows), stored_count)
-        return web.json_response({"ok": True, "submitted": len(rows), "stored": stored_count}, status=202)
+        log.info("GMGN Shadow event batch stored: submitted=%s stored=%s filtered=%s", len(events), stored_count, filtered_count)
+        return web.json_response({"ok": True, "submitted": len(events), "stored": stored_count, "filtered": filtered_count}, status=202)
     except Exception as exc:
         log.warning("GMGN Shadow event batch storage failed (%s)", type(exc).__name__)
         return web.json_response({"error": "Could not store GMGN event batch."}, status=503)
@@ -4258,6 +4303,22 @@ def _sniper_discovery_source_defaults():
         }},
         "telegram_social": {"enabled": True, "sources": {
             "telegram_public": True, "gmgn_telegram": True,
+            "gmgn_signal_smart_money_fomo": True,
+            "gmgn_signal_kol_fomo": True,
+            "gmgn_signal_kol_buy": True,
+            "gmgn_signal_heavy_bought": True,
+            "gmgn_signal_fdv_surge": True,
+            "gmgn_signal_dev_burn": True,
+            "gmgn_signal_pump_completed": True,
+            "gmgn_signal_pump_alert": True,
+            "gmgn_signal_cto": True,
+            "gmgn_signal_dex_social_update": True,
+            "gmgn_signal_ath": True,
+            "gmgn_signal_price_spike": True,
+            "gmgn_signal_volume_burst": True,
+            "gmgn_signal_trade_burst": True,
+            "gmgn_signal_buy_alert": True,
+            "gmgn_signal_gmgn_other": True,
             "telegram_channels": {
                 "solanatokensnew": True, "pumpfunnewpools": True,
                 "solanadexscreeneralerts": True, "solana_whales_tracker": True,
