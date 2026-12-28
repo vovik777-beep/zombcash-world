@@ -150,9 +150,83 @@ async def _pre_launch_batch_statuses(rows, state):
             state["preLaunchConfirmStatusBatchErrors"] = int(state.get("preLaunchConfirmStatusBatchErrors",0))+1
     return statuses
 
+async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
+    """Fetch and validate one CREATE concurrently; this helper never writes or buys."""
+    if not isinstance(row, dict):
+        return {"kind": "inconclusive"}
+    mint = str(row.get("mint") or "")
+    signature = str(row.get("creation_signature") or "")
+    creation_slot = row.get("creation_slot")
+    if not mint or not signature or not isinstance(creation_slot, int):
+        return {"kind": "inconclusive"}
+    if not isinstance(status, dict):
+        return {"kind": "inconclusive"}
+    if status.get("err") is not None:
+        return {
+            "kind": "rejected", "mint": mint, "signature": signature,
+            "creation_slot": creation_slot,
+            "confirmation_slot": status.get("slot"),
+            "error": "signature_status_chain_error",
+        }
+    if status.get("confirmationStatus") not in {"confirmed", "finalized"}:
+        return {"kind": "inconclusive"}
+    if status.get("slot") != creation_slot:
+        # Slot mismatch can be a fork/replay or malformed provider event.
+        return {"kind": "inconclusive"}
+    try:
+        transaction = await asyncio.wait_for(
+            fetch_confirmed_transaction(signature, attempts=2), timeout=2.5,
+        )
+    except asyncio.TimeoutError:
+        return {"kind": "inconclusive"}
+    if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
+        return {"kind": "inconclusive"}
+    meta = transaction.get("meta")
+    message = (transaction.get("transaction") or {}).get("message") or {}
+    keys = message.get("accountKeys") or []
+    normalized = [
+        item if isinstance(item, str) else item.get("pubkey")
+        for item in keys if isinstance(item, (str, dict))
+    ]
+    loaded = (meta or {}).get("loadedAddresses") or {}
+    if isinstance(loaded, dict):
+        normalized.extend(
+            item for group in ("writable", "readonly")
+            for item in (loaded.get(group) or []) if isinstance(item, str)
+        )
+    if not isinstance(meta, dict) or meta.get("err") is not None or mint not in normalized:
+        return {
+            "kind": "rejected", "mint": mint, "signature": signature,
+            "creation_slot": creation_slot,
+            "confirmation_slot": transaction.get("slot"),
+            "error": "confirmed_transaction_missing_mint_or_failed",
+        }
+    try:
+        curve_state = await asyncio.wait_for(
+            _get_pump_curve_state(mint, force_refresh=True), timeout=2.0,
+        )
+    except asyncio.TimeoutError:
+        return {"kind": "inconclusive"}
+    expected_curve = str(row.get("bonding_curve") or "")
+    if not pump_curve_execution_ready(curve_state, expected_curve):
+        return {"kind": "inconclusive"}
+    return {
+        "kind": "curve_ready", "mint": mint, "signature": signature,
+        "creation_slot": creation_slot,
+        "confirmation_slot": transaction.get("slot"),
+        "mayhem_mode": curve_state.get("is_mayhem_mode"),
+    }
+
+
 async def pre_launch_confirmation_worker(supabase_request, state: dict,
                                            settings_loader=None, *, sleep=asyncio.sleep, admission=None) -> None:
-    """Confirm persisted CREATE signatures; never creates or submits BUY orders."""
+    """Confirm persisted CREATE signatures concurrently; never creates or submits BUY orders.
+
+    The pending RPC is bounded to eight newest events. Chain evidence is fetched
+    concurrently so one slow signature/curve lookup cannot consume the entire
+    freshness window for every other event in the batch. The database's 15-second
+    received_at check remains the final authority when promoting an event.
+    """
     while True:
         try:
             settings = await settings_loader() if callable(settings_loader) else {}
@@ -165,8 +239,8 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 state["preLaunchConfirmStatus"] = "disabled"
                 await sleep(2)
                 continue
-            if (not getattr(supabase_request,"db_available",lambda:True)()
-                    or not getattr(supabase_request,"market_storage_available",lambda:True)()
+            if (not getattr(supabase_request, "db_available", lambda: True)()
+                    or not getattr(supabase_request, "market_storage_available", lambda: True)()
                     or (callable(admission) and not await admission())):
                 state["preLaunchConfirmStatus"] = "capacity_or_storage_wait"
                 await sleep(2)
@@ -179,107 +253,80 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 raise RuntimeError("pre_launch_pending_rpc_invalid")
             rows = rows[:8]
             confirmed = rejected = inconclusive = 0
-            statuses = await _pre_launch_batch_statuses(rows,state)
-            started = time.monotonic()
-            for row in rows:
-                # All work before an order is observational and time-bounded.
-                if time.monotonic() - started >= 4.0:
-                    break
-                current = await settings_loader() if callable(settings_loader) else {}
-                current_branch = current.get("pre_launch_entry") if isinstance(current,dict) else None
-                if not isinstance(current_branch,dict) or current_branch.get("enabled") is not True:
-                    break
-                if not isinstance(row, dict):
+            statuses = await _pre_launch_batch_statuses(rows, state)
+
+            # A bounded batch of at most eight rows is validated in parallel.
+            # Per-call timeouts remain strict; no event receives a refreshed
+            # timestamp and no stale event can pass the SQL confirmation gate.
+            evidence = await asyncio.gather(
+                *(
+                    _pre_launch_confirm_evidence(
+                        row,
+                        statuses.get(str(row.get("creation_signature") or ""))
+                        if isinstance(row, dict) else None,
+                    )
+                    for row in rows
+                ),
+                return_exceptions=True,
+            )
+
+            # Re-read the switch once after chain work and before any state writes.
+            current = await settings_loader() if callable(settings_loader) else {}
+            current_branch = current.get("pre_launch_entry") if isinstance(current, dict) else None
+            if not isinstance(current_branch, dict) or current_branch.get("enabled") is not True:
+                state["preLaunchConfirmStatus"] = "disabled"
+                await sleep(0.5)
+                continue
+
+            for item in evidence:
+                if isinstance(item, BaseException):
+                    inconclusive += 1
+                    log.warning(
+                        "[Sniper] Pre-Launch confirmation item failed (%s)",
+                        type(item).__name__,
+                    )
                     continue
-                mint = str(row.get("mint") or "")
-                signature = str(row.get("creation_signature") or "")
-                creation_slot = row.get("creation_slot")
-                if not mint or not signature or not isinstance(creation_slot, int):
+                if not isinstance(item, dict) or item.get("kind") == "inconclusive":
                     inconclusive += 1
                     continue
-                status = statuses.get(signature)
-                if not isinstance(status, dict):
-                    inconclusive += 1
-                    continue
-                if status.get("err") is not None:
+                mint = str(item.get("mint") or "")
+                signature = str(item.get("signature") or "")
+                creation_slot = item.get("creation_slot")
+                confirmation_slot = item.get("confirmation_slot")
+                if item.get("kind") == "rejected":
                     result = await supabase_request(
                         "POST", "rpc/sniper_pre_launch_create_confirm",
                         payload={
                             "p_mint": mint, "p_creation_signature": signature,
                             "p_creation_slot": creation_slot, "p_status": "rejected",
-                            "p_confirmation_slot": status.get("slot"),
-                            "p_error": "signature_status_chain_error",
+                            "p_confirmation_slot": confirmation_slot,
+                            "p_error": item.get("error"),
                         },
                     )
                     rejected += int(isinstance(result, dict) and result.get("ok") is True)
                     continue
-                if status.get("confirmationStatus") not in {"confirmed", "finalized"}:
+                if item.get("kind") != "curve_ready":
                     inconclusive += 1
                     continue
-                if status.get("slot") != creation_slot:
-                    # Slot mismatch can be a fork/replay or malformed provider event.
-                    inconclusive += 1
-                    continue
-                try:
-                    transaction = await asyncio.wait_for(fetch_confirmed_transaction(signature, attempts=2), timeout=2.5)
-                except asyncio.TimeoutError:
-                    inconclusive += 1
-                    continue
-                if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
-                    inconclusive += 1
-                    continue
-                meta = transaction.get("meta")
-                message = (transaction.get("transaction") or {}).get("message") or {}
-                keys = message.get("accountKeys") or []
-                normalized = [
-                    x if isinstance(x, str) else x.get("pubkey")
-                    for x in keys if isinstance(x, (str, dict))
-                ]
-                loaded = (meta or {}).get("loadedAddresses") or {}
-                if isinstance(loaded, dict):
-                    normalized.extend(
-                        x for group in ("writable", "readonly")
-                        for x in (loaded.get(group) or []) if isinstance(x, str)
-                    )
-                if not isinstance(meta, dict) or meta.get("err") is not None or mint not in normalized:
-                    result = await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_create_confirm",
-                        payload={
-                            "p_mint": mint, "p_creation_signature": signature,
-                            "p_creation_slot": creation_slot, "p_status": "rejected",
-                            "p_confirmation_slot": transaction.get("slot"),
-                            "p_error": "confirmed_transaction_missing_mint_or_failed",
-                        },
-                    )
-                    rejected += int(isinstance(result, dict) and result.get("ok") is True)
-                    continue
-                try:
-                    curve_state = await asyncio.wait_for(_get_pump_curve_state(mint, force_refresh=True), timeout=2.0)
-                except asyncio.TimeoutError:
-                    inconclusive += 1
-                    continue
-                expected_curve = str(row.get("bonding_curve") or "")
-                if not pump_curve_execution_ready(curve_state, expected_curve):
-                    inconclusive += 1
-                    continue
-                if isinstance(curve_state.get("is_mayhem_mode"),bool):
-                    flags = state.setdefault("_preLaunchVerifiedMayhem",{})
-                    flags[mint] = (time.monotonic(),curve_state["is_mayhem_mode"])
-                    while len(flags)>256:
+                mayhem_mode = item.get("mayhem_mode")
+                if isinstance(mayhem_mode, bool):
+                    flags = state.setdefault("_preLaunchVerifiedMayhem", {})
+                    flags[mint] = (time.monotonic(), mayhem_mode)
+                    while len(flags) > 256:
                         flags.pop(next(iter(flags)))
                 result = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_confirm",
                     payload={
                         "p_mint": mint, "p_creation_signature": signature,
                         "p_creation_slot": creation_slot, "p_status": "curve_ready",
-                        "p_confirmation_slot": transaction.get("slot"),
+                        "p_confirmation_slot": confirmation_slot,
                         "p_error": None,
                     },
                 )
-                if isinstance(result,dict) and result.get("ok") is True:
+                if isinstance(result, dict) and result.get("ok") is True:
                     confirmed += 1
                     wake = state.get("_preLaunchReadyWakeEvent")
-                    if isinstance(wake,asyncio.Event):
+                    if isinstance(wake, asyncio.Event):
                         wake.set()
 
             state["preLaunchConfirmConfirmed"] = confirmed
@@ -288,18 +335,18 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             state["preLaunchConfirmLastAt"] = int(time.time() * 1000)
             state["preLaunchConfirmStatus"] = "ready"
             if rows:
-                await sleep(0.5)
+                await sleep(0.25)
             else:
                 wake = state.get("_preLaunchConfirmWakeEvent")
-                await sleep(0.5)
-                if isinstance(wake,asyncio.Event):
+                await sleep(0.25)
+                if isinstance(wake, asyncio.Event):
                     try:
-                        await asyncio.wait_for(wake.wait(),timeout=2.5)
+                        await asyncio.wait_for(wake.wait(), timeout=1.5)
                     except asyncio.TimeoutError:
                         pass
                     wake.clear()
                 else:
-                    await sleep(2.5)
+                    await sleep(1.5)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
