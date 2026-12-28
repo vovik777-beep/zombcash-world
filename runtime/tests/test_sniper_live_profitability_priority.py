@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import unittest
+import time
 from unittest.mock import patch
 
 from sniper_live_engine import (
@@ -16,6 +17,15 @@ NOW = datetime(2026, 12, 25, 19, 0, tzinfo=timezone.utc)
 
 
 class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
+    def setUp(self):
+        # Synthetic fixtures, not hard-coded production statistics.
+        self.snapshot = {"route_scores": {"first_launch": [-10, 50], "jupiter": [-2, 50], "boost_listing": [-3, 100]},
+                         "source_scores": {"dex_latest_ads": [7, 30], "geckoterminal_new_pools": [-6, 100], "gmgn_cto": [-2, 50], "gmgn_featured_signal": [-4, 50]},
+                         "pair_scores": {"launch:shrine|trade:shrine": [-4, 100], "launch:pumpdev|trade:shrine": [-10, 100], "launch:pumpportal|trade:shrine": [-20, 30]}}
+        cache = patch.dict("sniper_live_engine._LIVE_PROFITABILITY_CACHE", {0: (time.monotonic()+60, self.snapshot)}, clear=True)
+        cache.start()
+        self.addCleanup(cache.stop)
+
     def test_positive_attributed_source_ranks_above_large_negative_source(self):
         positive = {
             "execution_route": "boost_listing",
@@ -107,6 +117,11 @@ class LiveCandidateProfitabilityPriorityTests(unittest.TestCase):
         one = {"source_keys": ["gmgn_signal"]}
         many = {"source_keys": ["gmgn_signal", "gmgn_dev_burn", "gmgn_volume_burst", "telegram:gmgn"]}
         self.assertEqual(_source_profitability_priority(one), _source_profitability_priority(many))
+
+    def test_expired_scores_do_not_use_static_historical_baseline(self):
+        row = {"source_keys": ["dex_latest_ads"]}
+        with patch.dict("sniper_live_engine._LIVE_PROFITABILITY_CACHE", {0: (time.monotonic()-1, self.snapshot)}, clear=True):
+            self.assertEqual(_source_profitability_priority(row), 0.0)
 
     def test_batch_is_profitability_sorted_before_limit(self):
         profitable = {

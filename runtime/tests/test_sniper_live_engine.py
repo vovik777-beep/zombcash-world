@@ -341,7 +341,10 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
             {"mint": f"pumpportal-{i}", "source_keys": ["launch:pumpportal"]}
             for i in range(25)
         )
-        selected = _select_live_entry_candidates(rows, limit=20)
+        snapshot = {"source_scores": {"gmgn_featured_signal": [-5, 100], "launch:pumpportal": [2, 50]}}
+        with patch.dict("sniper_live_engine._LIVE_PROFITABILITY_CACHE",
+                        {0: (time.monotonic()+60, snapshot)}, clear=True):
+            selected = _select_live_entry_candidates(rows, limit=20)
         self.assertEqual(len(selected), 20)
         self.assertEqual(
             [row["mint"] for row in selected],
