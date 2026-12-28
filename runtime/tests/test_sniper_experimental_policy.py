@@ -17,9 +17,9 @@ class ExperimentalRunnerTests(TestCase):
         with patch.dict("os.environ", {}, clear=True):
             self.assertFalse(experimental_runner_enabled())
             self.assertTrue(experimental_entry_enabled())
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_EXIT_RUNNER": "true"}):
+        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_EXIT_RUNNER": "true"}, clear=True):
             self.assertTrue(experimental_runner_enabled())
-        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}):
+        with patch.dict("os.environ", {"SNIPER_EXPERIMENTAL_NO_DOUBLE_LOT": "0"}, clear=True):
             self.assertFalse(experimental_entry_enabled())
 
     def test_losing_trade_early_stop(self):
