@@ -576,79 +576,22 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
             if thread is not None and not thread.is_alive():
                 thread = None
                 stop = None
-            endpoint = os.getenv("PUMP_SHREDSTREAM_ENDPOINT", "").strip()
-            token = os.getenv("PUMP_SHREDSTREAM_TOKEN", "").strip()
-            if not endpoint or not token:
-                missing = []
-                if not endpoint:
-                    missing.append("PUMP_SHREDSTREAM_ENDPOINT")
-                if not token:
-                    missing.append("PUMP_SHREDSTREAM_TOKEN")
-                state["preLaunchShredMissingEnv"] = missing
-                state["preLaunchShredConnected"] = False
-                try:
-                    await _pumpdata_create_feed(on_create, state, seen)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as feed_exc:
-                    state["preLaunchShredConnected"] = False
-                    state["preLaunchShredStatus"] = "pumpdata_reconnecting"
-                    state["preLaunchShredLastError"] = type(feed_exc).__name__
-                    log.warning("[Sniper] PumpData CREATE feed disconnected (%s); retrying", type(feed_exc).__name__)
-                    await asyncio.sleep(2)
-                continue
-
+            # PumpData is the primary CREATE feed and replaces ShredStream.
+            # ShredStream credentials are intentionally ignored: they must not
+            # change provider selection or route the worker back to ShredStream.
+            state["preLaunchShredProvider"] = "pumpdata"
             state["preLaunchShredMissingEnv"] = []
-            if thread is None or not thread.is_alive():
-                stop = threading.Event()
-                state["preLaunchShredReconnects"] = int(state.get("preLaunchShredReconnects", 0)) + 1
-                state["preLaunchShredStatus"] = "connecting"
-                log.info("[Sniper] Pre-Launch ShredStream connection attempt #%s", state["preLaunchShredReconnects"])
-                thread = threading.Thread(
-                    target=_stream_thread,
-                    args=(events, stop, endpoint, token, state),
-                    name="pre-launch-shredstream",
-                    daemon=True,
-                )
-                thread.start()
-
+            state["preLaunchShredConnected"] = False
             try:
-                create, received_ms = await asyncio.to_thread(events.get, True, 0.5)
-            except queue.Empty:
-                create = None
-                if time.monotonic() - last_health_log >= 30:
-                    alive = bool(thread is not None and thread.is_alive())
-                    stream_status = state.get("preLaunchShredStatus", "unknown")
-                    log.info("[Sniper] Pre-Launch ShredStream health enabled=true thread_alive=%s stream_status=%s events=%s creates=%s reconnects=%s",
-                             alive, stream_status,
-                             int(state.get("preLaunchShredEventsReceived", 0)),
-                             int(state.get("preLaunchShredCreatesSeen", 0)),
-                             int(state.get("preLaunchShredReconnects", 0)))
-                    last_health_log = time.monotonic()
-            if create is not None:
-                if int(time.time()*1000)-received_ms >= 15_000:
-                    state["preLaunchShredStaleDrops"] = int(state.get("preLaunchShredStaleDrops",0))+1
-                    continue
-                now = time.monotonic()
-                seen = {key: ts for key, ts in seen.items() if now - ts < DEDUP_TTL_SECONDS}
-                key = f"{create.mint}:{create.signature}"
-                if key in seen:
-                    continue
-                seen[key] = now
-                envelope = {
-                    "create": create,
-                    "received_at_ms": received_ms,
-                    "source_attribution": build_source_attribution(
-                        create, event_source="shredstream"
-                    ),
-                }
-                state["preLaunchShredCreatesSeen"] = int(state.get("preLaunchShredCreatesSeen", 0)) + 1
-                state["preLaunchShredLastCreateAt"] = received_ms
-                state["preLaunchShredLastMint"] = create.mint
-                log.info("[Sniper] Pre-Launch CREATE observed mint=%s slot=%s signature=%s",
-                         create.mint, create.creation_slot, create.signature)
-                if callable(on_create):
-                    await on_create(envelope)
+                await _pumpdata_create_feed(on_create, state, seen)
+            except asyncio.CancelledError:
+                raise
+            except Exception as feed_exc:
+                state["preLaunchShredConnected"] = False
+                state["preLaunchShredStatus"] = "pumpdata_reconnecting"
+                state["preLaunchShredLastError"] = type(feed_exc).__name__
+                log.warning("[Sniper] Primary PumpData CREATE feed disconnected (%s); retrying", type(feed_exc).__name__)
+                await asyncio.sleep(2)
         except asyncio.CancelledError:
             if stop is not None:
                 stop.set()

@@ -265,6 +265,18 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertLess(secret,broadcast)
 
 
+class PumpDataPrimarySourceTests(unittest.TestCase):
+    def test_pumpdata_is_primary_and_shredstream_credentials_cannot_override_it(self):
+        source=(RUNTIME/"pre_launch_shredstream.py").read_text()
+        start=source.index("async def pre_launch_shredstream_worker")
+        worker=source[start:]
+        self.assertIn('await _pumpdata_create_feed(on_create, state, seen)',worker)
+        self.assertIn('state["preLaunchShredProvider"] = "pumpdata"',worker)
+        self.assertNotIn('os.getenv("PUMP_SHREDSTREAM_ENDPOINT"',worker)
+        self.assertNotIn('os.getenv("PUMP_SHREDSTREAM_TOKEN"',worker)
+        self.assertNotIn('_stream_thread(',worker)
+
+
 class ConfirmationThroughputTests(unittest.TestCase):
     def test_confirmation_batch_validates_rows_concurrently_without_weakening_stale_gate(self):
         source=(RUNTIME/"pre_launch_shredstream.py").read_text()
