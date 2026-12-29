@@ -204,6 +204,18 @@ class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(sweep, timeout=1)
             await asyncio.gather(*list(inflight.values()), return_exceptions=True)
 
+    async def test_live_sweep_telemetry_formats_all_lane_counters(self):
+        result = {"checked": 4, "triggered": 0, "stale": 0, "errors": 0,
+                  "dispatched": 3, "execution_deferred": 1, "inflight": 3}
+        with patch.object(engine, "live_execution_ready", return_value=True), \
+             patch.object(engine, "live_execution_enabled", return_value=True), \
+             patch.object(engine, "_run_priority_live_exit_sweep", new=AsyncMock(return_value=([], result))), \
+             patch.object(engine, "_wait_for_live_exit_wake", side_effect=asyncio.CancelledError):
+            with self.assertLogs(engine.log.name, level="INFO") as logs:
+                with self.assertRaises(asyncio.CancelledError):
+                    await engine.live_exit_worker(self.request([]), {})
+        self.assertTrue(any("dispatched=3 execution_deferred=1 inflight=3" in line for line in logs.output))
+
     async def test_preflight_timeout_goes_to_independent_route_at_full_amount(self):
         calls = []
         async def rpc(method, path, payload=None):
