@@ -1248,6 +1248,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     )
                     return None
                 proof_started = time.monotonic()
+                creator = str(target.get("creator") or "").strip()
                 if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                     await _pre_launch_claim_diagnostic(
