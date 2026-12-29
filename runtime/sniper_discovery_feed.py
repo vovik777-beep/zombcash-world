@@ -496,10 +496,18 @@ def _parse_dexscreener_trending_html(html):
         if not match:
             continue
         payload = text[match.end():].split("</script>", 1)[0].strip()
+        payload = payload.rstrip().removesuffix(";")
         try:
             parsed, _ = decoder.raw_decode(payload)
         except (ValueError, TypeError):
-            continue
+            # DexScreener embeds a JavaScript object literal in some page builds
+            # (not strict JSON: unquoted keys, single quotes, trailing commas).
+            # Parse that data-only literal with JSON5; never execute page scripts.
+            try:
+                import json5
+                parsed = json5.loads(payload)
+            except (ImportError, ValueError, TypeError):
+                continue
         rows = _walk_dexscreener_trending_pairs(parsed)
         if rows:
             return rows
