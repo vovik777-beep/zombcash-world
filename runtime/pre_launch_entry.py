@@ -22,6 +22,59 @@ SETTING_KEY = "pre_launch_entry"
 _PRE_LAUNCH_RETRY_MAX_AGE_MS = PRE_LAUNCH_WINDOW_MS
 _PRE_LAUNCH_RETRY_FUTURE_SKEW_MS = 10_000
 _PRE_LAUNCH_RETRY_MIN_REMAINING_MS = 3_500
+_PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS = 10.0
+
+
+def pre_launch_verified_proofs_get(state: Any, *, mint: str, signature: str,
+                                   creator: str, exclude_mayhem: bool,
+                                   now_monotonic: float | None = None) -> dict | None:
+    """Return only a fresh, successful proof for this exact CREATE identity."""
+    if not isinstance(state, dict) or not mint or not signature or not creator:
+        return None
+    cache = state.get("_preLaunchVerifiedProofs")
+    if not isinstance(cache, dict):
+        return None
+    now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    key = f"{mint}:{signature}:{creator}:{int(bool(exclude_mayhem))}"
+    proof = cache.get(key)
+    if not isinstance(proof, dict):
+        return None
+    checked_at = proof.get("checked_at")
+    if (not isinstance(checked_at, (int, float)) or isinstance(checked_at, bool)
+            or now < checked_at or now - checked_at > _PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS
+            or proof.get("creator_is_top20_holder") is not True
+            or proof.get("mayhem_status") is not False):
+        cache.pop(key, None)
+        return None
+    return dict(proof)
+
+
+def pre_launch_verified_proofs_put(state: Any, *, mint: str, signature: str,
+                                   creator: str, exclude_mayhem: bool,
+                                   mayhem_status: Any, creator_is_top20_holder: Any,
+                                   checked_at: float | None = None) -> bool:
+    """Cache only affirmative chain evidence; never cache unknown/rejected results."""
+    if (not isinstance(state, dict) or not mint or not signature or not creator
+            or mayhem_status is not False or creator_is_top20_holder is not True):
+        return False
+    cache = state.setdefault("_preLaunchVerifiedProofs", {})
+    if not isinstance(cache, dict):
+        cache = {}
+        state["_preLaunchVerifiedProofs"] = cache
+    now = time.monotonic() if checked_at is None else float(checked_at)
+    key = f"{mint}:{signature}:{creator}:{int(bool(exclude_mayhem))}"
+    cache[key] = {
+        "checked_at": now,
+        "mayhem_status": False,
+        "creator_is_top20_holder": True,
+    }
+    for old_key, proof in list(cache.items()):
+        old_at = proof.get("checked_at") if isinstance(proof, dict) else None
+        if not isinstance(old_at, (int, float)) or now < old_at or now - old_at > _PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS:
+            cache.pop(old_key, None)
+    while len(cache) > 256:
+        cache.pop(next(iter(cache)))
+    return True
 
 
 def pre_launch_claim_retry_once(state: Any, create_id: Any, telegram_id: Any,
