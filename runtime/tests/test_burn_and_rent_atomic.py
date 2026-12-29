@@ -213,3 +213,62 @@ def test_external_evidence_checks_exact_account_and_latest_signature():
     try: check()
     except BurnError as exc: assert exc.code=="external_burn_provenance_unavailable"
     else: raise AssertionError("recovery purchase authorized for burn")
+
+def test_external_burn_requires_conclusive_route_and_exact_positive_quote(monkeypatch):
+    proof={"mint":MINT,"origin":"external_transfer","evidenceHead":"7"*88,"evidenceAccount":A}
+    plan=[{"address":A,"close":True,"rent":754475}]
+    quote={"rentQuoteId":"approved","rentLamports":754475,"closeAccounts":1,"netRentLamports":749475}
+    calls=[]; state={"route":None,"changed":False,"net":True}
+    async def target(*args,**kwargs):
+        calls.append("evidence")
+        if kwargs.get("proof") and state["changed"]: raise BurnError("external_burn_evidence_changed")
+        return {"mint":MINT,"quantity":"1","_proof":proof}
+    async def check(*args):
+        if state["route"]: raise BurnError(state["route"])
+    async def rpc(method,args,**kwargs):
+        calls.append(method)
+        if method=="getTokenAccountsByOwner":return {}
+        if method=="sendTransaction":return "sig"
+        if method=="getSignatureStatuses":return {"value":[{"err":None,"confirmationStatus":"confirmed"}]}
+        raise AssertionError(method)
+    async def build(*args,**kwargs):
+        calls.append(("build",args[1]))
+        return b"mock","sig",1000000,6,5000,quote if state["net"] else {**quote,"netRentLamports":0},plan
+    async def receipt(*args):return {"rentRefundVerified":True,"netRefundLamports":749475}
+    mod=types.ModuleType("sniper_wallet_withdrawal")
+    mod._token_accounts_result=lambda *a:([{"address":A}],1000000,6,PROGRAM)
+    monkeypatch.setitem(sys.modules,mod.__name__,mod)
+    async def db(method,path,payload):
+        calls.append(path)
+        if path.endswith("wallet_get"):return {"status":"active","custodyMode":"managed","publicKey":OWNER,"walletId":"wallet"}
+        if path.endswith("wallet_secret"):return "fake"
+        if path.endswith("external_burn_claim"):
+            assert payload["p_evidence_head"]==proof["evidenceHead"] and "p_position_id" not in payload
+            return {"claimed":True,"wallet_id":"wallet","position_id":None,"mint":MINT,"telegram_id":1,"request_id":payload["p_request_id"]}
+        if path.endswith("burn_finalize"):return {"status":"confirmed","request_id":payload["p_request_id"],"position_id":None,"signature":"sig"}
+        if path.endswith("burn_update"):return {}
+        raise AssertionError(path)
+    ns=load_functions("handle_parked_burn","handle_parked_burn_preflight",PUBKEY_RE=re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$"),
+        _external_burn_target=target,_rpc=rpc,_preflight_no_safe_sell=check,_build_signed_burn=build,_verified_rent_receipt=receipt,
+        _token_accounts_result=mod._token_accounts_result,_token_amount=lambda r,d:str(Decimal(r).scaleb(-d)))
+    base={"mint":MINT,"assetOrigin":"external_transfer","reclaimRent":True}
+    approved={**base,"confirmation":"BURN EXTERNAL TOKEN","requestId":str(uuid.uuid4()),"confirmRentReclaim":True,
+              "expectedRentQuote":"approved","expectedQuantity":"1","expectedFeeLamports":5000}
+    preview=asyncio.run(ns["handle_parked_burn_preflight"](1,base,db))
+    assert preview["status"]=="burn_ready" and ("build",None) in calls
+    assert "rpc/sniper_wallet_secret" not in calls and "sendTransaction" not in calls
+    for update,code in [({"route":"safe_sell_route_available"},"safe_sell_route_available"),
+                        ({"route":"sell_route_check_inconclusive:timeout"},"sell_route_check_inconclusive:timeout"),
+                        ({"changed":True},"external_burn_evidence_changed"),
+                        ({"net":False},"external_burn_no_safe_rent_reclaim")]:
+        old=state.copy();state.update(update);calls.clear()
+        try: asyncio.run(ns["handle_parked_burn"](1,approved,db))
+        except BurnError as exc:assert exc.code==code
+        else:raise AssertionError("unsafe burn accepted")
+        assert "rpc/sniper_wallet_external_burn_claim" not in calls and "sendTransaction" not in calls
+        state.update(old)
+    calls.clear()
+    result=asyncio.run(ns["handle_parked_burn"](1,approved,db))
+    assert result["status"]=="confirmed" and result["netRefundLamports"]==749475
+    assert calls.count("sendTransaction")==1
+    assert calls.index("rpc/sniper_wallet_external_burn_claim")<calls.index("sendTransaction")
