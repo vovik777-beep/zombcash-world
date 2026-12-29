@@ -192,8 +192,8 @@ def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
 
 
 def take_shrine_subscription(mint_queue, paper_mint_queue, dex_mint_queue=None):
-    """DEX signals first, then new launches, then Paper subscriptions."""
-    for queue in (dex_mint_queue, mint_queue, paper_mint_queue):
+    """Fresh launches first, then DEX signals, then Paper subscriptions."""
+    for queue in (mint_queue, dex_mint_queue, paper_mint_queue):
         if queue is None:
             continue
         try:
