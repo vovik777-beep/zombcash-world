@@ -3007,7 +3007,14 @@ async def execute_pumpportal_local_trade(
 
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
-        signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+        try:
+            signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+        except LiveExecutionError as exc:
+            # This is the initial builder, before any sendTransaction call.
+            # Never use this marker in the post-send/rebuild branch.
+            if side == "buy" and str(exc) == "pumpportal_transaction_build_failed":
+                raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
+            raise
         if side == "buy":
             try:
                 await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,

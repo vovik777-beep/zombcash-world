@@ -31,6 +31,10 @@ WRAPPED_SOL = "So11111111111111111111111111111111111111112"
 
 _DISCOVERY_SUBSCRIPTION_UNTIL: dict[str, float] = {}
 DISCOVERY_SUBSCRIPTION_TTL_SECONDS = 600
+# Raw DEX tape lasts 45 seconds: allow renewed capture after 60s, while
+# retaining the existing provider-wide per-window and per-sweep budgets.
+DEX_DISCOVERY_REWATCH_SECONDS = 60
+DEX_DISCOVERY_WATCH_SHORTLIST = 24
 DISCOVERY_SUBSCRIPTION_BATCH = 30
 DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS = 120
 _GMGN_SUBSCRIPTION_TIMES = deque()
@@ -848,7 +852,9 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
                 continue
         index = shrine_socket_shard_index(mint, shard_count)
         if enqueue_fresh_launch_mint(dex_mint_queues[index], mint, now_ms, feed_state):
-            _DISCOVERY_SUBSCRIPTION_UNTIL[mint] = now_mono + DISCOVERY_SUBSCRIPTION_TTL_SECONDS
+            _DISCOVERY_SUBSCRIPTION_UNTIL[mint] = now_mono + (
+                DEX_DISCOVERY_REWATCH_SECONDS if bounded else DISCOVERY_SUBSCRIPTION_TTL_SECONDS
+            )
             history.append(now_mono)
             queued += 1
     return queued
@@ -1016,7 +1022,7 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                             if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
                                 value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
                                 if isinstance(value, list):
-                                    watch_rows = value[:4]
+                                    watch_rows = value[:DEX_DISCOVERY_WATCH_SHORTLIST]
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:

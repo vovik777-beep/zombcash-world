@@ -941,6 +941,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "source_keys": ["dex_latest_boost", "telegram:gmgn"],
             "source_details": {"telegram:gmgn": {"event_id": "evt-1"}},
             "execution_route": "jupiter",
+            "strategy": "boost_listing",
             "source_status": "attributed",
             "candidate_feed": "sniper_live_entry_candidates_mux_v2",
         }
@@ -957,6 +958,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         paths.index("rpc/sniper_live_order_wallet_secret"))
         stored = next(payload for path, payload in calls if path == "rpc/sniper_live_order_set_source_attribution")
         self.assertEqual(stored["p_source_attribution"]["source_keys"], attribution["source_keys"])
+        self.assertEqual(stored["p_source_attribution"]["strategy"], "boost_listing")
         self.assertEqual(result["status"], "confirmed")
 
     async def test_buy_actual_execution_route_is_updated_before_confirmation(self):

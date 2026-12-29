@@ -1485,6 +1485,9 @@ async def submit_live_order(
             "source_status": str(source_attribution.get("source_status") or "unattributed")[:48],
             "candidate_feed": str(source_attribution.get("candidate_feed") or "unknown")[:64],
         }
+        # Preserve selection strategy independently from the eventual execution provider.
+        if source_attribution.get("strategy") in {"first_launch", "dex", "boost_listing", "pump", "pre_launch_entry"}:
+            attribution["strategy"] = source_attribution["strategy"]
         # Preserve bounded, explicit Pre-Launch provenance through order -> position.
         if source_attribution.get("strategy") == "pre_launch_entry":
             for key in (

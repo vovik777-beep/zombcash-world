@@ -968,6 +968,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["source_attribution"]["source_keys"], ["dex_latest_boost", "telegram:gmgn"])
         self.assertEqual(calls[0]["source_attribution"]["source_details"]["telegram:gmgn"]["event_id"], "evt-1")
         self.assertEqual(calls[0]["source_attribution"]["source_status"], "attributed")
+        self.assertEqual(calls[0]["source_attribution"]["strategy"], "dex")
 
     async def test_lp_filter_uses_locked_fast_pass_and_one_second_check_for_other_statuses(self):
         request = AsyncMock(side_effect=AssertionError("no extra candidate requests"))
