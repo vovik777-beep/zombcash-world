@@ -34,6 +34,8 @@ from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCK
 
 log = logging.getLogger("zombcash.sniper.live_engine")
 
+PRE_LAUNCH_FRESHNESS_ONLY_MODE = True  # TEMPORARY: freshness-only Pre-Launch observation; restore market guards after review.
+
 LIVE_ENTRY_DATABASE_CHECKS = (
     "fill_ledger", "wallet_bound_orders", "cost_basis", "movement_tracking",
     "order_prepare", "order_transition", "order_wallet_secret", "fill_accounting",
@@ -1267,203 +1269,206 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         action="release",
                     )
                     return None
-                # Chain proofs are stable for a short, explicit TTL. A 3-second
-                # scheduling delay must not trigger duplicate RPC checks when these
-                # exact CREATE/creator proofs are still valid. Dynamic DB market gates
-                # below are always re-evaluated before BUY.
-                exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
-                creator = str(target.get("creator") or "").strip()
-                cached_proofs = pre_launch_verified_proofs_get(
-                    state, mint=mint, signature=signature, creator=creator,
-                    exclude_mayhem=exclude_mayhem,
-                )
-                if cached_proofs is not None:
-                    mayhem_status = cached_proofs["mayhem_status"]
-                    holder_result = cached_proofs["creator_is_top20_holder"]
-                    proof_started = float(cached_proofs["checked_at"])
-                    stage_trace["proof_cache_reused"] = True
-                    state["preLaunchChainProofsReused"] = int(state.get("preLaunchChainProofsReused", 0)) + 1
-                else:
-                    mayhem_status = False
-                    mayhem_task = (
-                        asyncio.create_task(_pre_launch_timed_stage(
-                            state, stage_trace, "mayhem_check", _get_pump_curve_mayhem_status(mint)
-                        )) if exclude_mayhem else None
+                if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:
+    # Chain proofs are stable for a short, explicit TTL. A 3-second
+                    # scheduling delay must not trigger duplicate RPC checks when these
+                    # exact CREATE/creator proofs are still valid. Dynamic DB market gates
+                    # below are always re-evaluated before BUY.
+                    exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
+                    creator = str(target.get("creator") or "").strip()
+                    cached_proofs = pre_launch_verified_proofs_get(
+                        state, mint=mint, signature=signature, creator=creator,
+                        exclude_mayhem=exclude_mayhem,
                     )
-                    holder_task = asyncio.create_task(_pre_launch_timed_stage(
-                        state, stage_trace, "creator_holder_check",
-                        _pre_launch_creator_is_holder(creator, mint),
-                    ))
-                    if mayhem_task is not None:
-                        mayhem_result, holder_result = await asyncio.gather(
-                            mayhem_task, holder_task, return_exceptions=True
-                        )
-                        mayhem_status = None if isinstance(mayhem_result, BaseException) else mayhem_result
+                    if cached_proofs is not None:
+                        mayhem_status = cached_proofs["mayhem_status"]
+                        holder_result = cached_proofs["creator_is_top20_holder"]
+                        proof_started = float(cached_proofs["checked_at"])
+                        stage_trace["proof_cache_reused"] = True
+                        state["preLaunchChainProofsReused"] = int(state.get("preLaunchChainProofsReused", 0)) + 1
                     else:
-                        holder_result = await holder_task
-                    if (not (exclude_mayhem and mayhem_status is None)
-                            and not isinstance(holder_result, BaseException)
-                            and mayhem_status is False and holder_result is True):
-                        proof_started = time.monotonic()
-                        pre_launch_verified_proofs_put(
-                            state, mint=mint, signature=signature, creator=creator,
-                            exclude_mayhem=exclude_mayhem, mayhem_status=mayhem_status,
-                            creator_is_top20_holder=holder_result, checked_at=proof_started,
+                        mayhem_status = False
+                        mayhem_task = (
+                            asyncio.create_task(_pre_launch_timed_stage(
+                                state, stage_trace, "mayhem_check", _get_pump_curve_mayhem_status(mint)
+                            )) if exclude_mayhem else None
                         )
-                if exclude_mayhem and mayhem_status is True:
-                    state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "guard_rejected", "mayhem_excluded",
-                        action="complete", details={"guard": "mayhem"},
-                    )
-                    log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
-                    return None
-                if exclude_mayhem and mayhem_status is None:
-                    state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
-                    await _pre_launch_retry_claim_once(
-                        supabase_request, state, target, "preflight_error", "mayhem_status_unverified",
-                        received_at_ms=received_ms, details={"stage": "mayhem_check"},
-                    )
-                    log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
-                    return None
-                if isinstance(holder_result, BaseException):
-                    state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
-                    await _pre_launch_retry_claim_once(
-                        supabase_request, state, target, "preflight_error", "creator_holder_lookup_failed",
-                        received_at_ms=received_ms,
-                        details={"stage": "creator_holder_check", "error_type": type(holder_result).__name__},
-                    )
-                    log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
-                                mint[:64], type(holder_result).__name__)
-                    return None
-                creator_is_holder = holder_result
-                if not creator_is_holder:
-                    state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "guard_rejected", "creator_not_top20_holder",
-                        action="complete", details={"guard": "creator_top20_holder"},
-                    )
-                    log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
-                    return None
+                        holder_task = asyncio.create_task(_pre_launch_timed_stage(
+                            state, stage_trace, "creator_holder_check",
+                            _pre_launch_creator_is_holder(creator, mint),
+                        ))
+                        if mayhem_task is not None:
+                            mayhem_result, holder_result = await asyncio.gather(
+                                mayhem_task, holder_task, return_exceptions=True
+                            )
+                            mayhem_status = None if isinstance(mayhem_result, BaseException) else mayhem_result
+                        else:
+                            holder_result = await holder_task
+                        if (not (exclude_mayhem and mayhem_status is None)
+                                and not isinstance(holder_result, BaseException)
+                                and mayhem_status is False and holder_result is True):
+                            proof_started = time.monotonic()
+                            pre_launch_verified_proofs_put(
+                                state, mint=mint, signature=signature, creator=creator,
+                                exclude_mayhem=exclude_mayhem, mayhem_status=mayhem_status,
+                                creator_is_top20_holder=holder_result, checked_at=proof_started,
+                            )
+                    if exclude_mayhem and mayhem_status is True:
+                        state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "guard_rejected", "mayhem_excluded",
+                            action="complete", details={"guard": "mayhem"},
+                        )
+                        log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
+                        return None
+                    if exclude_mayhem and mayhem_status is None:
+                        state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
+                        await _pre_launch_retry_claim_once(
+                            supabase_request, state, target, "preflight_error", "mayhem_status_unverified",
+                            received_at_ms=received_ms, details={"stage": "mayhem_check"},
+                        )
+                        log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
+                        return None
+                    if isinstance(holder_result, BaseException):
+                        state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
+                        await _pre_launch_retry_claim_once(
+                            supabase_request, state, target, "preflight_error", "creator_holder_lookup_failed",
+                            received_at_ms=received_ms,
+                            details={"stage": "creator_holder_check", "error_type": type(holder_result).__name__},
+                        )
+                        log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
+                                    mint[:64], type(holder_result).__name__)
+                        return None
+                    creator_is_holder = holder_result
+                    if not creator_is_holder:
+                        state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "guard_rejected", "creator_not_top20_holder",
+                            action="complete", details={"guard": "creator_top20_holder"},
+                        )
+                        log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
+                        return None
 
-                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS:
-                    state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "stale_drop", "stale_before_vertical_guard",
-                    )
-                    return None
-                attribution = {
-                    **build_live_candidate_attribution(
-                        base_attribution, mint=mint, signature=signature,
-                        creation_slot=slot, received_at_ms=received_ms,
-                    ),
-                    "bonding_curve": target.get("bonding_curve"),
-                    "creator": creator,
-                }
-                # Reuse the production vertical-exhaustion guard for Pre-Launch.
-                # The wrapper adds the freshest independent BUY price/time so the
-                # same 4x-from-first-buy and reversal checks protect this lane.
-                try:
-                    guard_rows = await _pre_launch_timed_stage(
-                        state, stage_trace, "vertical_reversal_guard",
-                        supabase_request(
-                            "POST", "rpc/sniper_pre_launch_vertical_reversal_guard",
-                            payload={"p_mint": mint, "p_source_details": attribution},
-                        ),
-                    )
-                    guard_row = guard_rows[0] if isinstance(guard_rows, list) and guard_rows else guard_rows
-                    vertical_action = (
-                        str(guard_row.get("action") or "defer_buy")
-                        if isinstance(guard_row, dict) else "defer_buy"
-                    )
-                    vertical_reason = (
-                        str(guard_row.get("reason") or "guard_unavailable")
-                        if isinstance(guard_row, dict) else "guard_unavailable"
-                    )
-                except Exception as guard_exc:
-                    vertical_action, vertical_reason = "defer_buy", type(guard_exc).__name__
-                if vertical_action != "allow":
-                    state["preLaunchVerticalGuardDeferred"] = int(
-                        state.get("preLaunchVerticalGuardDeferred", 0)
-                    ) + 1
-                    if vertical_action == "defer_buy":
+                    if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS:
+                        state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                         await _pre_launch_claim_diagnostic(
-                            supabase_request, target, "deferred", vertical_reason,
-                            action="release", details={"guard": "vertical_reversal", "action": vertical_action},
+                            supabase_request, target, "stale_drop", "stale_before_vertical_guard",
                         )
-                    else:
-                        await _pre_launch_claim_diagnostic(
-                            supabase_request, target, "guard_rejected", vertical_reason,
-                            action="complete", details={"guard": "vertical_reversal", "action": vertical_action},
-                        )
-                    log.info(
-                        "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s action=%s",
-                        mint[:64], vertical_reason[:96], vertical_action,
-                    )
-                    return None
-                # Buy close to the observed post-CREATE curve low, not after a
-                # multi-buyer momentum burst. Preserve the first-10s low as
-                # reference; use the latest observed trade within the 30s CREATE window.
-                created_at = datetime.fromtimestamp(received_ms / 1000.0, timezone.utc).isoformat()
-                try:
-                    price_gate_rows = await _pre_launch_timed_stage(
-                        state, stage_trace, "curve_low_price_gate",
-                        supabase_request(
-                            "POST", "rpc/sniper_pre_launch_entry_price_gate",
-                            payload={"p_mint": mint, "p_created_at": created_at},
+                        return None
+                    attribution = {
+                        **build_live_candidate_attribution(
+                            base_attribution, mint=mint, signature=signature,
+                            creation_slot=slot, received_at_ms=received_ms,
                         ),
-                    )
-                    price_gate = (
-                        price_gate_rows[0]
-                        if isinstance(price_gate_rows, list) and price_gate_rows
-                        else price_gate_rows
-                    )
-                    price_action = (
-                        str(price_gate.get("action") or "defer")
-                        if isinstance(price_gate, dict) else "defer"
-                    )
-                    price_reason = (
-                        str(price_gate.get("reason") or "price_gate_unavailable")
-                        if isinstance(price_gate, dict) else "price_gate_unavailable"
-                    )
-                except Exception as price_gate_exc:
-                    price_action, price_reason = "defer", type(price_gate_exc).__name__
-                if price_action != "allow":
-                    state["preLaunchCurveLowDeferred"] = int(
-                        state.get("preLaunchCurveLowDeferred", 0)
-                    ) + 1
+                        "bonding_curve": target.get("bonding_curve"),
+                        "creator": creator,
+                    }
+                    # Reuse the production vertical-exhaustion guard for Pre-Launch.
+                    # The wrapper adds the freshest independent BUY price/time so the
+                    # same 4x-from-first-buy and reversal checks protect this lane.
                     try:
+                        guard_rows = await _pre_launch_timed_stage(
+                            state, stage_trace, "vertical_reversal_guard",
+                            supabase_request(
+                                "POST", "rpc/sniper_pre_launch_vertical_reversal_guard",
+                                payload={"p_mint": mint, "p_source_details": attribution},
+                            ),
+                        )
+                        guard_row = guard_rows[0] if isinstance(guard_rows, list) and guard_rows else guard_rows
+                        vertical_action = (
+                            str(guard_row.get("action") or "defer_buy")
+                            if isinstance(guard_row, dict) else "defer_buy"
+                        )
+                        vertical_reason = (
+                            str(guard_row.get("reason") or "guard_unavailable")
+                            if isinstance(guard_row, dict) else "guard_unavailable"
+                        )
+                    except Exception as guard_exc:
+                        vertical_action, vertical_reason = "defer_buy", type(guard_exc).__name__
+                    if vertical_action != "allow":
+                        state["preLaunchVerticalGuardDeferred"] = int(
+                            state.get("preLaunchVerticalGuardDeferred", 0)
+                        ) + 1
+                        if vertical_action == "defer_buy":
+                            await _pre_launch_claim_diagnostic(
+                                supabase_request, target, "deferred", vertical_reason,
+                                action="release", details={"guard": "vertical_reversal", "action": vertical_action},
+                            )
+                        else:
+                            await _pre_launch_claim_diagnostic(
+                                supabase_request, target, "guard_rejected", vertical_reason,
+                                action="complete", details={"guard": "vertical_reversal", "action": vertical_action},
+                            )
+                        log.info(
+                            "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s action=%s",
+                            mint[:64], vertical_reason[:96], vertical_action,
+                        )
+                        return None
+                    # Buy close to the observed post-CREATE curve low, not after a
+                    # multi-buyer momentum burst. Preserve the first-10s low as
+                    # reference; use the latest observed trade within the 30s CREATE window.
+                    created_at = datetime.fromtimestamp(received_ms / 1000.0, timezone.utc).isoformat()
+                    try:
+                        price_gate_rows = await _pre_launch_timed_stage(
+                            state, stage_trace, "curve_low_price_gate",
+                            supabase_request(
+                                "POST", "rpc/sniper_pre_launch_entry_price_gate",
+                                payload={"p_mint": mint, "p_created_at": created_at},
+                            ),
+                        )
+                        price_gate = (
+                            price_gate_rows[0]
+                            if isinstance(price_gate_rows, list) and price_gate_rows
+                            else price_gate_rows
+                        )
+                        price_action = (
+                            str(price_gate.get("action") or "defer")
+                            if isinstance(price_gate, dict) else "defer"
+                        )
+                        price_reason = (
+                            str(price_gate.get("reason") or "price_gate_unavailable")
+                            if isinstance(price_gate, dict) else "price_gate_unavailable"
+                        )
+                    except Exception as price_gate_exc:
+                        price_action, price_reason = "defer", type(price_gate_exc).__name__
+                    if price_action != "allow":
+                        state["preLaunchCurveLowDeferred"] = int(
+                            state.get("preLaunchCurveLowDeferred", 0)
+                        ) + 1
+                        try:
+                            await _pre_launch_claim_diagnostic(
+                                supabase_request, target, "deferred", price_reason,
+                                action="release", details={"gate": "post_create_curve_low"},
+                            )
+                        except Exception as release_exc:
+                            log.warning(
+                                "[Sniper][PreLaunch] deferred CREATE claim release failed mint=%s reason=%s",
+                                mint[:64], type(release_exc).__name__,
+                            )
+                        log.info(
+                            "[Sniper][PreLaunch] BUY waiting for curve-low entry mint=%s reason=%s",
+                            mint[:64], price_reason[:96],
+                        )
+                        return None
+                    attribution["entry_price_gate"] = {
+                        "method": "post_create_local_low",
+                        "max_premium_pct": 4.0,
+                        "low_price_sol": price_gate.get("low_price_sol"),
+                        "observed_price_sol": price_gate.get("last_price_sol"),
+                        "premium_pct": price_gate.get("premium_pct"),
+                        "observed_at": price_gate.get("last_event_at"),
+                    }
+                    if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= PRE_LAUNCH_WINDOW_MS:
+                        state["preLaunchEntryStaleDrops"] = int(
+                            state.get("preLaunchEntryStaleDrops", 0)
+                        ) + 1
                         await _pre_launch_claim_diagnostic(
-                            supabase_request, target, "deferred", price_reason,
-                            action="release", details={"gate": "post_create_curve_low"},
+                            supabase_request, target, "stale_drop", "stale_after_price_gate",
+                            action="complete", details={"stage": "pre_submit_freshness"},
                         )
-                    except Exception as release_exc:
-                        log.warning(
-                            "[Sniper][PreLaunch] deferred CREATE claim release failed mint=%s reason=%s",
-                            mint[:64], type(release_exc).__name__,
-                        )
-                    log.info(
-                        "[Sniper][PreLaunch] BUY waiting for curve-low entry mint=%s reason=%s",
-                        mint[:64], price_reason[:96],
-                    )
-                    return None
-                attribution["entry_price_gate"] = {
-                    "method": "post_create_local_low",
-                    "max_premium_pct": 4.0,
-                    "low_price_sol": price_gate.get("low_price_sol"),
-                    "observed_price_sol": price_gate.get("last_price_sol"),
-                    "premium_pct": price_gate.get("premium_pct"),
-                    "observed_at": price_gate.get("last_event_at"),
-                }
-                if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= PRE_LAUNCH_WINDOW_MS:
-                    state["preLaunchEntryStaleDrops"] = int(
-                        state.get("preLaunchEntryStaleDrops", 0)
-                    ) + 1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "stale_drop", "stale_after_price_gate",
-                        action="complete", details={"stage": "pre_submit_freshness"},
-                    )
-                    return None
+                        return None
+else:
+    attribution["entry_price_gate"] = {"method": "freshness_only_observation"}
                 return target, attribution, received_ms, proof_started
 
             async def _bounded_preflight(target):
