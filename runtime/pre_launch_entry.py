@@ -12,12 +12,14 @@ from datetime import datetime, timezone
 import time
 from typing import Any
 
+from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
+
 
 STRATEGY_KEY = "pre_launch_entry"
 SETTING_KEY = "pre_launch_entry"
 
 
-_PRE_LAUNCH_RETRY_MAX_AGE_MS = 15_000
+_PRE_LAUNCH_RETRY_MAX_AGE_MS = PRE_LAUNCH_WINDOW_MS
 _PRE_LAUNCH_RETRY_FUTURE_SKEW_MS = 10_000
 _PRE_LAUNCH_RETRY_MIN_REMAINING_MS = 3_500
 
