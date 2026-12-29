@@ -210,6 +210,33 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertIn('"emergency_sell": 0, "sell": 1',priority)
         self.assertIn('"buy": 3, "buy_low": 4, "background": 5',priority)
 
+    def test_prelaunch_preflight_reports_each_stage_and_exact_timeout_stage(self):
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        for stage in ("profitability_capacity", "mayhem_check", "creator_holder_check",
+                      "vertical_reversal_guard", "curve_low_price_gate"):
+            self.assertIn(f'"{stage}"',worker)
+        self.assertIn('"stage_timings_ms"',worker)
+        self.assertIn('"cancelled_stages"',worker)
+        self.assertIn('preflight timeout mint=%s stage=%s',worker)
+        self.assertIn('preflight stages mint=%s total_ms=%.1f stages_ms=%s',worker)
+
+    def test_three_second_delay_reuses_valid_chain_proofs_instead_of_repeating_checks(self):
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        self.assertIn("pre_launch_verified_proofs_get(",worker)
+        self.assertIn("pre_launch_verified_proofs_put(",worker)
+        self.assertIn("PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS",worker)
+        self.assertNotIn("time.monotonic()-proof_started >= 3.0",worker)
+        self.assertIn('stage_trace["proof_cache_reused"] = True',worker)
+        # The volatile DB market gates are still called on every preflight pass.
+        self.assertIn('"vertical_reversal_guard"',worker)
+        self.assertIn('"curve_low_price_gate"',worker)
+
     def test_prelaunch_chain_guards_are_parallel_and_fail_closed(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
         start=source.index("async def pre_launch_entry_worker")
