@@ -27,7 +27,7 @@ from sniper_signal_capture import SignalCapturePolicy, wake_exit_for_persisted_s
 
 PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 32
 PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS = 4.0
-PRE_LAUNCH_FRESHNESS_MS = 15_000
+PRE_LAUNCH_FRESHNESS_MS = 30_000
 PRE_LAUNCH_DEDUP_MAX = 2048
 PRE_LAUNCH_ADMISSION_TTL = 2.0
 
@@ -1231,7 +1231,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 "p_attribution": attribution,
             },
         )
-        if isinstance(result, dict) and result.get("reason") == "stale_over_15s":
+        if isinstance(result, dict) and result.get("reason") == "stale_over_30s":
             FEED_STATE["preLaunchFreeFeedStaleDrops"] = int(FEED_STATE.get("preLaunchFreeFeedStaleDrops", 0)) + 1
             return False
         if not isinstance(result, dict) or result.get("ok") is not True:
