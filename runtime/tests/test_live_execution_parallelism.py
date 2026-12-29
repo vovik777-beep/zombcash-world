@@ -157,14 +157,12 @@ class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
                              "event_source": "pumpdev", "exclude_mayhem": False}}
             for i in range(1, 5)
         ]
-        claimed = False
         async def rpc(method, path, payload=None):
-            nonlocal claimed
             if path == "rpc/sniper_pre_launch_ready_targets":
-                if claimed:
-                    return []
-                claimed = True
-                return targets
+                limit = payload["p_limit"]
+                batch = targets[:limit]
+                del targets[:limit]
+                return batch
             return True
         release = asyncio.Event()
         two_started = asyncio.Event()
