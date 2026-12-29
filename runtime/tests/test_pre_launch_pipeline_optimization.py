@@ -98,7 +98,7 @@ class CaptureTests(unittest.TestCase):
         self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
         self.assertTrue(self.capture.pre_launch_buy_wanted(self.buy()))
         self.assertFalse(self.capture.raw_wanted(MINT))
-        self.now+=15001
+        self.now+=30001
         self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
         self.assertFalse(self.capture.needs_subscription(MINT))
 
