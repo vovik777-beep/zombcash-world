@@ -1498,6 +1498,12 @@ async def submit_live_order(
                 value = source_attribution.get(key)
                 if value is None or isinstance(value, (str, int, float, bool)):
                     attribution[key] = value
+        # Persist the selector's bounded, non-secret pre-BUY inputs. The SQL
+        # setter performs the authoritative per-lane exposure check before signing.
+        for key in ("entry_risk_budget", "candidate_snapshot"):
+            value = source_attribution.get(key)
+            if isinstance(value, dict) and len(json.dumps(value, default=str)) <= 1024:
+                attribution[key] = value
         max_payload_bytes = 12 * 1024
         truncated = False
         for source in sorted(details, key=lambda item: str(item)):
@@ -1524,12 +1530,12 @@ async def submit_live_order(
                 return await _fail_prepared_order_result(
                     supabase_request, order_id, "live_source_attribution_persist_failed"
                 )
-        except Exception:
+        except Exception as exc:
             if prelaunch_wallet_task is not None:
                 await asyncio.gather(prelaunch_wallet_task, return_exceptions=True)
-            return await _fail_prepared_order_result(
-                supabase_request, order_id, "live_source_attribution_persist_failed"
-            )
+            code = ("live_profitability_lane_capacity" if "live_profitability_lane_capacity" in str(exc).lower()
+                    else "live_source_attribution_persist_failed")
+            return await _fail_prepared_order_result(supabase_request, order_id, code)
 
     wallet = (
         await prelaunch_wallet_task

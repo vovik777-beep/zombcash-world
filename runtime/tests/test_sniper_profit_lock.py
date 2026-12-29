@@ -27,4 +27,6 @@ class StagedProfitLockTests(unittest.TestCase):
 
     def test_existing_runner_and_dex_rules(self):
         self.assertEqual(_live_price_exit_reason(self.row(18, 30), stage=2, staged=True), "trailing_profit_exit")
-        self.assertIsNone(_live_price_exit_reason(self.row(5, 31, "jupiter"), stage=0, staged=True))
+        self.assertEqual(_live_price_exit_reason(self.row(5, 31, "jupiter"), stage=0, staged=True), "profit_lock")
+        self.assertIsNone(_live_price_exit_reason(self.row(5, 11.9, "jupiter"), stage=0, staged=True))
+        self.assertEqual(_live_price_exit_reason(self.row(12, 31, "jupiter"), stage=0, staged=True), "take_profit")

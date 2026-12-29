@@ -386,12 +386,14 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def test_dex_exit_uses_exact_full_take_and_stop_in_staged_mode(self):
+    async def test_dex_exit_uses_exact_full_take_stop_and_missed_profit_lock(self):
         from sniper_live_engine import _live_price_exit_reason
         row={"execution_route":"jupiter","take_profit_pct":10,"stop_loss_pct":50,"max_slippage_bps":300,
              "peak_net_pnl_pct":40,"trailing_distance_pct":9}
-        for pct, expected in [(10,"take_profit"),(25,"take_profit"),(-50,"stop"),(-49,None),(9.99,None)]:
+        for pct, expected in [(10,"take_profit"),(25,"take_profit"),(-50,"stop"),(-49,"profit_lock"),(9.99,"profit_lock")]:
             self.assertEqual(_live_price_exit_reason(dict(row,net_pnl_pct=pct),stage=0,staged=True),expected)
+        for pct in (-49, 9.99):
+            self.assertIsNone(_live_price_exit_reason(dict(row,net_pnl_pct=pct,peak_net_pnl_pct=9.99),stage=0,staged=True))
 
     async def test_dex_idle_requires_fresh_mark_and_full_idle_from_last_movement(self):
         from datetime import timedelta

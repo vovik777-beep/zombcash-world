@@ -1,0 +1,38 @@
+name: Profitability guard PostgreSQL regression
+on:
+  pull_request:
+    paths: ['runtime/supabase/migrations/*profitability_guard.sql','runtime/scripts/profitability_guard_*.sql','.github/workflows/profitability-guard-sql.yml']
+  push:
+    branches: [main]
+    paths: ['runtime/supabase/migrations/*profitability_guard.sql','runtime/scripts/profitability_guard_*.sql','.github/workflows/profitability-guard-sql.yml']
+permissions:
+  contents: read
+jobs:
+  postgres-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: profitability_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test_only
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d profitability_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: test_only
+      PGDATABASE: profitability_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f runtime/scripts/profitability_guard_fixture.sql
+          psql -v ON_ERROR_STOP=1 -f runtime/supabase/migrations/*profitability_guard.sql
+          psql -v ON_ERROR_STOP=1 -f runtime/scripts/profitability_guard_regression.sql
