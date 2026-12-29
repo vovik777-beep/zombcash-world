@@ -126,7 +126,8 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok":True}
             raise AssertionError(path)
         settings=AsyncMock(return_value={"pre_launch_entry":{"enabled":True}})
-        with (patch("sniper_execution.live_execution_enabled",return_value=True),
+        with (patch("sniper_live_engine.PRE_LAUNCH_FRESHNESS_ONLY_MODE",False),
+              patch("sniper_execution.live_execution_enabled",return_value=True),
               patch("sniper_execution.live_buy_enabled",return_value=True),
               patch("sniper_execution.live_execution_ready",return_value=True),
               patch("sniper_live_engine._get_pump_curve_mayhem_status",new=AsyncMock(return_value=True)),
