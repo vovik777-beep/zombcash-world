@@ -269,6 +269,152 @@ class SniperLiveExternalSellFillReconciliationTests(IsolatedAsyncioTestCase):
         self.assertFalse(any(path == "rpc/sniper_live_position_apply_external_sell_fill"
                              for path, _ in calls))
 
+    async def test_chain_history_fallback_reconciles_a_rayidum_wsol_full_sell_without_feed_event(self):
+        from sniper_live_lifecycle import reconcile_external_failed_sell_fills
+
+        case = CASES[0]
+        calls = []
+
+        async def request(method, path, payload=None):
+            payload = payload or {}
+            calls.append((path, payload))
+            if path == "rpc/sniper_live_external_failed_sell_candidates":
+                return [{
+                    "failed_order_id": case["failed_order_id"],
+                    "failed_order_signature": case["failed_signature"],
+                    "failed_order_created_at": case["failed_at"],
+                    "position_id": case["position_id"],
+                    "telegram_id": 123456789,
+                    "wallet_id": WALLET_ID,
+                    "mint": case["mint"],
+                    "expected_quantity": case["amount"],
+                    "signature": None,
+                    "event_token_amount": None,
+                    "event_at": None,
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": WALLET_ID, "publicKey": WALLET,
+                    "orderStatus": "failed", "signature": case["failed_signature"],
+                    "hasFill": False,
+                }
+            if path == "rpc/sniper_live_external_sell_trade_event_record":
+                return {"recorded": True}
+            if path == "rpc/sniper_live_position_apply_external_sell_fill":
+                return {"applied": True, "status": "closed"}
+            raise AssertionError(path)
+
+        async def status_fetcher(signature):
+            if signature == case["failed_signature"]:
+                return {"confirmationStatus": "finalized", "err": {"InstructionError": [0, 1]}}
+            if signature == case["signature"]:
+                return {"confirmationStatus": "finalized", "err": None}
+            return None
+
+        async def transaction_fetcher(signature):
+            return {
+                "_signature": signature, "meta": {"err": None},
+                "slot": case["slot"], "blockTime": case["block_time"],
+            }
+
+        def fill_parser(transaction, *, wallet_public_key, mint, side, creation_slot=None):
+            self.assertEqual(wallet_public_key, WALLET)
+            self.assertEqual(mint, case["mint"])
+            self.assertEqual(side, "sell")
+            return {
+                "tokenAmount": case["amount"], "solAmount": "0.004858697",
+                "feeSol": "0.000006", "quoteMint": None,
+                "slot": case["slot"], "blockTime": case["block_time"],
+            }
+
+        with (
+            patch("sniper_live_lifecycle.fetch_wallet_signatures_since_with_status",
+                  new=AsyncMock(return_value={
+                      "signatures": [{
+                          "signature": case["signature"], "slot": case["slot"],
+                          "blockTime": case["block_time"], "err": None,
+                      }],
+                      "complete": True,
+                  })),
+            patch("sniper_live_lifecycle.extract_live_fill", side_effect=fill_parser),
+            patch(
+                "sniper_live_lifecycle.get_wallet_token_balance",
+                new=AsyncMock(return_value={"rawAmount": "0", "decimals": 6}),
+            ),
+        ):
+            result = await reconcile_external_failed_sell_fills(
+                request, signature_status_fetcher=status_fetcher,
+                transaction_fetcher=transaction_fetcher, limit=1,
+            )
+
+        self.assertEqual(result, {"checked": 1, "applied": 1, "pending": 0, "errors": 0})
+        record_payloads = [
+            payload for path, payload in calls
+            if path == "rpc/sniper_live_external_sell_trade_event_record"
+        ]
+        self.assertEqual(len(record_payloads), 1)
+        self.assertEqual(record_payloads[0]["p_signature"], case["signature"])
+        self.assertEqual(record_payloads[0]["p_token_amount"], case["amount"])
+        self.assertEqual(record_payloads[0]["p_sol_amount"], "0.004858697")
+        apply_payloads = [
+            payload for path, payload in calls
+            if path == "rpc/sniper_live_position_apply_external_sell_fill"
+        ]
+        self.assertEqual(len(apply_payloads), 1)
+        self.assertEqual(apply_payloads[0]["p_fee_sol"], "0.000006")
+
+    async def test_chain_history_fallback_fails_closed_when_history_scan_is_incomplete(self):
+        from sniper_live_lifecycle import reconcile_external_failed_sell_fills
+
+        case = CASES[0]
+        calls = []
+
+        async def request(method, path, payload=None):
+            payload = payload or {}
+            calls.append((path, payload))
+            if path == "rpc/sniper_live_external_failed_sell_candidates":
+                return [{
+                    "failed_order_id": case["failed_order_id"],
+                    "failed_order_signature": case["failed_signature"],
+                    "failed_order_created_at": case["failed_at"],
+                    "position_id": case["position_id"],
+                    "telegram_id": 123456789,
+                    "wallet_id": WALLET_ID,
+                    "mint": case["mint"],
+                    "expected_quantity": case["amount"],
+                    "signature": None,
+                    "event_token_amount": None,
+                    "event_at": None,
+                }]
+            if path == "rpc/sniper_live_order_wallet_get":
+                return {
+                    "walletId": WALLET_ID, "publicKey": WALLET,
+                    "orderStatus": "failed", "signature": case["failed_signature"],
+                    "hasFill": False,
+                }
+            raise AssertionError(path)
+
+        async def status_fetcher(signature):
+            return {"confirmationStatus": "finalized", "err": {"InstructionError": [0, 1]}}
+
+        with patch(
+            "sniper_live_lifecycle.fetch_wallet_signatures_since_with_status",
+            new=AsyncMock(return_value={"signatures": [], "complete": False}),
+        ):
+            result = await reconcile_external_failed_sell_fills(
+                request, signature_status_fetcher=status_fetcher,
+                transaction_fetcher=AsyncMock(), limit=1,
+            )
+
+        self.assertEqual(result, {"checked": 1, "applied": 0, "pending": 1, "errors": 0})
+        self.assertFalse(any(
+            path in {
+                "rpc/sniper_live_external_sell_trade_event_record",
+                "rpc/sniper_live_position_apply_external_sell_fill",
+            }
+            for path, _ in calls
+        ))
+
     async def test_does_not_accept_a_feed_amount_that_differs_from_chain_fill(self):
         from sniper_live_lifecycle import reconcile_external_failed_sell_fills
 
