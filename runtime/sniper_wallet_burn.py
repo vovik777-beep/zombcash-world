@@ -174,18 +174,18 @@ async def _verified_rent_receipt(signature: str, owner: str, plan: list[dict], q
 
 async def _build_signed_burn(
     public_key: str,
-    secret: str,
+    secret: str | None,
     mint: str,
     position_quantity: Decimal,
     reclaim_rent: bool = False,
 ) -> tuple[bytes, str, int, int, int, dict, list[dict]]:
     try:
-        keypair = Keypair.from_base58_string(secret)
+        keypair = Keypair.from_base58_string(secret) if secret is not None else None
         owner = Pubkey.from_string(public_key)
         mint_key = Pubkey.from_string(mint)
     except Exception as exc:
         raise BurnError("managed_wallet_key_or_mint_invalid") from exc
-    if str(keypair.pubkey()) != public_key:
+    if keypair is not None and str(keypair.pubkey()) != public_key:
         raise BurnError("managed_wallet_key_mismatch")
 
     try:
@@ -242,14 +242,10 @@ async def _build_signed_burn(
     if not isinstance(blockhash_text, str):
         raise BurnError("latest_blockhash_unavailable")
     blockhash = Hash.from_string(blockhash_text)
-    transaction = Transaction.new_signed_with_payer(instructions, owner, [keypair], blockhash)
+    transaction = Transaction.new_unsigned(Message.new_with_blockhash(instructions, owner, blockhash))
     raw = bytes(transaction)
     if len(raw) > 1232:
         raise BurnError("burn_transaction_too_large")
-
-    signature = str(transaction.signatures[0]) if transaction.signatures else ""
-    if not SIGNATURE_RE.fullmatch(signature):
-        raise BurnError("burn_signature_invalid")
 
     fee_result = await _rpc("getFeeForMessage", [
         base64.b64encode(bytes(transaction.message)).decode("ascii"),
@@ -265,13 +261,20 @@ async def _build_signed_burn(
 
     simulation = await _rpc("simulateTransaction", [
         base64.b64encode(raw).decode("ascii"),
-        {"encoding": "base64", "sigVerify": True, "commitment": "confirmed"},
+        {"encoding": "base64", "sigVerify": False, "commitment": "confirmed"},
     ])
     sim_value = simulation.get("value") if isinstance(simulation, dict) else None
     if not isinstance(sim_value, dict) or sim_value.get("err") is not None:
         raise BurnError("burn_and_close_simulation_failed" if reclaim_rent else "burn_simulation_failed")
 
     quote = _rent_quote(public_key, mint, program_id, decimals, plan, fee_lamports) if reclaim_rent else {}
+    signature = ""
+    if keypair is not None:
+        transaction.sign([keypair], blockhash)
+        raw = bytes(transaction)
+        signature = str(transaction.signatures[0]) if transaction.signatures else ""
+        if not SIGNATURE_RE.fullmatch(signature):
+            raise BurnError("burn_signature_invalid")
     return raw, signature, amount_raw, decimals, fee_lamports, quote, plan
 
 
@@ -465,9 +468,48 @@ async def reconcile_burn_status(telegram_id: int, supabase_request) -> list[dict
     return refreshed
 
 
+async def _external_burn_target(telegram_id, body, supabase_request, wallet, *, proof=None):
+    """No inferred positions; exact audited account and latest successful chain signature."""
+    mint = str(body.get("mint") or "")
+    if not PUBKEY_RE.fullmatch(mint) or mint in {"So11111111111111111111111111111111111111112", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"}:
+        raise BurnError("external_burn_mint_invalid")
+    if proof is None:
+        rows = await supabase_request("POST", "rpc/sniper_wallet_asset_origins", payload={
+            "p_telegram_id": int(telegram_id), "p_wallet_id": wallet["walletId"], "p_mints": [mint]})
+        proof = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+    if (not isinstance(proof, dict) or proof.get("mint") != mint
+            or proof.get("origin") != "external_transfer" or proof.get("burnPending") is not False):
+        raise BurnError("external_burn_provenance_unavailable")
+    try:
+        expected = int(proof["evidenceRaw"])
+        decimals = int(proof["evidenceDecimals"])
+        account = str(proof["evidenceAccount"])
+        head = str(proof["evidenceHead"])
+        if not 0 < expected <= 2**64-1 or not 0 <= decimals <= 18 or not PUBKEY_RE.fullmatch(account) or not SIGNATURE_RE.fullmatch(head):
+            raise ValueError("invalid proof")
+        snapshot = await _rpc("getTokenAccountsByOwner", [str(wallet["publicKey"]), {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        accounts, raw, chain_decimals, _program = _token_accounts_result(snapshot, str(wallet["publicKey"]), mint)
+        if raw != expected or chain_decimals != decimals or len(accounts) != 1 or str(accounts[0]["address"]) != account:
+            raise BurnError("external_burn_evidence_changed")
+        history = await _rpc("getSignaturesForAddress", [account, {"limit": 10, "commitment": "confirmed"}])
+        if not isinstance(history, list) or not all(isinstance(row, dict) and "err" in row for row in history):
+            raise BurnError("external_burn_evidence_changed")
+        latest = next((row.get("signature") for row in history if row["err"] is None), None)
+        if latest != head:
+            raise BurnError("external_burn_evidence_changed")
+    except BurnError:
+        raise
+    except Exception as exc:
+        raise BurnError("external_burn_evidence_unavailable") from exc
+    return {"mint": mint, "quantity": str(Decimal(expected).scaleb(-decimals)), "_proof": proof}
+
+
 async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
-    if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN PARKED TOKEN - VALUE MAY REMAIN"}:
+    if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN PARKED TOKEN - VALUE MAY REMAIN","BURN EXTERNAL TOKEN"}:
         raise BurnError("explicit_parked_burn_confirmation_required")
+    external = body.get("confirmation") == "BURN EXTERNAL TOKEN"
+    if external and (body.get("assetOrigin") != "external_transfer" or body.get("positionId") or body.get("allowUnverifiedRoute") or body.get("reclaimRent") is not True):
+        raise BurnError("explicit_external_burn_confirmation_required")
     allow_unknown = body.get("confirmation") == "BURN PARKED TOKEN - VALUE MAY REMAIN" and body.get("allowUnverifiedRoute") is True
     reclaim_rent = body.get("reclaimRent") is True
     if (allow_unknown or reclaim_rent) and (body.get("expectedQuantity") is None or body.get("expectedFeeLamports") is None):
@@ -476,7 +518,7 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
         raise BurnError("explicit_burn_refund_quote_required")
     try:
         request_id = str(uuid.UUID(str(body.get("requestId") or "")))
-        position_id = str(uuid.UUID(str(body.get("positionId") or "")))
+        position_id = "" if external else str(uuid.UUID(str(body.get("positionId") or "")))
     except Exception as exc:
         raise BurnError("parked_burn_request_or_position_id_invalid") from exc
 
@@ -489,22 +531,26 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
             or not wallet.get("walletId")):
         raise BurnError("active_managed_wallet_required")
 
-    positions = await supabase_request(
-        "POST", "rpc/sniper_live_parked_positions",
-        payload={"p_telegram_id": int(telegram_id)},
-    )
-    if not isinstance(positions, list):
-        raise BurnError("parked_position_state_unavailable")
-    position = next((
-        item for item in positions
-        if isinstance(item, dict)
-        and str(item.get("position_id") or "") == position_id
-        and int(item.get("telegram_id") or 0) == int(telegram_id)
-        and str(item.get("wallet_id") or "") == str(wallet["walletId"])
-        and str(item.get("position_status") or "") == "parked"
-    ), None)
-    if not position:
-        raise BurnError("current_parked_position_not_found")
+    if external:
+        positions = []
+        position = await _external_burn_target(telegram_id, body, supabase_request, wallet)
+    else:
+        positions = await supabase_request(
+            "POST", "rpc/sniper_live_parked_positions",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(positions, list):
+            raise BurnError("parked_position_state_unavailable")
+        position = next((
+            item for item in positions
+            if isinstance(item, dict)
+            and str(item.get("position_id") or "") == position_id
+            and int(item.get("telegram_id") or 0) == int(telegram_id)
+            and str(item.get("wallet_id") or "") == str(wallet["walletId"])
+            and str(item.get("position_status") or "") == "parked"
+        ), None)
+        if not position:
+            raise BurnError("current_parked_position_not_found")
 
     mint = str(position.get("mint") or "")
     if body.get("mint") is not None and str(body.get("mint")) != mint:
@@ -571,13 +617,17 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
         raise BurnError("burn_fee_changed_repeat_preview")
     if reclaim_rent and body["expectedRentQuote"] != rent_quote["rentQuoteId"]:
         raise BurnError("burn_refund_changed_repeat_preview")
+    if external:
+        await _external_burn_target(telegram_id, body, supabase_request, wallet, proof=position["_proof"])
+        if len(plan) != 1 or plan[0]["address"] != position["_proof"]["evidenceAccount"] or not plan[0]["close"] or rent_quote.get("netRentLamports", 0) <= 0:
+            raise BurnError("external_burn_no_safe_rent_reclaim")
     claim = await supabase_request(
-        "POST", "rpc/sniper_wallet_burn_claim",
+        "POST", "rpc/sniper_wallet_external_burn_claim" if external else "rpc/sniper_wallet_burn_claim",
         payload={
             "p_request_id": request_id,
             "p_telegram_id": int(telegram_id),
             "p_wallet_id": wallet["walletId"],
-            "p_position_id": position_id,
+            **({"p_evidence_head": position["_proof"]["evidenceHead"]} if external else {"p_position_id": position_id}),
             "p_mint": mint,
             "p_amount_raw": str(amount_raw),
             "p_decimals": decimals,
@@ -659,7 +709,7 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
                     )
                     if (not isinstance(finalized, dict) or finalized.get("status") != "confirmed"
                             or str(finalized.get("request_id")) != request_id
-                            or str(finalized.get("position_id")) != position_id
+                            or str(finalized.get("position_id") or "") != position_id
                             or finalized.get("signature") != signature):
                         # A chain confirmation is not proof of successful ledger finalization.
                         return {"ok": False, "status": "confirmed_pending_reconciliation",
@@ -690,8 +740,11 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
     """Read-only readiness check. Never claims a burn row or broadcasts a transaction."""
     if not isinstance(body, dict):
         raise BurnError("parked_burn_preflight_request_invalid")
+    external = body.get("assetOrigin") == "external_transfer"
+    if external and (body.get("positionId") or body.get("allowUnverifiedRoute") or body.get("reclaimRent") is not True):
+        raise BurnError("external_burn_preflight_invalid")
     try:
-        position_id = str(uuid.UUID(str(body.get("positionId") or "")))
+        position_id = "" if external else str(uuid.UUID(str(body.get("positionId") or "")))
     except Exception as exc:
         raise BurnError("parked_burn_preflight_position_id_invalid") from exc
 
@@ -700,16 +753,20 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
             or wallet.get("custodyMode") != "managed" or not wallet.get("publicKey") or not wallet.get("walletId")):
         raise BurnError("active_managed_wallet_required")
 
-    positions = await supabase_request("POST", "rpc/sniper_live_parked_positions", payload={"p_telegram_id": int(telegram_id)})
-    if not isinstance(positions, list):
-        raise BurnError("parked_position_state_unavailable")
-    position = next((item for item in positions if isinstance(item, dict)
-        and str(item.get("position_id") or "") == position_id
-        and int(item.get("telegram_id") or 0) == int(telegram_id)
-        and str(item.get("wallet_id") or "") == str(wallet["walletId"])
-        and str(item.get("position_status") or "") == "parked"), None)
-    if not position:
-        raise BurnError("current_parked_position_not_found")
+    if external:
+        positions = []
+        position = await _external_burn_target(telegram_id, body, supabase_request, wallet)
+    else:
+        positions = await supabase_request("POST", "rpc/sniper_live_parked_positions", payload={"p_telegram_id": int(telegram_id)})
+        if not isinstance(positions, list):
+            raise BurnError("parked_position_state_unavailable")
+        position = next((item for item in positions if isinstance(item, dict)
+            and str(item.get("position_id") or "") == position_id
+            and int(item.get("telegram_id") or 0) == int(telegram_id)
+            and str(item.get("wallet_id") or "") == str(wallet["walletId"])
+            and str(item.get("position_status") or "") == "parked"), None)
+        if not position:
+            raise BurnError("current_parked_position_not_found")
     mint = str(position.get("mint") or "")
     if body.get("mint") is not None and str(body.get("mint")) != mint:
         raise BurnError("parked_burn_mint_mismatch")
@@ -758,12 +815,13 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
         else:
             raise
 
-    secret = await supabase_request("POST", "rpc/sniper_wallet_secret", payload={"p_telegram_id": int(telegram_id)})
-    if not isinstance(secret, str) or not secret:
-        raise BurnError("managed_wallet_secret_unavailable")
     _raw, _signature, amount_raw, checked_decimals, fee_lamports, rent_quote, _plan = await _build_signed_burn(
-        str(wallet["publicKey"]), secret, mint, quantity, reclaim_rent=body.get("reclaimRent") is True
+        str(wallet["publicKey"]), None, mint, quantity, reclaim_rent=body.get("reclaimRent") is True
     )
+    if external:
+        await _external_burn_target(telegram_id, body, supabase_request, wallet, proof=position["_proof"])
+        if len(_plan) != 1 or _plan[0]["address"] != position["_proof"]["evidenceAccount"] or not _plan[0]["close"] or rent_quote.get("netRentLamports", 0) <= 0:
+            raise BurnError("external_burn_no_safe_rent_reclaim")
     if amount_raw != ledger_raw or checked_decimals != decimals:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
     return {**rent_quote, "ok": True, "status": "burn_ready", "mint": mint,
@@ -772,3 +830,4 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
             "onChainAmount": _token_amount(chain_raw, decimals),
             "decimals": decimals, "tokenProgram": program_id,
             "feeLamports": fee_lamports, "simulated": True, "broadcasted": False}
+
