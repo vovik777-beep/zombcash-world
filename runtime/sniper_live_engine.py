@@ -2996,7 +2996,8 @@ async def _expire_verified_stale_unknown_sells_for_mint(
         key=lambda item: _parse_datetime(item.get("created_at"))
         or datetime.min.replace(tzinfo=timezone.utc)
     )
-    for item in candidates:        order_id = str(item["order_id"])
+    for item in candidates:
+        order_id = str(item["order_id"])
         created_at = _parse_datetime(item.get("created_at"))
         if created_at is None:
             continue
