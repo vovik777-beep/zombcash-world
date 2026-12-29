@@ -5140,6 +5140,24 @@ async def sniper_wallet_balance(request):
             raise RuntimeError("active_wallet_id_unavailable")
         parked_positions = [row for row in parked_positions if isinstance(row, dict)
                             and str(row.get("wallet_id")) == str(wallet["walletId"])]
+        # Classify only the positive mints already present in this confirmed
+        # snapshot. No writes, market scans, or per-mint RPC fan-out.
+        try:
+            origins = await asyncio.wait_for(_supabase_request(
+                "POST", "rpc/sniper_wallet_asset_origins",
+                payload={"p_telegram_id": int(telegram_id), "p_wallet_id": str(wallet["walletId"]),
+                         "p_mints": [item["mint"] for item in tokens]}), timeout=4) if tokens else []
+            if not isinstance(origins, list):
+                raise RuntimeError("asset_origin_response_invalid")
+            by_origin = {row["mint"]: row for row in origins if isinstance(row, dict)
+                         and row.get("origin") in {"active_position", "wrapped_sol", "mixed",
+                                                   "sale_receipt", "closed_position_residual", "unverified"}}
+            for item in tokens:
+                if item["mint"] in by_origin:
+                    item["provenance"] = by_origin[item["mint"]]
+        except Exception as exc:
+            # Missing provenance is display-only, never an actionable receipt.
+            log.warning("Wallet asset provenance unavailable (%s)", type(exc).__name__)
         burn_receipts = []
         if burn_request_ids:
             try:
