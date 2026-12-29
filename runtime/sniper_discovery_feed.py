@@ -1136,10 +1136,11 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
                 raise
             except Exception as exc:
                 log.warning("[Discovery] bounded DEX watch admission unavailable (%s)", type(exc).__name__)
-        # New Discovery writes wake this worker immediately. When no wake arrives,
-        # keep the same average polling rate, backing off to 15s while saturated.
+        # Preserve the existing 5s minimum between DB polls; new Discovery
+        # writes wake the second half of the wait, while saturation backs off to 15s.
+        await asyncio.sleep(5.0)
         try:
-            await asyncio.wait_for(wake.wait(), timeout=wait_seconds)
+            await asyncio.wait_for(wake.wait(), timeout=max(0.01, wait_seconds - 5.0))
         except asyncio.TimeoutError:
             pass
         wake.clear()
