@@ -25,8 +25,8 @@ class SupabaseCircuit:
 
     def require_initial_probe(self):
         """After restart verify one DB round-trip before running any workload."""
-        self.startup_probe_required = True
         if self.fail("startup_health_check", self.generation):
+            self.startup_probe_required = True
             self.due = self.clock()
 
     def available(self):
