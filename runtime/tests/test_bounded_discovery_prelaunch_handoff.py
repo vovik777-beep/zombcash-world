@@ -74,6 +74,10 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
                 return [slow,fast]
             if path == "rpc/sniper_pre_launch_vertical_reversal_guard":
                 return [{"action":"allow","reason":"clear"}]
+            if path == "rpc/sniper_pre_launch_entry_price_gate":
+                return [{"action":"allow","reason":"curve_low_entry_ready",
+                          "low_price_sol":0.001,"last_price_sol":0.00102,
+                          "premium_pct":2.0,"last_event_at":"2026-12-29T11:00:00Z"}]
             if path == "rpc/sniper_pre_launch_claim_complete":
                 return {"ok":True}
             raise AssertionError(path)
@@ -105,6 +109,7 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
         exhausted = self.target(MINTS[1],2)
         done = asyncio.Event()
         completed = []
+        released = []
         async def rpc(method,path,payload=None):
             if path == "rpc/sniper_pre_launch_ready_targets":
                 return [unsafe,exhausted]
@@ -113,7 +118,10 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
                 return [{"action":"defer_buy","reason":"vertical"}]
             if path == "rpc/sniper_pre_launch_claim_complete":
                 completed.append(payload["p_create_id"])
-                if len(completed)==2: done.set()
+                return {"ok":True}
+            if path == "rpc/sniper_pre_launch_claim_release":
+                released.append(payload["p_create_id"])
+                done.set()
                 return {"ok":True}
             raise AssertionError(path)
         settings=AsyncMock(return_value={"pre_launch_entry":{"enabled":True}})
@@ -127,7 +135,8 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await asyncio.wait_for(done.wait(),timeout=1)
                 submit.assert_not_awaited()
-                self.assertCountEqual(completed,[1,2])
+                self.assertCountEqual(completed,[1])
+                self.assertCountEqual(released,[2])
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):

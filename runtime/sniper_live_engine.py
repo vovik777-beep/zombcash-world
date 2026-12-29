@@ -1193,19 +1193,77 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     state["preLaunchVerticalGuardDeferred"] = int(
                         state.get("preLaunchVerticalGuardDeferred", 0)
                     ) + 1
-                    await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_claim_complete",
-                        payload={
-                            "p_create_id": int(target.get("create_id")),
-                            "p_telegram_id": int(target.get("telegram_id")),
-                            "p_order_id": None,
-                        },
+                    claim_rpc = (
+                        "rpc/sniper_pre_launch_claim_release"
+                        if vertical_action == "defer_buy"
+                        else "rpc/sniper_pre_launch_claim_complete"
                     )
+                    claim_payload = {
+                        "p_create_id": int(target.get("create_id")),
+                        "p_telegram_id": int(target.get("telegram_id")),
+                    }
+                    if claim_rpc.endswith("claim_complete"):
+                        claim_payload["p_order_id"] = None
+                    await supabase_request("POST", claim_rpc, payload=claim_payload)
                     log.info(
-                        "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s",
-                        mint[:64], vertical_reason[:96],
+                        "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s action=%s",
+                        mint[:64], vertical_reason[:96], vertical_action,
                     )
                     return None
+                # Buy close to the observed post-CREATE curve low, not after a
+                # multi-buyer momentum burst. The DB gate uses only trades already
+                # observed within the first 10s and never looks forward.
+                created_at = datetime.fromtimestamp(received_ms / 1000.0, timezone.utc).isoformat()
+                try:
+                    price_gate_rows = await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_entry_price_gate",
+                        payload={"p_mint": mint, "p_created_at": created_at},
+                    )
+                    price_gate = (
+                        price_gate_rows[0]
+                        if isinstance(price_gate_rows, list) and price_gate_rows
+                        else price_gate_rows
+                    )
+                    price_action = (
+                        str(price_gate.get("action") or "defer")
+                        if isinstance(price_gate, dict) else "defer"
+                    )
+                    price_reason = (
+                        str(price_gate.get("reason") or "price_gate_unavailable")
+                        if isinstance(price_gate, dict) else "price_gate_unavailable"
+                    )
+                except Exception as price_gate_exc:
+                    price_action, price_reason = "defer", type(price_gate_exc).__name__
+                if price_action != "allow":
+                    state["preLaunchCurveLowDeferred"] = int(
+                        state.get("preLaunchCurveLowDeferred", 0)
+                    ) + 1
+                    try:
+                        await supabase_request(
+                            "POST", "rpc/sniper_pre_launch_claim_release",
+                            payload={
+                                "p_create_id": int(target.get("create_id")),
+                                "p_telegram_id": int(target.get("telegram_id")),
+                            },
+                        )
+                    except Exception as release_exc:
+                        log.warning(
+                            "[Sniper][PreLaunch] deferred CREATE claim release failed mint=%s reason=%s",
+                            mint[:64], type(release_exc).__name__,
+                        )
+                    log.info(
+                        "[Sniper][PreLaunch] BUY waiting for curve-low entry mint=%s reason=%s",
+                        mint[:64], price_reason[:96],
+                    )
+                    return None
+                attribution["entry_price_gate"] = {
+                    "method": "post_create_local_low",
+                    "max_premium_pct": 4.0,
+                    "low_price_sol": price_gate.get("low_price_sol"),
+                    "observed_price_sol": price_gate.get("last_price_sol"),
+                    "premium_pct": price_gate.get("premium_pct"),
+                    "observed_at": price_gate.get("last_event_at"),
+                }
                 if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(
                         state.get("preLaunchEntryStaleDrops", 0)
@@ -2721,10 +2779,16 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
     if not all(math.isfinite(x) for x in (net_pct, take_profit, stop_loss, peak, trailing)):
         return None
     route = str(row.get("execution_route") or "")
-    # A separately armed experiment may use existing durable partial-fill stages
-    # for Jupiter, and let the final non-Jupiter runner track a strong peak.
-    # Preserve legacy behavior if the database stage state is unavailable.
-    if (experimental_runner_enabled() and staged and route in
+    attribution = row.get("source_attribution")
+    is_prelaunch = (
+        str(row.get("history_entry_strategy") or "") == "pre_launch_entry"
+        or (isinstance(attribution, dict)
+            and str(attribution.get("strategy") or "") == "pre_launch_entry")
+    )
+    # Pre-Launch gets the staged profit-protection policy by default: its
+    # historical failure mode is giving back large unrealized peaks. Other
+    # strategies remain behind the existing explicit experiment switch.
+    if ((experimental_runner_enabled() or is_prelaunch) and staged and route in
             {"jupiter", "pump", "pumpportal", "first_launch_pumpportal", "boost_listing"}
             and (route != "jupiter" or take_profit > 0)):
         hard_stop = (stop_loss if route == "jupiter" else
@@ -2940,6 +3004,26 @@ async def process_live_exit_positions(
     # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", position_snapshot_rpc, payload={})
+    if isinstance(rows, list) and rows:
+        try:
+            strategy_rows = await supabase_request(
+                "POST", "rpc/sniper_live_position_entry_strategies", payload={},
+            )
+            strategies = {
+                str(item.get("position_id")): str(item.get("entry_strategy") or "")
+                for item in strategy_rows
+                if isinstance(item, dict) and item.get("position_id")
+            } if isinstance(strategy_rows, list) else {}
+            for position in rows:
+                if isinstance(position, dict) and not position.get("history_entry_strategy"):
+                    strategy = strategies.get(str(position.get("position_id") or ""))
+                    if strategy:
+                        position["history_entry_strategy"] = strategy
+        except Exception as strategy_exc:
+            log.warning(
+                "[Sniper] Position entry-strategy snapshot unavailable; using legacy exit policy (%s)",
+                type(strategy_exc).__name__,
+            )
     staged_exit_state_available = False
     exit_stages = {}
     try:
@@ -3193,6 +3277,11 @@ async def process_live_exit_positions(
                 ), None)
                 if fresh_row is None:
                     continue
+                # Preserve the strategy identity from the batch snapshot when
+                # the locked position RPC omits attribution fields.
+                if (not fresh_row.get("history_entry_strategy")
+                        and row.get("history_entry_strategy")):
+                    fresh_row["history_entry_strategy"] = row["history_entry_strategy"]
                 fresh_quantity = Decimal(str(fresh_row.get("quantity") or "0"))
                 if not fresh_quantity.is_finite() or fresh_quantity <= 0:
                     continue
