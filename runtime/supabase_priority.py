@@ -66,10 +66,14 @@ class PriorityRequestGate:
             if self._active <= 0:
                 raise RuntimeError("priority gate released without acquire")
             if priority is None:
-                # Backwards-compatible default for callers that acquired at the
-                # default background priority. Production callers pass explicitly.
-                ranks = [rank for rank, count in self._active_by_priority.items() if count]
-                rank = max(ranks)
+                # The request's context remains active until its HTTP call exits.
+                # Fall back to the highest numeric active rank for legacy callers.
+                contextual_rank = _PRIORITY.get(_current_priority.get(), _PRIORITY["background"])
+                if self._active_by_priority.get(contextual_rank, 0):
+                    rank = contextual_rank
+                else:
+                    ranks = [rank for rank, count in self._active_by_priority.items() if count]
+                    rank = max(ranks)
             else:
                 rank = _PRIORITY.get(priority, _PRIORITY["background"])
                 if self._active_by_priority.get(rank, 0) <= 0:
