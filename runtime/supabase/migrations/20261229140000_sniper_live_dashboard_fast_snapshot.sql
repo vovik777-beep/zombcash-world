@@ -1,4 +1,4 @@
--- Sniper tab: lightweight Live snapshot without the Stats/history payload.
+-- Sniper tab: lightweight Live snapshot without the Stats/History payload.
 -- Keep the existing full dashboard RPC unchanged for Stats, Wallet, and History tabs.
 BEGIN;
 SET LOCAL lock_timeout='2s';
@@ -67,7 +67,7 @@ SELECT pg_catalog.jsonb_build_object(
       AND p.status IN ('open', 'parked')
   
   ), '[]'::jsonb,
-  'closedStats', 
+  'closedStats', (
     SELECT pg_catalog.jsonb_build_object(
       'closedCount', count(*),
       'valuedCount', count(*) FILTER (
@@ -181,18 +181,14 @@ SELECT pg_catalog.jsonb_build_object(
     JOIN wallet w ON w.id = p.wallet_id    WHERE p.telegram_id = p_telegram_id
       AND p.status = 'closed'
       AND p.opened_at >= pg_catalog.now() - interval '30 days'
-  ,
+  ),
   'orders', coalesce((
     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-      'id', q.id,
-      'mint', q.mint,
+      'id', q.id, 'mint', q.mint,
       'tokenSymbol', coalesce(q.token_symbol, ''),
       'tokenName', coalesce(q.token_name, q.token_symbol),
-      'side', q.side,
-      'amount', q.amount,
-      'amountUnit', q.amount_unit,
-      'status', q.status,
-      'signature', q.signature,
+      'side', q.side, 'amount', q.amount, 'amountUnit', q.amount_unit,
+      'status', q.status, 'signature', q.signature,
       'entryStrategy', CASE
         WHEN q.source_attribution ->> 'execution_route' = 'jupiter' THEN 'dex'
         WHEN q.source_attribution ->> 'execution_route' = 'pump' THEN 'pump'
