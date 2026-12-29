@@ -595,7 +595,7 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
         session = Session()
         with patch("sniper_discovery_feed._json", read_json), patch("sniper_discovery_feed.time.monotonic", return_value=0):
             asyncio.run(_load_dexscreener_trending_5m(session, bucket, stats, {}))
-        self.assertEqual(session.requested_urls[0], "https://dexscreener.com/?rankBy=trendingScoreM5&order=desc")
+        self.assertEqual(session.requested_urls[0], "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc")
         self.assertEqual(stats["dexscreener_trending_5m"], 1)
         self.assertEqual(len(calls), 1)
         self.assertIn(pair, calls[0])
