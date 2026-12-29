@@ -26,6 +26,7 @@ signal_rows AS (
     f.mint,s.telegram_id,f.event_at,f.received_at,f.price_sol,f.trader,
     f.creator,f.is_mayhem,f.creator_buy_sol,f.registered_launch_source,
     s.max_open_positions,
+    sniper.first_buy_only_active() AS first_buy_only_active,
     (f.event_at BETWEEN pg_catalog.clock_timestamp()-interval '10 seconds'
                     AND pg_catalog.clock_timestamp()+interval '5 seconds') AS event_fresh,
     (f.received_at BETWEEN pg_catalog.clock_timestamp()-interval '20 seconds'
@@ -144,6 +145,7 @@ flags AS (
 evaluated AS (
   SELECT f.*,
     CASE
+      WHEN NOT f.first_buy_only_active THEN 'first_buy_only_inactive'
       WHEN NOT f.source_branch_enabled THEN 'source_branch_disabled'
       WHEN NOT f.event_fresh THEN 'event_stale'
       WHEN NOT f.received_fresh THEN 'signal_received_stale'
@@ -181,6 +183,7 @@ SELECT jsonb_build_object(
     ) failures
   ),'{}'::jsonb),
   'condition_counts',jsonb_build_object(
+    'first_buy_only_active',count(*) FILTER (WHERE first_buy_only_active),
     'event_fresh',count(*) FILTER (WHERE event_fresh),
     'received_fresh',count(*) FILTER (WHERE received_fresh),
     'non_mayhem',count(*) FILTER (WHERE non_mayhem),
