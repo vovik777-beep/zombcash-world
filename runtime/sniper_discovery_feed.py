@@ -894,6 +894,23 @@ def _rank_dex_discovery_watch_targets(rows, now=None):
     )
 
 
+def _rotate_dex_watch_targets(rows, feed_state):
+    """Round-robin the bounded shortlist so repeatedly fresh top rows cannot starve deferred mints."""
+    ranked = list(rows or [])
+    if not ranked or not isinstance(feed_state, dict):
+        return ranked
+    cursor_mint = str(feed_state.get("_dexDiscoveryWatchCursorMint") or "")
+    cursor_index = next(
+        (index for index, row in enumerate(ranked)
+         if isinstance(row, dict) and str(row.get("mint") or "") == cursor_mint),
+        None,
+    )
+    if cursor_index is None:
+        return ranked
+    start = (cursor_index + 1) % len(ranked)
+    return ranked[start:] + ranked[:start]
+
+
 def _bounded_dex_watch_poll_delay(capture_policy, *, now_mono=None, now_ms=None):
     """Back off the watch-target RPC while its existing bounded admission is saturated."""
     now_mono = time.monotonic() if now_mono is None else float(now_mono)
@@ -1107,10 +1124,21 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
                     queued = 0
                     if isinstance(value, list):
                         ranked = _rank_dex_discovery_watch_targets(value)
+                        rotated = _rotate_dex_watch_targets(ranked, feed_state)
+                        shortlist = rotated[:DEX_DISCOVERY_WATCH_SHORTLIST]
+                        previously_subscribed = set(_DISCOVERY_SUBSCRIPTION_UNTIL)
                         queued = _queue_discovery_subscriptions(
-                            ranked[:DEX_DISCOVERY_WATCH_SHORTLIST], dex_mint_queues, feed_state,
+                            shortlist, dex_mint_queues, feed_state,
                             shard_count, capture_policy=capture_policy,
                         )
+                        newly_subscribed = [
+                            str(row.get("mint") or "") for row in shortlist
+                            if isinstance(row, dict)
+                            and str(row.get("mint") or "") not in previously_subscribed
+                            and _DISCOVERY_SUBSCRIPTION_UNTIL.get(str(row.get("mint") or ""), 0) > time.monotonic()
+                        ]
+                        if newly_subscribed:
+                            feed_state["_dexDiscoveryWatchCursorMint"] = newly_subscribed[-1]
                         feed_state["dexDiscoveryWatchQueued"] = queued
                         feed_state["discoverySubscriptionsQueued"] = queued
                         feed_state["dexDiscoveryWatchTargets"] = len(value)
