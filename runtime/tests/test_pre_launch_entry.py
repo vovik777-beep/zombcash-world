@@ -8,6 +8,8 @@ from pre_launch_entry import (
     build_source_attribution,
     build_live_candidate_attribution,
     pre_launch_claim_retry_once,
+    pre_launch_verified_proofs_get,
+    pre_launch_verified_proofs_put,
     parse_pre_launch_create,
     pre_launch_enabled,
     technical_execution_ready,
@@ -90,6 +92,46 @@ class PreLaunchEntryTests(unittest.TestCase):
         )
         self.assertEqual(attr["source_keys"], ["pre_launch:pumpdata"])
         self.assertEqual(attr["source_status"], "attributed")
+
+    def test_verified_chain_proofs_are_reused_only_for_same_create_and_within_ttl(self):
+        state = {}
+        self.assertTrue(pre_launch_verified_proofs_put(
+            state, mint="Mint111", signature="sig-create", creator="Creator111",
+            exclude_mayhem=True, mayhem_status=False, creator_is_top20_holder=True,
+            checked_at=100.0,
+        ))
+        proof = pre_launch_verified_proofs_get(
+            state, mint="Mint111", signature="sig-create", creator="Creator111",
+            exclude_mayhem=True, now_monotonic=109.9,
+        )
+        self.assertIsNotNone(proof)
+        self.assertFalse(proof["mayhem_status"])
+        self.assertTrue(proof["creator_is_top20_holder"])
+        self.assertIsNone(pre_launch_verified_proofs_get(
+            state, mint="Mint111", signature="different-create", creator="Creator111",
+            exclude_mayhem=True, now_monotonic=105.0,
+        ))
+        self.assertIsNone(pre_launch_verified_proofs_get(
+            state, mint="Mint111", signature="sig-create", creator="Creator111",
+            exclude_mayhem=True, now_monotonic=110.1,
+        ))
+
+    def test_unverified_or_rejected_chain_proofs_are_never_cached(self):
+        state = {}
+        self.assertFalse(pre_launch_verified_proofs_put(
+            state, mint="Mint111", signature="sig-create", creator="Creator111",
+            exclude_mayhem=True, mayhem_status=None, creator_is_top20_holder=True,
+            checked_at=100.0,
+        ))
+        self.assertFalse(pre_launch_verified_proofs_put(
+            state, mint="Mint111", signature="sig-create", creator="Creator111",
+            exclude_mayhem=True, mayhem_status=False, creator_is_top20_holder=False,
+            checked_at=100.0,
+        ))
+        self.assertIsNone(pre_launch_verified_proofs_get(
+            state, mint="Mint111", signature="sig-create", creator="Creator111",
+            exclude_mayhem=True, now_monotonic=101.0,
+        ))
 
     def test_preflight_retry_budget_allows_one_retry_only_while_fresh(self):
         now_ms = 1_798_500_000_000
