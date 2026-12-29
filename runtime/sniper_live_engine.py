@@ -1130,6 +1130,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                  *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
     from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
+    from supabase_priority import priority_context
 
     while True:
         try:
@@ -1489,17 +1490,18 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
                             }
                             try:
-                                result = await submit_live_order(
-                                    telegram_id=telegram_id,
-                                    client_order_id=client_order_id,
-                                    mint=mint,
-                                    side="buy",
-                                    amount=amount,
-                                    supabase_request=supabase_request,
-                                    pool="pump",
-                                    source_attribution=attribution,
-                                    pre_launch_entry=True,
-                                )
+                                async with priority_context("buy"):
+                                    result = await submit_live_order(
+                                        telegram_id=telegram_id,
+                                        client_order_id=client_order_id,
+                                        mint=mint,
+                                        side="buy",
+                                        amount=amount,
+                                        supabase_request=supabase_request,
+                                        pool="pump",
+                                        source_attribution=attribution,
+                                        pre_launch_entry=True,
+                                    )
                             except asyncio.CancelledError:
                                 raise
                             except Exception as first_handoff_error:
@@ -1516,17 +1518,18 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                         "retrying same idempotency key mint=%s error=%s",
                                         mint[:64], handoff_first_error_type,
                                     )
-                                    result = await submit_live_order(
-                                        telegram_id=telegram_id,
-                                        client_order_id=client_order_id,
-                                        mint=mint,
-                                        side="buy",
-                                        amount=amount,
-                                        supabase_request=supabase_request,
-                                        pool="pump",
-                                        source_attribution=attribution,
-                                        pre_launch_entry=True,
-                                    )
+                                    async with priority_context("buy"):
+                                        result = await submit_live_order(
+                                            telegram_id=telegram_id,
+                                            client_order_id=client_order_id,
+                                            mint=mint,
+                                            side="buy",
+                                            amount=amount,
+                                            supabase_request=supabase_request,
+                                            pool="pump",
+                                            source_attribution=attribution,
+                                            pre_launch_entry=True,
+                                        )
                                 else:
                                     raise
                             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
