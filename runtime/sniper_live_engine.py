@@ -1270,6 +1270,14 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         action="release",
                     )
                     return None
+                attribution = {
+                    **build_live_candidate_attribution(
+                        base_attribution, mint=mint, signature=signature,
+                        creation_slot=slot, received_at_ms=received_ms,
+                    ),
+                    "bonding_curve": target.get("bonding_curve"),
+                    "creator": creator,
+                }
                 if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:
                     # Chain proofs are stable for a short, explicit TTL. A 3-second
                     # scheduling delay must not trigger duplicate RPC checks when these
