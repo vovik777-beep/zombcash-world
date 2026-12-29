@@ -425,6 +425,32 @@ class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
         _GMGN_SUBSCRIPTION_TIMES.clear()
         _OTHER_SUBSCRIPTION_TIMES.clear()
 
+    def test_dexscreener_profile_flow_is_admitted_to_bounded_tape(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {}
+            def add_dex(self, mint, source):
+                self.dex[mint] = (0, source)
+                return True
+
+        mint = self._mint(42)
+        capture = Capture()
+        queue = asyncio.Queue(maxsize=8)
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        row = {
+            "mint": mint,
+            "source_key": "dexscreener_profiles_flow",
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "buys_m5": 3,
+            "sells_m5": 1,
+        }
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0), \
+             patch("sniper_discovery_feed.time.time", return_value=1000.0):
+            queued = _queue_discovery_subscriptions([row], [queue], state, 1, capture_policy=capture)
+        self.assertEqual(queued, 1)
+        self.assertEqual(queue.qsize(), 1)
+        self.assertEqual(capture.dex[mint][1], "dexscreener_profiles_flow")
+
     def _mint(self, index):
         alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
         return "111111111111111111111111111111" + alphabet[index // 58] + alphabet[index % 58]
