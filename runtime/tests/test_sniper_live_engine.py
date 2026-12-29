@@ -2032,26 +2032,40 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["triggered"], 0)
         self.assertEqual(calls, [])
 
-    async def test_exit_worker_uses_tighter_trail_after_sixty_percent_peak(self):
+    async def test_exit_worker_revalidates_final_runner_after_sixty_percent_peak(self):
         calls = []
+        position_id = "11111111-1111-4111-8111-111111111111"
+        row = {
+            "position_id": position_id, "telegram_id": 7, "mint": MINT,
+            "quantity": "1000", "net_pnl_pct": "51", "take_profit_pct": "12",
+            "stop_loss_pct": "15", "peak_net_pnl_pct": "65", "trailing_distance_pct": "6",
+            "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
+            "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
+            "last_exit_order_id": None,
+        }
+
         async def request(method, path, payload=None):
-            if path in {"rpc/sniper_live_auto_park_repeated_6024", "rpc/sniper_live_sell_blocked_mints"}:
-                return []
-            return [{
-                "position_id": "11111111-1111-4111-8111-111111111111",
-                "telegram_id": 7, "mint": MINT, "quantity": "1000",
-                "net_pnl_pct": "58", "take_profit_pct": "12", "stop_loss_pct": "15",
-                "peak_net_pnl_pct": "65", "trailing_distance_pct": "6",
-                "idle_exit_seconds": 3600, "last_mark_at": NOW.isoformat(),
-                "last_movement_at": (NOW - timedelta(minutes=1)).isoformat(),
-                "last_exit_order_id": None,
-            }]
+            if path == "rpc/sniper_live_open_positions_v3":
+                return [row]
+            if path == "rpc/sniper_live_position_exit_stages":
+                return [{"position_id": position_id, "exit_stage": 2}]
+            return []
+
         async def submit_order(**kwargs):
             calls.append(kwargs)
             return {"status": "confirmed"}
+
+        # A minor pullback from 65 to 58 stays inside the existing 13-point
+        # runner trail; a fall to 51 crosses that trail and must close the runner.
+        row["net_pnl_pct"] = "58"
+        result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
+        self.assertEqual(result["triggered"], 0)
+        self.assertEqual(calls, [])
+        row["net_pnl_pct"] = "51"
         result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
         self.assertEqual(result["triggered"], 1)
         self.assertEqual(calls[0]["amount"], 1000.0)
+        self.assertEqual(calls[0]["exit_reason"], "trailing_profit_exit")
 
     async def test_trailing_activation_does_not_disable_stagnation_exit(self):
         calls = []
