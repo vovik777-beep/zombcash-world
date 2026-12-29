@@ -4,6 +4,7 @@ import collections
 import pathlib
 import types
 import unittest
+from datetime import datetime, timezone
 
 from sniper_signal_capture import SignalCapturePolicy
 
@@ -29,11 +30,16 @@ class DexWatchRotation(unittest.TestCase):
         self.capture = SignalCapturePolicy(self.state, lambda *a: True, now_ms=lambda: self.now * 1000)
         self.enqueued = []
         self.namespace = load_functions("sniper_discovery_feed.py", {
-            "_queue_discovery_subscriptions", "DEX_DISCOVERY_REWATCH_SECONDS",
+            "_queue_discovery_subscriptions", "_rank_dex_discovery_watch_targets",
+            "_dex_discovery_watch_priority", "_num", "DEX_DISCOVERY_REWATCH_SECONDS",
             "DISCOVERY_SUBSCRIPTION_TTL_SECONDS", "DISCOVERY_SUBSCRIPTION_BATCH",
             "DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS",
         }, {
             "time": types.SimpleNamespace(monotonic=lambda: self.now, time=lambda: self.now),
+            "datetime": datetime,
+            "timezone": timezone,
+            "DEX_MAX_ACTIVE_MINTS": 12,
+            "DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS": 120,
             "_DISCOVERY_SUBSCRIPTION_UNTIL": {},
             "_OTHER_SUBSCRIPTION_TIMES": collections.deque(),
             "_GMGN_SUBSCRIPTION_TIMES": collections.deque(),
@@ -64,15 +70,12 @@ class DexWatchRotation(unittest.TestCase):
         self.assertEqual(self.sweep(), 1)
         self.assertTrue(self.capture.raw_wanted(mint))
 
-    def test_rate_limit_never_exceeds_ten_in_120_seconds(self):
-        self.assertEqual(self.sweep(), 4)
-        self.now += 20
-        self.assertEqual(self.sweep(), 4)
-        self.now += 20
-        self.assertEqual(self.sweep(), 2)
-        self.now += 20
+    def test_rate_limit_never_exceeds_twenty_in_120_seconds(self):
+        for _ in range(5):
+            self.assertEqual(self.sweep(), 4)
+            self.now += 10
         self.assertEqual(self.sweep(), 0)
-        self.assertEqual(len(self.enqueued), 10)
+        self.assertEqual(len(self.enqueued), 20)
         self.state["dexLiveCaptureEnabled"] = False
         self.now += 120
         self.assertEqual(self.sweep(), 0)
