@@ -22,7 +22,7 @@ from sniper_execution import live_buy_enabled, live_execution_enabled, live_exec
 from pre_launch_entry import PreLaunchCreate, build_source_attribution
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
-from sniper_signal_capture import SignalCapturePolicy
+from sniper_signal_capture import SignalCapturePolicy, wake_exit_for_persisted_sells
 
 
 PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 32
@@ -977,6 +977,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     queue.task_done()
                 now_ms = int(time.time() * 1000)
                 if kind == "trade":
+                    wake_exit_for_persisted_sells(FEED_STATE, events)
                     for event, _source in pending:
                         if isinstance(event, dict) and str(event.get("side") or "").lower() == "buy":
                             _mark_first_launch_persisted(FEED_STATE, event.get("mint"), event.get("signature"), "trade")
