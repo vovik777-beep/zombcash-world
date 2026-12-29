@@ -265,6 +265,25 @@ async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
     }
 
 
+async def _defer_pre_launch_confirmation_batch(supabase_request, items: list[dict]) -> int:
+    """Back off inconclusive CREATEs without refreshing their 30-second lifetime."""
+    if not items:
+        return 0
+    result = await supabase_request(
+        "POST", "rpc/sniper_pre_launch_create_defer_batch",
+        payload={"p_items": items, "p_retry_seconds": 1.5},
+    )
+    if isinstance(result, int) and not isinstance(result, bool):
+        return max(0, result)
+    if isinstance(result, dict):
+        value = result.get("deferred_count", result.get("count", 0))
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
 async def pre_launch_confirmation_worker(supabase_request, state: dict,
                                            settings_loader=None, *, sleep=asyncio.sleep, admission=None) -> None:
     """Confirm persisted CREATE signatures concurrently; never creates or submits BUY orders.
@@ -335,12 +354,20 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 continue
 
             inconclusive_reasons = {}
+            deferred_rows = []
             for row, item in zip(rows, evidence):
                 mint_label = str(row.get("mint") or "")[:48] if isinstance(row, dict) else "unknown"
                 if isinstance(item, BaseException):
                     inconclusive += 1
                     reason = "evidence_exception_" + type(item).__name__
                     inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
+                    if isinstance(row, dict):
+                        deferred_rows.append({
+                            "mint": str(row.get("mint") or ""),
+                            "creation_signature": str(row.get("creation_signature") or ""),
+                            "creation_slot": row.get("creation_slot"),
+                            "reason": reason,
+                        })
                     log.warning(
                         "[Sniper][PreLaunch] confirmation inconclusive mint=%s reason=%s",
                         mint_label, reason,
@@ -350,11 +377,25 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     inconclusive += 1
                     reason = "evidence_result_invalid"
                     inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
+                    if isinstance(row, dict):
+                        deferred_rows.append({
+                            "mint": str(row.get("mint") or ""),
+                            "creation_signature": str(row.get("creation_signature") or ""),
+                            "creation_slot": row.get("creation_slot"),
+                            "reason": reason,
+                        })
                     continue
                 if item.get("kind") == "inconclusive":
                     inconclusive += 1
                     reason = str(item.get("reason") or "inconclusive_unspecified")
                     inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
+                    if isinstance(row, dict):
+                        deferred_rows.append({
+                            "mint": str(row.get("mint") or ""),
+                            "creation_signature": str(row.get("creation_signature") or ""),
+                            "creation_slot": row.get("creation_slot"),
+                            "reason": reason,
+                        })
                     log.info(
                         "[Sniper][PreLaunch] confirmation inconclusive mint=%s reason=%s stage_ms=%s",
                         mint_label, reason, item.get("stage_ms") or {},
@@ -385,6 +426,14 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     continue
                 if item.get("kind") != "curve_ready":
                     inconclusive += 1
+                    reason = "evidence_kind_invalid"
+                    inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
+                    deferred_rows.append({
+                        "mint": str(row.get("mint") or ""),
+                        "creation_signature": str(row.get("creation_signature") or ""),
+                        "creation_slot": row.get("creation_slot"),
+                        "reason": reason,
+                    })
                     continue
                 mayhem_mode = item.get("mayhem_mode")
                 write_started = time.monotonic()
@@ -413,6 +462,23 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     wake = state.get("_preLaunchReadyWakeEvent")
                     if isinstance(wake, asyncio.Event):
                         wake.set()
+
+            if deferred_rows:
+                try:
+                    deferred_count = await _defer_pre_launch_confirmation_batch(
+                        supabase_request, deferred_rows,
+                    )
+                    state["preLaunchConfirmDeferredLastBatch"] = deferred_count
+                except asyncio.CancelledError:
+                    raise
+                except Exception as defer_exc:
+                    state["preLaunchConfirmDeferErrors"] = int(
+                        state.get("preLaunchConfirmDeferErrors", 0)
+                    ) + 1
+                    log.warning(
+                        "[Sniper][PreLaunch] confirmation defer failed error_type=%s rows=%s",
+                        type(defer_exc).__name__, len(deferred_rows),
+                    )
 
             confirm_cycle_ms = round((time.monotonic() - confirm_cycle_started) * 1000.0, 1)
             state["preLaunchConfirmCycleLastMs"] = confirm_cycle_ms
