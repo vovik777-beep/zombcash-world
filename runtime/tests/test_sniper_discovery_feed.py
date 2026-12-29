@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT
+from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -367,3 +367,110 @@ def test_dexscreener_active_collector_obeys_source_switch():
         asyncio.run(_load_dexscreener_active(None, {}, stats, {"discoverySourceSettings": settings}))
 
     assert stats["dexscreener_active"] == "disabled"
+
+
+class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        _DISCOVERY_SUBSCRIPTION_UNTIL.clear()
+        _GMGN_SUBSCRIPTION_TIMES.clear()
+        _OTHER_SUBSCRIPTION_TIMES.clear()
+
+    def _mint(self, index):
+        alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        return "111111111111111111111111111111" + alphabet[index // 58] + alphabet[index % 58]
+
+    def test_watch_targets_rank_by_freshness_then_independent_demand_and_depth(self):
+        now = datetime.now(timezone.utc)
+        stale_high = {
+            "mint": self._mint(1), "source_key": "dexscreener_active",
+            "observed_at": (now - __import__("datetime").timedelta(seconds=150)).isoformat(),
+            "buys_m5": 100, "sells_m5": 1, "liquidity_usd": 100000, "volume_h1_usd": 500000,
+        }
+        fresh_low = {
+            "mint": self._mint(2), "source_key": "geckoterminal_new_pools",
+            "observed_at": (now - __import__("datetime").timedelta(seconds=2)).isoformat(),
+            "buys_m5": 2, "sells_m5": 1, "liquidity_usd": 2000, "volume_h1_usd": 1000,
+        }
+        fresh_high = {
+            "mint": self._mint(3), "source_key": "dexscreener_active",
+            "observed_at": (now - __import__("datetime").timedelta(seconds=2)).isoformat(),
+            "buys_m5": 30, "sells_m5": 4, "liquidity_usd": 20000, "volume_h1_usd": 90000,
+        }
+        ranked = _rank_dex_discovery_watch_targets([stale_high, fresh_low, fresh_high], now)
+        self.assertEqual([row["mint"] for row in ranked], [fresh_high["mint"], fresh_low["mint"], stale_high["mint"]])
+
+    def test_bounded_dex_reuses_idle_gmgn_budget_without_exceeding_global_cap(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {}
+            def add_dex(self, mint, source):
+                self.dex[mint] = (0, source)
+                return True
+
+        queue = asyncio.Queue(maxsize=64)
+        queues = [queue]
+        capture = Capture()
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        rows = [{"mint": self._mint(i), "source_key": "dexscreener_active"} for i in range(24)]
+        with patch("sniper_discovery_feed.time.monotonic", side_effect=[100, 105, 110, 115, 120]):
+            queued = 0
+            for _ in range(5):
+                capture.dex.clear()  # model the unchanged 45s capture window expiring between sweeps
+                queued += _queue_discovery_subscriptions(
+                    rows, queues, state, 1, capture_policy=capture,
+                )
+        self.assertEqual(queued, 20)
+        self.assertEqual(queue.qsize(), 20)
+        self.assertEqual(len(_OTHER_SUBSCRIPTION_TIMES), 20)
+        self.assertEqual(len(_GMGN_SUBSCRIPTION_TIMES), 0)
+        self.assertEqual(len(_OTHER_SUBSCRIPTION_TIMES) + len(_GMGN_SUBSCRIPTION_TIMES), 20)
+
+    def test_bounded_dex_does_not_exceed_existing_global_provider_budget(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {}
+            def add_dex(self, mint, source):
+                self.dex[mint] = (0, source)
+                return True
+
+        _GMGN_SUBSCRIPTION_TIMES.extend([90.0] * 10)
+        _OTHER_SUBSCRIPTION_TIMES.extend([90.0] * 20)
+        queue = asyncio.Queue(maxsize=64)
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        rows = [{"mint": self._mint(i), "source_key": "dexscreener_active"} for i in range(4)]
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0):
+            queued = _queue_discovery_subscriptions(
+                rows, [queue], state, 1, capture_policy=Capture(),
+            )
+        self.assertEqual(queued, 0)
+        self.assertEqual(queue.qsize(), 0)
+        self.assertEqual(len(_GMGN_SUBSCRIPTION_TIMES) + len(_OTHER_SUBSCRIPTION_TIMES), 30)
+
+    def test_active_tape_limit_defers_without_consuming_more_provider_quota(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {str(i): (200000, "dexscreener_active") for i in range(12)}
+            def add_dex(self, mint, source):
+                return False
+
+        queue = asyncio.Queue(maxsize=64)
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        rows = [{"mint": self._mint(i), "source_key": "dexscreener_active"} for i in range(4)]
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0):
+            queued = _queue_discovery_subscriptions(
+                rows, [queue], state, 1, capture_policy=Capture(),
+            )
+        self.assertEqual(queued, 0)
+        self.assertEqual(queue.qsize(), 0)
+        self.assertEqual(state["dexDiscoveryWatchDeferredActiveLimit"], 4)
+        self.assertEqual(len(_OTHER_SUBSCRIPTION_TIMES), 0)
+
+    def test_saturated_watch_rpc_uses_bounded_backoff(self):
+        _OTHER_SUBSCRIPTION_TIMES.extend([90.0] * 20)
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0):
+            self.assertEqual(_bounded_dex_watch_poll_delay(None), 15.0)
+        _OTHER_SUBSCRIPTION_TIMES.clear()
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0):
+            self.assertEqual(_bounded_dex_watch_poll_delay(None), 7.5)
+
+
