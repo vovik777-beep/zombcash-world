@@ -4,9 +4,10 @@ import time
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import sniper_live_engine as engine
+import sniper_execution as execution
 
 
 class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
@@ -92,6 +93,117 @@ class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["triggered"], 1)
         self.assertEqual(submit.await_args.kwargs["mint"], "mint1")
 
+    async def test_live_scan_keeps_running_while_other_mint_confirms(self):
+        rows = [self.row(0), self.row(1)]
+        rows[1]["net_pnl_pct"] = "0"
+        starts = []
+        release = asyncio.Event()
+        first_started = asyncio.Event()
+        second_started = asyncio.Event()
+        inflight = {}
+
+        async def submit(**kwargs):
+            starts.append(kwargs["mint"])
+            if kwargs["mint"] == "mint0":
+                first_started.set()
+                await release.wait()
+            else:
+                second_started.set()
+            return {"status": "confirmed"}
+
+        try:
+            first = await asyncio.wait_for(engine.process_live_exit_positions(
+                self.request(rows), submit_order=submit, now=self.now, inflight_sells=inflight), timeout=1)
+            self.assertEqual(first["dispatched"], 1)
+            await asyncio.wait_for(first_started.wait(), timeout=1)
+            self.assertIn((7, "mint0"), inflight)
+            rows[1]["net_pnl_pct"] = "-80"
+            second = await asyncio.wait_for(engine.process_live_exit_positions(
+                self.request(rows), submit_order=submit, now=self.now, inflight_sells=inflight), timeout=1)
+            self.assertEqual(second["dispatched"], 1)
+            await asyncio.wait_for(second_started.wait(), timeout=1)
+            self.assertEqual(starts, ["mint0", "mint1"])
+            self.assertFalse(inflight[(7, "mint0")].done())
+        finally:
+            release.set()
+            await asyncio.gather(*list(inflight.values()), return_exceptions=True)
+
+    async def test_live_lanes_defer_without_queue_and_revalidate_next_scan(self):
+        rows = [self.row(i) for i in range(4)]
+        releases = [asyncio.Event() for _ in range(4)]
+        starts = []
+        inflight = {}
+
+        async def submit(**kwargs):
+            i = int(kwargs["mint"][-1])
+            starts.append(i)
+            await releases[i].wait()
+            return {"status": "confirmed"}
+
+        try:
+            result = await engine.process_live_exit_positions(
+                self.request(rows), submit_order=submit, now=self.now, inflight_sells=inflight)
+            self.assertEqual(result["dispatched"], 3)
+            self.assertEqual(result["execution_deferred"], 1)
+            self.assertEqual(len(inflight), 3)
+            await asyncio.sleep(0)
+            self.assertCountEqual(starts, [0, 1, 2])
+            releases[0].set()
+            await inflight[(7, "mint0")]
+            await asyncio.sleep(0)
+            # Fourth mint's exit condition cleared while all lanes were occupied.
+            # It must not be sent on a stale queued decision.
+            rows[:] = rows[1:]
+            rows[-1]["net_pnl_pct"] = "0"
+            result = await engine.process_live_exit_positions(
+                self.request(rows), submit_order=submit, now=self.now, inflight_sells=inflight)
+            self.assertEqual(result["dispatched"], 0)
+            self.assertNotIn(3, starts)
+            rows[-1]["net_pnl_pct"] = "-80"
+            result = await engine.process_live_exit_positions(
+                self.request(rows), submit_order=submit, now=self.now, inflight_sells=inflight)
+            self.assertEqual(result["dispatched"], 1)
+            self.assertEqual(len(inflight), 3)
+        finally:
+            for event in releases:
+                event.set()
+            await asyncio.gather(*list(inflight.values()), return_exceptions=True)
+
+    async def test_price_exit_does_not_wait_for_unrelated_idle_momentum(self):
+        from datetime import timedelta
+        rows = [self.row(0), self.row(1)]
+        rows[1]["net_pnl_pct"] = "0"
+        rows[1]["last_movement_at"] = (self.now - timedelta(seconds=120)).isoformat()
+        rows[1]["idle_exit_seconds"] = 60
+        release = asyncio.Event()
+        momentum_started = asyncio.Event()
+        price_submitted = asyncio.Event()
+        base_rpc = self.request(rows)
+
+        async def rpc(method, path, payload=None):
+            if path == "rpc/sniper_live_exit_momentum":
+                momentum_started.set()
+                await release.wait()
+                return []
+            return await base_rpc(method, path, payload)
+
+        async def submit(**kwargs):
+            if kwargs["mint"] == "mint0":
+                price_submitted.set()
+            return {"status": "confirmed"}
+
+        inflight = {}
+        sweep = asyncio.create_task(engine.process_live_exit_positions(
+            rpc, submit_order=submit, now=self.now, inflight_sells=inflight))
+        try:
+            await asyncio.wait_for(momentum_started.wait(), timeout=1)
+            await asyncio.wait_for(price_submitted.wait(), timeout=1)
+            self.assertFalse(sweep.done())
+        finally:
+            release.set()
+            await asyncio.wait_for(sweep, timeout=1)
+            await asyncio.gather(*list(inflight.values()), return_exceptions=True)
+
     async def test_preflight_timeout_goes_to_independent_route_at_full_amount(self):
         calls = []
         async def rpc(method, path, payload=None):
@@ -147,6 +259,39 @@ class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
         remaining = engine._LIVE_SELL_PREFLIGHT_COOLDOWNS[(7, row["mint"])] - time.monotonic()
         self.assertGreater(remaining, 0)
         self.assertLessEqual(remaining, engine.LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS)
+
+    async def test_unsigned_jupiter_quote_rejection_uses_bounded_preflight_retry(self):
+        keypair = Mock()
+        keypair.pubkey.return_value = "wallet"
+        kwargs = dict(public_key="wallet", secret_key_base58="test", mint="mint", side="sell",
+                      amount=1000.0, max_slippage_bps=300)
+        with patch.object(execution, "live_execution_enabled", return_value=True), \
+             patch.object(execution, "Keypair", Mock(from_base58_string=Mock(return_value=keypair))), \
+             patch.object(execution, "_jupiter_get_order", new=AsyncMock(
+                 side_effect=execution.LiveExecutionError("jupiter_order_http_400_provider_rejected"))), \
+             patch.object(execution, "_sign_jupiter_transaction") as signer:
+            with self.assertRaisesRegex(execution.LiveExecutionError, "^jupiter_sell_preflight_failed$"):
+                await execution.execute_jupiter_local_trade(**kwargs)
+            signer.assert_not_called()
+
+        with patch.object(execution, "live_execution_enabled", return_value=True), \
+             patch.object(execution, "Keypair", Mock(from_base58_string=Mock(return_value=keypair))), \
+             patch.object(execution, "_jupiter_get_order", new=AsyncMock(
+                 side_effect=execution.LiveExecutionError("jupiter_order_http_429_provider_rejected"))):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "^jupiter_order_http_429_provider_rejected$"):
+                await execution.execute_jupiter_local_trade(**kwargs)
+
+    async def test_failed_fallback_preserves_prior_shrine_signature(self):
+        shrine_result = {"status": "failed", "signature": "signature",
+                         "errorCode": "shrine_rpc_rejected_-32002"}
+        with patch.object(execution, "execute_shrine_local_trade", new=AsyncMock(return_value=shrine_result)), \
+             patch.object(execution, "execute_jupiter_local_trade", new=AsyncMock(
+                 side_effect=execution.LiveExecutionError("jupiter_sell_preflight_failed"))) as fallback:
+            result = await execution.execute_pumpportal_local_trade(
+                public_key="wallet", secret_key_base58="test", mint="mint", side="sell",
+                amount=1000.0, max_slippage_bps=300, pool="shrine")
+        fallback.assert_awaited_once()
+        self.assertEqual(result, shrine_result)
 
     async def test_ready_prelaunch_buy_does_not_wait_for_other_confirmation(self):
         targets = [
@@ -210,3 +355,4 @@ class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

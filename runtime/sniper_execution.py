@@ -1691,10 +1691,21 @@ async def execute_jupiter_local_trade(
         if simulation.get("ok") is not True:
             raise LiveExecutionError("jupiter_dex_buy_preflight_failed")
     else:
-        order = await _jupiter_get_order(
-            public_key=public_key, mint=mint, amount=amount,
-            max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-        )
+        try:
+            order = await _jupiter_get_order(
+                public_key=public_key, mint=mint, amount=amount,
+                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+            )
+        except LiveExecutionError as exc:
+            # /order is strictly unsigned, never /execute. A definite quote
+            # rejection belongs to the existing bounded unsigned-preflight
+            # retry path, not the generic five-minute execution cooldown.
+            # Preserve the underlying provider code in logs and leave
+            # transport/rate-limit/malformed response failures unchanged.
+            if _jupiter_buy_error_allows_pumpportal_fallback(str(exc)):
+                log.warning("Jupiter SELL unsigned order rejected mint=%s reason=%s", mint, str(exc))
+                raise LiveExecutionError("jupiter_sell_preflight_failed") from exc
+            raise
         simulation = await _simulate_jupiter_order(order)
         if simulation.get("ok") is not True:
             log.warning("Jupiter SELL unsigned simulation rejected mint=%s router=%s",
@@ -2983,16 +2994,25 @@ async def execute_pumpportal_local_trade(
                 "Shrine SELL rejected by RPC preflight; trying freshly simulated Jupiter route mint=%s",
                 mint,
             )
-            return await execute_jupiter_local_trade(
-                public_key=public_key,
-                secret_key_base58=secret_key_base58,
-                mint=mint,
-                side=side,
-                amount=amount,
-                max_slippage_bps=max_slippage_bps,
-                priority_fee_sol=priority_fee_sol,
-                pool="jupiter",
-            )
+            try:
+                return await execute_jupiter_local_trade(
+                    public_key=public_key,
+                    secret_key_base58=secret_key_base58,
+                    mint=mint,
+                    side=side,
+                    amount=amount,
+                    max_slippage_bps=max_slippage_bps,
+                    priority_fee_sol=priority_fee_sol,
+                    pool="jupiter",
+                )
+            except LiveExecutionError as exc:
+                if str(exc) != "jupiter_sell_preflight_failed":
+                    raise
+                # The fallback was rejected before signing; the earlier Shrine
+                # transaction did have a signature. Do not accidentally record
+                # this whole order as an unsigned failure eligible for fast retry.
+                log.warning("Shrine SELL fallback rejected before signing mint=%s; preserving prior signature", mint)
+                return shrine_result
         return shrine_result
 
     if side == "sell" and pool == "jupiter":
@@ -3330,4 +3350,5 @@ async def execute_pumpportal_local_trade(
             side, mint, (time.perf_counter() - confirmation_started) * 1000,
         )
         return {"signature": signature, "status": "unknown", "errorCode": "confirmation_timeout", "side": side, "mint": mint}
+
 
