@@ -43,8 +43,10 @@ DECLARE
   v_count integer := 0;
 BEGIN
   IF p_items IS NULL
-     OR pg_catalog.jsonb_typeof(p_items) <> 'array'
-     OR pg_catalog.jsonb_array_length(p_items) > 8
+     OR pg_catalog.jsonb_typeof(p_items) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'invalid_pre_launch_confirmation_defer';
+  END IF;
+  IF pg_catalog.jsonb_array_length(p_items) > 8
      OR p_retry_seconds IS NULL
      OR p_retry_seconds < 0.5 OR p_retry_seconds > 3.0 THEN
     RAISE EXCEPTION 'invalid_pre_launch_confirmation_defer';
