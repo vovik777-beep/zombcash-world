@@ -249,10 +249,60 @@ def _source_profitability_priority(row: dict) -> float:
     return sum(_shrunk_live_performance(value) for value in families.values()) / len(families)
 
 
-def _route_profitability_priority(row: dict) -> float:
+def _profitability_lane(row: dict) -> str:
     feed = str(row.get("_candidate_feed") or row.get("candidate_feed") or "")
-    route = "first_launch" if feed == "sniper_first_launch_event_candidates" else str(row.get("execution_route") or "pump")
-    return _shrunk_live_performance(_live_performance_snapshot(row).get("route_scores", {}).get(route))
+    if feed == "sniper_pre_launch_ready_targets" or row.get("strategy") == "pre_launch_entry":
+        return "prelaunch"
+    if feed == "sniper_first_launch_event_candidates" or row.get("strategy") == "first_launch":
+        return "first_launch"
+    return str(row.get("execution_route") or "pump")
+
+
+def _route_profitability_priority(row: dict) -> float:
+    return _shrunk_live_performance(_live_performance_snapshot(row).get("route_scores", {}).get(_profitability_lane(row)))
+
+
+def _entry_risk_budget(row: dict) -> dict | None:
+    """Limit concurrent exposure rather than impose a time quarantine.
+
+    A large, materially negative route cohort earns two concurrent positions;
+    a small but severely negative source earns the same budget. Unknown/stale
+    scores never blacklist a source. DB attribution persists and enforces
+    the budget atomically before signing, across every worker.
+    """
+    if os.getenv("SNIPER_PROFITABILITY_EXPOSURE_GUARD", "true").lower() not in {"1", "true", "yes", "on"}:
+        return None
+    lane = _profitability_lane(row)
+    if lane not in {"prelaunch", "first_launch", "jupiter", "boost_listing", "pump"}:
+        return None
+    snapshot = _live_performance_snapshot(row)
+
+    def evidence(value, minimum, max_roi):
+        try:
+            roi, n = map(float, value)
+            if math.isfinite(roi) and math.isfinite(n) and n >= minimum and roi <= max_roi:
+                return {"lane": lane, "max_parallel": 2, "roi_pct": roi, "samples": int(n)}
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return None
+
+    route_budget = evidence(snapshot.get("route_scores", {}).get(lane), 50, -10.0)
+    if route_budget:
+        return {**route_budget, "basis": "route"}
+    keys = _live_candidate_source_keys(row)
+    if lane == "first_launch":
+        launch = next((x for x in keys if x.startswith("launch:")), None)
+        trade = next((x for x in keys if x.startswith("trade:")), None)
+        pair_budget = evidence(snapshot.get("pair_scores", {}).get(f"{launch}|{trade}"), 25, -20.0)
+        if pair_budget:
+            return {**pair_budget, "basis": "first_launch_pair"}
+    # Only an unambiguous Pre-Launch source may gate a lane: multi-provider
+    # discovery tags are correlated and cannot establish a causal source.
+    if lane == "prelaunch" and len(keys) == 1 and keys[0].startswith("pre_launch:"):
+        source_budget = evidence(snapshot.get("source_scores", {}).get(keys[0]), 25, -20.0)
+        if source_budget:
+            return {**source_budget, "basis": "prelaunch_source"}
+    return None
 
 
 def _candidate_profitability_priority(row: dict, now: datetime | None = None) -> float:
@@ -609,8 +659,7 @@ async def process_live_entry_candidates(
     candidate_ages_ms: list[float] = []
     blocked_users = set()
     risk_blocked_users = set()
-    # SQL MUX prioritizes the most recent independent BUY. Preserve its order:
-    # attribution is for reporting, never a factor in candidate selection.
+    # Rank by recent realized profitability without modifying the hard market gates.
     candidates = _select_live_entry_candidates(rows, limit)
     for row in candidates:
         # PAUSE blocks every not-yet-submitted candidate. An order already inside
@@ -793,10 +842,21 @@ async def process_live_entry_candidates(
                     "execution_route": str(route),
                     "source_status": "attributed" if row.get("source_keys") else "candidate_rpc_source_missing",
                     "candidate_feed": str(row.get("_candidate_feed") or ("prefetched_rows" if prefetched_rows is not None else "unknown"))[:64],
+                    "entry_risk_budget": _entry_risk_budget(row),
+                    "candidate_snapshot": {
+                        "captured_at": final_now.isoformat(),
+                        "entry_at": row.get("entry_at"),
+                        "entry_price_sol": row.get("entry_price_sol"),
+                        "rank": _candidate_profitability_priority(row, final_now),
+                    },
                 },
                 **route_kwargs,
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            if isinstance(result, dict) and result.get("errorCode") == "live_profitability_lane_capacity":
+                _remember_terminal_entry_cycle(row)
+                risk_skips += 1
+                continue
             if isinstance(result, dict) and result.get("reused"):
                 # Prior order status is not a new submission/fill.
                 if status in {"confirmed", "failed", "cancelled", "canceled", "expired"}:
@@ -997,6 +1057,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 state["preLaunchEntryWorkerStatus"] = "capacity_or_storage_wait"
                 await sleep(2)
                 continue
+            _schedule_live_profitability_refresh(supabase_request)
             targets = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_ready_targets",
                 payload={"p_limit": 4},
@@ -1224,6 +1285,13 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 uuid.NAMESPACE_URL,
                                 f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
                             ))
+                            attribution["entry_risk_budget"] = _entry_risk_budget({
+                                **attribution, "telegram_id": telegram_id,
+                            })
+                            attribution["candidate_snapshot"] = {
+                                "captured_at": datetime.now(timezone.utc).isoformat(),
+                                "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
+                            }
                             result = await submit_live_order(
                                 telegram_id=telegram_id,
                                 client_order_id=client_order_id,
@@ -1245,6 +1313,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                     "p_order_id": order_id,
                                 },
                             )
+                            if isinstance(result, dict) and result.get("errorCode") == "live_profitability_lane_capacity":
+                                state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
+                                continue
                             if status in {"prepared", "broadcasting", "submitted"}:
                                 submitted += 1
                             elif status == "confirmed":
@@ -1346,6 +1417,37 @@ def _record_live_sell_preflight_failure(telegram_id: int, mint: str) -> None:
     _LIVE_SELL_PREFLIGHT_COOLDOWNS[(int(telegram_id), str(mint))] = (
         time.monotonic() + LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS
     )
+
+
+_LIVE_SELL_ROUTE_FAILURES: dict[tuple[int, str, str], float] = {}
+
+
+def _sell_route_family(pool: str) -> str:
+    if pool in {"auto", "pump", "raydium", "jupiter", "shrine"}:
+        return pool
+    return "shrine"
+
+
+def _remember_live_sell_route_failure(telegram_id: int, mint: str, pool: str, result: dict) -> None:
+    if result.get("status") != "failed" or not result.get("orderId"):
+        return
+    error = str(result.get("errorCode") or "").lower()
+    if not any(x in error for x in ("chain_failure", "chain_failed", "transaction_failed", "preflight_failed", "provider_rejected")):
+        return
+    now = time.monotonic()
+    for key, until in list(_LIVE_SELL_ROUTE_FAILURES.items()):
+        if until <= now:
+            _LIVE_SELL_ROUTE_FAILURES.pop(key, None)
+    if len(_LIVE_SELL_ROUTE_FAILURES) >= 2048:
+        _LIVE_SELL_ROUTE_FAILURES.pop(next(iter(_LIVE_SELL_ROUTE_FAILURES)), None)
+    _LIVE_SELL_ROUTE_FAILURES[(telegram_id, mint, _sell_route_family(pool))] = now + 20.0
+
+
+def _prefer_unfailed_sell_routes(routes, telegram_id, mint):
+    now = time.monotonic()
+    # Stable reorder only: an otherwise usable route remains the last resort.
+    return sorted(routes, key=lambda route: _LIVE_SELL_ROUTE_FAILURES.get(
+        (telegram_id, mint, _sell_route_family(route[0])), 0) > now)
 
 
 def _configured_live_sell_chunk_limit() -> Decimal:
@@ -1480,6 +1582,8 @@ async def _prepare_safe_live_sell_chunk(
     route_attempts.append(("jupiter", 5))
     if prefer_jupiter:
         route_attempts.insert(0, route_attempts.pop())
+    if not manual_probe and not require_conclusive_routes:
+        route_attempts = _prefer_unfailed_sell_routes(route_attempts, telegram_id, mint)
     if manual_probe:
         # Manual preview/execution must visit all venues before the HTTP
         # deadline. A smaller probe is not proof that a venue is illiquid.
@@ -1821,6 +1925,7 @@ async def _submit_live_sell_in_chunks(
         status = str(result.get("status") or "unknown")
 
         if status == "failed" and result.get("orderId"):
+            _remember_live_sell_route_failure(telegram_id, mint, pool, result)
             await supabase_request(
                 "POST", "rpc/sniper_live_position_note_exit_attempt",
                 payload={
@@ -2580,17 +2685,23 @@ def _stagnant_exit_reason(stats: dict | None, *, idle_age_seconds: float) -> str
 
 def _early_weak_flow_candidate(row: dict, now: datetime) -> bool:
     """Eligibility only: no timer-only or hidden percentage stop."""
-    if str(row.get("execution_route") or "") not in {"", "pump", "pumpportal", "first_launch_pumpportal"}:
+    if str(row.get("execution_route") or "") not in {
+        "", "pump", "pumpportal", "first_launch_pumpportal", "jupiter", "boost_listing"
+    }:
+        return False
+    if str(row.get("mint") or "") == "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
         return False
     try:
         opened_at = _parse_datetime(row.get("opened_at"))
         mark_at = _parse_datetime(row.get("last_mark_at"))
         peak = float(row.get("peak_net_pnl_pct") or 0)
         net = float(row.get("net_pnl_pct"))
-        return bool(opened_at and (now - opened_at).total_seconds() >= 45
+        # The RPC's entire 30-second real-trade window must follow entry.
+        return bool(opened_at and (now - opened_at).total_seconds() >= 30
                     and math.isfinite(peak) and math.isfinite(net)
                     and max(peak, net) < 5 and net <= 0
-                    and mark_at is not None and 0 <= (now - mark_at).total_seconds() <= 10)
+                    and mark_at is not None and mark_at >= opened_at
+                    and 0 <= (now - mark_at).total_seconds() <= 10)
     except (TypeError, ValueError, OverflowError):
         return False
 
@@ -2627,6 +2738,10 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
             return "stop"
         if take_profit > 0 and net_pct >= take_profit:
             return "take_profit"
+        # Jupiter previously had no recovery path when a qualified TP mark
+        # retraced before the SELL was confirmed. Do not wait for the hard SL.
+        if take_profit > 0 and peak >= take_profit and net_pct <= max(0.0, take_profit - 5.0, peak - 8.0):
+            return "profit_lock"
         return None
     if stop_loss > 0 and net_pct <= -_effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps):
         return "stop"
