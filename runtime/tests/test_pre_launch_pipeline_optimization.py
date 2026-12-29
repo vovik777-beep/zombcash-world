@@ -181,6 +181,24 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertNotIn("await sleep(0.5)",empty_branch)
         self.assertIn("asyncio.wait_for(wake.wait(), timeout=2.5)",worker)
 
+    def test_transient_preflight_failures_get_one_fresh_claim_retry(self):
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        self.assertIn("_pre_launch_retry_claim_once(",source)
+        self.assertIn('action="release"',source)
+        self.assertIn("preLaunchPreflightRetryReleased",source)
+        self.assertIn('"preflight_timeout", "preflight_deadline_exceeded"',worker)
+        self.assertIn("retrying same idempotency key",worker)
+
+    def test_prelaunch_worker_wakes_on_new_ready_create_without_poll_delay(self):
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        self.assertIn("asyncio.wait_for(wake.wait(), timeout=0.5)",worker)
+
     def test_prelaunch_chain_guards_are_parallel_and_fail_closed(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
         start=source.index("async def pre_launch_entry_worker")
