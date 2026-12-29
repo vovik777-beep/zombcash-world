@@ -72,6 +72,9 @@ class DexWatchRotation(unittest.TestCase):
 
     def test_rate_limit_never_exceeds_twenty_in_120_seconds(self):
         for _ in range(5):
+            # Isolate the rolling subscription quota from the separate 12-mint
+            # active-tape cap; the active window is tested independently.
+            self.capture.dex.clear()
             self.assertEqual(self.sweep(), 4)
             self.now += 10
         self.assertEqual(self.sweep(), 0)
