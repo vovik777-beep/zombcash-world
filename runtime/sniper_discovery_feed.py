@@ -14,6 +14,7 @@ from urllib.parse import quote
 from aiohttp import ClientSession, ClientTimeout
 
 from shrine_trade_feed import enqueue_fresh_launch_mint, shrine_socket_shard_index
+from sniper_signal_capture import DEX_MAX_ACTIVE_MINTS
 from sniper_lp_guard import LP_GUARD, CONVENTIONAL_DEX
 from smart_money_shadow_policy import evaluate_shadow_exit
 
@@ -852,8 +853,80 @@ async def _first_buy_enrichment_retry_worker(launch_enabled, supabase_request, f
         await asyncio.sleep(5)
 
 
+def _dex_discovery_watch_priority(row, now=None):
+    """Rank already-admitted DEX rows by freshness, independent demand, and depth."""
+    now = now or datetime.now(timezone.utc)
+    observed_at = row.get("observed_at") if isinstance(row, dict) else None
+    try:
+        stamp = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        age_seconds = max(0.0, (now - stamp).total_seconds())
+        fresh = age_seconds <= 180.0
+    except (TypeError, ValueError, OverflowError):
+        age_seconds = 1_000_000_000.0
+        fresh = False
+    buys = max(0, int(_num(row.get("buys_m5"))))
+    sells = max(0, int(_num(row.get("sells_m5"))))
+    liquidity = max(0.0, _num(row.get("liquidity_usd")))
+    volume = max(0.0, _num(row.get("volume_h1_usd")))
+    return (fresh, -age_seconds, buys - sells, buys, liquidity, volume)
+
+
+def _rank_dex_discovery_watch_targets(rows, now=None):
+    """Sort the small DB-approved shortlist locally; no extra database/provider work."""
+    candidates = [
+        row for row in (rows or [])
+        if isinstance(row, dict)
+        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools"}
+        and row.get("mint")
+    ]
+    return sorted(
+        candidates,
+        key=lambda row: _dex_discovery_watch_priority(row, now),
+        reverse=True,
+    )
+
+
+def _bounded_dex_watch_poll_delay(capture_policy, *, now_mono=None, now_ms=None):
+    """Back off the watch-target RPC while its existing bounded admission is saturated."""
+    now_mono = time.monotonic() if now_mono is None else float(now_mono)
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    for history in (_GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES):
+        while history and history[0] <= now_mono - DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS:
+            history.popleft()
+
+    blocked_seconds = 0.0
+    if len(_OTHER_SUBSCRIPTION_TIMES) >= 20:
+        blocked_seconds = max(
+            blocked_seconds,
+            _OTHER_SUBSCRIPTION_TIMES[0] + DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS - now_mono,
+        )
+    total = len(_GMGN_SUBSCRIPTION_TIMES) + len(_OTHER_SUBSCRIPTION_TIMES)
+    if total >= DISCOVERY_SUBSCRIPTION_BATCH:
+        oldest = min(
+            history[0] for history in (_GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES) if history
+        )
+        blocked_seconds = max(
+            blocked_seconds,
+            oldest + DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS - now_mono,
+        )
+
+    active = getattr(capture_policy, "dex", {}) if capture_policy is not None else {}
+    deadlines = [
+        int(value[0]) for value in active.values()
+        if isinstance(value, (tuple, list)) and value and _num(value[0], -1) >= now_ms
+    ] if isinstance(active, dict) else []
+    if len(deadlines) >= DEX_MAX_ACTIVE_MINTS:
+        blocked_seconds = max(blocked_seconds, (min(deadlines) - now_ms) / 1000.0)
+
+    # Preserve the normal poll cadence, but stop hammering the same RPC while
+    # either the subscription window or the 12-mint raw-tape cap is full.
+    return min(15.0, max(7.5, blocked_seconds))
+
+
 def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_count, *, gmgn=False, capture_policy=None):
-    """Only DB-admitted DEX targets can collect raw tape in signal-only mode."""
+    """Admit ranked DEX tape targets under the existing bounded provider budget."""
     bounded = feed_state.get("firstBuyOnlyEnabled") is True
     if bounded and (gmgn or capture_policy is None or feed_state.get("dexLiveCaptureEnabled") is not True):
         return 0
@@ -866,17 +939,35 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
         while history and history[0] <= now_mono - DISCOVERY_SUBSCRIPTION_WINDOW_SECONDS:
             history.popleft()
     history = _GMGN_SUBSCRIPTION_TIMES if gmgn else _OTHER_SUBSCRIPTION_TIMES
-    # 20 GMGN + 10 general per 120 seconds: no increase in provider demand.
-    per_source_cap = 20 if gmgn else 10
+    # Normal mode retains 20 GMGN + 10 general subscriptions per 120s.
+    # In first-buy-only mode GMGN does not subscribe, so bounded DEX may use
+    # up to 20 of the same 30 global slots; the total provider budget is unchanged.
+    per_source_cap = 20 if gmgn or bounded else 10
     per_sweep_cap = 4 if bounded else (6 if gmgn else DISCOVERY_SUBSCRIPTION_BATCH)
+    candidates = _rank_dex_discovery_watch_targets(rows) if bounded else list(rows or [])
     queued = 0
-    for row in rows:
-        if (queued >= per_sweep_cap or len(history) >= per_source_cap
-                or len(_GMGN_SUBSCRIPTION_TIMES) + len(_OTHER_SUBSCRIPTION_TIMES) >= DISCOVERY_SUBSCRIPTION_BATCH):
-            break
-        mint = row["mint"]
-        if _DISCOVERY_SUBSCRIPTION_UNTIL.get(mint, 0) > now_mono:
+    for index, row in enumerate(candidates):
+        if not isinstance(row, dict):
             continue
+        mint = str(row.get("mint") or "").strip()
+        if not mint:
+            continue
+        if _DISCOVERY_SUBSCRIPTION_UNTIL.get(mint, 0) > now_mono:
+            if bounded:
+                feed_state["dexDiscoveryWatchAlreadySubscribed"] = int(feed_state.get("dexDiscoveryWatchAlreadySubscribed", 0)) + 1
+            continue
+        if queued >= per_sweep_cap:
+            if bounded:
+                feed_state["dexDiscoveryWatchDeferredSweepLimit"] = int(feed_state.get("dexDiscoveryWatchDeferredSweepLimit", 0)) + len(candidates) - index
+            break
+        if len(history) >= per_source_cap:
+            if bounded:
+                feed_state["dexDiscoveryWatchDeferredSourceQuota"] = int(feed_state.get("dexDiscoveryWatchDeferredSourceQuota", 0)) + len(candidates) - index
+            break
+        if len(_GMGN_SUBSCRIPTION_TIMES) + len(_OTHER_SUBSCRIPTION_TIMES) >= DISCOVERY_SUBSCRIPTION_BATCH:
+            if bounded:
+                feed_state["dexDiscoveryWatchDeferredGlobalQuota"] = int(feed_state.get("dexDiscoveryWatchDeferredGlobalQuota", 0)) + len(candidates) - index
+            break
         if bounded:
             source = row.get("source_key")
             if source not in {"dexscreener_active", "geckoterminal_new_pools"}:
@@ -884,6 +975,10 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
             if not discovery_source_enabled(feed_state, "dex_selection", source):
                 continue
             if not capture_policy.add_dex(mint, source):
+                active = getattr(capture_policy, "dex", {})
+                if isinstance(active, dict) and len(active) >= DEX_MAX_ACTIVE_MINTS:
+                    feed_state["dexDiscoveryWatchDeferredActiveLimit"] = int(feed_state.get("dexDiscoveryWatchDeferredActiveLimit", 0)) + len(candidates) - index
+                    break
                 continue
         index = shrine_socket_shard_index(mint, shard_count)
         if enqueue_fresh_launch_mint(dex_mint_queues[index], mint, now_ms, feed_state):
@@ -892,6 +987,14 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
             )
             history.append(now_mono)
             queued += 1
+        elif bounded:
+            # A failed queue insertion must not consume one of the 12 raw-tape slots.
+            getattr(capture_policy, "dex", {}).pop(mint, None)
+            feed_state["dexDiscoveryWatchQueueRejected"] = int(feed_state.get("dexDiscoveryWatchQueueRejected", 0)) + 1
+    if bounded:
+        active = getattr(capture_policy, "dex", {})
+        feed_state["dexDiscoveryWatchActiveMints"] = len(active) if isinstance(active, dict) else 0
+        feed_state["dexDiscoveryWatchSourceWindowUsed"] = len(history)
     return queued
 
 
@@ -979,11 +1082,13 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
 
 async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_queues,
                                     feed_state, *, shard_count, capture_policy):
-    """Watch only DB-approved candidates, independently of slow HTTP enrichment."""
+    """Watch ranked DB-approved targets and back off while bounded admission is saturated."""
     if capture_policy is None:
         return
     wake = feed_state.setdefault("_dexDiscoveryWatchWake", asyncio.Event())
+    last_log_at = 0.0
     while True:
+        wait_seconds = 7.5
         if (launch_enabled.is_set() and feed_state.get("firstBuyOnlyEnabled") is True
                 and feed_state.get("dexLiveCaptureEnabled") is True
                 and discovery_source_enabled(feed_state, "dex_selection")
@@ -993,25 +1098,49 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
                 from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
                 if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
                     value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
+                    queued = 0
                     if isinstance(value, list):
+                        ranked = _rank_dex_discovery_watch_targets(value)
                         queued = _queue_discovery_subscriptions(
-                            value[:DEX_DISCOVERY_WATCH_SHORTLIST], dex_mint_queues, feed_state,
+                            ranked[:DEX_DISCOVERY_WATCH_SHORTLIST], dex_mint_queues, feed_state,
                             shard_count, capture_policy=capture_policy,
                         )
                         feed_state["dexDiscoveryWatchQueued"] = queued
                         feed_state["discoverySubscriptionsQueued"] = queued
                         feed_state["dexDiscoveryWatchTargets"] = len(value)
+                        feed_state["dexDiscoveryWatchRanked"] = len(ranked)
+                        feed_state["dexDiscoveryWatchQueueDepth"] = sum(
+                            queue.qsize() for queue in dex_mint_queues if queue is not None
+                        )
                         if queued:
                             feed_state["dexDiscoveryWatchQueuedTotal"] = int(feed_state.get("dexDiscoveryWatchQueuedTotal", 0)) + queued
+                    wait_seconds = _bounded_dex_watch_poll_delay(capture_policy)
+                    feed_state["dexDiscoveryWatchNextPollSeconds"] = round(wait_seconds, 2)
+                    now_mono = time.monotonic()
+                    if now_mono - last_log_at >= 30.0:
+                        log.info(
+                            "[Discovery] bounded DEX watch targets=%s ranked=%s queued=%s active=%s source_window=%s queue_depth=%s deferred_quota=%s deferred_active=%s next_poll_s=%.1f",
+                            feed_state.get("dexDiscoveryWatchTargets", 0),
+                            feed_state.get("dexDiscoveryWatchRanked", 0),
+                            queued,
+                            feed_state.get("dexDiscoveryWatchActiveMints", 0),
+                            feed_state.get("dexDiscoveryWatchSourceWindowUsed", 0),
+                            feed_state.get("dexDiscoveryWatchQueueDepth", 0),
+                            int(feed_state.get("dexDiscoveryWatchDeferredSourceQuota", 0))
+                            + int(feed_state.get("dexDiscoveryWatchDeferredGlobalQuota", 0)),
+                            int(feed_state.get("dexDiscoveryWatchDeferredActiveLimit", 0)),
+                            wait_seconds,
+                        )
+                        last_log_at = now_mono
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log.warning("[Discovery] bounded DEX watch admission unavailable (%s)", type(exc).__name__)
-        # No market-wide subscriptions; same provider quota and per-mint expiry.
-        # Wake after a new persisted discovery batch, with a bounded polling rate.
-        await asyncio.sleep(5)
+        # Preserve the existing 5s minimum between DB polls; new Discovery
+        # writes wake the second half of the wait, while saturation backs off to 15s.
+        await asyncio.sleep(5.0)
         try:
-            await asyncio.wait_for(wake.wait(), timeout=5)
+            await asyncio.wait_for(wake.wait(), timeout=max(0.01, wait_seconds - 5.0))
         except asyncio.TimeoutError:
             pass
         wake.clear()
