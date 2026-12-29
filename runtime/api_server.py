@@ -2660,6 +2660,7 @@ async def _supabase_recovery_worker():
             base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
             key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
             if not base_url or not key:
+                reason = "missing_supabase_config"
                 continue
             headers = {"apikey": key, "Authorization": "Bearer " + key}
             async with _SUPABASE_REQUEST_GATE.slot("background"):
@@ -2679,8 +2680,13 @@ async def _supabase_recovery_worker():
                             _MARKET_STORAGE_PRESSURE = pressure
                             ok = not result["read_only"]
                             reason = "postgres_25006" if not ok else None
+                        else:
+                            reason = "health_payload_invalid"
                     else:
-                        reason = supabase_hard_outage_reason(response.status, raw) or reason
+                        reason = "http_" + str(response.status)
+                        hard_reason = supabase_hard_outage_reason(response.status, raw)
+                        if hard_reason:
+                            reason = hard_reason
             if not probing and not ok and reason and (reason.startswith("postgres_") or reason == "http_503"):
                 _record_supabase_outage(reason, generation)
         except asyncio.CancelledError:
@@ -2694,6 +2700,8 @@ async def _supabase_recovery_worker():
         finally:
             if not ok:
                 _MARKET_STORAGE_PRESSURE = True
+                if probing:
+                    log.warning("[Supabase] startup/recovery health probe failed reason=%s", reason)
             if probing:
                 _SUPABASE_CIRCUIT.finish_probe(generation, ok=ok, reason=reason)
 
