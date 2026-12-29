@@ -433,8 +433,8 @@ class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
                 self.dex[mint] = (0, source)
                 return True
 
-        _GMGN_SUBSCRIPTION_TIMES.extend([90.0] * 10)
-        _OTHER_SUBSCRIPTION_TIMES.extend([90.0] * 20)
+        _GMGN_SUBSCRIPTION_TIMES.extend([90.0] * 11)
+        _OTHER_SUBSCRIPTION_TIMES.extend([90.0] * 19)
         queue = asyncio.Queue(maxsize=64)
         state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
         rows = [{"mint": self._mint(i), "source_key": "dexscreener_active"} for i in range(4)]
@@ -464,6 +464,30 @@ class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
         self.assertEqual(queue.qsize(), 0)
         self.assertEqual(state["dexDiscoveryWatchDeferredActiveLimit"], 4)
         self.assertEqual(len(_OTHER_SUBSCRIPTION_TIMES), 0)
+
+    def test_bounded_mode_never_subscribes_gmgn_tape(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {}
+            def add_dex(self, mint, source):
+                self.dex[mint] = (0, source)
+                return True
+
+        queue = asyncio.Queue(maxsize=8)
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        rows = [{"mint": self._mint(1), "source_key": "gmgn_cto"}]
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0):
+            queued = _queue_discovery_subscriptions(
+                rows, [queue], state, 1, capture_policy=Capture(),
+            )
+            gmgn_queued = _queue_discovery_subscriptions(
+                rows, [queue], state, 1, gmgn=True, capture_policy=Capture(),
+            )
+        self.assertEqual(queued, 0)
+        self.assertEqual(gmgn_queued, 0)
+        self.assertEqual(queue.qsize(), 0)
+        self.assertEqual(len(_OTHER_SUBSCRIPTION_TIMES), 0)
+        self.assertEqual(len(_GMGN_SUBSCRIPTION_TIMES), 0)
 
     def test_saturated_watch_rpc_uses_bounded_backoff(self):
         _OTHER_SUBSCRIPTION_TIMES.extend([90.0] * 20)
