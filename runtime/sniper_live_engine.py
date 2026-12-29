@@ -20,7 +20,7 @@ from sniper_execution import (
     live_buy_enabled, live_execution_enabled, live_execution_ready,
     get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
-from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
+from sniper_live_lifecycle import (submit_live_order, reconcile_unknown_live_orders, reconcile_external_failed_sell_fills)
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
@@ -3964,14 +3964,38 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             await asyncio.gather(*dex_tasks.values(), return_exceptions=True)
 
 
-async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc, unknown_sell_orders=None):
-    """Run exit readiness and position processing ahead of ordinary DB work."""
+async def _run_priority_live_exit_sweep(
+    supabase_request, *, stale_probe_schedule, position_snapshot_rpc,
+    unknown_sell_orders=None, external_reconcile_state=None,
+):
+    """Run verified external SELL recovery before the normal active-position exit pass."""
+    async def reconcile_external_if_due():
+        if not isinstance(external_reconcile_state, dict):
+            return
+        now = time.monotonic()
+        last = float(external_reconcile_state.get("lastExternalSellReconcileAt") or 0)
+        if now - last < 30.0:
+            return
+        external_reconcile_state["lastExternalSellReconcileAt"] = now
+        try:
+            result = await reconcile_external_failed_sell_fills(supabase_request, limit=1)
+            external_reconcile_state["lastExternalSellReconciliation"] = result
+            if isinstance(result, dict) and result.get("applied", 0):
+                log.warning(
+                    "[Sniper] External failed-SELL reconciliation applied=%s pending=%s errors=%s",
+                    result.get("applied", 0), result.get("pending", 0), result.get("errors", 0),
+                )
+        except Exception as exc:
+            # Accounting recovery must never block the ordinary SELL watchdog.
+            log.warning("[Sniper] External failed-SELL reconciliation deferred (%s)", type(exc).__name__)
+
     priority_context = getattr(supabase_request, "priority_context", None)
     if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
         async with priority_context("sell"):
             missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
             if missing:
                 return missing, None
+            await reconcile_external_if_due()
             result = await process_live_exit_positions(
                 supabase_request,
                 unknown_sell_orders=unknown_sell_orders,
@@ -3982,6 +4006,7 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
     missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
     if missing:
         return missing, None
+    await reconcile_external_if_due()
     result = await process_live_exit_positions(
         supabase_request,
         unknown_sell_orders=unknown_sell_orders,
@@ -3989,7 +4014,6 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
         position_snapshot_rpc=position_snapshot_rpc,
     )
     return [], result
-
 
 async def _wait_for_live_exit_wake(wake_event: asyncio.Event, timeout: float) -> bool:
     """Wake an exit sweep early after a fresh Live mark; timeout preserves polling."""
@@ -4136,6 +4160,7 @@ async def live_exit_worker(supabase_request, state) -> None:
                     stale_probe_schedule=stale_probe_schedule,
                     position_snapshot_rpc=position_snapshot_rpc,
                     unknown_sell_orders=state.get("liveUnknownSellOrders"),
+                    external_reconcile_state=state,
                 )
                 state["liveExitMissingDatabaseChecks"] = missing
                 if missing:
