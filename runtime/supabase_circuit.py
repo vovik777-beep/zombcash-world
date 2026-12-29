@@ -21,9 +21,11 @@ class SupabaseCircuit:
         self.suppressed = 0
         self.ramp_until = 0.0
         self.next_dispatch = 0.0
+        self.startup_probe_required = False
 
     def require_initial_probe(self):
-        """After restart verify a DB round-trip before running any workload."""
+        """After restart verify one DB round-trip before running any workload."""
+        self.startup_probe_required = True
         if self.fail("startup_health_check", self.generation):
             self.due = self.clock()
 
@@ -59,12 +61,26 @@ class SupabaseCircuit:
             return False
         now = self.clock()
         if not ok:
+            self.startup_probe_required = False
             self.good_probes = 0
             self.delay = min(self.max_delay, self.delay * 2)
             self.due = now + self.delay
             self.reason = reason or "probe_failed"
             self.state = "open"
             return False
+        if self.startup_probe_required:
+            # A successful startup health RPC is sufficient. Keep the stricter
+            # two-probe confirmation for recovery from a real runtime outage.
+            self.startup_probe_required = False
+            self.state = "closed"
+            self.generation += 1
+            self.good_probes = 0
+            self.due = 0.0
+            self.delay = self.initial_delay
+            self.reason = None
+            self.ramp_until = now + self.ramp_seconds
+            self.next_dispatch = now
+            return True
         self.good_probes += 1
         if self.good_probes < 2:
             self.state = "open"
