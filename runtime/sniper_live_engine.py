@@ -24,7 +24,7 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
-from pre_launch_entry import build_live_candidate_attribution, pre_launch_claim_retry_once
+from pre_launch_entry import (build_live_candidate_attribution, pre_launch_claim_retry_once,\n                                pre_launch_verified_proofs_get, pre_launch_verified_proofs_put)
 from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
@@ -1126,6 +1126,24 @@ async def _pre_launch_retry_claim_once(
     )
 
 
+async def _pre_launch_timed_stage(state: dict, trace: dict, name: str, awaitable):
+    """Time one preflight stage and retain the active stage on cancellation/timeout."""
+    started = time.monotonic()
+    active = trace.setdefault("active", {})
+    active[name] = started
+    try:
+        return await awaitable
+    finally:
+        elapsed_ms = round(max(0.0, time.monotonic() - started) * 1000.0, 1)
+        active.pop(name, None)
+        trace.setdefault("timings_ms", {})[name] = elapsed_ms
+        metrics = state.setdefault("preLaunchPreflightStageMetrics", {})
+        metric = metrics.setdefault(name, {"count": 0, "total_ms": 0.0, "max_ms": 0.0})
+        metric["count"] = int(metric.get("count", 0)) + 1
+        metric["total_ms"] = round(float(metric.get("total_ms", 0.0)) + elapsed_ms, 1)
+        metric["max_ms"] = max(float(metric.get("max_ms", 0.0)), elapsed_ms)
+
+
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
                                  *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
@@ -1181,7 +1199,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             # sequential, locked BUY lifecycle; no full-batch gather barrier.
             semaphore = asyncio.Semaphore(2)
 
-            async def _preflight(target):
+            async def _preflight(target, stage_trace):
                 if not isinstance(target, dict):
                     return None
                 mint = str(target.get("mint") or "")
@@ -1211,8 +1229,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     creation_slot=slot, received_at_ms=received_ms,
                 )
                 early_budget = _entry_risk_budget({**early_attribution, "telegram_id": target.get("telegram_id")})
-                if early_budget and not await _profitability_lane_has_capacity(
-                    supabase_request, target.get("telegram_id"), early_budget
+                if early_budget and not await _pre_launch_timed_stage(
+                    state, stage_trace, "profitability_capacity",
+                    _profitability_lane_has_capacity(supabase_request, target.get("telegram_id"), early_budget),
                 ):
                     state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
                     await _pre_launch_claim_diagnostic(
@@ -1220,31 +1239,48 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         action="release",
                     )
                     return None
-                # Mayhem and creator-holder are independent read-only chain checks.
-                # Run them concurrently so the slower RPC path does not serialize the BUY.
+                # Chain proofs are stable for a short, explicit TTL. A 3-second
+                # scheduling delay must not trigger duplicate RPC checks when these
+                # exact CREATE/creator proofs are still valid. Dynamic DB market gates
+                # below are always re-evaluated before BUY.
                 exclude_mayhem = base_attribution.get("exclude_mayhem", True) is not False
-                mayhem_status = False
-                if exclude_mayhem:
-                    flag = state.get("_preLaunchVerifiedMayhem",{}).get(mint)
-                    if flag and time.monotonic()-flag[0] <= 1.0 and isinstance(flag[1],bool):
-                        mayhem_status = flag[1]
-                        proof_started = min(proof_started, flag[0])
-                        state["preLaunchMayhemChecksReused"] = int(state.get("preLaunchMayhemChecksReused",0))+1
-                        mayhem_task = None
-                    else:
-                        mayhem_task = asyncio.create_task(_get_pump_curve_mayhem_status(mint))
-                else:
-                    mayhem_task = None
                 creator = str(target.get("creator") or "").strip()
-                holder_task = asyncio.create_task(_pre_launch_creator_is_holder(creator, mint))
-                if mayhem_task is not None:
-                    mayhem_result, holder_result = await asyncio.gather(
-                        mayhem_task, holder_task, return_exceptions=True
-                    )
-                    mayhem_status = None if isinstance(mayhem_result, BaseException) else mayhem_result
+                cached_proofs = pre_launch_verified_proofs_get(
+                    state, mint=mint, signature=signature, creator=creator,
+                    exclude_mayhem=exclude_mayhem,
+                )
+                if cached_proofs is not None:
+                    mayhem_status = cached_proofs["mayhem_status"]
+                    holder_result = cached_proofs["creator_is_top20_holder"]
+                    proof_started = float(cached_proofs["checked_at"])
+                    state["preLaunchChainProofsReused"] = int(state.get("preLaunchChainProofsReused", 0)) + 1
                 else:
-                    holder_result = await asyncio.gather(holder_task, return_exceptions=True)
-                    holder_result = holder_result[0]
+                    mayhem_status = False
+                    mayhem_task = (
+                        asyncio.create_task(_pre_launch_timed_stage(
+                            state, stage_trace, "mayhem_check", _get_pump_curve_mayhem_status(mint)
+                        )) if exclude_mayhem else None
+                    )
+                    holder_task = asyncio.create_task(_pre_launch_timed_stage(
+                        state, stage_trace, "creator_holder_check",
+                        _pre_launch_creator_is_holder(creator, mint),
+                    ))
+                    if mayhem_task is not None:
+                        mayhem_result, holder_result = await asyncio.gather(
+                            mayhem_task, holder_task, return_exceptions=True
+                        )
+                        mayhem_status = None if isinstance(mayhem_result, BaseException) else mayhem_result
+                    else:
+                        holder_result = await holder_task
+                    if (not (exclude_mayhem and mayhem_status is None)
+                            and not isinstance(holder_result, BaseException)
+                            and mayhem_status is False and holder_result is True):
+                        proof_started = time.monotonic()
+                        pre_launch_verified_proofs_put(
+                            state, mint=mint, signature=signature, creator=creator,
+                            exclude_mayhem=exclude_mayhem, mayhem_status=mayhem_status,
+                            creator_is_top20_holder=holder_result, checked_at=proof_started,
+                        )
                 if exclude_mayhem and mayhem_status is True:
                     state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
                     await _pre_launch_claim_diagnostic(
@@ -1299,9 +1335,12 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 # The wrapper adds the freshest independent BUY price/time so the
                 # same 4x-from-first-buy and reversal checks protect this lane.
                 try:
-                    guard_rows = await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_vertical_reversal_guard",
-                        payload={"p_mint": mint, "p_source_details": attribution},
+                    guard_rows = await _pre_launch_timed_stage(
+                        state, stage_trace, "vertical_reversal_guard",
+                        supabase_request(
+                            "POST", "rpc/sniper_pre_launch_vertical_reversal_guard",
+                            payload={"p_mint": mint, "p_source_details": attribution},
+                        ),
                     )
                     guard_row = guard_rows[0] if isinstance(guard_rows, list) and guard_rows else guard_rows
                     vertical_action = (
@@ -1338,9 +1377,12 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 # reference; use the latest observed trade within the 30s CREATE window.
                 created_at = datetime.fromtimestamp(received_ms / 1000.0, timezone.utc).isoformat()
                 try:
-                    price_gate_rows = await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_entry_price_gate",
-                        payload={"p_mint": mint, "p_created_at": created_at},
+                    price_gate_rows = await _pre_launch_timed_stage(
+                        state, stage_trace, "curve_low_price_gate",
+                        supabase_request(
+                            "POST", "rpc/sniper_pre_launch_entry_price_gate",
+                            payload={"p_mint": mint, "p_created_at": created_at},
+                        ),
                     )
                     price_gate = (
                         price_gate_rows[0]
