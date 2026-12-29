@@ -369,7 +369,10 @@ def test_dexscreener_profiles_flow_can_run_without_legacy_active_lane():
         }},
     })
     bucket, stats = {}, {}
-    with patch("sniper_discovery_feed._json", read_profiles):
+    with patch("sniper_discovery_feed._json", read_profiles), patch(
+        "sniper_discovery_feed._source_enabled",
+        side_effect=lambda name, default=True: False if name == "SNIPER_SOURCE_DEXSCREENER_ACTIVE" else default,
+    ):
         asyncio.run(_load_dexscreener_active(None, bucket, stats, {"discoverySourceSettings": settings}))
     assert "dexscreener_active" not in bucket[mint]["sources"]
     assert "dexscreener_profiles_flow" in bucket[mint]["sources"]
