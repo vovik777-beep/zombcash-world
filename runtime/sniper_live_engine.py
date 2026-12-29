@@ -2728,14 +2728,11 @@ def _duplicate_name_stagnant_priority(row: dict, current: datetime,
 
 
 def _emergency_exit_reason(row, flash_dump_mints, position_risks=None):
-    """Vertical reversal is position-specific and applies to every route.
-    Broad flash-dump retains the existing non-Jupiter scope."""
+    """Apply detailed risk to every route; keep legacy mint-only scope unchanged."""
     risk = (position_risks or {}).get(str(row.get("position_id") or ""))
-    if risk == "vertical_reversal":
+    if risk in {"vertical_reversal", "flash_dump"}:
         return risk
-    if row.get("execution_route") != "jupiter" and (
-        risk == "flash_dump" or str(row.get("mint") or "") in flash_dump_mints
-    ):
+    if row.get("execution_route") != "jupiter" and str(row.get("mint") or "") in flash_dump_mints:
         return "flash_dump"
     return None
 

@@ -1,6 +1,7 @@
 import unittest
+import asyncio
 
-from sniper_signal_capture import SignalCapturePolicy
+from sniper_signal_capture import SignalCapturePolicy, wake_exit_for_persisted_sells
 
 MINT = "A" * 32
 CREATOR = "B" * 32
@@ -100,6 +101,24 @@ class SignalCaptureTests(unittest.TestCase):
         self.assertTrue(self.policy.needs_subscription(MINT))
         self.assertTrue(self.policy.register_launch(self.launch(eventType="migration")))
         self.assertFalse(self.policy.raw_wanted(OTHER))
+
+    def test_persisted_sell_wake_only_for_fresh_position_events_and_debounced(self):
+        wake = asyncio.Event()
+        state = {"_liveExitWakeEvent": wake, "_shrineProtectedMints": {MINT}}
+        sell = self.trade(side="sell")
+        for event in (self.trade(), self.trade(side="sell", mint=OTHER),
+                      self.trade(side="sell", signature=None),
+                      self.trade(side="sell", eventAt=NOW - 5001),
+                      self.trade(side="sell", eventAt=NOW + 1)):
+            self.assertFalse(wake_exit_for_persisted_sells(state, [event], now_ms=NOW, monotonic=10))
+            self.assertFalse(wake.is_set())
+        self.assertTrue(wake_exit_for_persisted_sells(state, [sell], now_ms=NOW, monotonic=10))
+        self.assertTrue(wake.is_set())
+        wake.clear()
+        self.assertFalse(wake_exit_for_persisted_sells(state, [sell], now_ms=NOW, monotonic=10.5))
+        self.assertFalse(wake.is_set())
+        self.assertTrue(wake_exit_for_persisted_sells(state, [sell], now_ms=NOW, monotonic=11))
+        self.assertEqual(state["livePersistedSellWakeSignals"], 2)
 
     def test_legacy_mode_behaves_as_before(self):
         self.state["firstBuyOnlyEnabled"] = False

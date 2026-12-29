@@ -2252,6 +2252,33 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sell.await_args.kwargs["emergency"])
         self.assertTrue(sell.await_args.kwargs["prefer_jupiter"])
 
+    async def test_detailed_flash_dump_on_jupiter_is_emergency_and_scoped(self):
+        row = {"position_id": "risk-pos", "telegram_id": 7, "mint": MINT,
+               "quantity": "1000", "execution_route": "jupiter", "net_pnl_pct": "0",
+               "stop_loss_pct": "70", "take_profit_pct": "12", "idle_exit_seconds": 0,
+               "last_mark_at": (NOW - timedelta(seconds=500)).isoformat(),
+               "last_exit_order_id": None}
+        other = {**row, "position_id": "unrelated-pos", "telegram_id": 8}
+        reads = 0
+        async def request(method, path, payload=None):
+            nonlocal reads
+            if path == "rpc/sniper_live_open_positions_v3":
+                return [row, other]
+            if path == "rpc/sniper_live_flash_dump_mints":
+                self.assertEqual(payload, {"p_details": True})
+                reads += 1
+                return [{"mint": MINT, "position_id": "risk-pos", "reason": "flash_dump"}]
+            return []
+        sell = AsyncMock(return_value={"status": "confirmed"})
+        with patch("sniper_live_engine._run_priority_live_sell", new=sell):
+            await process_live_exit_positions(request, now=NOW)
+        sell.assert_awaited_once()
+        self.assertEqual(sell.await_args.kwargs["position_id"], "risk-pos")
+        self.assertEqual(sell.await_args.kwargs["exit_reason"], "flash_dump")
+        self.assertTrue(sell.await_args.kwargs["emergency"])
+        self.assertTrue(sell.await_args.kwargs["prefer_jupiter"])
+        self.assertEqual(reads, 2)
+
     async def test_vertical_reversal_cleared_before_lock_never_sells(self):
         row = {
             "position_id": "vertical-pos", "telegram_id": 7, "mint": MINT,
@@ -2278,10 +2305,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["changed_signal"], 1)
         self.assertEqual(risk_reads, 2)
 
-    def test_broad_flash_dump_still_excluded_for_jupiter(self):
+    def test_detailed_flash_dump_includes_jupiter_legacy_remains_excluded(self):
         from sniper_live_engine import _emergency_exit_reason
         row = {"position_id": "p", "mint": MINT, "execution_route": "jupiter"}
-        self.assertIsNone(_emergency_exit_reason(row, {MINT}, {"p": "flash_dump"}))
+        self.assertIsNone(_emergency_exit_reason(row, {MINT}, {}))
+        self.assertEqual(_emergency_exit_reason(row, set(), {"p": "flash_dump"}), "flash_dump")
+        self.assertIsNone(_emergency_exit_reason(row, set(), {"other": "flash_dump"}))
         self.assertEqual(_emergency_exit_reason(row, set(), {"p": "vertical_reversal"}), "vertical_reversal")
 
     async def test_old_take_profit_signal_is_not_submitted_after_price_reversal(self):

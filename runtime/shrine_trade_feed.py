@@ -12,6 +12,7 @@ from email.utils import parsedate_to_datetime
 
 from aiohttp import ClientConnectionError, ClientSession, ClientTimeout, WSMsgType
 from smart_money_neon_ingest import enqueue_smart_money_trade
+from sniper_signal_capture import wake_exit_for_persisted_sells
 
 log = logging.getLogger("zombcash.sniper.shrine")
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -956,6 +957,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         try:
                             persist_started = time.monotonic()
                             await supabase_request("POST", "rpc/sniper_trade_upsert", payload={"p_event": normalized})
+                            wake_exit_for_persisted_sells(position_state, [normalized])
                             observe_shrine_timing(feed_state, "shrineTradePersist", (time.monotonic() - persist_started) * 1000)
                             feed_state["tradesReceived"] = int(feed_state.get("tradesReceived", 0)) + 1
                             cap_key = "shrineTradeMarketCapPresent" if normalized.get("marketCapSol") is not None else "shrineTradeMarketCapMissing"
@@ -996,6 +998,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 raise
                             except Exception:
                                 return False
+                        wake_exit_for_persisted_sells(position_state, selected)
                         for event in events:
                             enqueue_smart_money_trade(event, source="shrine")
                         return True
