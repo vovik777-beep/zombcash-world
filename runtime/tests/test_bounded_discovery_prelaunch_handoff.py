@@ -78,7 +78,7 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
                 return [{"action":"allow","reason":"curve_low_entry_ready",
                           "low_price_sol":0.001,"last_price_sol":0.00102,
                           "premium_pct":2.0,"last_event_at":"2026-12-29T11:00:00Z"}]
-            if path == "rpc/sniper_pre_launch_claim_complete":
+            if path == "rpc/sniper_pre_launch_claim_complete_diagnostic":
                 return {"ok":True}
             raise AssertionError(path)
         async def submit(**kwargs):
@@ -116,10 +116,10 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
             if path == "rpc/sniper_pre_launch_vertical_reversal_guard":
                 self.assertEqual(payload["p_mint"],exhausted["mint"])
                 return [{"action":"defer_buy","reason":"vertical"}]
-            if path == "rpc/sniper_pre_launch_claim_complete":
+            if path == "rpc/sniper_pre_launch_claim_complete_diagnostic":
                 completed.append(payload["p_create_id"])
                 return {"ok":True}
-            if path == "rpc/sniper_pre_launch_claim_release":
+            if path == "rpc/sniper_pre_launch_claim_release_diagnostic":
                 released.append(payload["p_create_id"])
                 done.set()
                 return {"ok":True}

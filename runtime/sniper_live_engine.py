@@ -1032,6 +1032,45 @@ async def _pre_launch_creator_is_holder(creator: str, mint: str) -> bool:
     return False
 
 
+async def _pre_launch_claim_diagnostic(
+    supabase_request, target, outcome, reason, *, action="record", order_id=None, details=None,
+):
+    """Persist the latest Pre-Launch claim outcome without affecting BUY decisions."""
+    if not isinstance(target, dict):
+        return False
+    try:
+        create_id = int(target.get("create_id"))
+        telegram_id = int(target.get("telegram_id"))
+    except (TypeError, ValueError):
+        return False
+    paths = {
+        "record": "rpc/sniper_pre_launch_claim_record_diagnostic",
+        "complete": "rpc/sniper_pre_launch_claim_complete_diagnostic",
+        "release": "rpc/sniper_pre_launch_claim_release_diagnostic",
+    }
+    path = paths.get(action)
+    if path is None:
+        raise ValueError("invalid_pre_launch_claim_diagnostic_action")
+    payload = {
+        "p_create_id": create_id,
+        "p_telegram_id": telegram_id,
+        "p_outcome": str(outcome or "processed_no_order")[:48],
+        "p_reason": str(reason or "unspecified")[:160],
+        "p_details": details if isinstance(details, dict) else {},
+    }
+    if action == "complete":
+        payload["p_order_id"] = order_id
+    try:
+        result = await supabase_request("POST", path, payload=payload)
+        return result is not False
+    except Exception as exc:
+        log.warning(
+            "[Sniper][PreLaunch] claim diagnostic write failed create_id=%s outcome=%s error=%s",
+            create_id, payload["p_outcome"], type(exc).__name__,
+        )
+        return False
+
+
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
                                  *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
@@ -1093,14 +1132,23 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 signature = str(target.get("creation_signature") or "")
                 slot = target.get("creation_slot")
                 if not mint or not signature or not isinstance(slot, int):
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "preflight_error", "invalid_create_target",
+                    )
                     return None
                 base_attribution = target.get("attribution") if isinstance(target.get("attribution"), dict) else {}
                 received_ms = base_attribution.get("pre_launch_received_at_ms")
                 if not isinstance(received_ms, (int, float)):
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "preflight_error", "missing_received_at",
+                    )
                     return None
                 proof_started = time.monotonic()
                 if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "stale_drop", "stale_before_chain_checks",
+                    )
                     return None
                 # Mayhem and creator-holder are independent read-only chain checks.
                 # Run them concurrently so the slower RPC path does not serialize the BUY.
@@ -1129,37 +1177,44 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     holder_result = holder_result[0]
                 if exclude_mayhem and mayhem_status is True:
                     state["preLaunchMayhemSkipped"] = int(state.get("preLaunchMayhemSkipped", 0)) + 1
-                    await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_claim_complete",
-                        payload={"p_create_id": int(target.get("create_id")),
-                                  "p_telegram_id": int(target.get("telegram_id")),
-                                  "p_order_id": None},
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "guard_rejected", "mayhem_excluded",
+                        action="complete", details={"guard": "mayhem"},
                     )
                     log.info("[Sniper][PreLaunch] Mayhem token excluded mint=%s", mint[:64])
                     return None
                 if exclude_mayhem and mayhem_status is None:
                     state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "preflight_error", "mayhem_status_unverified",
+                        details={"stage": "mayhem_check"},
+                    )
                     log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
                     return None
                 if isinstance(holder_result, BaseException):
                     state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "preflight_error", "creator_holder_lookup_failed",
+                        details={"stage": "creator_holder_check", "error_type": type(holder_result).__name__},
+                    )
                     log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
                                 mint[:64], type(holder_result).__name__)
                     return None
                 creator_is_holder = holder_result
                 if not creator_is_holder:
                     state["preLaunchCreatorNotTop20Holder"] = int(state.get("preLaunchCreatorNotTop20Holder", 0)) + 1
-                    await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_claim_complete",
-                        payload={"p_create_id": int(target.get("create_id")),
-                                  "p_telegram_id": int(target.get("telegram_id")),
-                                  "p_order_id": None},
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "guard_rejected", "creator_not_top20_holder",
+                        action="complete", details={"guard": "creator_top20_holder"},
                     )
                     log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
                     return None
 
                 if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "stale_drop", "stale_before_vertical_guard",
+                    )
                     return None
                 attribution = {
                     **build_live_candidate_attribution(
@@ -1192,18 +1247,16 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     state["preLaunchVerticalGuardDeferred"] = int(
                         state.get("preLaunchVerticalGuardDeferred", 0)
                     ) + 1
-                    claim_rpc = (
-                        "rpc/sniper_pre_launch_claim_release"
-                        if vertical_action == "defer_buy"
-                        else "rpc/sniper_pre_launch_claim_complete"
-                    )
-                    claim_payload = {
-                        "p_create_id": int(target.get("create_id")),
-                        "p_telegram_id": int(target.get("telegram_id")),
-                    }
-                    if claim_rpc.endswith("claim_complete"):
-                        claim_payload["p_order_id"] = None
-                    await supabase_request("POST", claim_rpc, payload=claim_payload)
+                    if vertical_action == "defer_buy":
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "deferred", vertical_reason,
+                            action="release", details={"guard": "vertical_reversal", "action": vertical_action},
+                        )
+                    else:
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "guard_rejected", vertical_reason,
+                            action="complete", details={"guard": "vertical_reversal", "action": vertical_action},
+                        )
                     log.info(
                         "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s action=%s",
                         mint[:64], vertical_reason[:96], vertical_action,
@@ -1238,12 +1291,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         state.get("preLaunchCurveLowDeferred", 0)
                     ) + 1
                     try:
-                        await supabase_request(
-                            "POST", "rpc/sniper_pre_launch_claim_release",
-                            payload={
-                                "p_create_id": int(target.get("create_id")),
-                                "p_telegram_id": int(target.get("telegram_id")),
-                            },
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "deferred", price_reason,
+                            action="release", details={"gate": "post_create_curve_low"},
                         )
                     except Exception as release_exc:
                         log.warning(
@@ -1267,13 +1317,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     state["preLaunchEntryStaleDrops"] = int(
                         state.get("preLaunchEntryStaleDrops", 0)
                     ) + 1
-                    await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_claim_complete",
-                        payload={
-                            "p_create_id": int(target.get("create_id")),
-                            "p_telegram_id": int(target.get("telegram_id")),
-                            "p_order_id": None,
-                        },
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "stale_drop", "stale_after_price_gate",
+                        action="complete", details={"stage": "pre_submit_freshness"},
                     )
                     return None
                 return target, attribution, received_ms, proof_started
@@ -1282,6 +1328,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 async with semaphore:
                     at = (target.get("attribution") or {}).get("pre_launch_received_at_ms") if isinstance(target, dict) and isinstance(target.get("attribution"), dict) else None
                     if not isinstance(at, (int, float)):
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "preflight_error", "missing_received_at",
+                        )
                         return None
                     remaining = (15_000 - (int(time.time()*1000)-at))/1000.0
                     if remaining <= 0:
@@ -1290,10 +1339,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         return await asyncio.wait_for(_preflight(target), timeout=min(3.0,remaining))
                     except asyncio.TimeoutError:
                         state["preLaunchPreflightTimeouts"] = int(state.get("preLaunchPreflightTimeouts",0))+1
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "preflight_timeout", "preflight_deadline_exceeded",
+                        )
                         return None
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "preflight_error", "preflight_exception",
+                            details={"error_type": type(exc).__name__},
+                        )
                         log.warning("[Sniper][PreLaunch] preflight failed (%s)",type(exc).__name__)
                         return None
 
@@ -1317,6 +1373,10 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         continue
                     target, attribution, received_ms, proof_started = ready
                     if not await _still_admitted():
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "deferred", "live_admission_changed",
+                            details={"stage": "before_order_handoff"},
+                        )
                         break
                     # A previous BUY can delay handoff. Never reuse stale
                     # Mayhem/TOP-20/vertical proof; re-check with the same budget.
@@ -1330,6 +1390,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     if (time.monotonic()-proof_started >= 3.0
                             or int(time.time()*1000)-received_ms >= 15_000):
                         state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "stale_drop", "stale_before_order_handoff",
+                        )
                         continue
                     mint = str(target["mint"])
                     signature = str(target["creation_signature"])
@@ -1337,6 +1400,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             telegram_id = int(target.get("telegram_id"))
                             amount = float(target.get("max_trade_sol"))
                             if telegram_id <= 0 or not math.isfinite(amount) or amount <= 0:
+                                await _pre_launch_claim_diagnostic(
+                                    supabase_request, target, "preflight_error", "invalid_order_parameters",
+                                )
                                 continue
                             client_order_id = str(uuid.uuid5(
                                 uuid.NAMESPACE_URL,
@@ -1362,13 +1428,13 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             )
                             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
                             order_id = result.get("orderId") if isinstance(result, dict) else None
-                            await supabase_request(
-                                "POST", "rpc/sniper_pre_launch_claim_complete",
-                                payload={
-                                    "p_create_id": int(target.get("create_id")),
-                                    "p_telegram_id": telegram_id,
-                                    "p_order_id": order_id,
-                                },
+                            order_error = result.get("errorCode") if isinstance(result, dict) else None
+                            await _pre_launch_claim_diagnostic(
+                                supabase_request, target,
+                                "order_created" if order_id else "processed_no_order",
+                                "order_id_present" if order_id else (str(order_error or status or "order_id_missing")[:160]),
+                                action="complete", order_id=order_id,
+                                details={"status": status, **({"error_code": str(order_error)[:120]} if order_error else {})},
                             )
                             if isinstance(result, dict) and result.get("errorCode") == "live_profitability_lane_capacity":
                                 state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
@@ -1384,8 +1450,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     except Exception as exc:
                         detail = str(exc).lower()
                         if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
+                            reason = "live_max_open_positions_reached" if "live_max_open_positions_reached" in detail else "live_position_already_open"
+                            await _pre_launch_claim_diagnostic(
+                                supabase_request, target, "deferred", reason,
+                                details={"stage": "order_handoff"},
+                            )
                             continue
                         failed += 1
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "handoff_error", "submit_live_order_exception",
+                            details={"error_type": type(exc).__name__},
+                        )
                         log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
                                     mint[:64], type(exc).__name__)
 
