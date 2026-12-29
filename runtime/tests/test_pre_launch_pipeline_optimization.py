@@ -281,5 +281,96 @@ class ConfirmationThroughputTests(unittest.TestCase):
         self.assertIn("then 'stale_over_15s'",migration)
 
 
+
+class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.transaction = {
+            "slot": 7,
+            "meta": {"err": None, "loadedAddresses": {}},
+            "transaction": {"message": {"accountKeys": [MINT]}},
+        }
+        self.status = {"slot": 7, "confirmationStatus": "confirmed", "err": None}
+        self.curve = {
+            "address": "curve",
+            "complete": False,
+            "real_token_reserves": 100,
+            "real_quote_reserves": 200,
+            "is_mayhem_mode": False,
+        }
+
+    def helpers(self, transaction=None, curve=None):
+        ns = extract_helpers(
+            "pre_launch_shredstream.py",
+            {"_pre_launch_curve_readiness_reason", "pump_curve_execution_ready",
+             "_pre_launch_confirm_evidence"},
+            {
+                "Any": object,
+                "fetch_confirmed_transaction": AsyncMock(return_value=transaction),
+                "_get_pump_curve_state": AsyncMock(return_value=curve),
+            },
+        )
+        return ns
+
+    def row(self):
+        return {
+            "mint": MINT,
+            "creation_signature": SIG,
+            "creation_slot": 7,
+            "bonding_curve": "curve",
+        }
+
+    async def test_signature_stage_inconclusive_reasons_are_distinct(self):
+        ns = self.helpers(self.transaction, self.curve)
+        check = ns["_pre_launch_confirm_evidence"]
+        self.assertEqual((await check(self.row(), None))["reason"], "signature_status_unavailable")
+        pending = {**self.status, "confirmationStatus": "processed"}
+        self.assertEqual((await check(self.row(), pending))["reason"], "signature_not_confirmed")
+        wrong_slot = {**self.status, "slot": 8}
+        self.assertEqual((await check(self.row(), wrong_slot))["reason"], "signature_slot_mismatch")
+
+    async def test_transaction_stage_distinguishes_unavailable_and_slot_mismatch(self):
+        ns = self.helpers(None, self.curve)
+        result = await ns["_pre_launch_confirm_evidence"](self.row(), self.status)
+        self.assertEqual(result["reason"], "transaction_unavailable")
+        self.assertIn("transaction", result["stage_ms"])
+
+        ns = self.helpers({**self.transaction, "slot": 8}, self.curve)
+        result = await ns["_pre_launch_confirm_evidence"](self.row(), self.status)
+        self.assertEqual(result["reason"], "transaction_slot_mismatch")
+
+    async def test_curve_stage_reports_exact_readiness_failure(self):
+        cases = [
+            (None, "curve_account_unavailable"),
+            ({"complete": False}, "curve_address_missing"),
+            ({**self.curve, "address": "other"}, "curve_address_mismatch"),
+            ({**self.curve, "complete": True}, "curve_not_open"),
+            ({**self.curve, "real_token_reserves": 0}, "curve_token_reserves_empty"),
+            ({**self.curve, "real_quote_reserves": 0}, "curve_sol_reserves_empty"),
+        ]
+        for curve, reason in cases:
+            with self.subTest(reason=reason):
+                ns = self.helpers(self.transaction, curve)
+                result = await ns["_pre_launch_confirm_evidence"](self.row(), self.status)
+                self.assertEqual(result["reason"], reason)
+                self.assertIn("transaction", result["stage_ms"])
+                self.assertIn("curve", result["stage_ms"])
+
+    async def test_valid_chain_and_curve_evidence_remains_curve_ready(self):
+        ns = self.helpers(self.transaction, self.curve)
+        result = await ns["_pre_launch_confirm_evidence"](self.row(), self.status)
+        self.assertEqual(result["kind"], "curve_ready")
+        self.assertEqual(result["confirmation_slot"], 7)
+        self.assertEqual(result["stage_ms"].keys(), {"transaction", "curve"})
+
+    def test_curve_diagnostic_helper_preserves_fail_closed_predicate(self):
+        ns = self.helpers(self.transaction, self.curve)
+        ready = ns["pump_curve_execution_ready"]
+        reason = ns["_pre_launch_curve_readiness_reason"]
+        self.assertTrue(ready(self.curve, "curve"))
+        self.assertIsNone(reason(self.curve, "curve"))
+        self.assertFalse(ready({**self.curve, "complete": True}, "curve"))
+        self.assertEqual(reason({**self.curve, "complete": True}, "curve"), "curve_not_open")
+
+
 if __name__=="__main__":
     unittest.main()
