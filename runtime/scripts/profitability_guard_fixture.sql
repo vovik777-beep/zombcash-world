@@ -1,3 +1,4 @@
+CREATE ROLE service_role NOLOGIN;
 CREATE SCHEMA sniper;
 CREATE TABLE sniper.live_orders(
  id uuid PRIMARY KEY, telegram_id bigint, mint text, side text, status text,
