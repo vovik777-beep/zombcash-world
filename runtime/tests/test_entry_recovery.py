@@ -4,6 +4,7 @@ import asyncio
 import logging
 import inspect
 import math
+import os
 import time
 import uuid
 import unittest
@@ -45,7 +46,7 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "_live_entry_lot_size", "process_live_entry_candidates",
             "_LIVE_PROFITABILITY_CACHE", "_live_performance_snapshot", "_LIVE_SOURCE_FAMILIES",
             "_shrunk_live_performance", "_live_candidate_source_keys",
-            "_source_profitability_priority", "_route_profitability_priority",
+            "_source_profitability_priority", "_route_profitability_priority", "_profitability_lane", "_entry_risk_budget",
             "_candidate_profitability_priority", "_candidate_request_priority", "_candidate_priority_sort_key",
             "_submit_live_candidate_order", "_boost_candidate_priority",
             "LIVE_ENTRY_MAX_LATEST_TRADE_AGE_SECONDS", "_LIVE_DB_HEALTH_CACHE",
@@ -101,6 +102,14 @@ class EntryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         result = await self.ns["process_live_entry_candidates"](unused, submit_order=submit, include_dex=True, prefetched_rows=[self.row])
         self.assertEqual(result["confirmed"], 1)
         self.assertEqual(result["reused_skips"], 0)
+
+    async def test_profitability_capacity_is_not_an_execution_failure(self):
+        async def submit(**kw):
+            return {"status":"failed", "errorCode":"live_profitability_lane_capacity"}
+        result = await self.ns["process_live_entry_candidates"](unused, submit_order=submit, include_dex=True, prefetched_rows=[self.row])
+        self.assertEqual(result["risk_skips"], 1)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(result["confirmed"], 0)
 
     async def test_health_probe_does_not_cache_open_circuit(self):
         calls = []
