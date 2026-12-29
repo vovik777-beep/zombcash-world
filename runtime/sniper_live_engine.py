@@ -1943,13 +1943,9 @@ async def _prepare_safe_live_sell_chunk(
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active(telegram_id, mint):
         raise RuntimeError("live_sell_preflight_cooldown")
-    settings = await supabase_request(
-        "POST", "rpc/sniper_user_settings_get",
-        payload={"p_telegram_id": telegram_id},
-    )
-    wallet = await supabase_request(
-        "POST", "rpc/sniper_wallet_get",
-        payload={"p_telegram_id": telegram_id},
+    settings, wallet = await asyncio.gather(
+        supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
+        supabase_request("POST", "rpc/sniper_wallet_get", payload={"p_telegram_id": telegram_id}),
     )
     if (
         not isinstance(settings, dict)
@@ -3365,6 +3361,7 @@ async def process_live_exit_positions(
     unknown_sell_orders: list[dict] | None = None,
     stale_probe_schedule: dict[str, float] | None = None,
     position_snapshot_rpc: str = "rpc/sniper_live_open_positions_v3",
+    inflight_sells: dict[tuple[int, str], asyncio.Task] | None = None,
 ) -> dict:
     # Never auto-park an open position after a failed SELL. Failed orders are
     # terminal and can be retried after a fresh chain-balance + quote preflight.
@@ -3372,6 +3369,7 @@ async def process_live_exit_positions(
 
     # Do not keep rebuilding SELL transactions while an earlier sell is still
     # prepared/broadcasting/submitted/unknown or a confirmed fill is awaiting accounting.
+    busy_at_snapshot = set(inflight_sells) if inflight_sells is not None else set()
     blocked_mints = set()
     try:
         blocked_rows = await supabase_request(
@@ -3391,7 +3389,9 @@ async def process_live_exit_positions(
     # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", position_snapshot_rpc, payload={})
-    if isinstance(rows, list) and rows:
+    async def _load_strategies():
+        if not isinstance(rows, list) or not rows:
+            return
         try:
             strategy_rows = await supabase_request(
                 "POST", "rpc/sniper_live_position_entry_strategies", payload={},
@@ -3411,24 +3411,29 @@ async def process_live_exit_positions(
                 "[Sniper] Position entry-strategy snapshot unavailable; using legacy exit policy (%s)",
                 type(strategy_exc).__name__,
             )
-    staged_exit_state_available = False
-    exit_stages = {}
-    try:
-        stage_rows = await supabase_request("POST", "rpc/sniper_live_position_exit_stages", payload={})
-        if isinstance(stage_rows, list):
-            exit_stages = {
-                str(item.get("position_id")): int(item.get("exit_stage") or 0)
-                for item in stage_rows
-                if isinstance(item, dict) and item.get("position_id")
-            }
-            staged_exit_state_available = True
-    except Exception as exc:
-        # Keep the existing exit policy active until the staged-exit migration
-        # is deployed. Never attempt staged partial sells without durable state.
-        log.warning("[Sniper] Staged exit state unavailable; using legacy exit policy (%s)", type(exc).__name__)
-    flash_dump_mints, position_risks = await _live_exit_risk_snapshot(supabase_request)
+    async def _load_stages():
+        staged_exit_state_available = False
+        exit_stages = {}
+        try:
+            stage_rows = await supabase_request("POST", "rpc/sniper_live_position_exit_stages", payload={})
+            if isinstance(stage_rows, list):
+                exit_stages = {
+                    str(item.get("position_id")): int(item.get("exit_stage") or 0)
+                    for item in stage_rows
+                    if isinstance(item, dict) and item.get("position_id")
+                }
+                staged_exit_state_available = True
+        except Exception as exc:
+            # Keep the existing exit policy active until the staged-exit migration
+            # is deployed. Never attempt staged partial sells without durable state.
+            log.warning("[Sniper] Staged exit state unavailable; using legacy exit policy (%s)", type(exc).__name__)
+        return staged_exit_state_available, exit_stages
+    # Both read-only snapshots are taken AFTER rows (stage/quantity ordering
+    # matters) but neither needs to wait for the other.
+    _, (staged_exit_state_available, exit_stages), (flash_dump_mints, position_risks) = await asyncio.gather(
+        _load_strategies(), _load_stages(), _live_exit_risk_snapshot(supabase_request),
+    )
     # One bounded batch query per sweep, only for positions whose idle timer is due.
-    momentum_by_mint = {}
     momentum_mints = []
     momentum_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     for candidate in rows if isinstance(rows, list) else []:
@@ -3447,19 +3452,22 @@ async def process_live_exit_positions(
         except (TypeError, ValueError, OverflowError):
             continue
     momentum_mints = sorted(set(momentum_mints))[:100]
-    if momentum_mints:
+    async def _load_momentum():
+        if not momentum_mints:
+            return {}
         try:
             momentum_rows = await supabase_request(
                 "POST", "rpc/sniper_live_exit_momentum",
                 payload={"p_mints": momentum_mints},
             )
             if isinstance(momentum_rows, list):
-                momentum_by_mint = {
+                return {
                     str(item.get("mint") or ""): item
                     for item in momentum_rows if isinstance(item, dict) and item.get("mint")
                 }
         except Exception as exc:
             log.warning("[Sniper] Stagnant momentum snapshot unavailable; preserving timer policy (%s)", type(exc).__name__)
+        return {}
     if not isinstance(rows, list):
         return {"checked": 0, "triggered": 0, "stale": 0, "errors": 1}
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -3474,9 +3482,11 @@ async def process_live_exit_positions(
         stale_schedule, duplicate_name_counts, position_risks,
     ))
     checked = triggered = stale = errors = stale_probes = stale_deferred = changed_signal = 0
+    dispatched = execution_deferred = 0
+    momentum_task = asyncio.create_task(_load_momentum()) if momentum_mints else None
     started_at = time.monotonic()
     async def _check_position(row):
-        nonlocal checked, triggered, stale, errors, stale_probes, stale_deferred, changed_signal
+        nonlocal checked, stale, errors, stale_probes, stale_deferred, dispatched, execution_deferred
         if not isinstance(row, dict):
             return
         checked += 1
@@ -3494,6 +3504,11 @@ async def process_live_exit_positions(
                 errors += 1
                 return
             mint_for_recovery = str(row.get("mint") or "")
+            if inflight_sells is not None and (
+                (telegram_id, mint_for_recovery) in busy_at_snapshot
+                or (telegram_id, mint_for_recovery) in inflight_sells
+            ):
+                return
             if (telegram_id, mint_for_recovery) in blocked_mints:
                 log.info(
                     "[Sniper] SELL already pending/reconciliation; holding position slot mint=%s telegram=%s",
@@ -3536,14 +3551,17 @@ async def process_live_exit_positions(
                 if reason == "stop" and row.get("execution_route") != "jupiter":
                     log.info("[Sniper] Stop-loss execution buffer applied mint=%s mark_pnl_pct=%s",
                              str(row.get("mint") or ""), row.get("net_pnl_pct"))
-                if reason is None and _early_weak_flow_exit(row, current, momentum_by_mint.get(mint_for_recovery)):
+                flow = None
+                if reason is None and momentum_task is not None and mint_for_recovery in momentum_mints:
+                    flow = (await momentum_task).get(mint_for_recovery)
+                if reason is None and _early_weak_flow_exit(row, current, flow):
                     reason = "stagnant_negative_flow"
                 if reason is None:
                     if row.get("execution_route") == "jupiter":
                         if _dex_idle_exit_due(row, current):
                             moved_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                             idle_age = max(0.0, (current - moved_at).total_seconds() - int(row.get("idle_exit_seconds") or 0)) if moved_at else 0.0
-                            reason = _stagnant_exit_reason(momentum_by_mint.get(mint_for_recovery), idle_age_seconds=idle_age)
+                            reason = _stagnant_exit_reason(flow, idle_age_seconds=idle_age)
                             if reason == "stagnant":
                                 reason = "dex_stagnant"
                     else:
@@ -3551,7 +3569,7 @@ async def process_live_exit_positions(
                         last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                         if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
                             idle_age = (current - last_movement_at).total_seconds() - idle_seconds
-                            reason = _stagnant_exit_reason(momentum_by_mint.get(mint_for_recovery), idle_age_seconds=idle_age)
+                            reason = _stagnant_exit_reason(flow, idle_age_seconds=idle_age)
                             if reason is None:
                                 log.info("[Sniper] Stagnant exit deferred by positive trade flow mint=%s idle_age_s=%s",
                                          mint_for_recovery, int(idle_age))
@@ -3562,7 +3580,8 @@ async def process_live_exit_positions(
                 last_movement_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
                 if idle_seconds > 0 and last_movement_at and current >= last_movement_at + timedelta(seconds=idle_seconds):
                     idle_age = (current - last_movement_at).total_seconds() - idle_seconds
-                    reason = _stagnant_exit_reason(momentum_by_mint.get(mint_for_recovery), idle_age_seconds=idle_age)
+                    flow = (await momentum_task).get(mint_for_recovery) if momentum_task is not None and mint_for_recovery in momentum_mints else None
+                    reason = _stagnant_exit_reason(flow, idle_age_seconds=idle_age)
                     if reason is None:
                         log.info("[Sniper] Stale-mark stagnant exit deferred by positive trade flow mint=%s idle_age_s=%s",
                                  mint_for_recovery, int(idle_age))
@@ -3634,16 +3653,55 @@ async def process_live_exit_positions(
                     )
                 return
             position_id = str(row.get("position_id") or "")
-            mint = str(row.get("mint") or "")
-            if telegram_id <= 0 or not position_id or not mint:
+            if not position_id or not mint_for_recovery:
                 errors += 1
                 return
+            key = (telegram_id, mint_for_recovery)
+            if inflight_sells is not None:
+                # No waiting queue of expiring SELL decisions; another sweep
+                # re-evaluates deferred positions from current marks.
+                if key in inflight_sells or len(inflight_sells) >= LIVE_EXIT_POSITION_CONCURRENCY:
+                    execution_deferred += 1
+                    return
+                if _live_sell_position_lock(*key).locked():
+                    return
             if not mark_is_fresh and reason not in {"flash_dump", "vertical_reversal"}:
                 if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
                     stale_deferred += 1
                     return
                 stale_probes += 1
                 stale_schedule[position_id] = time.monotonic()
+            detected_at = time.monotonic()
+            if inflight_sells is None:
+                # Synchronous callers (tests/manual batch) retain their result
+                # semantics; the LIVE worker uses the persistent bounded lanes.
+                await _execute_position(row, reason, telegram_id, detected_at)
+            else:
+                task = asyncio.create_task(_execute_position(row, reason, telegram_id, detected_at))
+                inflight_sells[key] = task
+                dispatched += 1
+
+                def _done(completed, *, task_key=key):
+                    if inflight_sells.get(task_key) is completed:
+                        inflight_sells.pop(task_key, None)
+                    if not completed.cancelled():
+                        error = completed.exception()
+                        if error is not None:
+                            log.warning("[Sniper] SELL lane failed (%s)", type(error).__name__)
+
+                task.add_done_callback(_done)
+        except Exception as exc:
+            errors += 1
+            log.warning("[Sniper] Exit decision failed mint=%s (%s)", row.get("mint"), type(exc).__name__)
+
+    async def _execute_position(row, reason, telegram_id, detected_at):
+        nonlocal triggered, errors, changed_signal
+        try:
+            position_id = str(row.get("position_id") or "")
+            mint = str(row.get("mint") or "")
+            if telegram_id <= 0 or not position_id or not mint:
+                errors += 1
+                return
             sell_lock = _live_sell_position_lock(telegram_id, mint)
             if sell_lock.locked():
                 return
@@ -3894,6 +3952,10 @@ async def process_live_exit_positions(
                             mint, str(partial_out_lamports), str(full_out_lamports), str(minimum_out),
                         )
                         target_quantity = fresh_quantity
+                log.info(
+                    "[Sniper] SELL trigger-to-preflight mint=%s reason=%s elapsed_ms=%.1f",
+                    mint, reason, (time.monotonic() - detected_at) * 1000,
+                )
                 result = await _run_priority_live_sell(
                     supabase_request,
                     emergency=(reason in {"flash_dump", "vertical_reversal"}),
@@ -3907,6 +3969,11 @@ async def process_live_exit_positions(
                     expected_exit_sol=expected_exit_sol if _live_mark_is_fresh(fresh_row, fresh_now) else Decimal("0"),
                     target_quantity=target_quantity,
                     **({"prefer_jupiter": True} if fresh_row.get("execution_route") in {"jupiter", "boost_listing"} else {}),
+                )
+                log.info(
+                    "[Sniper] SELL trigger-to-result mint=%s reason=%s status=%s elapsed_ms=%.1f",
+                    mint, reason, result.get("status") if isinstance(result, dict) else "invalid",
+                    (time.monotonic() - detected_at) * 1000,
                 )
                 if isinstance(result, dict) and result.get("status") in {"confirmed", "partial"}:
                     try:
@@ -4010,9 +4077,18 @@ async def process_live_exit_positions(
                 if not worker.done():
                     worker.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
+            if momentum_task is not None:
+                if not momentum_task.done():
+                    momentum_task.cancel()
+                await asyncio.gather(momentum_task, return_exceptions=True)
+    elif momentum_task is not None:
+        momentum_task.cancel()
+        await asyncio.gather(momentum_task, return_exceptions=True)
     return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors,
             "stale_probes": stale_probes, "stale_deferred": stale_deferred,
             "changed_signal": changed_signal,
+            "dispatched": dispatched, "execution_deferred": execution_deferred,
+            "inflight": len(inflight_sells) if inflight_sells is not None else 0,
             "sweep_ms": round((time.monotonic() - started_at) * 1000)}
 
 
@@ -4640,7 +4716,7 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
             await asyncio.gather(*dex_tasks.values(), return_exceptions=True)
 
 
-async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc, unknown_sell_orders=None):
+async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedule, position_snapshot_rpc, unknown_sell_orders=None, inflight_sells=None):
     """Run exit readiness and position processing ahead of ordinary DB work."""
     priority_context = getattr(supabase_request, "priority_context", None)
     if callable(priority_context) and not inspect.iscoroutinefunction(priority_context):
@@ -4653,6 +4729,7 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
                 unknown_sell_orders=unknown_sell_orders,
                 stale_probe_schedule=stale_probe_schedule,
                 position_snapshot_rpc=position_snapshot_rpc,
+                **({"inflight_sells": inflight_sells} if inflight_sells is not None else {}),
             )
             return [], result
     missing = await _live_database_missing_checks(supabase_request, LIVE_EXIT_DATABASE_CHECKS)
@@ -4663,6 +4740,7 @@ async def _run_priority_live_exit_sweep(supabase_request, *, stale_probe_schedul
         unknown_sell_orders=unknown_sell_orders,
         stale_probe_schedule=stale_probe_schedule,
         position_snapshot_rpc=position_snapshot_rpc,
+        **({"inflight_sells": inflight_sells} if inflight_sells is not None else {}),
     )
     return [], result
 
@@ -4778,6 +4856,7 @@ async def zombcash_repeat_buy_worker(supabase_request, state) -> None:
 
 async def live_exit_worker(supabase_request, state) -> None:
     stale_probe_schedule: dict[str, float] = {}
+    inflight_sells: dict[tuple[int, str], asyncio.Task] = {}
     wake_event = state.get("_liveExitWakeEvent")
     if not isinstance(wake_event, asyncio.Event):
         wake_event = asyncio.Event()
@@ -4792,76 +4871,88 @@ async def live_exit_worker(supabase_request, state) -> None:
     log.info("[Sniper] Live exit position snapshot active_only=%s", active_only)
     last_log_at = 0.0
     last_gate = None
-    while True:
-        cycle_started = time.monotonic()
-        database_blocked = False
-        health_unavailable = False
-        try:
-            if not getattr(supabase_request, "db_available", lambda: True)():
-                state["liveExitStatus"] = "paused_database_unavailable"
-                await _wait_for_live_exit_wake(wake_event, 5.0)
-                continue
-            if not live_execution_ready():
-                gate = "locked_execution_config"
-                state["liveExitStatus"] = gate
-            elif not live_execution_enabled():
-                gate = "locked_global_switch"
-                state["liveExitStatus"] = gate
-            else:
-                missing, result = await _run_priority_live_exit_sweep(
-                    supabase_request,
-                    stale_probe_schedule=stale_probe_schedule,
-                    position_snapshot_rpc=position_snapshot_rpc,
-                    unknown_sell_orders=state.get("liveUnknownSellOrders"),
-                )
-                state["liveExitMissingDatabaseChecks"] = missing
-                if missing:
-                    database_blocked = True
-                    gate = "locked_database_migrations"
+    try:
+        while True:
+            cycle_started = time.monotonic()
+            database_blocked = False
+            health_unavailable = False
+            try:
+                if not getattr(supabase_request, "db_available", lambda: True)():
+                    state["liveExitStatus"] = "paused_database_unavailable"
+                    await _wait_for_live_exit_wake(wake_event, 5.0)
+                    continue
+                if not live_execution_ready():
+                    gate = "locked_execution_config"
+                    state["liveExitStatus"] = gate
+                elif not live_execution_enabled():
+                    gate = "locked_global_switch"
                     state["liveExitStatus"] = gate
                 else:
-                    gate = "active"
-                    state["liveExitStatus"] = gate
-                    state["liveExitLastAt"] = int(time.time() * 1000)
-                    state["liveExitLastSweep"] = result
-                    now_monotonic = time.monotonic()
-                    if result["triggered"] or now_monotonic - last_log_at >= 30.0:
-                        log.info(
-                            "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s stale_probes=%s stale_deferred=%s changed_signal=%s sweep_ms=%s",
-                            result["checked"], result["triggered"], result["stale"], result["errors"],
-                            len(state.get("liveUnknownSellOrders") or []),
-                            result.get("stale_probes", 0), result.get("stale_deferred", 0),
-                            result.get("changed_signal", 0), result.get("sweep_ms", 0),
-                        )
-                        last_log_at = now_monotonic
-            now_monotonic = time.monotonic()
-            if gate != last_gate or now_monotonic - last_log_at >= 30.0:
-                log.info("[Sniper] Live exit worker gate=%s", gate)
-                last_gate = gate
-                last_log_at = now_monotonic
-        except asyncio.CancelledError:
-            raise
-        except LiveDatabaseHealthUnavailable:
-            database_blocked = True
-            health_unavailable = True
-            state["liveExitStatus"] = "paused_database_unavailable"
-            state["liveExitMissingDatabaseChecks"] = []
-            state["liveExitLastError"] = "LiveDatabaseHealthUnavailable"
-            log.warning("[Sniper] Live exit database health probe unavailable; retrying shortly")
-        except Exception as exc:
-            database_blocked = True
-            state["liveExitStatus"] = "error"
-            state["liveExitLastError"] = type(exc).__name__
-            log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
-        if database_blocked:
-            await _wait_for_live_exit_wake(wake_event, 5.0 if health_unavailable else 30.0)
-            continue
-        try:
-            interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
-        except (TypeError, ValueError):
-            interval = 5.0
-        cadence = min(10.0, max(5.0, interval))
-        # A SELL sweep may have spent the entire cadence confirming orders.
-        # Do not add another five seconds on top of that elapsed time.
-        await _wait_for_live_exit_wake(wake_event, max(0.01, cadence - (time.monotonic() - cycle_started)))
+                    missing, result = await _run_priority_live_exit_sweep(
+                        supabase_request,
+                        stale_probe_schedule=stale_probe_schedule,
+                        position_snapshot_rpc=position_snapshot_rpc,
+                        unknown_sell_orders=state.get("liveUnknownSellOrders"),
+                        inflight_sells=inflight_sells,
+                    )
+                    state["liveExitMissingDatabaseChecks"] = missing
+                    if missing:
+                        database_blocked = True
+                        gate = "locked_database_migrations"
+                        state["liveExitStatus"] = gate
+                    else:
+                        gate = "active"
+                        state["liveExitStatus"] = gate
+                        state["liveExitLastAt"] = int(time.time() * 1000)
+                        state["liveExitLastSweep"] = result
+                        now_monotonic = time.monotonic()
+                        if result.get("dispatched") or result["triggered"] or now_monotonic - last_log_at >= 30.0:
+                            log.info(
+                                "[Sniper] Live exit sweep gate=active checked=%s triggered=%s stale=%s errors=%s unknown_sell_candidates=%s stale_probes=%s stale_deferred=%s changed_signal=%s sweep_ms=%s dispatched=%s execution_deferred=%s inflight=%s",
+                                result["checked"], result["triggered"], result["stale"], result["errors"],
+                                len(state.get("liveUnknownSellOrders") or []),
+                                result.get("stale_probes", 0), result.get("stale_deferred", 0),
+                                result.get("changed_signal", 0), result.get("sweep_ms", 0),
+                            )
+                            last_log_at = now_monotonic
+                now_monotonic = time.monotonic()
+                if gate != last_gate or now_monotonic - last_log_at >= 30.0:
+                    log.info("[Sniper] Live exit worker gate=%s", gate)
+                    last_gate = gate
+                    last_log_at = now_monotonic
+            except asyncio.CancelledError:
+                raise
+            except LiveDatabaseHealthUnavailable:
+                database_blocked = True
+                health_unavailable = True
+                state["liveExitStatus"] = "paused_database_unavailable"
+                state["liveExitMissingDatabaseChecks"] = []
+                state["liveExitLastError"] = "LiveDatabaseHealthUnavailable"
+                log.warning("[Sniper] Live exit database health probe unavailable; retrying shortly")
+            except Exception as exc:
+                database_blocked = True
+                state["liveExitStatus"] = "error"
+                state["liveExitLastError"] = type(exc).__name__
+                log.warning("[Sniper] Live exit worker failed (%s)", type(exc).__name__)
+            if database_blocked:
+                await _wait_for_live_exit_wake(wake_event, 5.0 if health_unavailable else 30.0)
+                continue
+            if gate == "active" and len(inflight_sells) >= LIVE_EXIT_POSITION_CONCURRENCY:
+                # No spare execution lane; as soon as one finishes, scan fresh
+                # marks immediately instead of waiting for the whole batch.
+                await asyncio.wait(list(inflight_sells.values()), return_when=asyncio.FIRST_COMPLETED)
+                continue
+            try:
+                interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
+            except (TypeError, ValueError):
+                interval = 5.0
+            cadence = min(10.0, max(5.0, interval))
+            # A SELL sweep may have spent the entire cadence confirming orders.
+            # Do not add another five seconds on top of that elapsed time.
+            await _wait_for_live_exit_wake(wake_event, max(0.01, cadence - (time.monotonic() - cycle_started)))
+    finally:
+        pending = list(inflight_sells.values())
+        if pending:
+            # Do not cancel a possibly broadcast transaction on scanner shutdown.
+            await asyncio.gather(*pending, return_exceptions=True)
 
