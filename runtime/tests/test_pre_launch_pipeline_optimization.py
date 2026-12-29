@@ -384,5 +384,18 @@ class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reason({**self.curve, "complete": True}, "curve"), "curve_not_open")
 
 
+class FreshnessOnlyObservationModeTests(unittest.TestCase):
+    def test_temporary_mode_keeps_only_create_freshness_before_buy_handoff(self):
+        source = (RUNTIME/"sniper_live_engine.py").read_text()
+        self.assertRegex(source, r"PRE_LAUNCH_FRESHNESS_ONLY_MODE\s*=\s*True")
+        self.assertIn("if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:", source)
+        self.assertIn('{"method": "freshness_only_observation"}', source)
+        self.assertIn("PRE_LAUNCH_WINDOW_MS", source)
+        # Market/creator guards remain in the reversible disabled branch, not the active path.
+        self.assertIn("sniper_pre_launch_vertical_reversal_guard", source)
+        self.assertIn("sniper_pre_launch_entry_price_gate", source)
+        self.assertIn("creator_not_top20_holder", source)
+
+
 if __name__=="__main__":
     unittest.main()
