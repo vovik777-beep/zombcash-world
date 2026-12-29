@@ -500,12 +500,21 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
         if isinstance(item, dict)
         and str(item.get("position_id") or "") == position_id
         and int(item.get("telegram_id") or 0) == int(telegram_id)
+        and str(item.get("wallet_id") or "") == str(wallet["walletId"])
         and str(item.get("position_status") or "") == "parked"
     ), None)
     if not position:
         raise BurnError("current_parked_position_not_found")
 
     mint = str(position.get("mint") or "")
+    if body.get("mint") is not None and str(body.get("mint")) != mint:
+        raise BurnError("parked_burn_mint_mismatch")
+    if any(isinstance(item, dict) and str(item.get("wallet_id") or "") == str(wallet["walletId"])
+           and str(item.get("mint") or "") == mint
+           and str(item.get("position_id") or "") != position_id
+           and str(item.get("position_status") or "") in {"open", "parked", "closing"}
+           for item in positions):
+        raise BurnError("multiple_live_positions_for_mint")
     try:
         quantity = Decimal(str(position.get("quantity") or "0"))
     except (InvalidOperation, TypeError, ValueError) as exc:
@@ -577,12 +586,19 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     if not isinstance(claim, dict):
         raise BurnError("parked_burn_claim_invalid")
 
+    if (str(claim.get("wallet_id") or "") != str(wallet["walletId"])
+            or str(claim.get("position_id") or "") != position_id
+            or str(claim.get("mint") or "") != mint
+            or str(claim.get("telegram_id") or "") != str(telegram_id)):
+        raise BurnError("parked_burn_claim_identity_mismatch")
+
     if claim.get("claimed") is not True:
         same_request = str(claim.get("request_id") or "") == request_id
         return {
             "ok": claim.get("status") == "confirmed",
             "status": str(claim.get("status") or "unknown"),
             "requestId": claim.get("request_id") or request_id,
+            "positionId": claim.get("position_id"),
             "signature": claim.get("signature"),
             "note": "An existing or concurrent burn owns this parked mint; no duplicate transaction was broadcast.",
             "sameRequest": same_request,
@@ -641,6 +657,13 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
                         "POST", "rpc/sniper_wallet_burn_finalize",
                         payload={"p_request_id": request_id, "p_signature": signature},
                     )
+                    if (not isinstance(finalized, dict) or finalized.get("status") != "confirmed"
+                            or str(finalized.get("request_id")) != request_id
+                            or str(finalized.get("position_id")) != position_id
+                            or finalized.get("signature") != signature):
+                        # A chain confirmation is not proof of successful ledger finalization.
+                        return {"ok": False, "status": "confirmed_pending_reconciliation",
+                                "requestId": request_id, "positionId": position_id, "signature": signature}
                     receipt = await _verified_rent_receipt(signature, str(wallet["publicKey"]), plan, rent_quote) if reclaim_rent else {}
                     return {
                         **receipt,
@@ -683,10 +706,19 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
     position = next((item for item in positions if isinstance(item, dict)
         and str(item.get("position_id") or "") == position_id
         and int(item.get("telegram_id") or 0) == int(telegram_id)
+        and str(item.get("wallet_id") or "") == str(wallet["walletId"])
         and str(item.get("position_status") or "") == "parked"), None)
     if not position:
         raise BurnError("current_parked_position_not_found")
     mint = str(position.get("mint") or "")
+    if body.get("mint") is not None and str(body.get("mint")) != mint:
+        raise BurnError("parked_burn_mint_mismatch")
+    if any(isinstance(item, dict) and str(item.get("wallet_id") or "") == str(wallet["walletId"])
+           and str(item.get("mint") or "") == mint
+           and str(item.get("position_id") or "") != position_id
+           and str(item.get("position_status") or "") in {"open", "parked", "closing"}
+           for item in positions):
+        raise BurnError("multiple_live_positions_for_mint")
     try:
         quantity = Decimal(str(position.get("quantity") or "0"))
     except (InvalidOperation, TypeError, ValueError) as exc:

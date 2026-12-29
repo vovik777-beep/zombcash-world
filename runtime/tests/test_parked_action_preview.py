@@ -95,7 +95,7 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
     async def db(method,path,payload):
         calls.append(path)
         return {"rpc/sniper_wallet_get":{"status":"active","custodyMode":"managed","publicKey":"2"*32,"walletId":"w"},
-                "rpc/sniper_live_parked_positions":[{"position_id":pid,"telegram_id":1,"position_status":"parked","quantity":"1","mint":mint}],
+                "rpc/sniper_live_parked_positions":[{"position_id":pid,"telegram_id":1,"wallet_id":"w","position_status":"parked","quantity":"1","mint":mint}],
                 "rpc/sniper_wallet_secret":"mock"}[path]
     async def rpc(method,params):
         assert method=="getTokenAccountsByOwner"

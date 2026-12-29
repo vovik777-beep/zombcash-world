@@ -124,7 +124,7 @@ def test_combined_confirmation_rechecks_quote_and_sends_only_one_mock_transactio
     position=str(uuid.uuid4())
     plan=[{"address":A,"close":True,"rent":2039280}]
     quote={"rentLamports":2039280,"closeAccounts":1,"rentQuoteId":"approved"}
-    sent=[]; updates=[]
+    sent=[]; updates=[]; response_state={"bad_claim":False,"bad_finalize":False}
     async def rpc(method,args,**kwargs):
         if method=="getTokenAccountsByOwner": return {"value":[row(A,1000000)]}
         if method=="sendTransaction": sent.append(args); return "sig"
@@ -142,11 +142,11 @@ def test_combined_confirmation_rechecks_quote_and_sends_only_one_mock_transactio
     async def receipt(*args): return {"rentRefundVerified":True,"netRefundLamports":2034280}
     async def db(method,name,payload):
         if name.endswith("wallet_get"): return {"status":"active","custodyMode":"managed","publicKey":OWNER,"walletId":"mock"}
-        if name.endswith("live_parked_positions"): return [{"position_id":position,"telegram_id":1,"position_status":"parked","quantity":"1","mint":MINT}]
+        if name.endswith("live_parked_positions"): return [{"position_id":position,"telegram_id":1,"wallet_id":"mock","position_status":"parked","quantity":"1","mint":MINT}]
         if name.endswith("wallet_secret"): return "mock-only"
-        if name.endswith("burn_claim"): updates.append("claimed"); return {"claimed":True}
+        if name.endswith("burn_claim"): updates.append("claimed"); return {"claimed":True,"wallet_id":"other" if response_state["bad_claim"] else "mock","position_id":position,"mint":MINT,"telegram_id":1,"request_id":payload["p_request_id"]}
         if name.endswith("burn_update"): updates.append(payload["p_status"]); return {}
-        if name.endswith("burn_finalize"): updates.append("finalized"); return {}
+        if name.endswith("burn_finalize"): updates.append("finalized"); return {} if response_state["bad_finalize"] else {"status":"confirmed","request_id":payload["p_request_id"],"position_id":position,"signature":payload["p_signature"]}
         raise AssertionError(name)
     ns=load_functions("handle_parked_burn",PUBKEY_RE=re.compile("[1-9A-HJ-NP-Za-km-z]{32,44}"),
         _rpc=rpc,_preflight_no_safe_sell=check,_build_signed_burn=build,_verified_rent_receipt=receipt,
@@ -164,4 +164,16 @@ def test_combined_confirmation_rechecks_quote_and_sends_only_one_mock_transactio
         assert not sent and not updates
     result=asyncio.run(run(1,approved,db))
     assert result["status"]=="confirmed" and result["netRefundLamports"]==2034280 and len(sent)==1
+    assert updates==["claimed","broadcasting","submitted","finalized"]
+    # A mismatched claim must stop before any transaction is broadcast.
+    sent.clear(); updates.clear(); response_state["bad_claim"]=True
+    try: asyncio.run(run(1,approved,db))
+    except BurnError as exc: assert exc.code=="parked_burn_claim_identity_mismatch"
+    else: raise AssertionError("foreign claim accepted")
+    assert not sent and updates==["claimed"]
+    # Chain confirmation alone is not ledger confirmation.
+    sent.clear(); updates.clear(); response_state["bad_claim"]=False; response_state["bad_finalize"]=True
+    result=asyncio.run(run(1,approved,db))
+    assert result["status"]=="confirmed_pending_reconciliation" and result["ok"] is False
+    assert "netRefundLamports" not in result and len(sent)==1
     assert updates==["claimed","broadcasting","submitted","finalized"]
