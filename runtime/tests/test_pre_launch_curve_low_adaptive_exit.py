@@ -41,7 +41,7 @@ class PreLaunchCurveLowAdaptiveExitTests(unittest.TestCase):
         self.assertIn('str(row.get("history_entry_strategy") or "") == "pre_launch_entry"', ENGINE)
         self.assertIn('(experimental_runner_enabled() or is_prelaunch)', ENGINE)
         self.assertIn('runner_price_exit_reason(', ENGINE)
-        self.assertIn('experimental_runner_enabled() and staged and route in', ENGINE)
+        self.assertIn('(experimental_runner_enabled() or is_prelaunch) and staged and route in', ENGINE)
 
 
 if __name__ == "__main__":
