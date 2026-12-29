@@ -269,10 +269,12 @@ async def _defer_pre_launch_confirmation_batch(supabase_request, items: list[dic
     """Back off inconclusive CREATEs without refreshing their 30-second lifetime."""
     if not items:
         return 0
-    result = await supabase_request(
-        "POST", "rpc/sniper_pre_launch_create_defer_batch",
-        payload={"p_items": items, "p_retry_seconds": 1.5},
-    )
+    from supabase_priority import priority_context
+    async with priority_context("buy"):
+        result = await supabase_request(
+            "POST", "rpc/sniper_pre_launch_create_defer_batch",
+            payload={"p_items": items, "p_retry_seconds": 1.5},
+        )
     if isinstance(result, int) and not isinstance(result, bool):
         return max(0, result)
     if isinstance(result, dict):
@@ -293,9 +295,12 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
     freshness window for every other event in the batch. The database's 30-second
     received_at check remains the final authority when promoting an event.
     """
+    from supabase_priority import priority_context
+
     while True:
         try:
-            settings = await settings_loader() if callable(settings_loader) else {}
+            async with priority_context("buy"):
+                settings = await settings_loader() if callable(settings_loader) else {}
             enabled = (
                 isinstance(settings, dict)
                 and isinstance(settings.get("pre_launch_entry"), dict)
@@ -305,18 +310,23 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 state["preLaunchConfirmStatus"] = "disabled"
                 await sleep(2)
                 continue
+            admitted = True
+            if callable(admission):
+                async with priority_context("buy"):
+                    admitted = await admission()
             if (not getattr(supabase_request, "db_available", lambda: True)()
                     or not getattr(supabase_request, "market_storage_available", lambda: True)()
-                    or (callable(admission) and not await admission())):
+                    or not admitted):
                 state["preLaunchConfirmStatus"] = "capacity_or_storage_wait"
                 await sleep(2)
                 continue
             confirm_cycle_started = time.monotonic()
             pending_query_started = time.monotonic()
-            rows = await supabase_request(
-                "POST", "rpc/sniper_pre_launch_create_pending",
-                payload={"p_limit": 8},
-            )
+            async with priority_context("buy"):
+                rows = await supabase_request(
+                    "POST", "rpc/sniper_pre_launch_create_pending",
+                    payload={"p_limit": 8},
+                )
             pending_query_ms = round((time.monotonic() - pending_query_started) * 1000.0, 1)
             state["preLaunchConfirmPendingQueryLastMs"] = pending_query_ms
             if not isinstance(rows, list):
@@ -407,15 +417,16 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 confirmation_slot = item.get("confirmation_slot")
                 if item.get("kind") == "rejected":
                     write_started = time.monotonic()
-                    result = await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_create_confirm",
-                        payload={
-                            "p_mint": mint, "p_creation_signature": signature,
-                            "p_creation_slot": creation_slot, "p_status": "rejected",
-                            "p_confirmation_slot": confirmation_slot,
-                            "p_error": item.get("error"),
-                        },
-                    )
+                    async with priority_context("buy"):
+                        result = await supabase_request(
+                            "POST", "rpc/sniper_pre_launch_create_confirm",
+                            payload={
+                                "p_mint": mint, "p_creation_signature": signature,
+                                "p_creation_slot": creation_slot, "p_status": "rejected",
+                                "p_confirmation_slot": confirmation_slot,
+                                "p_error": item.get("error"),
+                            },
+                        )
                     write_ms = round((time.monotonic() - write_started) * 1000.0, 1)
                     state["preLaunchConfirmWriteLastMs"] = write_ms
                     log.info(
@@ -437,15 +448,16 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     continue
                 mayhem_mode = item.get("mayhem_mode")
                 write_started = time.monotonic()
-                result = await supabase_request(
-                    "POST", "rpc/sniper_pre_launch_create_confirm",
-                    payload={
-                        "p_mint": mint, "p_creation_signature": signature,
-                        "p_creation_slot": creation_slot, "p_status": "curve_ready",
-                        "p_confirmation_slot": confirmation_slot,
-                        "p_error": None,
-                    },
-                )
+                async with priority_context("buy"):
+                    result = await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_create_confirm",
+                        payload={
+                            "p_mint": mint, "p_creation_signature": signature,
+                            "p_creation_slot": creation_slot, "p_status": "curve_ready",
+                            "p_confirmation_slot": confirmation_slot,
+                            "p_error": None,
+                        },
+                    )
                 write_ms = round((time.monotonic() - write_started) * 1000.0, 1)
                 state["preLaunchConfirmWriteLastMs"] = write_ms
                 log.info(
