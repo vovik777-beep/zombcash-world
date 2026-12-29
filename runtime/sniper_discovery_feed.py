@@ -823,8 +823,15 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS, prewarm_lp
     global DEX_SOURCE_BACKOFF_UNTIL
     # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
     gmgn_mints = [mint for mint, row in bucket.items() if any(key.startswith('gmgn_') for key in row.get('sources', set()))]
-    other_mints = [mint for mint in bucket if mint not in set(gmgn_mints)]
-    mints = (gmgn_mints + other_mints)[:max_mints]
+    gmgn_set = set(gmgn_mints)
+    trending_mints = [
+        mint for mint, row in bucket.items()
+        if mint not in gmgn_set and any(key in {"dexscreener_trending_5m", "geckoterminal_trending_5m"}
+                                        for key in row.get("sources", set()))
+    ]
+    priority_set = gmgn_set | set(trending_mints)
+    other_mints = [mint for mint in bucket if mint not in priority_set]
+    mints = (gmgn_mints + trending_mints + other_mints)[:max_mints]
     enriched = []
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         enriched = [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
