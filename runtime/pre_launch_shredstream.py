@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 import os
 import queue
 import re
@@ -15,7 +16,7 @@ import threading
 import time
 from typing import Any
 
-from pre_launch_entry import build_source_attribution, parse_pre_launch_create
+from pre_launch_entry import PreLaunchCreate, build_source_attribution, parse_pre_launch_create
 from sniper_execution import fetch_confirmed_transaction, fetch_signature_status, _get_pump_curve_state, _solana_rpc_call
 
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
@@ -356,6 +357,89 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             await sleep(5)
 
 
+async def _pumpdata_create_feed(on_create, state: dict, seen: dict[str, float]) -> None:
+    """Free PumpData processed CREATE feed; chain confirmation remains mandatory."""
+    import aiohttp
+
+    key = os.getenv("PUMPDATA_API_KEY", "").strip()
+    url = "wss://pumpdata.fun/stream?types=create&commitment=processed&sigs=1"
+    if key:
+        url += "&key=" + key
+    state["preLaunchShredProvider"] = "pumpdata"
+    state["preLaunchShredStatus"] = "connecting"
+    timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=35)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.ws_connect(url, heartbeat=20, receive_timeout=35, max_msg_size=256 * 1024) as ws:
+            state["preLaunchShredConnected"] = True
+            state["preLaunchShredStatus"] = "connected"
+            state["preLaunchShredConnectedAt"] = int(time.time() * 1000)
+            log.info("[Sniper] PumpData CREATE feed connected commitment=processed key_configured=%s", bool(key))
+            async for message in ws:
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    try:
+                        event = json.loads(message.data)
+                    except (TypeError, ValueError):
+                        state["preLaunchPumpDataMalformed"] = int(state.get("preLaunchPumpDataMalformed", 0)) + 1
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    kind = str(event.get("type") or "").lower()
+                    if kind == "ping":
+                        state["preLaunchPumpDataLastPingAt"] = int(time.time() * 1000)
+                        continue
+                    if kind == "hello":
+                        state["preLaunchPumpDataHello"] = True
+                        continue
+                    if kind == "revert":
+                        # The persisted confirmation worker checks signature status and rejects
+                        # failed/reverted transactions before a candidate can become BUY-ready.
+                        state["preLaunchPumpDataReverts"] = int(state.get("preLaunchPumpDataReverts", 0)) + len(event.get("sigs") or [])
+                        log.info("[Sniper] PumpData processed feed revert observed signatures=%s reason=%s",
+                                 len(event.get("sigs") or []), str(event.get("reason") or "unknown"))
+                        continue
+                    if kind != "create":
+                        continue
+                    mint = str(event.get("mint") or "").strip()
+                    signature = str(event.get("signature") or "").strip()
+                    slot = event.get("slot")
+                    if not mint or not signature or not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0:
+                        state["preLaunchPumpDataInvalidCreates"] = int(state.get("preLaunchPumpDataInvalidCreates", 0)) + 1
+                        continue
+                    received_ms = int(event.get("seen_ms") or time.time() * 1000)
+                    age_ms = max(0, int(time.time() * 1000) - received_ms)
+                    if age_ms >= 15_000:
+                        state["preLaunchShredStaleDrops"] = int(state.get("preLaunchShredStaleDrops", 0)) + 1
+                        continue
+                    now = time.monotonic()
+                    for old_key, old_at in list(seen.items()):
+                        if now - old_at >= DEDUP_TTL_SECONDS:
+                            seen.pop(old_key, None)
+                    dedup_key = f"{mint}:{signature}"
+                    if dedup_key in seen:
+                        continue
+                    seen[dedup_key] = now
+                    create = PreLaunchCreate(
+                        mint=mint, signature=signature, creation_slot=slot,
+                        bonding_curve="", creator=str(event.get("deployer") or ""),
+                    )
+                    envelope = {
+                        "create": create,
+                        "received_at_ms": received_ms,
+                        "source_attribution": build_source_attribution(create, event_source="pumpdata"),
+                    }
+                    state["preLaunchShredEventsReceived"] = int(state.get("preLaunchShredEventsReceived", 0)) + 1
+                    state["preLaunchShredCreatesSeen"] = int(state.get("preLaunchShredCreatesSeen", 0)) + 1
+                    state["preLaunchShredLastEventAt"] = received_ms
+                    state["preLaunchShredLastCreateAt"] = received_ms
+                    state["preLaunchShredLastMint"] = mint
+                    state["preLaunchPumpDataLastSlot"] = max(int(state.get("preLaunchPumpDataLastSlot", 0)), slot)
+                    if callable(on_create):
+                        await on_create(envelope)
+                elif message.type in {aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR}:
+                    raise RuntimeError("pumpdata_websocket_closed")
+    raise RuntimeError("pumpdata_websocket_ended")
+
+
 async def pre_launch_shredstream_worker(settings_loader, state: dict,
                                         on_create=None) -> None:
     """Observe Shreds only while enabled; emit deduplicated create envelopes."""
@@ -405,17 +489,18 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     missing.append("PUMP_SHREDSTREAM_ENDPOINT")
                 if not token:
                     missing.append("PUMP_SHREDSTREAM_TOKEN")
-                state["preLaunchShredConnected"] = False
-                state["preLaunchShredStatus"] = "awaiting_free_feed_fallback"
                 state["preLaunchShredMissingEnv"] = missing
-                if state.get("_preLaunchShredMissingLogged") != tuple(missing):
-                    log.info("[Sniper] Raw ShredStream credentials absent; using existing free CREATE feeds (PumpDev/PumpPortal)")
-                    state["_preLaunchShredMissingLogged"] = tuple(missing)
-                if time.monotonic() - last_health_log >= 30:
-                    log.info("[Sniper] Pre-Launch health status=awaiting_free_feed_fallback missing_raw_shred_credentials=%s settings_status=%s",
-                              ",".join(missing), state.get("discoverySourceSettingsStatus", "unknown"))
-                    last_health_log = time.monotonic()
-                await asyncio.sleep(10)
+                state["preLaunchShredConnected"] = False
+                try:
+                    await _pumpdata_create_feed(on_create, state, seen)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as feed_exc:
+                    state["preLaunchShredConnected"] = False
+                    state["preLaunchShredStatus"] = "pumpdata_reconnecting"
+                    state["preLaunchShredLastError"] = type(feed_exc).__name__
+                    log.warning("[Sniper] PumpData CREATE feed disconnected (%s); retrying", type(feed_exc).__name__)
+                    await asyncio.sleep(2)
                 continue
 
             state["preLaunchShredMissingEnv"] = []
