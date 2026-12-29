@@ -52,7 +52,7 @@ AS $function$
      THEN (c.source_details->k.source_key->>'rank')::integer ELSE 999999 END,
    c.last_seen_at DESC,c.volume_h1_usd DESC,c.mint
  LIMIT 50;
-$function$
+$function$;
 
 CREATE OR REPLACE FUNCTION sniper.mux_dex_candidates(p_capacity_users bigint[])
  RETURNS TABLE(telegram_id bigint, mint text, launch_at timestamp with time zone, entry_at timestamp with time zone, entry_price_sol numeric, entry_trader text, max_trade_sol numeric, max_slippage_bps integer)
@@ -194,6 +194,6 @@ WHERE opt.enabled AND s.enabled AND s.live_armed AND s.mode='live'
 ORDER BY (d.signal_lane='trending_5m') DESC,
          d.buy_sol-d.sell_sol DESC,d.buyers DESC,d.last_at DESC,d.mint
 LIMIT 50;
-$function$
+$function$;
 
 COMMIT;
