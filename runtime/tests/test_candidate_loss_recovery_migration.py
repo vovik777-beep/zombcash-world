@@ -27,7 +27,7 @@ class CandidateLossRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("boost_gecko_source_overlap_anchor_missing", MIGRATION)
 
     def test_mux_keeps_late_provider_provenance_for_jupiter(self):
-        self.assertIn("source_message_at'', ''last_observed_at", MIGRATION)
+        self.assertIn("raw.detail ->> ''last_observed_at''", MIGRATION)
         self.assertIn("execution_route IN (''boost_listing'',''jupiter'')", MIGRATION)
 
     def test_prelaunch_ranking_and_freshness_are_preserved_not_rewritten(self):
