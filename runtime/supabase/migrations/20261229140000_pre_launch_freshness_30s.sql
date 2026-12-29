@@ -43,7 +43,7 @@ BEGIN
     END IF;
     IF v_reason_count <> v.expected_reason_count THEN
       RAISE EXCEPTION 'pre_launch_freshness_reason_anchor_mismatch_%_expected_%_got_%',
-        v.function_oid, v.expected_reason_count, v.reason_count;
+        v.function_oid, v.expected_reason_count, v_reason_count;
     END IF;
 
     v_updated := pg_catalog.replace(v_definition, v_window_token, 'interval ''30 seconds''');
