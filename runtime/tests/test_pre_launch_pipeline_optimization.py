@@ -185,7 +185,7 @@ class FastHandoffRegressionTests(unittest.TestCase):
     def test_prelaunch_ready_target_poll_uses_buy_priority(self):
         source = (RUNTIME / "sniper_live_engine.py").read_text(encoding="utf-8")
         start = source.index("async def pre_launch_entry_worker")
-        end = source.index("\\ndef _effective_stop_loss_trigger_pct", start)
+        end = source.index("def _effective_stop_loss_trigger_pct", start)
         worker = source[start:end]
         marker = '"rpc/sniper_pre_launch_ready_targets"'
         position = worker.index(marker)
