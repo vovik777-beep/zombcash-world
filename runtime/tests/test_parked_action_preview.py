@@ -103,6 +103,7 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
     async def check(*args):
         raise BurnError(state["reason"])
     async def build(*args, **kwargs):
+        assert args[1] is None
         calls.append("simulated")
         return b"mock","sig",1000000,6,5000,({"rentReclaimSupported":True,"rentQuoteId":"quote","rentLamports":2039280,"closeAccounts":1,"netRentLamports":2034280} if kwargs.get("reclaim_rent") else {}),[]
     ns={"uuid":uuid,"Decimal":Decimal,"InvalidOperation":InvalidOperation,
@@ -121,7 +122,7 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
     assert combined["rentReclaimSupported"] is True and combined["rentLamports"]==2039280
     state["reason"]="safe_sell_route_available"
     assert asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))["status"]=="sell_available"
-    assert all("claim" not in c and "send" not in c for c in calls)
+    assert all("claim" not in c and "send" not in c and "wallet_secret" not in c for c in calls)
 
 
 def test_stale_burn_expiry_requires_two_independent_history_checks():
