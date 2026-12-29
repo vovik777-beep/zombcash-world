@@ -67,5 +67,5 @@ $new$;
   END IF;
   v_def := pg_catalog.replace(v_def, v_old, v_new);
   EXECUTE v_def;
-END
+END;
 $migration$;
