@@ -46,7 +46,7 @@ BEGIN
 
   UPDATE sniper.pre_launch_create_claims
   SET last_outcome=p_outcome,
-      last_reason=pg_catalog.left(pg_catalog.nullif(pg_catalog.btrim(coalesce(p_reason,'')),''),160),
+      last_reason=pg_catalog.left(nullif(pg_catalog.btrim(coalesce(p_reason,'')),''),160),
       last_details=v_details,
       last_outcome_at=pg_catalog.clock_timestamp()
   WHERE create_id=p_create_id AND telegram_id=p_telegram_id
@@ -87,7 +87,7 @@ BEGIN
   SET completed_at=pg_catalog.clock_timestamp(),
       order_id=p_order_id,
       last_outcome=p_outcome,
-      last_reason=pg_catalog.left(pg_catalog.nullif(pg_catalog.btrim(coalesce(p_reason,'')),''),160),
+      last_reason=pg_catalog.left(nullif(pg_catalog.btrim(coalesce(p_reason,'')),''),160),
       last_details=v_details,
       last_outcome_at=pg_catalog.clock_timestamp()
   WHERE create_id=p_create_id AND telegram_id=p_telegram_id
@@ -129,7 +129,7 @@ BEGIN
   SET claimed_at=pg_catalog.clock_timestamp()-interval '31 seconds',
       order_id=NULL,
       last_outcome=p_outcome,
-      last_reason=pg_catalog.left(pg_catalog.nullif(pg_catalog.btrim(coalesce(p_reason,'')),''),160),
+      last_reason=pg_catalog.left(nullif(pg_catalog.btrim(coalesce(p_reason,'')),''),160),
       last_details=v_details,
       last_outcome_at=pg_catalog.clock_timestamp()
   WHERE create_id=p_create_id AND telegram_id=p_telegram_id
