@@ -94,7 +94,7 @@ def build_live_candidate_attribution(base: Any, *, mint: str, signature: str,
                                      creation_slot: int, received_at_ms: int | None) -> dict:
     """Attach explicit Pre-Launch source provenance to the eventual Live BUY."""
     source = str((base or {}).get("event_source") or "").strip().lower() if isinstance(base, dict) else ""
-    known_sources = {"pumpdev", "pumpportal", "shredstream"}
+    known_sources = {"pumpdev", "pumpportal", "shredstream", "pumpdata"}
     source_key = f"pre_launch:{source}" if source in known_sources else None
     observed_at = None
     if isinstance(received_at_ms, (int, float)) and received_at_ms > 0:

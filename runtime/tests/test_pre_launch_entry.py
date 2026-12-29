@@ -81,6 +81,15 @@ class PreLaunchEntryTests(unittest.TestCase):
         self.assertEqual(attr["source_details"]["pre_launch:pumpdev"]["event_source"], "pumpdev")
         self.assertEqual(attr["source_details"]["pre_launch:pumpdev"]["creation_slot"], 123)
 
+    def test_pumpdata_create_source_is_attributed(self):
+        received_at_ms = 1_798_500_000_000
+        attr = build_live_candidate_attribution(
+            {"event_source": "pumpdata"}, mint="Mint111", signature="sig-create",
+            creation_slot=123, received_at_ms=received_at_ms,
+        )
+        self.assertEqual(attr["source_keys"], ["pre_launch:pumpdata"])
+        self.assertEqual(attr["source_status"], "attributed")
+
     def test_live_candidate_attribution_does_not_invent_unknown_source(self):
         attr = build_live_candidate_attribution(
             {}, mint="Mint111", signature="sig-create", creation_slot=123,

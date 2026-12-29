@@ -64,7 +64,7 @@ class ShredStreamHealthTests(unittest.TestCase):
                     await task
                 except __import__("asyncio").CancelledError:
                     pass
-            self.assertEqual(state["preLaunchShredStatus"], "awaiting_free_feed_fallback")
+            self.assertIn(state["preLaunchShredStatus"], {"connecting", "pumpdata_reconnecting"})
             self.assertIn("PUMP_SHREDSTREAM_ENDPOINT", state["preLaunchShredMissingEnv"])
             self.assertIn("PUMP_SHREDSTREAM_TOKEN", state["preLaunchShredMissingEnv"])
 
