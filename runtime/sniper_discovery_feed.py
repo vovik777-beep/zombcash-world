@@ -556,7 +556,7 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
     if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
         stats[source] = "disabled"
         return
-    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+    if time.monotonic() < DEX_TRENDING_BACKOFF_UNTIL:
         stats[source] = "backoff"
         return
     url = "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc"
