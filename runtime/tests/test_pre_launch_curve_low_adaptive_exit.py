@@ -39,7 +39,7 @@ class PreLaunchCurveLowAdaptiveExitTests(unittest.TestCase):
         self.assertIn('claim_rpc = (', worker)
         self.assertIn('if vertical_action == "defer_buy"', worker)
         self.assertIn('price_action != "allow"', worker)
-        self.assertIn('rpc/sniper_live_position_entry_strategies', worker)
+        self.assertIn('rpc/sniper_live_position_entry_strategies', ENGINE)
         self.assertLess(worker.index('rpc/sniper_pre_launch_entry_price_gate'), worker.index('await submit_live_order('))
 
     def test_prelaunch_uses_staged_profit_protection_without_changing_other_lanes(self):
