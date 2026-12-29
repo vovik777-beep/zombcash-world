@@ -29,12 +29,17 @@ class PreLaunchCurveLowAdaptiveExitTests(unittest.TestCase):
     def test_deferred_claim_is_released_for_retry(self):
         self.assertIn("DELETE FROM sniper.pre_launch_create_claims", self.sql)
         self.assertIn("AND completed_at IS NULL", self.sql)
+        self.assertIn("sniper_live_position_entry_strategies", self.sql)
+        self.assertIn("p.status IN ('open', 'sell_pending')", self.sql)
         worker_start = ENGINE.index("async def pre_launch_entry_worker")
         worker_end = ENGINE.index("\ndef _effective_stop_loss_trigger_pct", worker_start)
         worker = ENGINE[worker_start:worker_end]
         self.assertIn('rpc/sniper_pre_launch_entry_price_gate', worker)
         self.assertIn('rpc/sniper_pre_launch_claim_release', worker)
+        self.assertIn('claim_rpc = (', worker)
+        self.assertIn('if vertical_action == "defer_buy"', worker)
         self.assertIn('price_action != "allow"', worker)
+        self.assertIn('rpc/sniper_live_position_entry_strategies', worker)
         self.assertLess(worker.index('rpc/sniper_pre_launch_entry_price_gate'), worker.index('await submit_live_order('))
 
     def test_prelaunch_uses_staged_profit_protection_without_changing_other_lanes(self):
