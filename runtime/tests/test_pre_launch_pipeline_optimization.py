@@ -221,7 +221,7 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertIn('"stage_timings_ms"',worker)
         self.assertIn('"cancelled_stages"',worker)
         self.assertIn('preflight timeout mint=%s stage=%s',worker)
-        self.assertIn('preflight stages mint=%s total_ms=%.1f stages_ms=%s',worker)
+        self.assertIn('preflight stages mint=%s outcome=%s total_ms=%.1f stages_ms=%s',worker)
 
     def test_three_second_delay_reuses_valid_chain_proofs_instead_of_repeating_checks(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
