@@ -1297,6 +1297,7 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
     """Watch ranked DB-approved targets and back off while bounded admission is saturated."""
     if capture_policy is None:
         return
+    from supabase_priority import priority_context
     wake = feed_state.setdefault("_dexDiscoveryWatchWake", asyncio.Event())
     last_log_at = 0.0
     while True:
@@ -1309,7 +1310,8 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
             try:
                 from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
                 if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
-                    value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
+                    async with priority_context("buy_low"):
+                        value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
                     queued = 0
                     if isinstance(value, list):
                         ranked = _rank_dex_discovery_watch_targets(value)
@@ -1362,7 +1364,9 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning("[Discovery] bounded DEX watch admission unavailable (%s)", type(exc).__name__)
+                wait_seconds = 15.0
+                log.warning("[Discovery] bounded DEX watch admission unavailable (%s); retry_s=%.1f",
+                            type(exc).__name__, wait_seconds)
         # Preserve the existing 5s minimum between DB polls; new Discovery
         # writes wake the second half of the wait, while saturation backs off to 15s.
         await asyncio.sleep(5.0)
