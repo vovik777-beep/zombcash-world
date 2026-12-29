@@ -977,11 +977,53 @@ async def _gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, f
         await asyncio.sleep(max(1, GMGN_FAST_POLL_SECONDS - (time.monotonic() - started)))
 
 
+async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_queues,
+                                    feed_state, *, shard_count, capture_policy):
+    """Watch only DB-approved candidates, independently of slow HTTP enrichment."""
+    if capture_policy is None:
+        return
+    wake = feed_state.setdefault("_dexDiscoveryWatchWake", asyncio.Event())
+    while True:
+        if (launch_enabled.is_set() and feed_state.get("firstBuyOnlyEnabled") is True
+                and feed_state.get("dexLiveCaptureEnabled") is True
+                and discovery_source_enabled(feed_state, "dex_selection")
+                and getattr(supabase_request, "db_available", lambda: True)()
+                and getattr(supabase_request, "market_storage_available", lambda: True)()):
+            try:
+                from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
+                if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
+                    value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
+                    if isinstance(value, list):
+                        queued = _queue_discovery_subscriptions(
+                            value[:DEX_DISCOVERY_WATCH_SHORTLIST], dex_mint_queues, feed_state,
+                            shard_count, capture_policy=capture_policy,
+                        )
+                        feed_state["dexDiscoveryWatchQueued"] = queued
+                        feed_state["discoverySubscriptionsQueued"] = queued
+                        feed_state["dexDiscoveryWatchTargets"] = len(value)
+                        if queued:
+                            feed_state["dexDiscoveryWatchQueuedTotal"] = int(feed_state.get("dexDiscoveryWatchQueuedTotal", 0)) + queued
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("[Discovery] bounded DEX watch admission unavailable (%s)", type(exc).__name__)
+        # No market-wide subscriptions; same provider quota and per-mint expiry.
+        # Wake after a new persisted discovery batch, with a bounded polling rate.
+        await asyncio.sleep(5)
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=5)
+        except asyncio.TimeoutError:
+            pass
+        wake.clear()
+
+
 async def social_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, *, shard_count=2, capture_policy=None):
     tasks = [
         asyncio.create_task(_gmgn_fast_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count)),
         asyncio.create_task(_general_discovery_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state, shard_count=shard_count, capture_policy=capture_policy)),
         asyncio.create_task(_first_buy_enrichment_retry_worker(launch_enabled, supabase_request, feed_state)),
+        asyncio.create_task(_bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_queues, feed_state,
+                                                      shard_count=shard_count, capture_policy=capture_policy)),
     ]
     try:
         await asyncio.gather(*tasks)
@@ -1047,22 +1089,10 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                     _num(item.get("liquidity_usd")), _num(item.get("volume_h1_usd")),
                     int(item.get("buys_m5") or 0), len(item.get("source_keys") or [])), reverse=True)
                 if feed_state.get("firstBuyOnlyEnabled") is True:
-                    # One bounded, read-only admission query per existing poll.
-                    # Without capacity or the migration, do not subscribe.
-                    watch_rows = []
-                    if (capture_policy is not None and feed_state.get("dexLiveCaptureEnabled") is True
-                            and getattr(supabase_request, "market_storage_available", lambda: True)()):
-                        try:
-                            from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
-                            if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
-                                value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
-                                if isinstance(value, list):
-                                    watch_rows = value[:DEX_DISCOVERY_WATCH_SHORTLIST]
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as exc:
-                            log.warning("[Discovery] DEX watch admission unavailable (%s)", type(exc).__name__)
-                    queued = _queue_discovery_subscriptions(watch_rows, dex_mint_queues, feed_state, shard_count, capture_policy=capture_policy)
+                    wake = feed_state.get("_dexDiscoveryWatchWake")
+                    if isinstance(wake, asyncio.Event):
+                        wake.set()
+                    queued = int(feed_state.get("dexDiscoveryWatchQueued", 0))  # bounded worker owns DEX subscriptions
                 else:
                     queued = _queue_discovery_subscriptions(ranked_rows, dex_mint_queues, feed_state, shard_count)
                 feed_state["discoveryStatus"] = "shadow_collecting"

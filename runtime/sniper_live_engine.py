@@ -25,6 +25,7 @@ from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
 from pre_launch_entry import build_live_candidate_attribution
+from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_engine")
@@ -303,6 +304,23 @@ def _entry_risk_budget(row: dict) -> dict | None:
         if source_budget:
             return {**source_budget, "basis": "prelaunch_source"}
     return None
+
+
+async def _profitability_lane_has_capacity(request, telegram_id, budget):
+    """Advisory early check; the locked attribution guard remains authoritative."""
+    if not budget:
+        return True
+    try:
+        result = await request(
+            "POST", "rpc/sniper_live_profitability_lane_available",
+            payload={"p_telegram_id": int(telegram_id), "p_lane": budget["lane"]},
+        )
+        return result is not False
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # Rolling deploy / unavailable hint: final atomic check still applies.
+        return True
 
 
 def _candidate_profitability_priority(row: dict, now: datetime | None = None) -> float:
@@ -710,6 +728,10 @@ async def process_live_entry_candidates(
                 stale += 1
                 continue
             candidate_ages_ms.append(max(0.0, (now - entry_at).total_seconds() * 1000))
+            risk_budget = _entry_risk_budget(row)
+            if risk_budget and not await _profitability_lane_has_capacity(supabase_request, telegram_id, risk_budget):
+                risk_skips += 1
+                continue
             legacy_client_order_id = None
             if is_boost_listing:
                 client_order_id, legacy_client_order_id = _boost_listing_order_ids(
@@ -841,7 +863,7 @@ async def process_live_entry_candidates(
                     "execution_route": str(route),
                     "source_status": "attributed" if row.get("source_keys") else "candidate_rpc_source_missing",
                     "candidate_feed": str(row.get("_candidate_feed") or ("prefetched_rows" if prefetched_rows is not None else "unknown"))[:64],
-                    "entry_risk_budget": _entry_risk_budget(row),
+                    "entry_risk_budget": risk_budget,
                     "candidate_snapshot": {
                         "captured_at": final_now.isoformat(),
                         "entry_at": row.get("entry_at"),
@@ -853,7 +875,8 @@ async def process_live_entry_candidates(
             )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
             if isinstance(result, dict) and result.get("errorCode") == "live_profitability_lane_capacity":
-                _remember_terminal_entry_cycle(row)
+                # This failure occurred before signing. SQL can admit one safe retry
+                # if the signal remains fresh and lane capacity becomes available.
                 risk_skips += 1
                 continue
             if isinstance(result, dict) and result.get("reused"):
@@ -1144,10 +1167,24 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     )
                     return None
                 proof_started = time.monotonic()
-                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
+                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                     await _pre_launch_claim_diagnostic(
                         supabase_request, target, "stale_drop", "stale_before_chain_checks",
+                    )
+                    return None
+                early_attribution = build_live_candidate_attribution(
+                    base_attribution, mint=mint, signature=signature,
+                    creation_slot=slot, received_at_ms=received_ms,
+                )
+                early_budget = _entry_risk_budget({**early_attribution, "telegram_id": target.get("telegram_id")})
+                if early_budget and not await _profitability_lane_has_capacity(
+                    supabase_request, target.get("telegram_id"), early_budget
+                ):
+                    state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
+                    await _pre_launch_claim_diagnostic(
+                        supabase_request, target, "deferred", "profitability_lane_full_before_preflight",
+                        action="release",
                     )
                     return None
                 # Mayhem and creator-holder are independent read-only chain checks.
@@ -1210,7 +1247,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     log.info("[Sniper][PreLaunch] creator absent from TOP-20 holders; BUY blocked mint=%s", mint[:64])
                     return None
 
-                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= 15_000:
+                if isinstance(received_ms,(int,float)) and int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS:
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                     await _pre_launch_claim_diagnostic(
                         supabase_request, target, "stale_drop", "stale_before_vertical_guard",
@@ -1263,8 +1300,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     )
                     return None
                 # Buy close to the observed post-CREATE curve low, not after a
-                # multi-buyer momentum burst. The DB gate uses only trades already
-                # observed within the first 10s and never looks forward.
+                # multi-buyer momentum burst. Preserve the first-10s low as
+                # reference; use the latest observed trade within the 30s CREATE window.
                 created_at = datetime.fromtimestamp(received_ms / 1000.0, timezone.utc).isoformat()
                 try:
                     price_gate_rows = await supabase_request(
@@ -1313,7 +1350,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "premium_pct": price_gate.get("premium_pct"),
                     "observed_at": price_gate.get("last_event_at"),
                 }
-                if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= 15_000:
+                if isinstance(received_ms, (int, float)) and int(time.time() * 1000) - received_ms >= PRE_LAUNCH_WINDOW_MS:
                     state["preLaunchEntryStaleDrops"] = int(
                         state.get("preLaunchEntryStaleDrops", 0)
                     ) + 1
@@ -1332,7 +1369,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             supabase_request, target, "preflight_error", "missing_received_at",
                         )
                         return None
-                    remaining = (15_000 - (int(time.time()*1000)-at))/1000.0
+                    remaining = (PRE_LAUNCH_WINDOW_MS - (int(time.time()*1000)-at))/1000.0
                     if remaining <= 0:
                         return None
                     try:
@@ -1388,7 +1425,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         if not await _still_admitted():
                             break
                     if (time.monotonic()-proof_started >= 3.0
-                            or int(time.time()*1000)-received_ms >= 15_000):
+                            or int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS):
                         state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                         await _pre_launch_claim_diagnostic(
                             supabase_request, target, "stale_drop", "stale_before_order_handoff",
@@ -1429,6 +1466,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
                             order_id = result.get("orderId") if isinstance(result, dict) else None
                             order_error = result.get("errorCode") if isinstance(result, dict) else None
+                            if order_error == "live_profitability_lane_capacity":
+                                state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
+                            if order_id and order_error in {"live_profitability_lane_capacity", "buy_prebroadcast_build_failed"}:
+                                # The DB checks that the first order never reached broadcast.
+                                released = await supabase_request(
+                                    "POST", "rpc/sniper_pre_launch_retry_release",
+                                    payload={"p_create_id": int(target["create_id"]),
+                                             "p_telegram_id": telegram_id, "p_order_id": order_id},
+                                )
+                                if released is True:
+                                    continue
                             await _pre_launch_claim_diagnostic(
                                 supabase_request, target,
                                 "order_created" if order_id else "processed_no_order",
@@ -1437,7 +1485,6 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 details={"status": status, **({"error_code": str(order_error)[:120]} if order_error else {})},
                             )
                             if isinstance(result, dict) and result.get("errorCode") == "live_profitability_lane_capacity":
-                                state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
                                 continue
                             if status in {"prepared", "broadcasting", "submitted"}:
                                 submitted += 1
@@ -3923,7 +3970,6 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     latest_event_by_mint[event_mint] = payload
 
             matched = []
-            rpc_no_candidate_events = 0
             # Close each mint's independent 4-second observation window concurrently.
             # The previous serial loop could wait another full window per preceding mint.
             first_launch_rpc_semaphore = asyncio.Semaphore(4)
@@ -3986,90 +4032,91 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                     item[0], int(item[1][0].get("eventAt") or 0)
                 ),
             )
-            # Each token's observation timer now advances independently. Limit
-            # concurrent RPCs to four to protect Supabase and keep BUY priority.
-            resolved = await asyncio.gather(
-                *(_resolve_first_launch_mint(item) for item in ordered_mints),
-                return_exceptions=True,
-            )
-            for item, result in zip(ordered_mints, resolved):
-                if isinstance(result, BaseException):
-                    state["firstLaunchWorkerQueryErrors"] = int(
-                        state.get("firstLaunchWorkerQueryErrors", 0)
-                    ) + 1
-                    log.warning(
-                        "[Sniper][FirstLaunch] candidate resolve failed mint=%s error=%s",
-                        item[0], type(result).__name__,
-                    )
-                    continue
-                candidates, event_matched = result
-                matched.extend(candidates)
-                if not event_matched:
-                    rpc_no_candidate_events += 1
-
+            # Keep the observation gate and maximum four RPCs, but send ready
+            # candidates immediately. Rank only the candidates already resolved.
+            pending = {asyncio.create_task(_resolve_first_launch_mint(item)): item
+                       for item in ordered_mints}
             state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
-            state["firstLaunchWorkerCandidates"] = int(state.get("firstLaunchWorkerCandidates", 0)) + len(matched)
-            state["firstLaunchWorkerNoCandidate"] = int(
-                state.get("firstLaunchWorkerNoCandidate", 0)
-            ) + rpc_no_candidate_events
-            if not matched:
-                continue
-
-            # First Launch remains event-driven, but candidates in each collected
-            # batch now compete in profitability order instead of arrival order.
-            ranking_now = datetime.now(timezone.utc)
-            matched.sort(
-                key=lambda item: _candidate_priority_sort_key(item[0], ranking_now),
-                reverse=True,
-            )
-            for row, queued_at_ms in matched:
-                if launch_enabled is not None and not launch_enabled.is_set():
-                    break
-                mint = str(row.get("mint") or "")
-                queue_latency_ms = _first_launch_queue_latency_ms(queued_at_ms)
-                state["firstLaunchWorkerLastQueueToCandidateMs"] = queue_latency_ms
-                log.info(
-                    "[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s worker_batch_ms=%s",
-                    mint, queue_latency_ms if queue_latency_ms is not None else -1,
-                    int((time.monotonic() - started) * 1000),
-                )
-                # First Launch owns one lease across the candidate operation.
-                # Tell the helper not to acquire the same non-reentrant lease again.
-                priority_context = getattr(supabase_request, "priority_context", None)
-                if callable(priority_context):
-                    context = priority_context("buy")
-                    if inspect.iscoroutinefunction(priority_context):
-                        context = await context
-                    async with context:
+            try:
+                while pending or matched:
+                    if launch_enabled is not None and not launch_enabled.is_set():
+                        break
+                    if pending:
+                        done = {task for task in pending if task.done()}
+                        if not done and not matched:
+                            done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                        for task in done:
+                            item = pending.pop(task)
+                            try:
+                                candidates, event_matched = task.result()
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                state["firstLaunchWorkerQueryErrors"] = int(state.get("firstLaunchWorkerQueryErrors", 0)) + 1
+                                log.warning("[Sniper][FirstLaunch] candidate resolve failed mint=%s error=%s",
+                                            item[0], type(exc).__name__)
+                                continue
+                            matched.extend(candidates)
+                            state["firstLaunchWorkerCandidates"] = int(state.get("firstLaunchWorkerCandidates", 0)) + len(candidates)
+                            if not event_matched:
+                                state["firstLaunchWorkerNoCandidate"] = int(state.get("firstLaunchWorkerNoCandidate", 0)) + 1
+                    if not matched:
+                        continue
+                    ranking_now = datetime.now(timezone.utc)
+                    matched.sort(key=lambda item: _candidate_priority_sort_key(item[0], ranking_now), reverse=True)
+                    row, queued_at_ms = matched.pop(0)
+                    if launch_enabled is not None and not launch_enabled.is_set():
+                        break
+                    mint = str(row.get("mint") or "")
+                    queue_latency_ms = _first_launch_queue_latency_ms(queued_at_ms)
+                    state["firstLaunchWorkerLastQueueToCandidateMs"] = queue_latency_ms
+                    log.info(
+                        "[Sniper][FirstLaunch] candidate_ready mint=%s queue_to_candidate_ms=%s worker_batch_ms=%s",
+                        mint, queue_latency_ms if queue_latency_ms is not None else -1,
+                        int((time.monotonic() - started) * 1000),
+                    )
+                    # First Launch owns one lease across the candidate operation.
+                    # Tell the helper not to acquire the same non-reentrant lease again.
+                    priority_context = getattr(supabase_request, "priority_context", None)
+                    if callable(priority_context):
+                        context = priority_context("buy")
+                        if inspect.iscoroutinefunction(priority_context):
+                            context = await context
+                        async with context:
+                            result = await _run_priority_live_entry_candidates(
+                                supabase_request, include_dex=False, prefetched_rows=[row],
+                                limit=1, launch_enabled=launch_enabled, live_state=state,
+                                _priority_already_acquired=True,
+                            )
+                    else:
                         result = await _run_priority_live_entry_candidates(
                             supabase_request, include_dex=False, prefetched_rows=[row],
                             limit=1, launch_enabled=launch_enabled, live_state=state,
-                            _priority_already_acquired=True,
                         )
-                else:
-                    result = await _run_priority_live_entry_candidates(
-                        supabase_request, include_dex=False, prefetched_rows=[row],
-                        limit=1, launch_enabled=launch_enabled, live_state=state,
+                    state["firstLaunchWorkerLastResult"] = result
+                    state["firstLaunchWorkerBuyOrdersAttempted"] = int(
+                        state.get("firstLaunchWorkerBuyOrdersAttempted", 0)
+                    ) + sum(int(result.get(key, 0) or 0) for key in ("submitted", "confirmed", "unknown", "failed"))
+                    for counter, result_key in (
+                        ("firstLaunchWorkerBuyChecked", "checked"),
+                        ("firstLaunchWorkerBuySubmitted", "submitted"),
+                        ("firstLaunchWorkerBuyConfirmed", "confirmed"),
+                        ("firstLaunchWorkerBuyUnknown", "unknown"),
+                        ("firstLaunchWorkerBuyFailed", "failed"),
+                        ("firstLaunchWorkerBuyErrors", "errors"),
+                    ):
+                        state[counter] = int(state.get(counter, 0)) + int(result.get(result_key, 0) or 0)
+                    log.info(
+                        "[Sniper][FirstLaunch] candidate_processed mint=%s checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s sweep_ms=%s",
+                        mint, result.get("checked", 0), result.get("submitted", 0),
+                        result.get("confirmed", 0), result.get("unknown", 0),
+                        result.get("failed", 0), result.get("errors", 0), result.get("sweep_ms", 0),
                     )
-                state["firstLaunchWorkerLastResult"] = result
-                state["firstLaunchWorkerBuyOrdersAttempted"] = int(
-                    state.get("firstLaunchWorkerBuyOrdersAttempted", 0)
-                ) + sum(int(result.get(key, 0) or 0) for key in ("submitted", "confirmed", "unknown", "failed"))
-                for counter, result_key in (
-                    ("firstLaunchWorkerBuyChecked", "checked"),
-                    ("firstLaunchWorkerBuySubmitted", "submitted"),
-                    ("firstLaunchWorkerBuyConfirmed", "confirmed"),
-                    ("firstLaunchWorkerBuyUnknown", "unknown"),
-                    ("firstLaunchWorkerBuyFailed", "failed"),
-                    ("firstLaunchWorkerBuyErrors", "errors"),
-                ):
-                    state[counter] = int(state.get(counter, 0)) + int(result.get(result_key, 0) or 0)
-                log.info(
-                    "[Sniper][FirstLaunch] candidate_processed mint=%s checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s sweep_ms=%s",
-                    mint, result.get("checked", 0), result.get("submitted", 0),
-                    result.get("confirmed", 0), result.get("unknown", 0),
-                    result.get("failed", 0), result.get("errors", 0), result.get("sweep_ms", 0),
-                )
+            finally:
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
