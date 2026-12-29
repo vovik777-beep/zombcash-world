@@ -390,7 +390,7 @@ if __name__=="__main__":
 class FreshnessOnlyObservationModeTests(unittest.TestCase):
     def test_temporary_mode_keeps_only_create_freshness_before_buy_handoff(self):
         source = (RUNTIME/"sniper_live_engine.py").read_text()
-        self.assertRegex(source, r"PRE_LAUNCH_FRESHNESS_ONLY_MODE\\s*=\\s*True")
+        self.assertRegex(source, r"PRE_LAUNCH_FRESHNESS_ONLY_MODE\s*=\s*True")
         self.assertIn("received_at >= statement_timestamp()-interval '30 seconds'", SQL)
         self.assertIn("if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:", source)
         self.assertIn('{"method": "freshness_only_observation"}', source)
