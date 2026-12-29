@@ -42,6 +42,8 @@ _GMGN_SUBSCRIPTION_TIMES = deque()
 _OTHER_SUBSCRIPTION_TIMES = deque()
 DEX_SOURCE_BACKOFF_UNTIL = 0.0
 DEX_SOURCE_BACKOFF_SECONDS = 180
+DEX_TRENDING_BACKOFF_UNTIL = 0.0
+DEX_TRENDING_BACKOFF_SECONDS = 300
 
 # GMGN fast and general Discovery collectors share one candidate table.
 # Serialize their writes and coalesce identical observations arriving together.
@@ -107,6 +109,7 @@ DEFAULT_DISCOVERY_SOURCE_SETTINGS = {
     "dex_selection": {"enabled": True, "sources": {
         "dexscreener_active": True, "geckoterminal_new_pools": True,
         "dexscreener_trending_5m": True, "geckoterminal_trending_5m": True,
+        "dexscreener_profiles_flow": True,
     }},
     "boost_listing": {"enabled": True, "sources": {
         "dex_latest_boost": True, "dex_top_boost": True, "dex_latest_ads": True,
@@ -392,10 +395,15 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
     """Collect latest and periodically updated Solana token profiles with bounded polling."""
     global DEX_SOURCE_BACKOFF_UNTIL
     source = "dexscreener_active"
+    flow_source = "dexscreener_profiles_flow"
     state = feed_state if isinstance(feed_state, dict) else {}
-    if not discovery_source_enabled(state, "dex_selection", source):
+    active_enabled = (_source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
+                      and discovery_source_enabled(state, "dex_selection", source))
+    flow_enabled = discovery_source_enabled(state, "dex_selection", flow_source)
+    if not active_enabled and not flow_enabled:
         stats[source] = "disabled"
         stats[source + "_recent_updates"] = "disabled"
+        stats[flow_source] = "disabled"
         return
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         stats[source] = "backoff"
@@ -416,22 +424,33 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
         try:
             raw = await _json(session, url)
             rows = raw if isinstance(raw, list) else []
-            for item in rows:
+            for rank, item in enumerate(rows, 1):
                 if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
                     continue
                 mint = str(item.get("tokenAddress") or "").strip()
                 if not MINT_RE.fullmatch(mint):
                     continue
-                previous = (bucket.get(mint) or {}).get("details", {}).get(source) or {}
-                profile_feeds = set(previous.get("profile_feeds") or ())
-                profile_feeds.add(feed_name)
-                _remember(bucket, mint, source, {
+                detail = {
                     "url": str(item.get("url") or "")[:300],
                     "description": str(item.get("description") or "")[:240],
                     "icon": str(item.get("icon") or "")[:300],
                     "header": str(item.get("header") or "")[:300],
-                    "profile_feeds": sorted(profile_feeds),
-                })
+                    "profile_feed": feed_name,
+                    "rank": rank,
+                }
+                if active_enabled:
+                    previous = (bucket.get(mint) or {}).get("details", {}).get(source) or {}
+                    profile_feeds = set(previous.get("profile_feeds") or ())
+                    profile_feeds.add(feed_name)
+                    _remember(bucket, mint, source, {
+                        **detail,
+                        "profile_feeds": sorted(profile_feeds),
+                    })
+                if flow_enabled:
+                    _remember(bucket, mint, flow_source, {
+                        **detail,
+                        "discovery_lane": "flow_only",
+                    })
                 counts[feed_name] += 1
         except Exception as exc:
             message = str(exc).lower()
@@ -442,9 +461,10 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
                 break
             log.info("[Discovery] DexScreener Active %s unavailable (%s)", feed_name, type(exc).__name__)
 
-    stats[source] = counts["latest"] + counts["recent_updates"]
-    stats[source + "_latest"] = counts["latest"]
-    stats[source + "_recent_updates"] = counts["recent_updates"]
+    stats[source] = counts["latest"] + counts["recent_updates"] if active_enabled else "disabled"
+    stats[source + "_latest"] = counts["latest"] if active_enabled else "disabled"
+    stats[source + "_recent_updates"] = counts["recent_updates"] if active_enabled else "disabled"
+    stats[flow_source] = counts["latest"] + counts["recent_updates"] if flow_enabled else "disabled"
 
 
 async def _load_gecko_new_pools(session, bucket, stats, feed_state=None):
@@ -531,12 +551,12 @@ def _extract_dexscreener_trending_pair_ids(html, *, limit=30):
 
 
 async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None):
-    global DEX_SOURCE_BACKOFF_UNTIL
+    global DEX_TRENDING_BACKOFF_UNTIL
     source = "dexscreener_trending_5m"
     if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
         stats[source] = "disabled"
         return
-    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+    if time.monotonic() < DEX_TRENDING_BACKOFF_UNTIL:
         stats[source] = "backoff"
         return
     url = "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc"
@@ -588,9 +608,9 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
         status = getattr(exc, "status", None)
         message = str(exc).lower()
         if status == 403 or "access_denied" in message:
-            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + max(300.0, DEX_SOURCE_BACKOFF_SECONDS)
+            DEX_TRENDING_BACKOFF_UNTIL = time.monotonic() + DEX_TRENDING_BACKOFF_SECONDS
         elif status == 429 or "rate_limited" in message or "429" in message:
-            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
+            DEX_TRENDING_BACKOFF_UNTIL = time.monotonic() + DEX_TRENDING_BACKOFF_SECONDS
         log.info("[Discovery] DexScreener 5m trending unavailable status=%s error=%s",
                  status if status is not None else "n/a", type(exc).__name__)
 
@@ -1047,7 +1067,7 @@ def _rank_dex_discovery_watch_targets(rows, now=None):
     candidates = [
         row for row in (rows or [])
         if isinstance(row, dict)
-        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m"}
+        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m", "dexscreener_profiles_flow"}
         and row.get("mint")
     ]
     # The current RPC contract intentionally returns only mint/source_key.
@@ -1397,8 +1417,9 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                     for key in ("dex_latest_boost", "dex_top_boost", "dex_latest_ads"):
                         stats[key] = "disabled"
                 if (_source_enabled("SNIPER_SOURCE_DEXSCREENER", True)
-                        and _source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
-                        and discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active")
+                        and ((_source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
+                              and discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active"))
+                             or discovery_source_enabled(feed_state, "dex_selection", "dexscreener_profiles_flow"))
                         and (feed_state.get("firstBuyOnlyEnabled") is not True
                              or feed_state.get("dexLiveCaptureEnabled") is True)):
                     source_tasks.append(_load_dexscreener_active(session, bucket, stats, feed_state))
