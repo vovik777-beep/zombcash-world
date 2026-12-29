@@ -156,7 +156,6 @@ DECLARE
   v_existing sniper.position_external_sell_fills%rowtype;
   v_feed_amount numeric;
   v_feed_event_at timestamptz;
-  v_allocated_cost numeric;
   v_realized_proceeds numeric;
   v_initial_invested numeric;
   v_total_fees numeric;
@@ -195,7 +194,7 @@ BEGIN
   IF NOT FOUND
      OR v_failed_order.side <> 'sell'
      OR v_failed_order.status <> 'failed'
-     OR v_failed_order.error_code <> 'confirmed_sell_chain_failure'
+     OR v_failed_order.error_code IS DISTINCT FROM 'confirmed_sell_chain_failure'
      OR v_failed_order.signature IS NULL
      OR v_failed_order.signature = ''
      OR v_failed_order.amount_unit <> 'token' THEN
@@ -297,7 +296,6 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('applied', false, 'reason', 'trade_feed_evidence_mismatch');
   END IF;
 
-  v_allocated_cost := v_position.invested_sol * (p_token_amount / v_position.quantity);
   v_realized_proceeds := coalesce(v_position.realized_proceeds_sol, 0) + p_sol_amount;
   v_initial_invested := coalesce(v_position.initial_invested_sol, v_position.invested_sol);
   v_total_fees := coalesce(v_position.total_fees_sol, 0) + p_fee_sol;
