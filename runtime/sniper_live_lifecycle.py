@@ -1440,7 +1440,7 @@ async def submit_live_order(
     if side == "sell" and exit_reason is not None:
         allowed_exit_reasons = {
             "stop", "take_profit", "profit_lock", "take_profit_stage_1",
-            "take_profit_stage_2", "trailing_profit_exit", "flash_dump",
+            "take_profit_stage_2", "trailing_profit_exit", "flash_dump", "vertical_reversal",
             "stagnant", "stagnant_negative_flow", "dex_stagnant", "expired_unknown_sell_recovery",
             "manual", "parked_recovery", "unspecified",
         }
