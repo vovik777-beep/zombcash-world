@@ -50,6 +50,6 @@ AS $function$
         WHEN k.source_key='dexscreener_profiles_flow' THEN 1 ELSE 2 END,
    c.last_seen_at DESC,c.mint
  LIMIT 50;
-$function$
+$function$;
 
 COMMIT;
