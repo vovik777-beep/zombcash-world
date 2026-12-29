@@ -1225,9 +1225,11 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             state["preLaunchEntryTargetClaims"] = int(state.get("preLaunchEntryTargetClaims",0))+len(targets[:4])
             submitted = confirmed = unknown = failed = 0
             # At most two candidate preflights at once (four independent chain
-            # checks). Completed candidates flow immediately into the existing
-            # sequential, locked BUY lifecycle; no full-batch gather barrier.
+            # checks). Each ready candidate can enter one of two bounded BUY
+            # handoff lanes. The canonical DB prepare locks user settings/wallet
+            # and counts pending orders before reserving a slot.
             semaphore = asyncio.Semaphore(2)
+            handoff_slots = asyncio.Semaphore(2)
 
             async def _preflight(target, stage_trace):
                 if not isinstance(target, dict):
@@ -1577,29 +1579,34 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     return False
                 return bool(getattr(supabase_request,"db_available",lambda:True)() and getattr(supabase_request,"market_storage_available",lambda:True)())
 
-            tasks = [asyncio.create_task(_bounded_preflight(target)) for target in targets[:4]]
-            try:
-                for completion in asyncio.as_completed(tasks):
-                    ready = await completion
-                    if ready is None:
-                        continue
+            async def _preflight_and_handoff(target):
+                nonlocal submitted, confirmed, unknown, failed
+                ready = await _bounded_preflight(target)
+                if ready is None:
+                    return
+                ready_at = time.monotonic()
+                async with handoff_slots:
+                    log.info(
+                        "[Sniper][PreLaunch] BUY handoff queue wait mint=%s wait_ms=%.1f",
+                        str(target.get("mint") or "")[:64], (time.monotonic() - ready_at) * 1000.0,
+                    )
                     target, attribution, received_ms, proof_started = ready
                     if not await _still_admitted():
                         await _pre_launch_claim_diagnostic(
                             supabase_request, target, "deferred", "live_admission_changed",
                             details={"stage": "before_order_handoff"},
                         )
-                        break
+                        return
                     # Reuse affirmative Mayhem/TOP-20 chain proofs while their
                     # explicit TTL remains valid. Re-run only the volatile DB
                     # vertical/curve-low gates when that proof TTL has expired.
                     if time.monotonic() - proof_started >= PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS:
                         ready = await _bounded_preflight(target)
                         if ready is None:
-                            continue
+                            return
                         target, attribution, received_ms, proof_started = ready
                         if not await _still_admitted():
-                            break
+                            return
                     if (time.monotonic() - proof_started >= PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS
                             or int(time.time()*1000)-received_ms >= PRE_LAUNCH_WINDOW_MS):
                         state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
@@ -1607,7 +1614,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             supabase_request, target, "stale_drop", "stale_before_order_handoff",
                             details={"stage": "before_order_handoff", "proof_age_ms": round((time.monotonic() - proof_started) * 1000.0, 1)},
                         )
-                        continue
+                        return
                     mint = str(target["mint"])
                     signature = str(target["creation_signature"])
                     handoff_retry_attempted = False
@@ -1619,7 +1626,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 await _pre_launch_claim_diagnostic(
                                     supabase_request, target, "preflight_error", "invalid_order_parameters",
                                 )
-                                continue
+                                return
                             client_order_id = str(uuid.uuid5(
                                 uuid.NAMESPACE_URL,
                                 f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
@@ -1688,7 +1695,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                              "p_telegram_id": telegram_id, "p_order_id": order_id},
                                 )
                                 if released is True:
-                                    continue
+                                    return
                             await _pre_launch_claim_diagnostic(
                                 supabase_request, target,
                                 "order_created" if order_id else "processed_no_order",
@@ -1697,7 +1704,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 details={"status": status, **({"error_code": str(order_error)[:120]} if order_error else {})},
                             )
                             if isinstance(result, dict) and result.get("errorCode") == "live_profitability_lane_capacity":
-                                continue
+                                return
                             if status in {"prepared", "broadcasting", "submitted"}:
                                 submitted += 1
                             elif status == "confirmed":
@@ -1714,7 +1721,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 supabase_request, target, "deferred", reason,
                                 details={"stage": "order_handoff"},
                             )
-                            continue
+                            return
                         failed += 1
                         handoff_details = {"error_type": type(exc).__name__}
                         safe_error_code = str(exc).strip().lower()
@@ -1732,6 +1739,20 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                     mint[:64], type(exc).__name__,
                                     handoff_details.get("error_code", "unclassified"))
 
+            handoff_targets = {}
+            for target in targets[:4]:
+                if isinstance(target, dict):
+                    key = (str(target.get("telegram_id") or ""), str(target.get("mint") or ""), str(target.get("creation_signature") or ""))
+                    handoff_targets.setdefault(key, target)
+            tasks = [asyncio.create_task(_preflight_and_handoff(target)) for target in handoff_targets.values()]
+            try:
+                # Gather only final bookkeeping. Ready tasks do not wait for
+                # another candidate's slow BUY confirmation.
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        failed += 1
+                        log.warning("[Sniper][PreLaunch] independent handoff failed type=%s", type(result).__name__)
             finally:
                 for task in tasks:
                     if not task.done():
@@ -1780,6 +1801,9 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
 
 LIVE_SELL_CHUNK_DEFAULT = Decimal("100000000")
 LIVE_SELL_MAX_CHUNKS = 12
+LIVE_SELL_AUTO_PROBE_TIMEOUT_SECONDS = 6.0
+LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS = 3.0
+LIVE_EXIT_POSITION_CONCURRENCY = 3
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
 _LIVE_SELL_POSITION_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
@@ -1796,6 +1820,24 @@ def _live_sell_position_lock(telegram_id: int, mint: str) -> asyncio.Lock:
 
 _LIVE_SELL_PROVIDER_COOLDOWNS: dict[str, float] = {}
 LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
+
+
+def _sell_provider_key(pool: str) -> str:
+    # auto/pump/raydium are venues of the same PumpPortal API.
+    return "pumpportal" if pool in {"auto", "pump", "raydium"} else pool
+
+
+def _sell_probe_transient_failure(exc: Exception) -> bool:
+    detail = str(exc).lower()
+    return (
+        isinstance(exc, (asyncio.TimeoutError, OSError))
+        or any(marker in detail for marker in (
+            "timeout", "timed out", "transport_error", "connection", "rate_limited",
+            "unauthorized", "invalid api key", "invalid_api_key", "rpc_unavailable",
+            "service_unavailable", "response_invalid", "temporarily_unavailable",
+        ))
+        or re.search(r"(?:http[=_ ]?|status[=_ ]?)(?:401|403|429|5\d\d)(?:\D|$)", detail) is not None
+    )
 
 
 def _live_sell_provider_rate_limited(provider: str) -> bool:
@@ -1821,9 +1863,11 @@ def _live_sell_preflight_cooldown_active(telegram_id: int, mint: str) -> bool:
     return True
 
 
-def _record_live_sell_preflight_failure(telegram_id: int, mint: str) -> None:
+def _record_live_sell_preflight_failure(
+    telegram_id: int, mint: str, *, cooldown_seconds: float = LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
+) -> None:
     _LIVE_SELL_PREFLIGHT_COOLDOWNS[(int(telegram_id), str(mint))] = (
-        time.monotonic() + LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS
+        time.monotonic() + cooldown_seconds
     )
 
 
@@ -2005,11 +2049,11 @@ async def _prepare_safe_live_sell_chunk(
             if candidate < unit:
                 break
             try:
-                if pool in {"jupiter", "shrine"} and _live_sell_provider_rate_limited(pool):
+                provider_key = _sell_provider_key(pool)
+                if _live_sell_provider_rate_limited(provider_key):
                     log.info("Live SELL provider cooldown active pool=%s mint=%s", pool, mint)
-                    if require_conclusive_routes:
-                        route_check_inconclusive = True
-                        route_check_inconclusive_reasons.append(f"{pool}:provider_cooldown")
+                    route_check_inconclusive = True
+                    route_check_inconclusive_reasons.append(f"{pool}:provider_cooldown")
                     break
                 route_simulator = (
                     simulate_jupiter_sell if pool == "jupiter" and simulator is simulate_pumpportal_sell
@@ -2023,7 +2067,14 @@ async def _prepare_safe_live_sell_chunk(
                     max_slippage_bps=slippage_bps,
                     pool=shrine_pool_address or pool,
                 )
-                simulation = await asyncio.wait_for(call, timeout=4) if manual_probe else await call
+                if manual_probe:
+                    simulation = await asyncio.wait_for(call, timeout=4)
+                elif not require_conclusive_routes:
+                    # Read-only build/simulation only; never time out a signed
+                    # submission or its reconciliation.
+                    simulation = await asyncio.wait_for(call, timeout=LIVE_SELL_AUTO_PROBE_TIMEOUT_SECONDS)
+                else:
+                    simulation = await call
             except Exception as exc:
                 # Jupiter can have no route for a large lot but quote a smaller
                 # one. Retry with a fresh order after halving only that unsigned
@@ -2071,13 +2122,21 @@ async def _prepare_safe_live_sell_chunk(
                         route_detail = type(exc).__name__.lower()
                     route_check_inconclusive_reasons.append(f"{pool}:{route_detail}")
                 if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:
-                    if require_conclusive_routes:
-                        route_check_inconclusive = True
-                    _record_live_sell_provider_rate_limit(pool)
+                    route_check_inconclusive = True
+                    route_check_inconclusive_reasons.append(f"{pool}:rate_limited")
+                    _record_live_sell_provider_rate_limit(_sell_provider_key(pool))
                     log.warning(
                         "%s SELL provider rate-limited; pausing this provider for %.0fs",
                         pool, LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS,
                     )
+                    break
+                if _sell_probe_transient_failure(exc):
+                    # Smaller sizes cannot repair a transport/provider failure.
+                    # Try an independent venue at the original requested amount.
+                    route_check_inconclusive = True
+                    route_check_inconclusive_reasons.append(f"{pool}:transient")
+                    log.warning("SELL route transiently unavailable mint=%s pool=%s type=%s",
+                                mint, pool, type(exc).__name__)
                     break
                 if pool in {"jupiter", "shrine"} and candidate > unit and (not manual_probe or definitive_no_route):
                     log.warning(
@@ -2092,18 +2151,17 @@ async def _prepare_safe_live_sell_chunk(
                 )
                 break
             if not isinstance(simulation, dict) or not isinstance(simulation.get("ok"), bool):
-                if require_conclusive_routes:
-                    route_check_inconclusive = True
-                    route_check_inconclusive_reasons.append(f"{pool}:malformed_response")
+                route_check_inconclusive = True
+                route_check_inconclusive_reasons.append(f"{pool}:malformed_response")
                 log.warning("Live SELL preflight returned an inconclusive response mint=%s pool=%s",
                             mint, pool)
                 break
             if (simulation.get("ok") is False
                     and simulation.get("error") is None
                     and not simulation.get("logs")):
-                if require_conclusive_routes:
-                    route_check_inconclusive = True
-                    route_check_inconclusive_reasons.append(f"{pool}:empty_rejection")
+                route_check_inconclusive = True
+                route_check_inconclusive_reasons.append(f"{pool}:empty_rejection")
+                break
             simulation_error = simulation.get("error")
             simulation_logs = simulation.get("logs", [])
             overflow_6024 = isinstance(simulation, dict) and _sell_overflow_6024(simulation)
@@ -2203,7 +2261,14 @@ async def _prepare_safe_live_sell_chunk(
         # Bounded checks cannot prove that every possible smaller lot fails.
         route_check_inconclusive = True
         route_check_inconclusive_reasons.append("manual:bounded_probe_no_safe_route")
-    if require_conclusive_routes and route_check_inconclusive:
+    if route_check_inconclusive:
+        # A network outage is never proof of illiquidity or grounds for parking.
+        # Leave the position active; apply the existing local backoff only for
+        # automatic probes to avoid hammering providers.
+        if not require_conclusive_routes:
+            _record_live_sell_preflight_failure(
+                telegram_id, mint, cooldown_seconds=LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS,
+            )
         # Preserve provider-level categories for diagnostics without exposing raw
         # provider payloads, URLs, credentials, or arbitrary exception text.
         detail = ",".join(dict.fromkeys(route_check_inconclusive_reasons))[:240]
@@ -2296,6 +2361,7 @@ async def _submit_live_sell_in_chunks(
             if expected_exit_sol is not None and expected_exit_sol.is_finite()
             and expected_exit_sol > 0 and original_quantity > 0 else None
         )
+        probe_started_at = time.monotonic()
         chunk, unit, pool = await _prepare_safe_live_sell_chunk(
             supabase_request,
             telegram_id=telegram_id,
@@ -2305,6 +2371,7 @@ async def _submit_live_sell_in_chunks(
             expected_exit_sol=bounded_expected_sol,
             **({"prefer_jupiter": True} if prefer_jupiter else {}),
         )
+        probe_ms = round((time.monotonic() - probe_started_at) * 1000, 1)
         # A fresh quote + successful unsigned simulation proves that a safe
         # route exists again; clear the continuous-unavailability clock before
         # any broadcast, even if the later network submission fails.
@@ -2315,6 +2382,7 @@ async def _submit_live_sell_in_chunks(
             )
         except Exception as reset_exc:
             log.warning("[Sniper] Safe-route timer reset failed (%s)", type(reset_exc).__name__)
+        submit_started_at = time.monotonic()
         result = await submit_order(
             telegram_id=telegram_id,
             client_order_id=str(uuid.uuid4()),
@@ -2331,6 +2399,11 @@ async def _submit_live_sell_in_chunks(
             result = {"status": "unknown", "errorCode": "invalid_execution_result"}
         orders.append(result)
         status = str(result.get("status") or "unknown")
+        log.info(
+            "[Sniper] SELL execution timing mint=%s reason=%s route=%s status=%s probe_ms=%.1f lifecycle_ms=%.1f",
+            mint, exit_reason, _sell_route_family(pool), status, probe_ms,
+            (time.monotonic() - submit_started_at) * 1000.0,
+        )
 
         if status == "failed" and result.get("orderId"):
             _remember_live_sell_route_failure(telegram_id, mint, pool, result)
@@ -3438,9 +3511,10 @@ async def process_live_exit_positions(
     ))
     checked = triggered = stale = errors = stale_probes = stale_deferred = changed_signal = 0
     started_at = time.monotonic()
-    for row in ordered_rows[:max(1, min(int(limit), 100))]:
+    async def _check_position(row):
+        nonlocal checked, triggered, stale, errors, stale_probes, stale_deferred, changed_signal
         if not isinstance(row, dict):
-            continue
+            return
         checked += 1
         try:
             current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -3450,21 +3524,20 @@ async def process_live_exit_positions(
 
             quantity = float(row.get("quantity") or 0)
             if quantity <= 0:
-                continue
+                return
             telegram_id = int(row.get("telegram_id") or 0)
             if telegram_id <= 0:
                 errors += 1
-                continue
-
+                return
             mint_for_recovery = str(row.get("mint") or "")
             if (telegram_id, mint_for_recovery) in blocked_mints:
                 log.info(
                     "[Sniper] SELL already pending/reconciliation; holding position slot mint=%s telegram=%s",
                     mint_for_recovery, telegram_id,
                 )
-                continue
+                return
             if _live_sell_preflight_cooldown_active(telegram_id, mint_for_recovery):
-                continue
+                return
             expired_unknown_ids = set(await _expire_verified_stale_unknown_sells_for_mint(
                 supabase_request,
                 telegram_id=telegram_id,
@@ -3487,8 +3560,7 @@ async def process_live_exit_positions(
                     mint_for_recovery, telegram_id,
                     [str(item.get("order_id")) for item in unresolved_unknown],
                 )
-                continue
-
+                return
             # A confirmed risk signal is independent of a fresh valuation mark.
             # Vertical reversal is scoped to position_id, not every holder of the mint.
             reason = _emergency_exit_reason(row, flash_dump_mints, position_risks)
@@ -3596,19 +3668,22 @@ async def process_live_exit_positions(
                         str(row.get("mint") or ""), telegram_id,
                         str(row.get("last_exit_order_id") or "none"), matching,
                     )
-                continue
+                return
             position_id = str(row.get("position_id") or "")
             mint = str(row.get("mint") or "")
             if telegram_id <= 0 or not position_id or not mint:
                 errors += 1
-                continue
+                return
             if not mark_is_fresh and reason not in {"flash_dump", "vertical_reversal"}:
                 if stale_probes >= LIVE_STALE_EXIT_PREFLIGHTS_PER_SWEEP:
                     stale_deferred += 1
-                    continue
+                    return
                 stale_probes += 1
                 stale_schedule[position_id] = time.monotonic()
-            async with _live_sell_position_lock(telegram_id, mint):
+            sell_lock = _live_sell_position_lock(telegram_id, mint)
+            if sell_lock.locked():
+                return
+            async with sell_lock:
                 # Re-read position and pending state under the per-mint lock.
                 # This prevents concurrent sweeps from broadcasting stale chunks
                 # after another worker has already confirmed a partial/full SELL.
@@ -3617,7 +3692,7 @@ async def process_live_exit_positions(
                 )
                 if not isinstance(fresh_rows, list):
                     log.warning("[Sniper] SELL skipped: fresh position snapshot unavailable mint=%s", mint)
-                    continue
+                    return
                 fresh_row = next((
                     item for item in fresh_rows
                     if isinstance(item, dict)
@@ -3626,7 +3701,7 @@ async def process_live_exit_positions(
                     and str(item.get("mint") or "") == mint
                 ), None)
                 if fresh_row is None:
-                    continue
+                    return
                 # Preserve the strategy identity from the batch snapshot when
                 # the locked position RPC omits attribution fields.
                 if (not fresh_row.get("history_entry_strategy")
@@ -3634,7 +3709,24 @@ async def process_live_exit_positions(
                     fresh_row["history_entry_strategy"] = row["history_entry_strategy"]
                 fresh_quantity = Decimal(str(fresh_row.get("quantity") or "0"))
                 if not fresh_quantity.is_finite() or fresh_quantity <= 0:
-                    continue
+                    return
+                if staged_exit_state_available and (
+                    str(fresh_row.get("last_exit_order_id") or "") != str(row.get("last_exit_order_id") or "")
+                ):
+                    # A manual or independent exit changed the position since
+                    # sorting. Read stage again before computing a sell target.
+                    refreshed_stages = await supabase_request(
+                        "POST", "rpc/sniper_live_position_exit_stages", payload={},
+                    )
+                    if not isinstance(refreshed_stages, list):
+                        changed_signal += 1
+                        return
+                    stage_row = next((item for item in refreshed_stages
+                                      if isinstance(item, dict) and str(item.get("position_id") or "") == position_id), None)
+                    if stage_row is None:
+                        changed_signal += 1
+                        return
+                    exit_stages[position_id] = int(stage_row.get("exit_stage") or 0)
 
                 # The signal may have expired or reversed while earlier positions,
                 # a wallet lock or the fresh snapshot were awaited. Only price-based
@@ -3643,14 +3735,14 @@ async def process_live_exit_positions(
                     fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
                     if not _live_mark_is_fresh(fresh_row, fresh_now):
                         changed_signal += 1
-                        continue
+                        return
                     fresh_reason = _live_price_exit_reason(
                         fresh_row, stage=exit_stages.get(position_id, 0),
                         staged=staged_exit_state_available,
                     )
                     if fresh_reason is None:
                         changed_signal += 1
-                        continue
+                        return
                     reason = fresh_reason
                 elif reason == "dex_stagnant":
                     fresh_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -3669,7 +3761,7 @@ async def process_live_exit_positions(
                             "[Sniper] Exit signal expired before SELL mint=%s reason=dex_stagnant",
                             mint,
                         )
-                        continue
+                        return
                 elif reason == "stagnant_negative_flow":
                     # Never sell on an expired negative-flow snapshot. Re-read
                     # only this mint under the position lock, using retained tape.
@@ -3686,7 +3778,7 @@ async def process_live_exit_positions(
                     if not (_early_weak_flow_exit(fresh_row, fresh_now, flow)
                             or (idle_due and _stagnant_momentum_decision(flow) == "accelerate")):
                         changed_signal += 1
-                        continue
+                        return
                 elif reason == "stagnant":
                     # The idle clock can advance/change while the worker waits
                     # for the per-mint lock and fresh DB snapshot. Never reuse
@@ -3708,7 +3800,7 @@ async def process_live_exit_positions(
                             "[Sniper] Exit signal expired before SELL mint=%s reason=stagnant idle_seconds=%s",
                             mint, idle_seconds,
                         )
-                        continue
+                        return
                 elif reason in {"flash_dump", "vertical_reversal"}:
                     # Revalidate the same position under the SELL lock.
                     # A cleared vertical signal must never become an unrelated
@@ -3721,14 +3813,14 @@ async def process_live_exit_positions(
                             mint, type(exc).__name__,
                         )
                         changed_signal += 1
-                        continue
+                        return
                     fresh_risk = _emergency_exit_reason(
                         fresh_row, fresh_flash_mints if reason != "vertical_reversal" else set(), fresh_risks,
                     )
                     if not fresh_risk:
                         changed_signal += 1
                         log.info("[Sniper] Exit signal expired before SELL mint=%s reason=%s", mint, reason)
-                        continue
+                        return
                     reason = fresh_risk
 
                 # The current row's last_exit_order_id plus the database retry
@@ -3782,14 +3874,13 @@ async def process_live_exit_positions(
                             mint=mint,
                             expected_quantity=fresh_quantity,
                         )
-                        continue
+                        return
                     if not retry_verified:
                         log.info(
                             "[Sniper] SELL retry held by signature/balance verification mint=%s order=%s reason=%s",
                             mint, fresh_previous_exit, reason,
                         )
-                        continue
-
+                        return
                 fresh_mark_at = _parse_datetime(fresh_row.get("last_mark_at"))
                 fresh_movement_at = (
                     _parse_datetime(fresh_row.get("last_movement_at"))
@@ -3822,7 +3913,7 @@ async def process_live_exit_positions(
                             "POST", "rpc/sniper_live_position_advance_exit_stage",
                             payload={"p_position_id": position_id, "p_expected_stage": stage},
                         )
-                        continue
+                        return
                 expected_exit_sol = Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
                 if (
                     reason in {"take_profit_stage_1", "take_profit_stage_2"}
@@ -3885,7 +3976,7 @@ async def process_live_exit_positions(
                     "[Sniper] Existing SELL lock detected; waiting for reconciliation mint=%s",
                     str(row.get("mint") or ""),
                 )
-                continue
+                return
             if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
                 # Start a persistent-unavailability timer. Price/slippage and
                 # liquidity failures must persist for five minutes before parking.
@@ -3913,7 +4004,7 @@ async def process_live_exit_positions(
                                 "[Sniper] Position parked after 5m without safe exit route mint=%s position=%s",
                                 str(row.get("mint") or ""), str(row.get("position_id") or ""),
                             )
-                            continue
+                            return
                 except Exception as park_exc:
                     log.warning("[Sniper] Timed park guard unavailable (%s)", type(park_exc).__name__)
             # Provider/RPC/network failures do not start the timer and never
@@ -3924,6 +4015,37 @@ async def process_live_exit_positions(
                 "Live exit position check failed (%s) code=%s",
                 type(exc).__name__, safe_code,
             )
+
+    selected = ordered_rows[:max(1, min(int(limit), 100))]
+    pending = iter(selected)
+    seen_keys = set()
+
+    async def _position_worker():
+        for row in pending:
+            if isinstance(row, dict):
+                key = (str(row.get("telegram_id") or ""), str(row.get("mint") or ""))
+                if key[0] and key[1]:
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+            await _check_position(row)
+
+    # Preserve ordering and bounded load, but never make a different mint
+    # wait for this one's route retries, chunk confirmation or reconciliation.
+    workers = [asyncio.create_task(_position_worker())
+               for _ in range(min(len(selected), LIVE_EXIT_POSITION_CONCURRENCY))]
+    if workers:
+        try:
+            results = await asyncio.gather(*workers, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    errors += 1
+                    log.warning("[Sniper] independent exit worker failed (%s)", type(result).__name__)
+        finally:
+            for worker in workers:
+                if not worker.done():
+                    worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
     return {"checked": checked, "triggered": triggered, "stale": stale, "errors": errors,
             "stale_probes": stale_probes, "stale_deferred": stale_deferred,
             "changed_signal": changed_signal,
@@ -4707,6 +4829,7 @@ async def live_exit_worker(supabase_request, state) -> None:
     last_log_at = 0.0
     last_gate = None
     while True:
+        cycle_started = time.monotonic()
         database_blocked = False
         health_unavailable = False
         try:
@@ -4773,5 +4896,8 @@ async def live_exit_worker(supabase_request, state) -> None:
             interval = float(os.getenv("SNIPER_LIVE_EXIT_INTERVAL_SECONDS", "5.0"))
         except (TypeError, ValueError):
             interval = 5.0
-        await _wait_for_live_exit_wake(wake_event, min(10.0, max(5.0, interval)))
+        cadence = min(10.0, max(5.0, interval))
+        # A SELL sweep may have spent the entire cadence confirming orders.
+        # Do not add another five seconds on top of that elapsed time.
+        await _wait_for_live_exit_wake(wake_event, max(0.01, cadence - (time.monotonic() - cycle_started)))
 
