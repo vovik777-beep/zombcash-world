@@ -24,6 +24,7 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
+from pre_launch_entry import build_live_candidate_attribution
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_engine")
@@ -1089,21 +1090,12 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     state["preLaunchEntryStaleDrops"] = int(state.get("preLaunchEntryStaleDrops",0))+1
                     return None
                 attribution = {
-                    **base_attribution,
-                    "strategy": "pre_launch_entry",
-                    "entry_mode": "pre_launch",
-                    "event_type": "CREATE",
-                    "event_source": str(base_attribution.get("event_source") or "shredstream"),
-                    "creation_signature": signature,
-                    "creation_slot": slot,
-                    "mint": mint,
+                    **build_live_candidate_attribution(
+                        base_attribution, mint=mint, signature=signature,
+                        creation_slot=slot, received_at_ms=received_ms,
+                    ),
                     "bonding_curve": target.get("bonding_curve"),
-                    "candidate_feed": "sniper_pre_launch_ready_targets",
-                    "source_keys": ["pre_launch:" + str(base_attribution.get("event_source") or "shredstream")],
-                    "source_status": "attributed",
-                    "block0_applicable": None,
-                    "block0_fee_sol": None,
-                    "block0_fee_status": "awaiting_confirmed_transaction",
+                    "creator": creator,
                 }
                 # Reuse the production vertical-exhaustion guard for Pre-Launch.
                 # The wrapper adds the freshest independent BUY price/time so the

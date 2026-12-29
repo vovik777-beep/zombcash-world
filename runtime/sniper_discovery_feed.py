@@ -218,16 +218,31 @@ def _remember(bucket, mint, source, detail=None):
     row["sources"].add(source)
     if detail:
         previous = row["details"].get(source) or {}
-        # Timestamp each provider observation independently, but do not manufacture
-        # a new observation timestamp when the provider payload itself is unchanged.
-        observed = {**detail, "observed_at": datetime.now(timezone.utc).isoformat()}
+        # Provider profile feeds are repeatedly polled. Keep their payload-change
+        # timestamp stable while refreshing a separate last-observed timestamp.
+        # Event/message sources retain their original event freshness semantics.
+        observed_at = datetime.now(timezone.utc).isoformat()
+        refresh_presence = source in {
+            "dexscreener_active", "geckoterminal_new_pools",
+            "dex_latest_boost", "dex_top_boost", "dex_latest_ads",
+        }
+        observed = {**detail, "observed_at": observed_at}
+        if refresh_presence:
+            observed["last_observed_at"] = observed_at
         is_not_older = (
             not previous.get("source_message_at")
             or str(detail.get("source_message_at") or "") >= str(previous["source_message_at"])
         )
-        previous_content = {key: value for key, value in previous.items() if key != "observed_at"}
+        ignored_timestamps = {"observed_at", "last_observed_at"} if refresh_presence else {"observed_at"}
+        previous_content = {
+            key: value for key, value in previous.items() if key not in ignored_timestamps
+        }
         if is_not_older and previous_content != detail:
             row["details"][source] = observed
+        elif is_not_older and refresh_presence:
+            # This timestamp proves the provider returned the same profile again.
+            previous["last_observed_at"] = observed_at
+            row["details"][source] = previous
 
 
 def _merge_discovery_ingest_rows(rows):
@@ -271,7 +286,7 @@ def _discovery_row_fingerprint(row):
     details = normalized.get("source_details")
     if isinstance(details, dict):
         normalized["source_details"] = {
-            source: {key: value for key, value in detail.items() if key != "observed_at"}
+            source: {key: value for key, value in detail.items() if key not in {"observed_at", "last_observed_at"}}
             if isinstance(detail, dict) else detail
             for source, detail in details.items()
         }
