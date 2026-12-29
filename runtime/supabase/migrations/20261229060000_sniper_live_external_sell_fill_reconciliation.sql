@@ -70,6 +70,9 @@ AS $function$
          AND o.amount_unit = 'token'
          AND o.amount = p.quantity
          AND o.created_at >= p.opened_at
+         AND NOT EXISTS (
+           SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id = o.id
+         )
        ORDER BY o.created_at DESC
        LIMIT 1
     ) failed ON true
@@ -192,6 +195,9 @@ BEGIN
    WHERE id = p_failed_order_id
    FOR UPDATE;
   IF NOT FOUND
+     OR EXISTS (
+       SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id = v_failed_order.id
+     )
      OR v_failed_order.side <> 'sell'
      OR v_failed_order.status <> 'failed'
      OR v_failed_order.error_code IS DISTINCT FROM 'confirmed_sell_chain_failure'
