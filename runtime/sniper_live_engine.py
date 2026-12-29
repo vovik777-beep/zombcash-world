@@ -1448,10 +1448,18 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 return target, attribution, received_ms, proof_started
 
             async def _bounded_preflight(target):
+                slot_wait_started = time.monotonic()
                 async with semaphore:
                     at = (target.get("attribution") or {}).get("pre_launch_received_at_ms") if isinstance(target, dict) and isinstance(target.get("attribution"), dict) else None
                     stage_trace = {"active": {}, "timings_ms": {}, "cancelled_stages": []}
-                    preflight_started = time.monotonic()
+                    slot_wait_ms = round((time.monotonic() - slot_wait_started) * 1000.0, 1)
+                    stage_trace["timings_ms"]["preflight_slot_wait"] = slot_wait_ms
+                    metrics = state.setdefault("preLaunchPreflightStageMetrics", {})
+                    metric = metrics.setdefault("preflight_slot_wait", {"count": 0, "total_ms": 0.0, "max_ms": 0.0})
+                    metric["count"] = int(metric.get("count", 0)) + 1
+                    metric["total_ms"] = round(float(metric.get("total_ms", 0.0)) + slot_wait_ms, 1)
+                    metric["max_ms"] = max(float(metric.get("max_ms", 0.0)), slot_wait_ms)
+                    preflight_started = slot_wait_started
                     if not isinstance(at, (int, float)):
                         await _pre_launch_claim_diagnostic(
                             supabase_request, target, "preflight_error", "missing_received_at",
@@ -1459,6 +1467,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         return None
                     remaining = (PRE_LAUNCH_WINDOW_MS - (int(time.time()*1000)-at))/1000.0
                     if remaining <= 0:
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "stale_drop", "stale_waiting_for_preflight_slot",
+                            action="complete", details={
+                                "stage": "preflight_slot_wait",
+                                "preflight_slot_wait_ms": slot_wait_ms,
+                            },
+                        )
+                        log.warning(
+                            "[Sniper][PreLaunch] CREATE expired in preflight slot queue mint=%s slot_wait_ms=%.1f",
+                            str(target.get("mint") or "")[:64], slot_wait_ms,
+                        )
                         return None
                     try:
                         result = await asyncio.wait_for(
