@@ -1428,7 +1428,7 @@ def _effective_stop_loss_trigger_pct(stop_loss_pct: float, max_slippage_bps: int
     return max(0.1, stop - buffer_pct)
 
 
-LIVE_SELL_CHUNK_DEFAULT = Decimal("1000000")
+LIVE_SELL_CHUNK_DEFAULT = Decimal("100000000")
 LIVE_SELL_MAX_CHUNKS = 12
 LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS = 15
 _LIVE_SELL_PREFLIGHT_COOLDOWNS: dict[tuple[int, str], float] = {}
@@ -1515,7 +1515,7 @@ def _configured_live_sell_chunk_limit() -> Decimal:
         ))
     except (TypeError, ValueError, InvalidOperation) as exc:
         raise RuntimeError("invalid_live_sell_chunk_configuration") from exc
-    if not value.is_finite() or value < 1 or value > Decimal("1000000"):
+    if not value.is_finite() or value < 1 or value >= Decimal("1000000000"):
         raise RuntimeError("invalid_live_sell_chunk_configuration")
     return value
 
