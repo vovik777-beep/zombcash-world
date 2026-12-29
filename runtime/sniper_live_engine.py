@@ -3277,6 +3277,11 @@ async def process_live_exit_positions(
                 ), None)
                 if fresh_row is None:
                     continue
+                # Preserve the strategy identity from the batch snapshot when
+                # the locked position RPC omits attribution fields.
+                if (not fresh_row.get("history_entry_strategy")
+                        and row.get("history_entry_strategy")):
+                    fresh_row["history_entry_strategy"] = row["history_entry_strategy"]
                 fresh_quantity = Decimal(str(fresh_row.get("quantity") or "0"))
                 if not fresh_quantity.is_finite() or fresh_quantity <= 0:
                     continue
