@@ -20,10 +20,15 @@ BEGIN
     blocked := true;
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'third order allowed'; END IF;
+  out := public.sniper_live_order_set_source_attribution_v2('00000000-0000-0000-0000-000000000003',guarded);
+  IF out->>'errorCode' IS DISTINCT FROM 'live_profitability_lane_capacity' OR out->>'accepted' IS DISTINCT FROM 'false' THEN
+    RAISE EXCEPTION 'guard rejection not classified: %',out;
+  END IF;
   IF NOT public.sniper_live_order_set_source_attribution('00000000-0000-0000-0000-000000000004',guarded) THEN RAISE EXCEPTION 'wrong account limited'; END IF;
   IF NOT public.sniper_live_order_set_source_attribution('00000000-0000-0000-0000-000000000005','{"strategy":"dex"}') THEN RAISE EXCEPTION 'unrelated DEX order blocked'; END IF;
   UPDATE sniper.live_orders SET status='failed' WHERE id='00000000-0000-0000-0000-000000000002';
-  IF NOT public.sniper_live_order_set_source_attribution('00000000-0000-0000-0000-000000000003',guarded) THEN RAISE EXCEPTION 'slot did not reopen'; END IF;
+  out := public.sniper_live_order_set_source_attribution_v2('00000000-0000-0000-0000-000000000003',guarded);
+  IF out->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'slot did not reopen: %',out; END IF;
   IF public.sniper_live_order_set_source_attribution('00000000-0000-0000-0000-000000000002',guarded) THEN RAISE EXCEPTION 'terminal order changed'; END IF;
 END $$;
 INSERT INTO sniper.token_trades VALUES

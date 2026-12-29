@@ -1,10 +1,10 @@
 name: Profitability guard PostgreSQL regression
 on:
   pull_request:
-    paths: ['runtime/supabase/migrations/*profitability_guard.sql','runtime/scripts/profitability_guard_*.sql','.github/workflows/profitability-guard-sql.yml']
+    paths: ['runtime/supabase/migrations/*profitability_guard*.sql','runtime/scripts/profitability_guard_*.sql','.github/workflows/profitability-guard-sql.yml']
   push:
     branches: [main]
-    paths: ['runtime/supabase/migrations/*profitability_guard.sql','runtime/scripts/profitability_guard_*.sql','.github/workflows/profitability-guard-sql.yml']
+    paths: ['runtime/supabase/migrations/*profitability_guard*.sql','runtime/scripts/profitability_guard_*.sql','.github/workflows/profitability-guard-sql.yml']
 permissions:
   contents: read
 jobs:
@@ -35,4 +35,5 @@ jobs:
       - run: |
           psql -v ON_ERROR_STOP=1 -f runtime/scripts/profitability_guard_fixture.sql
           psql -v ON_ERROR_STOP=1 -f runtime/supabase/migrations/*profitability_guard.sql
+          psql -v ON_ERROR_STOP=1 -f runtime/supabase/migrations/*profitability_guard_result.sql
           psql -v ON_ERROR_STOP=1 -f runtime/scripts/profitability_guard_regression.sql
