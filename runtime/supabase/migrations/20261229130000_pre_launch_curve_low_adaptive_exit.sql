@@ -92,6 +92,26 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.sniper_live_position_entry_strategies()
+RETURNS TABLE(position_id uuid, entry_strategy text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+  SELECT p.id,
+         coalesce(nullif(p.history_entry_strategy, ''),
+                  nullif(p.source_attribution ->> 'strategy', '')) AS entry_strategy
+    FROM sniper.positions p
+   WHERE p.status IN ('open', 'sell_pending')
+     AND coalesce(nullif(p.history_entry_strategy, ''),
+                  nullif(p.source_attribution ->> 'strategy', '')) IS NOT NULL;
+$function$;
+
+REVOKE ALL ON FUNCTION public.sniper_live_position_entry_strategies()
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sniper_live_position_entry_strategies()
+  TO service_role;
+
 REVOKE ALL ON FUNCTION public.sniper_pre_launch_entry_price_gate(text,timestamptz)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sniper_pre_launch_entry_price_gate(text,timestamptz)
