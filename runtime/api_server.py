@@ -2885,7 +2885,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         # An in-flight success cannot reopen an outage circuit.
         return result
     finally:
-        await _SUPABASE_REQUEST_GATE.release(request_priority)
+        await _SUPABASE_REQUEST_GATE.release()
 
 
 # Priority context is inherited by every Supabase request awaited by a worker.
