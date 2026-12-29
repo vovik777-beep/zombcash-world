@@ -32,6 +32,39 @@ class PriorityRequestGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(peak, 3)
         self.assertEqual(gate.snapshot()["active"], 0)
 
+    async def test_sell_uses_reserved_lane_when_background_capacity_is_full(self):
+        gate = PriorityRequestGate(3, reserved_sell_capacity=1)
+        release = asyncio.Event()
+        background_started = 0
+        sell_started = asyncio.Event()
+
+        async def background_worker():
+            nonlocal background_started
+            async with gate.slot("background"):
+                background_started += 1
+                await release.wait()
+
+        async def sell_worker():
+            async with gate.slot("sell"):
+                sell_started.set()
+                await release.wait()
+
+        background_tasks = [asyncio.create_task(background_worker()) for _ in range(3)]
+        for _ in range(100):
+            if gate.snapshot()["active"] == 2 and gate.snapshot()["queued"] == 1:
+                break
+            await asyncio.sleep(0)
+        self.assertEqual(gate.snapshot()["active"], 2)
+        self.assertEqual(gate.snapshot()["queued"], 1)
+        sell_task = asyncio.create_task(sell_worker())
+        await asyncio.wait_for(sell_started.wait(), timeout=1)
+        self.assertEqual(background_started, 2)
+        self.assertEqual(gate.snapshot()["active"], 3)
+        self.assertEqual(gate.snapshot()["activeByPriority"], {"background": 2, "sell": 1})
+        release.set()
+        await asyncio.gather(*background_tasks, sell_task)
+        self.assertEqual(gate.snapshot()["active"], 0)
+
     async def test_sell_and_exact_combo_buy_priorities_precede_regular_and_low_buy(self):
         gate = PriorityRequestGate(1)
         order = []

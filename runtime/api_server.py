@@ -2611,8 +2611,9 @@ _SUPABASE_CIRCUIT = SupabaseCircuit()
 _SUPABASE_SESSION = None
 _SUPABASE_PROBE_TASK = None
 _MARKET_STORAGE_PRESSURE = False
-# Keep bounded concurrency and SELL priority. Only hard outages trip the circuit.
-_SUPABASE_REQUEST_GATE = PriorityRequestGate(3)
+# Keep the global DB concurrency cap at three, but reserve one lane for SELL.
+# BUY/background can occupy at most two lanes, so exit work is never queued behind them.
+_SUPABASE_REQUEST_GATE = PriorityRequestGate(3, reserved_sell_capacity=1)
 
 # These RPCs write or evaluate new market candidates, never financial ledgers.
 # Raw position-price ticks, execution, reconciliation and retention stay allowed.
@@ -2805,6 +2806,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates,return=representation",
     }
+    request_priority = current_priority_name()
     try:
         queue_wait_ms = await asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(), timeout=3.0)
     except asyncio.TimeoutError as exc:
