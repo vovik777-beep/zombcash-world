@@ -128,6 +128,80 @@ class DiscoveryMissingMarketTests(unittest.TestCase):
         assert row["liquidity_usd"] == 0 and row["liquidity_observed_at"] is not None
 
 
+class GeckoReserveLiquidityFallbackTests(unittest.TestCase):
+    def _bucket(self, *, pool="pair-1", reserve=2400, observed_age=5, changed_age=120):
+        now = datetime.now(timezone.utc)
+        return {
+            MINT: {
+                "sources": {"geckoterminal_new_pools"},
+                "details": {
+                    "geckoterminal_new_pools": {
+                        "pool": pool,
+                        "reserve_usd": reserve,
+                        # Payload-change time can be old while the same pool is
+                        # freshly observed again; freshness must use last_observed_at.
+                        "observed_at": (now - __import__("datetime").timedelta(seconds=changed_age)).isoformat(),
+                        "last_observed_at": (now - __import__("datetime").timedelta(seconds=observed_age)).isoformat(),
+                    }
+                },
+            }
+        }
+
+    def _pair(self, liquidity_marker=None):
+        pair = {
+            "chainId": "solana",
+            "baseToken": {"address": MINT, "name": "Token", "symbol": "TKN"},
+            "quoteToken": {"symbol": "SOL"},
+            "pairAddress": "pair-1",
+            "dexId": "raydium",
+            "txns": {"m5": {"buys": 2, "sells": 1}},
+        }
+        if liquidity_marker is not None:
+            pair["liquidity"] = {"usd": liquidity_marker}
+        return pair
+
+    def _enrich(self, bucket, pair):
+        async def read_pair(*args, **kwargs):
+            return [pair]
+        with patch("sniper_discovery_feed._json", read_pair), \\
+             patch("sniper_discovery_feed.DEX_SOURCE_BACKOFF_UNTIL", 0), \\
+             patch("sniper_discovery_feed.prewarm_discovered_lp"):
+            return asyncio.run(_enrich_candidates(None, bucket))[0]
+
+    def test_uses_fresh_reserve_only_for_exact_selected_pool(self):
+        bucket = self._bucket()
+        row = self._enrich(bucket, self._pair())
+        self.assertEqual(row["liquidity_usd"], 2400)
+        self.assertEqual(
+            row["liquidity_observed_at"],
+            bucket[MINT]["details"]["geckoterminal_new_pools"]["last_observed_at"],
+        )
+
+    def test_rejects_reserve_from_a_different_pool(self):
+        bucket = self._bucket(pool="another-pool")
+        row = self._enrich(bucket, self._pair())
+        self.assertIsNone(row["liquidity_usd"])
+        self.assertIsNone(row["liquidity_observed_at"])
+
+    def test_rejects_stale_last_observation_even_if_payload_change_time_is_fresh(self):
+        bucket = self._bucket(observed_age=46, changed_age=1)
+        row = self._enrich(bucket, self._pair())
+        self.assertIsNone(row["liquidity_usd"])
+        self.assertIsNone(row["liquidity_observed_at"])
+
+    def test_dexscreener_measured_zero_is_not_overwritten_by_gecko_reserve(self):
+        bucket = self._bucket()
+        row = self._enrich(bucket, self._pair(liquidity_marker=0))
+        self.assertEqual(row["liquidity_usd"], 0)
+        self.assertIsNotNone(row["liquidity_observed_at"])
+
+    def test_missing_gecko_reserve_is_not_treated_as_zero(self):
+        bucket = self._bucket(reserve=None)
+        row = self._enrich(bucket, self._pair())
+        self.assertIsNone(row["liquidity_usd"])
+        self.assertIsNone(row["liquidity_observed_at"])
+
+
 
 def test_discovery_branch_switch_disables_all_sources_in_that_branch():
     settings = _discovery_settings_normalize({
