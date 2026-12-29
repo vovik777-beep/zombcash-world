@@ -874,7 +874,7 @@ def _dex_discovery_watch_priority(row, now=None):
 
 
 def _rank_dex_discovery_watch_targets(rows, now=None):
-    """Sort the small DB-approved shortlist locally; no extra database/provider work."""
+    """Preserve SQL priority; refine locally only when optional market fields are present."""
     candidates = [
         row for row in (rows or [])
         if isinstance(row, dict)
