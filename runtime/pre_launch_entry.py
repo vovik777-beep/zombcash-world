@@ -22,7 +22,7 @@ SETTING_KEY = "pre_launch_entry"
 _PRE_LAUNCH_RETRY_MAX_AGE_MS = PRE_LAUNCH_WINDOW_MS
 _PRE_LAUNCH_RETRY_FUTURE_SKEW_MS = 10_000
 _PRE_LAUNCH_RETRY_MIN_REMAINING_MS = 3_500
-_PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS = 10.0
+PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS = 10.0
 
 
 def pre_launch_verified_proofs_get(state: Any, *, mint: str, signature: str,
@@ -41,7 +41,7 @@ def pre_launch_verified_proofs_get(state: Any, *, mint: str, signature: str,
         return None
     checked_at = proof.get("checked_at")
     if (not isinstance(checked_at, (int, float)) or isinstance(checked_at, bool)
-            or now < checked_at or now - checked_at > _PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS
+            or now < checked_at or now - checked_at > PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS
             or proof.get("creator_is_top20_holder") is not True
             or proof.get("mayhem_status") is not False):
         cache.pop(key, None)
