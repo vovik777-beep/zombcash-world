@@ -246,19 +246,26 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 state["preLaunchConfirmStatus"] = "capacity_or_storage_wait"
                 await sleep(2)
                 continue
+            confirm_cycle_started = time.monotonic()
+            pending_query_started = time.monotonic()
             rows = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_create_pending",
                 payload={"p_limit": 8},
             )
+            pending_query_ms = round((time.monotonic() - pending_query_started) * 1000.0, 1)
+            state["preLaunchConfirmPendingQueryLastMs"] = pending_query_ms
             if not isinstance(rows, list):
                 raise RuntimeError("pre_launch_pending_rpc_invalid")
             rows = rows[:8]
             confirmed = rejected = inconclusive = 0
+            status_started = time.monotonic()
             statuses = await _pre_launch_batch_statuses(rows, state)
+            status_ms = round((time.monotonic() - status_started) * 1000.0, 1)
 
             # A bounded batch of at most eight rows is validated in parallel.
             # Per-call timeouts remain strict; no event receives a refreshed
             # timestamp and no stale event can pass the SQL confirmation gate.
+            evidence_started = time.monotonic()
             evidence = await asyncio.gather(
                 *(
                     _pre_launch_confirm_evidence(
@@ -270,6 +277,8 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 ),
                 return_exceptions=True,
             )
+            evidence_ms = round((time.monotonic() - evidence_started) * 1000.0, 1)
+            state["preLaunchConfirmEvidenceLastMs"] = evidence_ms
 
             # Re-read the switch once after chain work and before any state writes.
             current = await settings_loader() if callable(settings_loader) else {}
@@ -295,6 +304,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 creation_slot = item.get("creation_slot")
                 confirmation_slot = item.get("confirmation_slot")
                 if item.get("kind") == "rejected":
+                    write_started = time.monotonic()
                     result = await supabase_request(
                         "POST", "rpc/sniper_pre_launch_create_confirm",
                         payload={
@@ -304,12 +314,19 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                             "p_error": item.get("error"),
                         },
                     )
+                    write_ms = round((time.monotonic() - write_started) * 1000.0, 1)
+                    state["preLaunchConfirmWriteLastMs"] = write_ms
+                    log.info(
+                        "[Sniper][PreLaunch] confirmation write outcome=rejected mint=%s rpc_ms=%.1f",
+                        mint[:48], write_ms,
+                    )
                     rejected += int(isinstance(result, dict) and result.get("ok") is True)
                     continue
                 if item.get("kind") != "curve_ready":
                     inconclusive += 1
                     continue
                 mayhem_mode = item.get("mayhem_mode")
+                write_started = time.monotonic()
                 result = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_confirm",
                     payload={
@@ -318,6 +335,12 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                         "p_confirmation_slot": confirmation_slot,
                         "p_error": None,
                     },
+                )
+                write_ms = round((time.monotonic() - write_started) * 1000.0, 1)
+                state["preLaunchConfirmWriteLastMs"] = write_ms
+                log.info(
+                    "[Sniper][PreLaunch] confirmation write outcome=curve_ready mint=%s rpc_ms=%.1f",
+                    mint[:48], write_ms,
                 )
                 if isinstance(result, dict) and result.get("ok") is True:
                     if isinstance(mayhem_mode, bool):
@@ -330,6 +353,16 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     if isinstance(wake, asyncio.Event):
                         wake.set()
 
+            confirm_cycle_ms = round((time.monotonic() - confirm_cycle_started) * 1000.0, 1)
+            state["preLaunchConfirmCycleLastMs"] = confirm_cycle_ms
+            state["preLaunchConfirmCycleCount"] = int(state.get("preLaunchConfirmCycleCount", 0)) + 1
+            if rows:
+                log.info(
+                    "[Sniper][PreLaunch] confirmation batch rows=%s confirmed=%s rejected=%s inconclusive=%s "
+                    "pending_rpc_ms=%.1f status_ms=%.1f chain_evidence_ms=%.1f total_ms=%.1f",
+                    len(rows), confirmed, rejected, inconclusive, pending_query_ms, status_ms,
+                    evidence_ms, confirm_cycle_ms,
+                )
             state["preLaunchConfirmConfirmed"] = confirmed
             state["preLaunchConfirmRejected"] = rejected
             state["preLaunchConfirmInconclusive"] = inconclusive
