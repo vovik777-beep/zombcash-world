@@ -1118,6 +1118,20 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "insufficient_wallet_sol_balance")
         self.assertFalse(any(path == "rpc/sniper_live_order_wallet_secret" for path, _ in calls))
 
+    async def test_production_buy_reserves_signature_before_relay_and_does_not_submit_twice(self):
+        request, calls = self.make_supabase()
+        async def executor(**kwargs):
+            await kwargs["before_broadcast"]("verified-signature", None, "pumpportal")
+            submitted = [p for path, p in calls if path == "rpc/sniper_live_order_transition" and p["p_status"] == "submitted"]
+            self.assertEqual(len(submitted), 1)
+            self.assertEqual(submitted[0]["p_signature"], "verified-signature")
+            return {"status": "confirmed", "signature": "verified-signature", "slot": 43}
+        with patch("sniper_live_lifecycle.execute_pumpportal_local_trade", executor), patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), patch("sniper_live_lifecycle._apply_confirmed_fill", new=AsyncMock(return_value=True)):
+            result = await submit_live_order(telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy", amount=0.01, supabase_request=request, executor=executor, balance_checker=self.balance_ok)
+        self.assertEqual(result["status"], "confirmed")
+        transitions = [p["p_status"] for path, p in calls if path == "rpc/sniper_live_order_transition"]
+        self.assertEqual(transitions, ["broadcasting", "submitted", "confirmed"])
+
     async def test_unknown_execution_is_persisted_and_not_retried(self):
         request, calls = self.make_supabase()
         async def executor(**kwargs):
