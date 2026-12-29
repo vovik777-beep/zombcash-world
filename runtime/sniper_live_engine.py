@@ -4913,6 +4913,8 @@ async def live_exit_worker(supabase_request, state) -> None:
                                 len(state.get("liveUnknownSellOrders") or []),
                                 result.get("stale_probes", 0), result.get("stale_deferred", 0),
                                 result.get("changed_signal", 0), result.get("sweep_ms", 0),
+                                result.get("dispatched", 0), result.get("execution_deferred", 0),
+                                result.get("inflight", 0),
                             )
                             last_log_at = now_monotonic
                 now_monotonic = time.monotonic()
