@@ -24,7 +24,7 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
-from pre_launch_entry import build_live_candidate_attribution
+from pre_launch_entry import (\n    build_live_candidate_attribution, build_pre_launch_market_snapshot,\n    pre_launch_market_flow_allowed,\n)
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_engine")
@@ -1281,6 +1281,31 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             amount = float(target.get("max_trade_sol"))
                             if telegram_id <= 0 or not math.isfinite(amount) or amount <= 0:
                                 continue
+                            # Re-read Pre-Launch-only market flow immediately before
+                            # the canonical BUY handoff. RPC errors and missing rows
+                            # fail closed; this does not alter any other entry lane.
+                            flow_rows = await supabase_request(
+                                "POST", "rpc/sniper_pre_launch_entry_flow_check",
+                                payload={"p_mint": mint, "p_creator": str(target.get("creator") or "")},
+                            )
+                            flow_row = flow_rows[0] if isinstance(flow_rows, list) and flow_rows else flow_rows
+                            if not pre_launch_market_flow_allowed(flow_row):
+                                state["preLaunchFlowRecheckDeferred"] = int(
+                                    state.get("preLaunchFlowRecheckDeferred", 0)
+                                ) + 1
+                                await supabase_request(
+                                    "POST", "rpc/sniper_pre_launch_claim_complete",
+                                    payload={
+                                        "p_create_id": int(target.get("create_id")),
+                                        "p_telegram_id": telegram_id,
+                                        "p_order_id": None,
+                                    },
+                                )
+                                continue
+                            initial_market_snapshot = attribution.get("pre_launch_market_snapshot")
+                            final_market_snapshot = build_pre_launch_market_snapshot(flow_row)
+                            attribution["pre_launch_initial_market_snapshot"] = initial_market_snapshot
+                            attribution["pre_launch_market_snapshot"] = final_market_snapshot
                             client_order_id = str(uuid.uuid5(
                                 uuid.NAMESPACE_URL,
                                 f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
@@ -1291,6 +1316,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             attribution["candidate_snapshot"] = {
                                 "captured_at": datetime.now(timezone.utc).isoformat(),
                                 "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
+                                "initial_market_flow": initial_market_snapshot,
+                                "entry_market_flow": final_market_snapshot,
                             }
                             result = await submit_live_order(
                                 telegram_id=telegram_id,
