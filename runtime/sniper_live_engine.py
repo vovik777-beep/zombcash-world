@@ -1124,6 +1124,8 @@ async def _pre_launch_retry_claim_once(
         supabase_request, target, outcome, reason,
         action=action, details=diagnostic_details,
     )
+
+
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
                                  *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
@@ -1465,6 +1467,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         continue
                     mint = str(target["mint"])
                     signature = str(target["creation_signature"])
+                    handoff_retry_attempted = False
+                    handoff_first_error_type = None
                     try:
                             telegram_id = int(target.get("telegram_id"))
                             amount = float(target.get("max_trade_sol"))
@@ -1484,8 +1488,6 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 "captured_at": datetime.now(timezone.utc).isoformat(),
                                 "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
                             }
-                            handoff_retry_attempted = False
-                            handoff_first_error_type = None
                             try:
                                 result = await submit_live_order(
                                     telegram_id=telegram_id,
@@ -1505,7 +1507,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 # prepare RPC returns any prepared/broadcasting/submitted/unknown
                                 # order instead of creating or broadcasting a duplicate.
                                 if (int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS
-                                        and await _still_admitted()):
+                                        and await _still_admitted()
+                                        and int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS):
                                     handoff_retry_attempted = True
                                     handoff_first_error_type = type(first_handoff_error).__name__
                                     log.warning(
@@ -1568,9 +1571,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             continue
                         failed += 1
                         handoff_details = {"error_type": type(exc).__name__}
-                        if locals().get("handoff_retry_attempted"):
+                        if handoff_retry_attempted:
                             handoff_details["retry_attempted"] = True
-                            handoff_details["first_error_type"] = locals().get("handoff_first_error_type")
+                            handoff_details["first_error_type"] = handoff_first_error_type
                         await _pre_launch_claim_diagnostic(
                             supabase_request, target, "handoff_error", "submit_live_order_exception",
                             details=handoff_details,
