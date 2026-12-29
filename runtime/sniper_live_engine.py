@@ -1259,17 +1259,19 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     base_attribution, mint=mint, signature=signature,
                     creation_slot=slot, received_at_ms=received_ms,
                 )
-                early_budget = _entry_risk_budget({**early_attribution, "telegram_id": target.get("telegram_id")})
-                if early_budget and not await _pre_launch_timed_stage(
-                    state, stage_trace, "profitability_capacity",
-                    _profitability_lane_has_capacity(supabase_request, target.get("telegram_id"), early_budget),
-                ):
-                    state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "deferred", "profitability_lane_full_before_preflight",
-                        action="release",
-                    )
-                    return None
+                early_budget = None
+                if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:
+                    early_budget = _entry_risk_budget({**early_attribution, "telegram_id": target.get("telegram_id")})
+                    if early_budget and not await _pre_launch_timed_stage(
+                        state, stage_trace, "profitability_capacity",
+                        _profitability_lane_has_capacity(supabase_request, target.get("telegram_id"), early_budget),
+                    ):
+                        state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
+                        await _pre_launch_claim_diagnostic(
+                            supabase_request, target, "deferred", "profitability_lane_full_before_preflight",
+                            action="release",
+                        )
+                        return None
                 attribution = {
                     **build_live_candidate_attribution(
                         base_attribution, mint=mint, signature=signature,
@@ -1622,9 +1624,10 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 uuid.NAMESPACE_URL,
                                 f"zombcash-pre-launch:{telegram_id}:{mint}:{signature}",
                             ))
-                            attribution["entry_risk_budget"] = _entry_risk_budget({
-                                **attribution, "telegram_id": telegram_id,
-                            })
+                            if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:
+                                attribution["entry_risk_budget"] = _entry_risk_budget({
+                                    **attribution, "telegram_id": telegram_id,
+                                })
                             attribution["candidate_snapshot"] = {
                                 "captured_at": datetime.now(timezone.utc).isoformat(),
                                 "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
