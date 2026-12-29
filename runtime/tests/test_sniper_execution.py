@@ -654,7 +654,8 @@ class SniperExecutionTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1].joinpath("sniper_execution.py").read_text(encoding="utf-8")
         self.assertIn('"Error Number: 6002"', source)
         self.assertIn('"custom program error: 0x1772"', source)
-        self.assertIn('retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)', source)
+        self.assertIn('retry_stale_quote = (side == "sell" and overflow_6024)', source)
+        self.assertIn('"buy_relay_outcome_unverified"', source)
         self.assertIn('retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)', source)
         self.assertIn('"slippage": max_slippage_bps / 100', source)
         self.assertIn('pump_buy_cost_simulation_rejected_6002', source)
@@ -1531,3 +1532,58 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             context.__aexit__ = AsyncMock(return_value=False)
             with self.assertRaisesRegex(execution.LiveExecutionError, "absence_quorum_not_met"):
                 await execution._solana_rpc_call("getTransaction", ["sig", {"commitment": "confirmed"}])
+
+
+class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.wallet = Keypair()
+        self.message = MessageV0.try_compile(self.wallet.pubkey(), [], [], Hash.default())
+        self.tx = VersionedTransaction(self.message, [self.wallet])
+        self.kwargs = dict(public_key=str(self.wallet.pubkey()), secret_key_base58=base58.b58encode(bytes(self.wallet)).decode(), mint=MINT, side="buy", amount=0.002, max_slippage_bps=100, pool="pump")
+
+    async def test_pump_cost_guard_strips_every_signature_before_rpc(self):
+        from sniper_execution import _guard_pump_buy_cost
+        transport = AsyncMock(return_value={"result": {"value": {"err": {"InstructionError": [0, {"Custom": 6002}]}, "logs": ["Error Number: 6002"]}}})
+        with patch("sniper_execution._simulate_signed_rpc", transport):
+            with self.assertRaisesRegex(LiveExecutionError, "6002"):
+                await _guard_pump_buy_cost(None, "https://rpc.invalid", bytes(self.tx), public_key=str(self.wallet.pubkey()), mint=MINT, amount=0.002, max_slippage_bps=100)
+        payload = transport.await_args.args[1]
+        simulation = VersionedTransaction.from_bytes(base64.b64decode(payload["params"][0]))
+        self.assertEqual(simulation.message, self.tx.message)
+        self.assertTrue(all(sig == Signature.default() for sig in simulation.signatures))
+        self.assertFalse(payload["params"][1]["sigVerify"])
+
+    async def test_jupiter_cost_guard_strips_every_signature_before_rpc(self):
+        mock = AsyncMock(return_value={"value": {"err": "test rejection"}})
+        with patch("sniper_execution._solana_rpc_call", mock):
+            with self.assertRaisesRegex(LiveExecutionError, "jupiter_buy_cost_check_unavailable"):
+                await _guard_jupiter_buy_cost(bytes(self.tx), public_key=str(self.wallet.pubkey()), mint=MINT, amount=0.002, max_slippage_bps=100)
+        params = mock.await_args.args[1]
+        simulation = VersionedTransaction.from_bytes(base64.b64decode(params[0]))
+        self.assertEqual(simulation.message, self.tx.message)
+        self.assertTrue(all(sig == Signature.default() for sig in simulation.signatures))
+        self.assertFalse(params[1]["sigVerify"])
+
+    async def test_relay_rejection_never_rebuilds_buy_and_preserves_reserved_signature(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        events = []
+        async def reserve(signature, height, route):
+            events.append(("reserve", signature))
+        async def relay(session, payload, signature):
+            events.append(("relay", signature))
+            return 200, {"error": {"code": -32002, "data": {"logs": ["Error Number: 6002"]}}}, "test"
+        with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}), patch("sniper_execution._build_signed_pumpportal_transaction", new=AsyncMock(return_value=bytes(self.tx))) as build, patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()), patch("sniper_execution._send_signed_rpc", side_effect=relay):
+            result = await execute_pumpportal_local_trade(**self.kwargs, before_broadcast=reserve)
+        signature = str(self.tx.signatures[0])
+        self.assertEqual(events, [("reserve", signature), ("relay", signature)])
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["signature"], signature)
+        build.assert_awaited_once()
+
+    async def test_failed_reservation_never_sends(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        reserve = AsyncMock(side_effect=LiveExecutionError("database_unavailable"))
+        with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}), patch("sniper_execution._build_signed_pumpportal_transaction", new=AsyncMock(return_value=bytes(self.tx))), patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()), patch("sniper_execution._send_signed_rpc", new=AsyncMock()) as relay:
+            with self.assertRaisesRegex(LiveExecutionError, "database_unavailable"):
+                await execute_pumpportal_local_trade(**self.kwargs, before_broadcast=reserve)
+        relay.assert_not_awaited()
