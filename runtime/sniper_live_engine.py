@@ -1717,6 +1717,10 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             continue
                         failed += 1
                         handoff_details = {"error_type": type(exc).__name__}
+                        safe_error_code = str(exc).strip().lower()
+                        if (len(safe_error_code) <= 120
+                                and re.fullmatch(r"(?:live|helius|pumpportal|pump_buy|jupiter|wallet|sniper)_[a-z0-9_]+", safe_error_code)):
+                            handoff_details["error_code"] = safe_error_code
                         if handoff_retry_attempted:
                             handoff_details["retry_attempted"] = True
                             handoff_details["first_error_type"] = handoff_first_error_type
@@ -1724,8 +1728,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             supabase_request, target, "handoff_error", "submit_live_order_exception",
                             details=handoff_details,
                         )
-                        log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
-                                    mint[:64], type(exc).__name__)
+                        log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s error_type=%s error_code=%s",
+                                    mint[:64], type(exc).__name__,
+                                    handoff_details.get("error_code", "unclassified"))
 
             finally:
                 for task in tasks:
