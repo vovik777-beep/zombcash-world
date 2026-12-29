@@ -5151,7 +5151,8 @@ async def sniper_wallet_balance(request):
                 raise RuntimeError("asset_origin_response_invalid")
             by_origin = {row["mint"]: row for row in origins if isinstance(row, dict)
                          and row.get("origin") in {"active_position", "wrapped_sol", "mixed",
-                                                   "sale_receipt", "closed_position_residual", "unverified"}}
+                                                   "sale_receipt", "closed_position_residual", "unverified",
+                                                   "recovery_buy", "external_transfer", "external_activity"}}
             for item in tokens:
                 if item["mint"] in by_origin:
                     item["provenance"] = by_origin[item["mint"]]
@@ -7357,4 +7358,5 @@ except Exception as _line_err:
 if __name__ == "__main__":
     log.info("Starting ZombieCash Radar API on 0.0.0.0:%s", PORT)
     web.run_app(app, host="0.0.0.0", port=PORT, access_log=None)
+
 
