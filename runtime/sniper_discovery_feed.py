@@ -1182,7 +1182,7 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
             break
         if bounded:
             source = row.get("source_key")
-            if source not in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m"}:
+            if source not in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m", "dexscreener_profiles_flow"}:
                 continue
             if not discovery_source_enabled(feed_state, "dex_selection", source):
                 continue
