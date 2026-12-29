@@ -1465,13 +1465,12 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             _preflight(target, stage_trace), timeout=min(3.0, remaining)
                         )
                         elapsed_ms = round((time.monotonic() - preflight_started) * 1000.0, 1)
-                        if result is not None:
-                            log.info(
-                                "[Sniper][PreLaunch] preflight stages mint=%s total_ms=%.1f stages_ms=%s proof_cache=%s",
-                                str(target.get("mint") or "")[:64], elapsed_ms,
-                                json.dumps(stage_trace.get("timings_ms", {}), sort_keys=True),
-                                "reused" if stage_trace.get("proof_cache_reused") else "fresh",
-                            )
+                        log.info(
+                            "[Sniper][PreLaunch] preflight stages mint=%s outcome=%s total_ms=%.1f stages_ms=%s proof_cache=%s",
+                            str(target.get("mint") or "")[:64], "ready" if result is not None else "deferred_or_rejected",
+                            elapsed_ms, json.dumps(stage_trace.get("timings_ms", {}), sort_keys=True),
+                            "reused" if stage_trace.get("proof_cache_reused") else "fresh",
+                        )
                         return result
                     except asyncio.TimeoutError:
                         state["preLaunchPreflightTimeouts"] = int(state.get("preLaunchPreflightTimeouts",0))+1
