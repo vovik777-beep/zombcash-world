@@ -569,7 +569,10 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
             def raise_for_status(self): return None
             async def text(self): return f'<a href="/solana/{pair}"></a>'
         class Session:
-            def get(self, *args, **kwargs): return Response()
+            def __init__(self): self.requested_urls = []
+            def get(self, *args, **kwargs):
+                self.requested_urls.append(args[0])
+                return Response()
         async def read_json(session, url, **kwargs):
             calls.append(url)
             return {"pairs": [{
@@ -578,8 +581,10 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
                 "dexId": "raydium",
             }]}
         bucket, stats = {}, {}
+        session = Session()
         with patch("sniper_discovery_feed._json", read_json), patch("sniper_discovery_feed.time.monotonic", return_value=0):
-            asyncio.run(_load_dexscreener_trending_5m(Session(), bucket, stats, {}))
+            asyncio.run(_load_dexscreener_trending_5m(session, bucket, stats, {}))
+        self.assertEqual(session.requested_urls[0], "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc")
         self.assertEqual(stats["dexscreener_trending_5m"], 1)
         self.assertEqual(len(calls), 1)
         self.assertIn(pair, calls[0])
