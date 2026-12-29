@@ -1193,17 +1193,21 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     state["preLaunchVerticalGuardDeferred"] = int(
                         state.get("preLaunchVerticalGuardDeferred", 0)
                     ) + 1
-                    await supabase_request(
-                        "POST", "rpc/sniper_pre_launch_claim_complete",
-                        payload={
-                            "p_create_id": int(target.get("create_id")),
-                            "p_telegram_id": int(target.get("telegram_id")),
-                            "p_order_id": None,
-                        },
+                    claim_rpc = (
+                        "rpc/sniper_pre_launch_claim_release"
+                        if vertical_action == "defer_buy"
+                        else "rpc/sniper_pre_launch_claim_complete"
                     )
+                    claim_payload = {
+                        "p_create_id": int(target.get("create_id")),
+                        "p_telegram_id": int(target.get("telegram_id")),
+                    }
+                    if claim_rpc.endswith("claim_complete"):
+                        claim_payload["p_order_id"] = None
+                    await supabase_request("POST", claim_rpc, payload=claim_payload)
                     log.info(
-                        "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s",
-                        mint[:64], vertical_reason[:96],
+                        "[Sniper][PreLaunch] BUY deferred by vertical guard mint=%s reason=%s action=%s",
+                        mint[:64], vertical_reason[:96], vertical_action,
                     )
                     return None
                 # Buy close to the observed post-CREATE curve low, not after a
@@ -3000,6 +3004,26 @@ async def process_live_exit_positions(
     # the automatic exit worker and could strand profitable assets.
 
     rows = await supabase_request("POST", position_snapshot_rpc, payload={})
+    if isinstance(rows, list) and rows:
+        try:
+            strategy_rows = await supabase_request(
+                "POST", "rpc/sniper_live_position_entry_strategies", payload={},
+            )
+            strategies = {
+                str(item.get("position_id")): str(item.get("entry_strategy") or "")
+                for item in strategy_rows
+                if isinstance(item, dict) and item.get("position_id")
+            } if isinstance(strategy_rows, list) else {}
+            for position in rows:
+                if isinstance(position, dict) and not position.get("history_entry_strategy"):
+                    strategy = strategies.get(str(position.get("position_id") or ""))
+                    if strategy:
+                        position["history_entry_strategy"] = strategy
+        except Exception as strategy_exc:
+            log.warning(
+                "[Sniper] Position entry-strategy snapshot unavailable; using legacy exit policy (%s)",
+                type(strategy_exc).__name__,
+            )
     staged_exit_state_available = False
     exit_stages = {}
     try:
