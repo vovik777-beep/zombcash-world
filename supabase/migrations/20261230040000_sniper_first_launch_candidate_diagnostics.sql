@@ -24,7 +24,7 @@ eligible_users AS MATERIALIZED (
 ),
 signal_rows AS (
   SELECT
-    f.mint,f.telegram_id,f.event_at,f.received_at,f.price_sol,f.trader,
+    f.mint,s.telegram_id,f.event_at,f.received_at,f.price_sol,f.trader,
     f.creator,f.is_mayhem,f.creator_buy_sol,f.registered_launch_source,
     s.max_open_positions,
     (f.event_at BETWEEN pg_catalog.clock_timestamp()-interval '10 seconds'
