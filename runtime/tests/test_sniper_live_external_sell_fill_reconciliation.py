@@ -216,6 +216,16 @@ class SniperLiveExternalSellFillReconciliationTests(IsolatedAsyncioTestCase):
         self.assertFalse(any(path == "rpc/sniper_live_position_apply_external_sell_fill"
                              for path, _ in calls))
 
+
+    async def test_missing_additive_rpc_does_not_raise_into_existing_worker(self):
+        from sniper_live_lifecycle import reconcile_external_failed_sell_fills
+
+        async def request(method, path, payload=None):
+            raise RuntimeError("function_not_found")
+
+        result = await reconcile_external_failed_sell_fills(request)
+        self.assertEqual(result, {"checked": 0, "applied": 0, "pending": 0, "errors": 1})
+
     async def test_does_not_apply_if_external_transaction_is_not_confirmed(self):
         from sniper_live_lifecycle import reconcile_external_failed_sell_fills
 
