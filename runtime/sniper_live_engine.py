@@ -1504,9 +1504,11 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
 
     async def _still_admitted():
         if callable(admission):
-            current, admitted = await asyncio.gather(settings_loader(), admission())
+            async with priority_context("buy"):
+                current, admitted = await asyncio.gather(settings_loader(), admission())
         else:
-            current, admitted = await settings_loader(), True
+            async with priority_context("buy"):
+                current, admitted = await settings_loader(), True
         current_branch = current.get("pre_launch_entry") if isinstance(current,dict) else None
         if (not isinstance(current_branch,dict) or current_branch.get("enabled") is not True
                 or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
@@ -1671,7 +1673,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 if len(active) >= pipeline_limit:
                     await asyncio.wait(active.values(), return_when=asyncio.FIRST_COMPLETED)
                     continue
-                source_settings = await settings_loader()
+                async with priority_context("buy"):
+                    source_settings = await settings_loader()
                 branch = source_settings.get("pre_launch_entry") if isinstance(source_settings, dict) else None
                 if not isinstance(branch, dict) or branch.get("enabled") is not True:
                     state["preLaunchEntryWorkerStatus"] = "disabled"
@@ -1681,18 +1684,23 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     state["preLaunchEntryWorkerStatus"] = "live_execution_not_ready"
                     await sleep(2)
                     continue
+                admitted = True
+                if callable(admission):
+                    async with priority_context("buy"):
+                        admitted = await admission()
                 if (not getattr(supabase_request,"db_available",lambda:True)()
                         or not getattr(supabase_request,"market_storage_available",lambda:True)()
-                        or (callable(admission) and not await admission())):
+                        or not admitted):
                     state["preLaunchEntryWorkerStatus"] = "capacity_or_storage_wait"
                     await sleep(2)
                     continue
                 _schedule_live_profitability_refresh(supabase_request)
                 limit = pipeline_limit - len(active)
                 started = time.monotonic()
-                targets = await supabase_request(
-                    "POST", "rpc/sniper_pre_launch_ready_targets", payload={"p_limit": limit},
-                )
+                async with priority_context("buy"):
+                    targets = await supabase_request(
+                        "POST", "rpc/sniper_pre_launch_ready_targets", payload={"p_limit": limit},
+                    )
                 state["preLaunchReadyTargetsQueryLastMs"] = round((time.monotonic()-started)*1000.0,1)
                 if not isinstance(targets, list) or not targets:
                     state["preLaunchEntryWorkerStatus"] = "ready"
