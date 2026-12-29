@@ -391,7 +391,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
 
     def test_default_live_sell_chunk_limit_allows_a_whole_position_preflight(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("1000000"))
+            self.assertEqual(_configured_live_sell_chunk_limit(), Decimal("100000000"))
 
     def test_untradeable_sell_preflight_cooldown_suppresses_repeated_attempts(self):
         self.assertEqual(LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS, 15)
