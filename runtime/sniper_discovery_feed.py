@@ -506,6 +506,22 @@ def _parse_dexscreener_trending_html(html):
     return []
 
 
+
+def _extract_dexscreener_trending_pair_ids(html, *, limit=30):
+    """Fallback for page builds that render pair links but omit embedded JSON."""
+    text = str(html or "")
+    found = []
+    seen = set()
+    for match in re.finditer(r'''href=["'](?:https://dexscreener\.com)?/solana/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[?#"'])''', text, re.I):
+        pair_id = match.group(1)
+        if pair_id not in seen:
+            seen.add(pair_id)
+            found.append(pair_id)
+        if len(found) >= max(1, min(30, int(limit))):
+            break
+    return found
+
+
 async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None):
     global DEX_SOURCE_BACKOFF_UNTIL
     source = "dexscreener_trending_5m"
@@ -523,6 +539,19 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
             response.raise_for_status()
             html = await response.text()
         rows = _parse_dexscreener_trending_html(html)
+        if not rows:
+            # DexScreener sometimes renders the ranked list as pair links without
+            # exposing the JSON object in the initial HTML. Resolve the first
+            # 30 ranked Solana pools in one documented batched pair request.
+            pair_ids = _extract_dexscreener_trending_pair_ids(html, limit=30)
+            if pair_ids:
+                payload = await _json(
+                    session,
+                    f"{DEX_API}/latest/dex/pairs/solana/{','.join(pair_ids)}",
+                )
+                pairs = payload.get("pairs") or [] if isinstance(payload, dict) else []
+                by_pair = {str(item.get("pairAddress") or ""): item for item in pairs if isinstance(item, dict)}
+                rows = [by_pair[pair_id] for pair_id in pair_ids if pair_id in by_pair]
         accepted = 0
         for rank, item in enumerate(rows, 1):
             mint = str((item.get("baseToken") or {}).get("address") or "").strip()
