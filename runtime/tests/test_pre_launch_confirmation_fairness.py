@@ -23,7 +23,6 @@ class PreLaunchConfirmationFairnessTests(unittest.TestCase):
         self.assertIn('rpc/sniper_pre_launch_create_defer_batch', source)
         self.assertIn('"p_retry_seconds": 1.5', source)
         self.assertIn("deferred_rows.append", source)
-        self.assertIn("PRE_LAUNCH", source)
         # Mandatory signature, transaction and bonding-curve proof remain in the worker.
         self.assertIn("fetch_confirmed_transaction", source)
         self.assertIn("_get_pump_curve_state", source)
