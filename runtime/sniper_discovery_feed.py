@@ -1064,7 +1064,7 @@ def _rank_dex_discovery_watch_targets(rows, now=None):
     candidates = [
         row for row in (rows or [])
         if isinstance(row, dict)
-        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m"}
+        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m", "dexscreener_profiles_flow"}
         and row.get("mint")
     ]
     # The current RPC contract intentionally returns only mint/source_key.
