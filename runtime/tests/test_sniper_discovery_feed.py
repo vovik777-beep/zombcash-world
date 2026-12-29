@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_dexscreener_trending_5m, _load_geckoterminal_trending_5m, _parse_dexscreener_trending_html, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
+from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_dexscreener_trending_5m, _load_geckoterminal_trending_5m, _parse_dexscreener_trending_html, _extract_dexscreener_trending_pair_ids, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -551,3 +551,36 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
         state = {"discoverySourceSettings": settings}
         self.assertFalse(discovery_source_enabled(state, "dex_selection", "dexscreener_trending_5m"))
         self.assertTrue(discovery_source_enabled(state, "dex_selection", "geckoterminal_trending_5m"))
+
+
+    def test_dexscreener_pair_link_fallback_is_bounded_and_deduplicated(self):
+        pair_a = "11111111111111111111111111111111"
+        pair_b = "22222222222222222222222222222222"
+        html = f'<a href="/solana/{pair_a}"></a><a href="/solana/{pair_a}"></a><a href="/solana/{pair_b}"></a>'
+        self.assertEqual(_extract_dexscreener_trending_pair_ids(html), [pair_a, pair_b])
+
+    def test_dexscreener_trending_resolves_pair_links_in_one_batch(self):
+        pair = "11111111111111111111111111111111"
+        calls = []
+        class Response:
+            status = 200
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            def raise_for_status(self): return None
+            async def text(self): return f'<a href="/solana/{pair}"></a>'
+        class Session:
+            def get(self, *args, **kwargs): return Response()
+        async def read_json(session, url, **kwargs):
+            calls.append(url)
+            return {"pairs": [{
+                "chainId": "solana", "pairAddress": pair,
+                "baseToken": {"address": MINT},
+                "dexId": "raydium",
+            }]}
+        bucket, stats = {}, {}
+        with patch("sniper_discovery_feed._json", read_json), patch("sniper_discovery_feed.time.monotonic", return_value=0):
+            asyncio.run(_load_dexscreener_trending_5m(Session(), bucket, stats, {}))
+        self.assertEqual(stats["dexscreener_trending_5m"], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(pair, calls[0])
+        self.assertEqual(bucket[MINT]["details"]["dexscreener_trending_5m"]["rank"], 1)
