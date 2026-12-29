@@ -40,7 +40,9 @@ class PreLaunchVerticalGuardMigrationTests(unittest.TestCase):
         self.assertIn('vertical_action != "allow"', worker)
         self.assertIn('vertical_action, vertical_reason = "defer_buy"', worker)
         self.assertIn('"preLaunchVerticalGuardDeferred"', worker)
-        self.assertIn('"rpc/sniper_pre_launch_claim_complete"', worker)
+        self.assertIn('_pre_launch_claim_diagnostic(', worker)
+        self.assertIn('"guard_rejected"', worker)
+        self.assertIn('action="complete"', worker)
         self.assertLess(worker.index('"rpc/sniper_pre_launch_vertical_reversal_guard"'), worker.index("await submit_live_order("))
 
 
