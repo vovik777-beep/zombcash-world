@@ -4123,14 +4123,28 @@ async def _sniper_dashboard_sniper_snapshot(telegram_id):
     if not isinstance(snapshot, dict):
         raise RuntimeError("Sniper dashboard snapshot is unavailable")
 
-    wallet_balance, wallet_token_balances = await asyncio.gather(
-        _sniper_wallet_sol_snapshot(key),
-        _sniper_wallet_token_snapshot(key),
-    )
+    # Reuse the normal 45-second dashboard cache for the comparatively expensive
+    # closed-trade KPIs and wallet summaries. The compact Sniper RPC refreshes
+    # open positions and order reconciliation independently every 8 seconds.
+    try:
+        stats_snapshot = await _sniper_dashboard_snapshot(key)
+    except Exception as exc:
+        log.warning("Sniper dashboard KPI snapshot unavailable (%s)", type(exc).__name__)
+        stats_snapshot = {}
+
+    wallet_balance = stats_snapshot.get("walletBalance") if isinstance(stats_snapshot, dict) else None
+    wallet_token_balances = stats_snapshot.get("walletTokenBalances") if isinstance(stats_snapshot, dict) else None
+    if not isinstance(wallet_balance, dict) or not isinstance(wallet_token_balances, dict):
+        wallet_balance, wallet_token_balances = await asyncio.gather(
+            _sniper_wallet_sol_snapshot(key),
+            _sniper_wallet_token_snapshot(key),
+        )
     fresh_snapshot = {
         **snapshot,
+        "closedStats": (stats_snapshot.get("closedStats") or {}) if isinstance(stats_snapshot, dict) else {},
         "walletBalance": wallet_balance,
         "walletTokenBalances": wallet_token_balances,
+        "statsFreshness": (stats_snapshot.get("dataFreshness") or "unavailable") if isinstance(stats_snapshot, dict) else "unavailable",
         "dataFreshness": "fresh",
         "staleAgeSeconds": 0,
     }
