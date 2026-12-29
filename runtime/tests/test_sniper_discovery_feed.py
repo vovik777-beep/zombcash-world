@@ -343,7 +343,11 @@ def test_dexscreener_active_collector_adds_latest_and_recent_solana_profiles():
     assert stats["dexscreener_active_recent_updates"] == 1
     assert set(bucket) == {MINT, mint_recent}
     assert "dexscreener_active" in bucket[MINT]["sources"]
+    assert "dexscreener_profiles_flow" in bucket[MINT]["sources"]
     assert bucket[MINT]["details"]["dexscreener_active"]["url"].endswith("/latest")
+    assert bucket[MINT]["details"]["dexscreener_profiles_flow"]["discovery_lane"] == "flow_only"
+    assert bucket[MINT]["details"]["dexscreener_profiles_flow"]["rank"] == 1
+    assert stats["dexscreener_profiles_flow"] == 2
     assert bucket[mint_recent]["details"]["dexscreener_active"]["profile_feeds"] == ["recent_updates"]
 
     # A second 30-second discovery sweep must not poll recent-updates again.
@@ -354,9 +358,27 @@ def test_dexscreener_active_collector_adds_latest_and_recent_solana_profiles():
     assert stats["dexscreener_active_recent_updates"] == 0
 
 
+def test_dexscreener_profiles_flow_can_run_without_legacy_active_lane():
+    mint = MINT
+    async def read_profiles(session, url, **kwargs):
+        return [{"chainId": "solana", "tokenAddress": mint, "url": "https://dexscreener.com/solana/token"}]
+    settings = _discovery_settings_normalize({
+        "dex_selection": {"enabled": True, "sources": {
+            "dexscreener_active": False,
+            "dexscreener_profiles_flow": True,
+        }},
+    })
+    bucket, stats = {}, {}
+    with patch("sniper_discovery_feed._json", read_profiles):
+        asyncio.run(_load_dexscreener_active(None, bucket, stats, {"discoverySourceSettings": settings}))
+    self.assertNotIn("dexscreener_active", bucket[mint]["sources"])
+    self.assertIn("dexscreener_profiles_flow", bucket[mint]["sources"])
+    self.assertEqual(bucket[mint]["details"]["dexscreener_profiles_flow"]["discovery_lane"], "flow_only")
+
+
 def test_dexscreener_active_collector_obeys_source_switch():
     settings = _discovery_settings_normalize({
-        "dex_selection": {"enabled": True, "sources": {"dexscreener_active": False}},
+        "dex_selection": {"enabled": True, "sources": {"dexscreener_active": False, "dexscreener_profiles_flow": False}},
     })
     stats = {}
 
