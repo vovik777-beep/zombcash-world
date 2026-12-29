@@ -6,7 +6,7 @@ MIGRATION = (
     Path(__file__).resolve().parents[2]
     / "supabase"
     / "migrations"
-    / "20261229145000_sniper_dex_watch_demand_priority.sql"
+    / "20261229145200_sniper_dex_watch_freshness_bucket.sql"
 )
 
 
@@ -22,7 +22,7 @@ class DexWatchPriorityMigrationTests(unittest.TestCase):
     def test_market_priority_uses_freshness_demand_liquidity_and_volume(self):
         sql = MIGRATION.read_text(encoding="utf-8").lower()
         self.assertIn("order by", sql)
-        self.assertIn("d.observed_at desc", sql)
+        self.assertIn("date_trunc('second', d.observed_at) desc", sql)
         self.assertIn("greatest(coalesce(d.buys_m5,0) - coalesce(d.sells_m5,0),0) desc", sql)
         self.assertIn("coalesce(d.buys_m5,0) desc", sql)
         self.assertIn("coalesce(d.liquidity_usd,0) desc", sql)
