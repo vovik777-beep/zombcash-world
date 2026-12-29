@@ -914,7 +914,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 except asyncio.QueueFull:
                     # Never promote another purchase after queue loss.
                     FEED_STATE["firstBuyQueueDrops"] = int(FEED_STATE.get("firstBuyQueueDrops", 0)) + 1
-        pre_launch_wanted = capture.pre_launch_buy_wanted(event, claim=True)
+        pre_launch_wanted = capture.pre_launch_trade_wanted(event, claim=True)
         wanted = capture.raw_wanted(mint) or pre_launch_wanted
         if not wanted:
             FEED_STATE["marketTicksFiltered"] = int(FEED_STATE.get("marketTicksFiltered", 0)) + 1
@@ -958,7 +958,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 now_ms = int(time.time() * 1000)
                 retained = [item for item in pending
                             if (now_ms - int(item[0].get("eventAt") or 0) <= 60_000)
-                            and (kind != "trade" or capture.raw_wanted(item[0].get("mint")) or capture.pre_launch_buy_wanted(item[0]))]
+                            and (kind != "trade" or capture.raw_wanted(item[0].get("mint")) or capture.pre_launch_trade_wanted(item[0]))]
                 for _ in range(len(pending) - len(retained)):
                     queue.task_done()
                 pending = retained

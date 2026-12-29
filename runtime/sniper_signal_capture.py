@@ -17,6 +17,7 @@ MAX_TRACKED = 4096
 PRE_LAUNCH_WINDOW_MS = 30_000
 PRE_LAUNCH_MAX_MINTS = 16
 PRE_LAUNCH_MAX_BUYS = 64
+PRE_LAUNCH_MAX_SELLS = 64
 
 
 def wake_exit_for_persisted_sells(state, events, *, now_ms=None, monotonic=None):
@@ -71,6 +72,7 @@ class SignalCapturePolicy:
         self.first_window_signatures = OrderedDict()
         self.dex = OrderedDict()
         self.pre_launch = OrderedDict()
+        self.pre_launch_sells = OrderedDict()
 
     @property
     def enabled(self):
@@ -201,6 +203,7 @@ class SignalCapturePolicy:
         for old in list(self.pre_launch):
             if self.pre_launch[old][0] < now:
                 self.pre_launch.pop(old, None)
+                self.pre_launch_sells.pop(old, None)
         if mint in self.pre_launch:
             return True
         if len(self.pre_launch) >= PRE_LAUNCH_MAX_MINTS:
@@ -237,6 +240,33 @@ class SignalCapturePolicy:
             return False
         signatures.add(signature)
         self.state["preLaunchMarketBuysCaptured"] = int(self.state.get("preLaunchMarketBuysCaptured", 0)) + 1
+        return True
+
+    def pre_launch_trade_wanted(self, event, *, claim=False):
+        """Capture independent buys AND sell pressure for only registered CREATEs."""
+        if not isinstance(event, dict) or event.get("side") != "sell":
+            return self.pre_launch_buy_wanted(event, claim=claim)
+        mint, trader = str(event.get("mint") or ""), str(event.get("trader") or "")
+        signature = str(event.get("signature") or "")
+        if not self.pre_launch_window_open(mint) or not MINT_RE.fullmatch(trader) or not signature:
+            return False
+        deadline, _, _ = self.pre_launch[mint]
+        try:
+            event_at = int(event["eventAt"])
+            values = [float(event[k]) for k in ("solAmount","tokenAmount","priceSol")]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if (not all(math.isfinite(v) and v > 0 for v in values)
+                or not deadline-PRE_LAUNCH_WINDOW_MS <= event_at <= deadline
+                or not self.now_ms()-5_000 <= event_at <= self.now_ms()+2_000):
+            return False
+        signatures = self.pre_launch_sells.setdefault(mint, set())
+        if not claim:
+            return signature in signatures
+        if signature in signatures or len(signatures) >= PRE_LAUNCH_MAX_SELLS:
+            return False
+        signatures.add(signature)
+        self.state["preLaunchMarketSellsCaptured"] = int(self.state.get("preLaunchMarketSellsCaptured", 0)) + 1
         return True
 
     def needs_subscription(self, mint):
