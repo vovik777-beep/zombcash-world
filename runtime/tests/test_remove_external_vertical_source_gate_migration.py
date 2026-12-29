@@ -27,4 +27,4 @@ def test_other_vertical_guard_protections_are_preserved():
     assert "post_spike_momentum_fade" in migration
     assert "decision.entry_triggered OR decision.tape_triggered" in migration
     assert "p_source_details" in migration
-    assert "emergency_exit" in migration
+    assert "position('emergency_exit' IN v_definition)=0" in migration
