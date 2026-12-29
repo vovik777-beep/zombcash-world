@@ -179,7 +179,8 @@ class FastHandoffRegressionTests(unittest.TestCase):
         worker=source[start:end]
         empty_branch=worker[worker.index("if not isinstance(targets, list) or not targets:"):worker.index("wake = state.get(\"_preLaunchReadyWakeEvent\")",worker.index("if not isinstance(targets, list) or not targets:"))]
         self.assertNotIn("await sleep(0.5)",empty_branch)
-        self.assertIn("asyncio.wait_for(wake.wait(), timeout=2.5)",worker)
+        self.assertIn("await _wait_ready(2.5)",worker)
+        self.assertIn("asyncio.wait_for(wake.wait(), timeout=timeout)",worker)
 
     def test_transient_preflight_failures_get_one_fresh_claim_retry(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
@@ -190,21 +191,23 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertIn('action="release"',source)
         self.assertIn("preLaunchPreflightRetryReleased",source)
         self.assertIn('"preflight_timeout", "preflight_deadline_exceeded"',worker)
-        self.assertIn("retrying same idempotency key",worker)
+        self.assertNotIn("retrying same idempotency key",worker)
+        self.assertIn("rpc/sniper_pre_launch_retry_release",worker)
 
     def test_prelaunch_worker_wakes_on_new_ready_create_without_poll_delay(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
         start=source.index("async def pre_launch_entry_worker")
         end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
         worker=source[start:end]
-        self.assertIn("asyncio.wait_for(wake.wait(), timeout=0.5)",worker)
+        self.assertIn("await _wait_ready(0.5)",worker)
+        self.assertIn("event.set()",worker)
 
     def test_prelaunch_order_handoff_uses_existing_buy_priority(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
         start=source.index("async def pre_launch_entry_worker")
         end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
         worker=source[start:end]
-        self.assertEqual(worker.count('async with priority_context("buy")'),2)
+        self.assertEqual(worker.count('async with priority_context("buy")'),1)
         self.assertIn("result = await submit_live_order(",worker)
         priority=(RUNTIME/"supabase_priority.py").read_text()
         self.assertIn('"emergency_sell": 0, "sell": 1',priority)
@@ -395,6 +398,142 @@ class FreshnessOnlyObservationModeTests(unittest.TestCase):
         self.assertIn("sniper_pre_launch_vertical_reversal_guard", source)
         self.assertIn("sniper_pre_launch_entry_price_gate", source)
         self.assertIn("creator_not_top20_holder", source)
+
+
+class EntryPipelineTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise the actual worker with fake network and no signed transactions."""
+
+    async def _run_worker(self, targets, submit, *, admission=None, enabled=True):
+        import json
+        import math
+        import sys
+        import types
+        import uuid
+        from datetime import datetime, timezone
+        from contextlib import asynccontextmanager
+        from unittest.mock import patch
+
+        @asynccontextmanager
+        async def priority_context(_):
+            yield
+
+        execution = types.ModuleType("sniper_execution")
+        execution.LiveExecutionDisabled = type("LiveExecutionDisabled", (RuntimeError,), {})
+        execution.live_buy_enabled = execution.live_execution_ready = execution.live_execution_enabled = lambda: True
+        priority = types.ModuleType("supabase_priority")
+        priority.priority_context = priority_context
+        diagnostics = AsyncMock(return_value=True)
+        retry = AsyncMock(return_value=True)
+        claims = list(targets)
+        limits = []
+        state = {"_preLaunchReadyWakeEvent": asyncio.Event()}
+
+        async def rpc(method, path, payload):
+            self.assertEqual(path, "rpc/sniper_pre_launch_ready_targets")
+            limit = payload["p_limit"]
+            limits.append(limit)
+            self.assertIn(limit, (1, 2))
+            result = claims[:limit]
+            del claims[:limit]
+            return result
+
+        async def settings():
+            return {"pre_launch_entry": {"enabled": enabled}}
+
+        ns = extract_helpers("sniper_live_engine.py",
+            {"pre_launch_entry_worker", "_pre_launch_timed_stage"},
+            dict(json=json, math=math, uuid=uuid, datetime=datetime, timezone=timezone,
+                 PRE_LAUNCH_WINDOW_MS=30000, PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS=10,
+                 build_live_candidate_attribution=lambda attribution, **kw: dict(attribution),
+                 _pre_launch_claim_diagnostic=diagnostics, _pre_launch_retry_claim_once=retry,
+                 _schedule_live_profitability_refresh=lambda _: None,
+                 submit_live_order=submit))
+        # Keep real time and actual asyncio scheduling; the network modules are stubs.
+        context = patch.dict(sys.modules, {"sniper_execution": execution, "supabase_priority": priority})
+        context.start()
+        self.addCleanup(context.stop)
+        task = asyncio.create_task(ns["pre_launch_entry_worker"](
+            rpc, state, settings, admission=admission))
+        self.addAsyncCleanup(self._cancel, task)
+        return state, diagnostics, retry, limits
+
+    @staticmethod
+    async def _cancel(task):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    @staticmethod
+    def row(i, user):
+        return dict(create_id=i, telegram_id=user, mint=str(i)*32,
+                    creation_signature=str(i)*88, creation_slot=i,
+                    max_trade_sol=0.002,
+                    attribution={"pre_launch_received_at_ms": int(time.time()*1000)})
+
+    async def _until(self, predicate):
+        async with asyncio.timeout(3):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+    async def test_other_wallet_can_finish_and_refill_while_first_is_waiting(self):
+        first = asyncio.Event()
+        calls = []
+        async def submit(**kw):
+            calls.append(kw["telegram_id"])
+            if kw["telegram_id"] == 1:
+                await first.wait()
+            return {"orderId": str(kw["telegram_id"]), "status": "confirmed"}
+        state, diagnostics, _, limits = await self._run_worker(
+            [self.row(1,1), self.row(2,2), self.row(3,3)], submit)
+        await self._until(lambda: 3 in calls)
+        self.assertEqual(calls, [1,2,3])
+        self.assertIn(1,limits)
+        self.assertLessEqual(state["preLaunchEntryInFlight"],2)
+        first.set()
+        await self._until(lambda: diagnostics.await_count == 3)
+
+    async def test_same_wallet_preserves_two_guarded_buy_lanes(self):
+        release = asyncio.Event()
+        calls = []
+        async def submit(**kw):
+            calls.append(kw["mint"])
+            await release.wait()
+            return {"orderId": kw["mint"], "status": "confirmed"}
+        state, diagnostics, _, _ = await self._run_worker(
+            [self.row(1,1), self.row(2,1)], submit)
+        await self._until(lambda: len(calls) == 2)
+        self.assertEqual(state["preLaunchEntryInFlight"],2)
+        release.set()
+        await self._until(lambda: diagnostics.await_count == 2)
+        self.assertEqual(state["preLaunchEntryConfirmedTotal"],2)
+
+    async def test_admission_loss_resolves_each_claim_without_buy(self):
+        checks = 0
+        async def admission():
+            nonlocal checks
+            checks += 1
+            return checks == 1
+        submit = AsyncMock()
+        _, _, retry, _ = await self._run_worker(
+            [self.row(1,1),self.row(2,2)], submit, admission=admission)
+        await self._until(lambda: retry.await_count == 2)
+        submit.assert_not_awaited()
+        self.assertEqual({call.args[2]["create_id"] for call in retry.await_args_list},{1,2})
+
+    async def test_ambiguous_handoff_is_not_released_or_retried(self):
+        submit = AsyncMock(side_effect=TimeoutError("ambiguous"))
+        _, diagnostics, retry, _ = await self._run_worker([self.row(1,1)],submit)
+        await self._until(lambda: diagnostics.await_count == 1)
+        submit.assert_awaited_once()
+        retry.assert_not_awaited()
+        self.assertEqual(diagnostics.await_args.args[2:4],("handoff_error","submit_live_order_exception"))
+        self.assertNotIn("action",diagnostics.await_args.kwargs)
+
+    async def test_disabled_worker_claims_nothing(self):
+        submit = AsyncMock()
+        state, _, _, limits = await self._run_worker([self.row(1,1)],submit,enabled=False)
+        await self._until(lambda: state.get("preLaunchEntryWorkerStatus") == "disabled")
+        self.assertEqual(limits,[])
+        submit.assert_not_awaited()
 
 
 if __name__=="__main__":
