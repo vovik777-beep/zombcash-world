@@ -3815,6 +3815,13 @@ _SNIPER_DASHBOARD_INFLIGHT = {}
 _SNIPER_DASHBOARD_CACHE_TTL_SECONDS = 45.0
 _SNIPER_DASHBOARD_STALE_MAX_SECONDS = 180.0
 
+# The Sniper tab uses a compact RPC that omits Stats/History-only aggregates.
+# Its short cache is safe because the RPC avoids the expensive 24h balance-history scan.
+_SNIPER_DASHBOARD_SNIPER_CACHE = {}
+_SNIPER_DASHBOARD_SNIPER_INFLIGHT = {}
+_SNIPER_DASHBOARD_SNIPER_CACHE_TTL_SECONDS = 8.0
+_SNIPER_DASHBOARD_SNIPER_STALE_MAX_SECONDS = 180.0
+
 
 _SNIPER_WALLET_SOL_CACHE = {}
 _SNIPER_WALLET_SOL_INFLIGHT = {}
@@ -4086,6 +4093,70 @@ async def _sniper_dashboard_snapshot(telegram_id):
     return fresh_snapshot
 
 
+async def _sniper_dashboard_sniper_snapshot(telegram_id):
+    """Return a compact, short-cached snapshot for the active Sniper tab only."""
+    key = int(telegram_id)
+    now = time.monotonic()
+    cached = _SNIPER_DASHBOARD_SNIPER_CACHE.get(key)
+    cached_age = max(0.0, now - cached[0]) if cached is not None else None
+    if cached is not None and cached_age < _SNIPER_DASHBOARD_SNIPER_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    task = _SNIPER_DASHBOARD_SNIPER_INFLIGHT.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(_supabase_request(
+            "POST", "rpc/sniper_live_dashboard_sniper_snapshot",
+            payload={"p_telegram_id": key},
+        ))
+        _SNIPER_DASHBOARD_SNIPER_INFLIGHT[key] = task
+
+    try:
+        snapshot = await asyncio.shield(task)
+    except Exception:
+        if cached is not None and cached_age <= _SNIPER_DASHBOARD_SNIPER_STALE_MAX_SECONDS:
+            return {**cached[1], "dataFreshness": "stale", "staleAgeSeconds": int(cached_age)}
+        raise
+    finally:
+        if _SNIPER_DASHBOARD_SNIPER_INFLIGHT.get(key) is task and task.done():
+            _SNIPER_DASHBOARD_SNIPER_INFLIGHT.pop(key, None)
+
+    if not isinstance(snapshot, dict):
+        raise RuntimeError("Sniper dashboard snapshot is unavailable")
+
+    # Reuse the normal 45-second dashboard cache for the comparatively expensive
+    # closed-trade KPIs and wallet summaries. The compact Sniper RPC refreshes
+    # open positions and order reconciliation independently every 8 seconds.
+    try:
+        stats_snapshot = await _sniper_dashboard_snapshot(key)
+    except Exception as exc:
+        log.warning("Sniper dashboard KPI snapshot unavailable (%s)", type(exc).__name__)
+        stats_snapshot = {}
+
+    wallet_balance = stats_snapshot.get("walletBalance") if isinstance(stats_snapshot, dict) else None
+    wallet_token_balances = stats_snapshot.get("walletTokenBalances") if isinstance(stats_snapshot, dict) else None
+    if not isinstance(wallet_balance, dict) or not isinstance(wallet_token_balances, dict):
+        wallet_balance, wallet_token_balances = await asyncio.gather(
+            _sniper_wallet_sol_snapshot(key),
+            _sniper_wallet_token_snapshot(key),
+        )
+    fresh_snapshot = {
+        **snapshot,
+        "closedStats": (stats_snapshot.get("closedStats") or {}) if isinstance(stats_snapshot, dict) else {},
+        "walletBalance": wallet_balance,
+        "walletTokenBalances": wallet_token_balances,
+        "statsFreshness": (stats_snapshot.get("dataFreshness") or "unavailable") if isinstance(stats_snapshot, dict) else "unavailable",
+        "dataFreshness": "fresh",
+        "staleAgeSeconds": 0,
+    }
+    _SNIPER_DASHBOARD_SNIPER_CACHE[key] = (time.monotonic(), fresh_snapshot)
+    if len(_SNIPER_DASHBOARD_SNIPER_CACHE) > 512:
+        cutoff = time.monotonic() - _SNIPER_DASHBOARD_SNIPER_STALE_MAX_SECONDS
+        for cached_key, (cached_at, _) in list(_SNIPER_DASHBOARD_SNIPER_CACHE.items()):
+            if cached_at < cutoff:
+                _SNIPER_DASHBOARD_SNIPER_CACHE.pop(cached_key, None)
+    return fresh_snapshot
+
+
 async def sniper_live_dashboard_stream(request):
     """SSE from the shared, single-flight account snapshot, no per-tab DB socket."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -4099,13 +4170,17 @@ async def sniper_live_dashboard_stream(request):
         "Connection": "keep-alive", "X-Accel-Buffering": "no",
     })
     await response.prepare(request)
+    view = str(request.query.get("view") or "full").strip().lower()
+    sniper_view = view == "sniper"
+    snapshot_reader = _sniper_dashboard_sniper_snapshot if sniper_view else _sniper_dashboard_snapshot
+    poll_seconds = 3.0 if sniper_view else 15.0
     last_digest = None
     degraded = False
     try:
         await response.write(b"retry: 30000\n\n")
         while request.transport and not request.transport.is_closing():
             try:
-                snapshot = await _sniper_dashboard_snapshot(telegram_id)
+                snapshot = await snapshot_reader(telegram_id)
                 encoded = json.dumps(snapshot, separators=(",", ":"), sort_keys=True, default=str)
                 digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
                 if digest != last_digest or degraded:
@@ -4122,7 +4197,7 @@ async def sniper_live_dashboard_stream(request):
             await response.write(b": keep-alive\n\n")
             # Reuse the same account cache as REST. No new Realtime subscription
             # per tab or reconnect, and at most one DB snapshot per 15 seconds.
-            await asyncio.sleep(15)
+            await asyncio.sleep(poll_seconds)
     except (ConnectionError, asyncio.CancelledError):
         pass
     finally:
@@ -4191,7 +4266,12 @@ async def sniper_live_dashboard(request):
     if not telegram_id:
         return web.json_response({"error": "Please log in with Telegram again."}, status=401)
     try:
-        snapshot = await _sniper_dashboard_snapshot(telegram_id)
+        view = str(request.query.get("view") or "full").strip().lower()
+        snapshot = (
+            await _sniper_dashboard_sniper_snapshot(telegram_id)
+            if view == "sniper"
+            else await _sniper_dashboard_snapshot(telegram_id)
+        )
         return web.json_response({"ok": True, **snapshot}, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         log.warning("Sniper Live dashboard lookup failed (%s)", type(exc).__name__)
