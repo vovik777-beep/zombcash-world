@@ -163,8 +163,8 @@ class GeckoReserveLiquidityFallbackTests(unittest.TestCase):
     def _enrich(self, bucket, pair):
         async def read_pair(*args, **kwargs):
             return [pair]
-        with patch("sniper_discovery_feed._json", read_pair), \\
-             patch("sniper_discovery_feed.DEX_SOURCE_BACKOFF_UNTIL", 0), \\
+        with patch("sniper_discovery_feed._json", read_pair), \
+             patch("sniper_discovery_feed.DEX_SOURCE_BACKOFF_UNTIL", 0), \
              patch("sniper_discovery_feed.prewarm_discovered_lp"):
             return asyncio.run(_enrich_candidates(None, bucket))[0]
 
