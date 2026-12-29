@@ -1520,16 +1520,22 @@ async def submit_live_order(
             attribution["source_details_truncated"] = True
             attribution["source_status"] = "attributed_partial" if source_keys else "partial_unattributed"
         try:
+            has_budget = isinstance(attribution.get("entry_risk_budget"), dict)
             stored_attribution = await supabase_request(
-                "POST", "rpc/sniper_live_order_set_source_attribution",
+                "POST", ("rpc/sniper_live_order_set_source_attribution_v2" if has_budget
+                         else "rpc/sniper_live_order_set_source_attribution"),
                 payload={"p_order_id": order_id, "p_source_attribution": attribution},
             )
-            if stored_attribution is not True:
+            accepted = (isinstance(stored_attribution, dict) and stored_attribution.get("accepted") is True
+                        if has_budget else stored_attribution is True)
+            if not accepted:
                 if prelaunch_wallet_task is not None:
                     await asyncio.gather(prelaunch_wallet_task, return_exceptions=True)
-                return await _fail_prepared_order_result(
-                    supabase_request, order_id, "live_source_attribution_persist_failed"
-                )
+                code = ("live_profitability_lane_capacity"
+                        if (has_budget and isinstance(stored_attribution, dict)
+                            and stored_attribution.get("errorCode") == "live_profitability_lane_capacity")
+                        else "live_source_attribution_persist_failed")
+                return await _fail_prepared_order_result(supabase_request, order_id, code)
         except Exception as exc:
             if prelaunch_wallet_task is not None:
                 await asyncio.gather(prelaunch_wallet_task, return_exceptions=True)
