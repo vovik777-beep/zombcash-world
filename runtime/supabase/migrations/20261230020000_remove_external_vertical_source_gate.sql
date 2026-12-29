@@ -70,7 +70,8 @@ BEGIN
      OR position('source_triggered' IN v_definition)>0
      OR position('recent_source_reported_300pct_plus_5m_or_1h_runup' IN v_definition)>0
      OR position('entry_price_4x_from_first_independent_buy' IN v_definition)=0
-     OR position('post_spike_momentum_fade' IN v_definition)=0 THEN
+     OR position('post_spike_momentum_fade' IN v_definition)=0
+     OR position('emergency_exit' IN v_definition)=0 THEN
     RAISE EXCEPTION 'Vertical guard rewrite validation failed; refusing function replacement';
   END IF;
 
