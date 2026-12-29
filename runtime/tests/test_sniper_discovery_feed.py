@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_dexscreener_trending_5m, _load_geckoterminal_trending_5m, _parse_dexscreener_trending_html, _extract_dexscreener_trending_pair_ids, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
+from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_dexscreener_trending_5m, _load_geckoterminal_trending_5m, _bounded_dex_watch_worker, _parse_dexscreener_trending_html, _extract_dexscreener_trending_pair_ids, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -454,6 +454,35 @@ class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
     def _mint(self, index):
         alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
         return "111111111111111111111111111111" + alphabet[index // 58] + alphabet[index % 58]
+
+    def test_bounded_watch_rpc_uses_buy_low_priority(self):
+        from supabase_priority import current_priority_name
+
+        launch_enabled = asyncio.Event()
+        launch_enabled.set()
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        seen_priorities = []
+
+        async def fake_request(method, path, *, payload=None, params=None):
+            seen_priorities.append(current_priority_name())
+            return []
+
+        fake_request.db_available = lambda: True
+        fake_request.market_storage_available = lambda: True
+
+        async def stop_after_one_poll(_seconds):
+            raise asyncio.CancelledError
+
+        with patch("sniper_execution.live_buy_enabled", return_value=True), \
+             patch("sniper_execution.live_execution_enabled", return_value=True), \
+             patch("sniper_execution.live_execution_ready", return_value=True), \
+             patch("sniper_discovery_feed.asyncio.sleep", side_effect=stop_after_one_poll):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(_bounded_dex_watch_worker(
+                    launch_enabled, fake_request, [asyncio.Queue()], state,
+                    shard_count=1, capture_policy=object(),
+                ))
+        self.assertEqual(seen_priorities, ["buy_low"])
 
     def test_watch_targets_rank_by_freshness_then_independent_demand_and_depth(self):
         now = datetime.now(timezone.utc)
