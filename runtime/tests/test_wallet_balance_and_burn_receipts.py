@@ -19,6 +19,9 @@ def test_balance_handler():
     async def supabase(method,path,payload=None):
         if path.endswith('wallet_get'): return wallet
         if path.endswith('parked_positions'): return None if state['position_error'] else rows
+        if path.endswith('asset_origins'):
+            assert payload['p_wallet_id']=='wallet' and payload['p_mints']==['parked','untracked']
+            return [{'mint':'parked','origin':'active_position','received':'0','available':'0','pending':False},{'mint':'untracked','origin':'unverified','received':'0','available':'0','pending':False}]
         if path.endswith('burn_receipts'):
             assert payload['p_telegram_id']==7 and payload['p_request_ids']==[burn_id]
             return [{'request_id':burn_id,'position_id':'a','status':'failed'}]
@@ -57,6 +60,8 @@ def test_balance_handler():
         assert [x['mint'] for x in result['tokens']]==['parked','untracked']
         assert result['tokens'][0]['rawAmount']=='600000' and result['tokens'][0]['amount']=='0.6' and result['tokens'][0]['accounts']==2
         assert len(result['parkedPositions'])==1
+        assert result['tokens'][0]['provenance']['origin']=='active_position'
+        assert result['tokens'][1]['provenance']['origin']=='unverified'
         state['burn']=True
         code,result=asyncio.run(ns['sniper_wallet_balance'](request))
         assert code==200 and not result['burnAvailable'] and result['tokens']
