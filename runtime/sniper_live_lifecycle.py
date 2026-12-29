@@ -1709,6 +1709,31 @@ async def submit_live_order(
         return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
 
     requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
+    reserved_buy_signature = None
+    buy_reservation_attempted = False
+
+    async def reserve_buy_signature(signature, _last_valid_block_height, route):
+        nonlocal reserved_buy_signature, buy_reservation_attempted
+        if buy_reservation_attempted:
+            raise LiveExecutionError("buy_signature_already_reserved")
+        buy_reservation_attempted = True
+        reserved_buy_signature = signature
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            raise LiveExecutionError("database_unavailable_before_buy_relay")
+        if isinstance(source_attribution, dict):
+            if route == "pumpportal" and source_attribution.get("candidate_feed") == "sniper_first_launch_event_candidates":
+                route = "first_launch_pumpportal"
+            if source_attribution.get("candidate_feed"):
+                stored_route = await supabase_request("POST", "rpc/sniper_live_order_set_execution_route",
+                    payload={"p_order_id": order_id, "p_execution_route": route})
+                if stored_route is not True:
+                    raise LiveExecutionError("buy_route_reservation_unacknowledged")
+        saved = await _transition(supabase_request, order_id, "submitted", signature=signature)
+        if saved.get("status") != "submitted" or saved.get("signature") != signature:
+            raise LiveExecutionError("buy_signature_reservation_unacknowledged")
+        if not getattr(supabase_request, "db_available", lambda: True)():
+            raise LiveExecutionError("database_unavailable_after_buy_reservation")
+
     try:
         result = await executor(
             public_key=str(wallet["publicKey"]),
@@ -1721,8 +1746,13 @@ async def submit_live_order(
             pool=requested_execution_pool,
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
             **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy) else {}),
+            **({"before_broadcast": reserve_buy_signature}
+               if side == "buy" and executor is execute_pumpportal_local_trade else {}),
         )
     except LiveExecutionDisabled as exc:
+        if buy_reservation_attempted:
+            return {"orderId": order_id, "signature": reserved_buy_signature,
+                    "status": "unknown", "errorCode": "buy_relay_outcome_unverified"}
         code = str(exc)[:100] or "live_execution_disabled"
         log.warning(
             "Live order blocked order_id=%s side=%s mint=%s reason=%s",
@@ -1731,6 +1761,9 @@ async def submit_live_order(
         await _transition(supabase_request, order_id, "failed", error_code=code)
         return {"orderId": order_id, "status": "failed", "errorCode": code}
     except LiveExecutionError as exc:
+        if buy_reservation_attempted:
+            return {"orderId": order_id, "signature": reserved_buy_signature,
+                    "status": "unknown", "errorCode": "buy_relay_outcome_unverified"}
         code = str(exc)[:100] or "live_execution_failed"
         # Include order context in the runtime log while keeping provider messages,
         # signed transaction bytes, wallet secrets and RPC URLs out of this layer.
@@ -1760,12 +1793,16 @@ async def submit_live_order(
         result = {"status": "unknown", "errorCode": "invalid_execution_result"}
     result_status = str(result.get("status") or "unknown")
     signature = str(result.get("signature") or "") or None
+    if buy_reservation_attempted and signature != reserved_buy_signature:
+        signature = reserved_buy_signature
+        result_status = "unknown"
+        result["errorCode"] = "buy_reserved_signature_mismatch"
 
     # Persist the route that the executor actually used, not the strategy's
     # requested route. The Jupiter executor explicitly tags its successful path;
     # when a Jupiter-designated BUY returns without that tag, the only permitted
     # success path is the explicit pre-broadcast PumpPortal no-route fallback.
-    if side == "buy" and isinstance(source_attribution, dict):
+    if side == "buy" and isinstance(source_attribution, dict) and not buy_reservation_attempted:
         actual_route = result.get("executionRoute")
         if actual_route not in {"jupiter", "pumpportal_fallback"}:
             if requested_execution_pool in {"jupiter", "zombcash_direct"}:
@@ -1789,8 +1826,11 @@ async def submit_live_order(
     try:
         if result_status == "confirmed":
             # The ledger requires a submitted state before confirmed.
-            await _transition(supabase_request, order_id, "submitted", signature=signature, chain_slot=slot)
+            if not buy_reservation_attempted:
+                await _transition(supabase_request, order_id, "submitted", signature=signature, chain_slot=slot)
             saved = await _transition(supabase_request, order_id, "confirmed", signature=signature, chain_slot=slot)
+        elif result_status == "submitted" and buy_reservation_attempted:
+            saved = {"status": "submitted", "signature": signature}
         elif result_status in {"failed", "unknown", "submitted"}:
             saved = await _transition(
                 supabase_request, order_id, result_status,
@@ -1838,3 +1878,4 @@ async def submit_live_order(
         "fillPending": final_status == "confirmed" and not fill_applied,
         "reused": False,
     }
+
