@@ -24,7 +24,7 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
-from pre_launch_entry import (\n    build_live_candidate_attribution, pre_launch_claim_retry_once,\n    pre_launch_verified_proofs_get, pre_launch_verified_proofs_put,\n)
+from pre_launch_entry import (\n    build_live_candidate_attribution, pre_launch_claim_retry_once,\n    pre_launch_verified_proofs_get, pre_launch_verified_proofs_put,\n    PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS,\n)
 from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
@@ -1135,6 +1135,11 @@ async def _pre_launch_timed_stage(state: dict, trace: dict, name: str, awaitable
         return await awaitable
     finally:
         elapsed_ms = round(max(0.0, time.monotonic() - started) * 1000.0, 1)
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            trace.setdefault("cancelled_stages", []).append(name)
+        trace["last_stage"] = name
+        trace["last_stage_elapsed_ms"] = elapsed_ms
         active.pop(name, None)
         trace.setdefault("timings_ms", {})[name] = elapsed_ms
         metrics = state.setdefault("preLaunchPreflightStageMetrics", {})
