@@ -210,6 +210,22 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertIn('"emergency_sell": 0, "sell": 1',priority)
         self.assertIn('"buy": 3, "buy_low": 4, "background": 5',priority)
 
+    def test_prelaunch_sql_prepare_gates_are_classified_and_not_retried(self):
+        api=(RUNTIME/"api_server.py").read_text()
+        gate_start=api.index("def _supabase_live_prepare_gate_error")
+        gate_end=api.index("async def _supabase_request",gate_start)
+        gate=api[gate_start:gate_end]
+        self.assertIn('"rpc/sniper_live_pre_launch_order_prepare"',gate)
+        self.assertIn('message.startswith("pre_launch_insufficient_independent_buyers:")',gate)
+        self.assertIn('message.startswith("pre_launch_insufficient_buy_volume_3s:")',gate)
+        source=(RUNTIME/"sniper_live_engine.py").read_text()
+        start=source.index("async def pre_launch_entry_worker")
+        end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
+        worker=source[start:end]
+        self.assertIn("_PRE_LAUNCH_ORDER_PREPARE_NON_RETRYABLE_CODES",worker)
+        self.assertIn("_PRE_LAUNCH_ORDER_PREPARE_RETRYABLE_GATES.get(error_code)",worker)
+        self.assertIn('"stage": "order_prepare_gate"',worker)
+
     def test_prelaunch_chain_guards_are_parallel_and_fail_closed(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
         start=source.index("async def pre_launch_entry_worker")
