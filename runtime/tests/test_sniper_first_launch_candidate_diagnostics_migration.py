@@ -9,7 +9,7 @@ def test_first_launch_candidate_diagnostics_is_bounded_and_read_only():
     assert "revoke all on function public.sniper_first_launch_candidate_diagnostics(integer)" in sql
     assert "grant execute on function public.sniper_first_launch_candidate_diagnostics(integer) to service_role" in sql
     for condition in (
-        "event_fresh", "received_fresh", "non_mayhem", "tape_started",
+        "first_buy_only_active", "event_fresh", "received_fresh", "non_mayhem", "tape_started",
         "tape_window_complete", "tape_all_buys_priced",
         "first_window_concentration_ok", "independent_buyers_ok",
         "net_buy_flow_ok", "top_wallet_share_ok", "latest_trade_ok",
