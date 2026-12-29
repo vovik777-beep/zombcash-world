@@ -1126,6 +1126,38 @@ async def _pre_launch_retry_claim_once(
     )
 
 
+_PRE_LAUNCH_ORDER_PREPARE_RETRYABLE_GATES = {
+    "pre_launch_insufficient_independent_buyers": "insufficient_independent_buyers",
+    "pre_launch_insufficient_buy_volume_3s": "insufficient_buy_volume_3s",
+    "pre_launch_insufficient_buy_volume_5s": "insufficient_buy_volume_5s",
+    "pre_launch_net_sell_pressure": "net_sell_pressure",
+    "pre_launch_concentrated_buy_volume": "concentrated_buy_volume",
+    "pre_launch_curve_low_entry_not_ready": "curve_low_entry_not_ready",
+}
+_PRE_LAUNCH_ORDER_PREPARE_DEFERRED_GATES = {
+    "live_max_open_positions_reached": "live_max_open_positions_reached",
+    "live_position_already_open": "live_position_already_open",
+    "live_buy_already_pending_or_unreconciled": "live_buy_already_pending_or_unreconciled",
+    "live_entry_signal_stale_or_reversed": "live_entry_signal_stale_or_reversed",
+    "live_entry_sell_pressure": "live_entry_sell_pressure",
+    "pre_launch_create_not_curve_ready": "create_not_curve_ready",
+}
+_PRE_LAUNCH_ORDER_PREPARE_REJECTED_GATES = {
+    "live_daily_loss_limit_reached": "live_daily_loss_limit_reached",
+    "live_trading_not_armed": "live_trading_not_armed",
+    "active_managed_wallet_required": "active_managed_wallet_required",
+    "live_order_exceeds_max_trade": "live_order_exceeds_max_trade",
+    "repeat_buy_not_allowed_after_loss_or_unknown": "repeat_buy_not_allowed_after_loss_or_unknown",
+    "invalid_live_order_request": "invalid_live_order_request",
+    "pre_launch_entry_disabled": "pre_launch_entry_disabled",
+    "invalid_pre_launch_order_request": "invalid_pre_launch_order_request",
+}
+_PRE_LAUNCH_ORDER_PREPARE_NON_RETRYABLE_CODES = frozenset(
+    set(_PRE_LAUNCH_ORDER_PREPARE_RETRYABLE_GATES)
+    | set(_PRE_LAUNCH_ORDER_PREPARE_DEFERRED_GATES)
+    | set(_PRE_LAUNCH_ORDER_PREPARE_REJECTED_GATES)
+    | {"live_order_idempotency_conflict"}
+)
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
                                  *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
@@ -1508,7 +1540,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 # Reuse the exact deterministic client_order_id. The canonical
                                 # prepare RPC returns any prepared/broadcasting/submitted/unknown
                                 # order instead of creating or broadcasting a duplicate.
-                                if (int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS
+                                first_error_code = str(first_handoff_error).strip().lower()
+                                if (first_error_code not in _PRE_LAUNCH_ORDER_PREPARE_NON_RETRYABLE_CODES
+                                        and int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS
                                         and await _still_admitted()
                                         and int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS):
                                     handoff_retry_attempted = True
@@ -1564,16 +1598,33 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             else:
                                 unknown += 1
                     except Exception as exc:
-                        detail = str(exc).lower()
-                        if "live_max_open_positions_reached" in detail or "live_position_already_open" in detail:
-                            reason = "live_max_open_positions_reached" if "live_max_open_positions_reached" in detail else "live_position_already_open"
+                        error_code = str(exc).strip().lower()
+                        retryable_gate_reason = _PRE_LAUNCH_ORDER_PREPARE_RETRYABLE_GATES.get(error_code)
+                        deferred_gate_reason = _PRE_LAUNCH_ORDER_PREPARE_DEFERRED_GATES.get(error_code)
+                        rejected_gate_reason = _PRE_LAUNCH_ORDER_PREPARE_REJECTED_GATES.get(error_code)
+                        if retryable_gate_reason:
+                            await _pre_launch_retry_claim_once(
+                                supabase_request, state, target, "deferred", retryable_gate_reason,
+                                received_at_ms=received_ms,
+                                details={"stage": "order_prepare_gate", "error_code": error_code},
+                            )
+                            continue
+                        if deferred_gate_reason:
                             await _pre_launch_claim_diagnostic(
-                                supabase_request, target, "deferred", reason,
-                                details={"stage": "order_handoff"},
+                                supabase_request, target, "deferred", deferred_gate_reason,
+                                details={"stage": "order_prepare_gate", "error_code": error_code},
+                            )
+                            continue
+                        if rejected_gate_reason:
+                            await _pre_launch_claim_diagnostic(
+                                supabase_request, target, "guard_rejected", rejected_gate_reason,
+                                details={"stage": "order_prepare_gate", "error_code": error_code},
                             )
                             continue
                         failed += 1
                         handoff_details = {"error_type": type(exc).__name__}
+                        if error_code in _PRE_LAUNCH_ORDER_PREPARE_NON_RETRYABLE_CODES:
+                            handoff_details["error_code"] = error_code
                         if handoff_retry_attempted:
                             handoff_details["retry_attempted"] = True
                             handoff_details["first_error_type"] = handoff_first_error_type
