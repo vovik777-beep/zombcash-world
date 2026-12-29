@@ -25,7 +25,9 @@ class LiveQualityRegressionTests(unittest.TestCase):
         self.assertFalse(_early_weak_flow_exit(self.row(peak_net_pnl_pct=6), NOW, NEGATIVE))
         self.assertFalse(_early_weak_flow_exit(self.row(opened_at=(NOW-timedelta(seconds=15)).isoformat()), NOW, NEGATIVE))
         self.assertFalse(_early_weak_flow_exit(self.row(last_mark_at=(NOW-timedelta(seconds=11)).isoformat()), NOW, NEGATIVE))
-        self.assertFalse(_early_weak_flow_exit(self.row(execution_route="jupiter"), NOW, NEGATIVE))
+        self.assertTrue(_early_weak_flow_exit(self.row(execution_route="jupiter"), NOW, NEGATIVE))
+        self.assertFalse(_early_weak_flow_exit(self.row(execution_route="jupiter"), NOW, None))
+        self.assertFalse(_early_weak_flow_exit(self.row(execution_route="jupiter", net_pnl_pct=2), NOW, NEGATIVE))
 
     def test_configured_first_target_and_hard_stop_remain_explicit(self):
         with patch.dict("os.environ", {}, clear=True):
