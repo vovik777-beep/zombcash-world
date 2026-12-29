@@ -26,6 +26,7 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path TO ''
 AS $safe$
   SELECT coalesce(o.side='buy' AND o.status='failed'
     AND o.signature IS NULL AND o.submitted_at IS NULL AND o.confirmed_at IS NULL
+    AND o.unknown_reconciled_at IS NULL AND o.fill_reconciled_at IS NULL
     AND o.error_code IN ('jupiter_buy_reference_price_rejected',
                          'jupiter_dex_round_trip_too_expensive',
                          'buy_prebroadcast_build_failed')
@@ -41,7 +42,10 @@ AS $safe$
  SELECT EXISTS (
    SELECT 1 FROM sniper.live_orders o
    WHERE o.telegram_id=p_user AND o.mint=p_mint AND o.side='buy' AND o.status='failed'
-     AND (o.signature IS NOT NULL OR o.broadcast_started_at IS NOT NULL OR o.submitted_at IS NOT NULL)
+     AND (o.signature IS NOT NULL OR o.broadcast_started_at IS NOT NULL OR o.submitted_at IS NOT NULL
+          OR o.confirmed_at IS NOT NULL OR o.unknown_reconciled_at IS NOT NULL OR o.fill_reconciled_at IS NOT NULL
+          OR EXISTS(SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id=o.id)
+          OR o.error_code IN ('execution_outcome_unknown','order_ledger_update_failed','database_unavailable_after_claim'))
      AND NOT sniper.buy_failure_proven_not_sent(o)
  );
 $safe$;
@@ -63,12 +67,10 @@ REVOKE ALL ON FUNCTION sniper.dex_cycle_can_prepare(bigint,text,timestamptz) FRO
 CREATE OR REPLACE FUNCTION sniper.boost_buy_retry_blocked(p_user bigint,p_mint text)
 RETURNS boolean LANGUAGE sql STABLE SET search_path TO ''
 AS $safe$
- SELECT EXISTS (
+ SELECT sniper.buy_has_ambiguous_failure(p_user,p_mint) OR EXISTS (
    SELECT 1 FROM sniper.live_orders o
    WHERE o.telegram_id=p_user AND o.mint=p_mint AND o.side='buy' AND o.status='failed'
-     AND (((o.signature IS NOT NULL OR o.broadcast_started_at IS NOT NULL OR o.submitted_at IS NOT NULL)
-            AND NOT sniper.buy_failure_proven_not_sent(o))
-       OR (sniper.buy_failure_proven_not_sent(o) AND o.updated_at > pg_catalog.now()-interval '15 seconds'))
+     AND sniper.buy_failure_proven_not_sent(o) AND o.updated_at > pg_catalog.now()-interval '15 seconds'
  ) OR EXISTS (
    SELECT 1 FROM sniper.live_orders original
    JOIN sniper.live_orders retry
@@ -105,7 +107,13 @@ AS $function$
        < sniper.live_effective_open_limit(s.telegram_id,s.max_open_positions)
  )
  SELECT d.mint,d.source_key FROM sniper.dex_discovery_market_candidates() d
- WHERE EXISTS (SELECT 1 FROM admissible a WHERE NOT EXISTS (
+ WHERE EXISTS (SELECT 1 FROM admissible a
+   WHERE NOT sniper.buy_has_ambiguous_failure(a.telegram_id,d.mint)
+     AND sniper.dex_cycle_can_prepare(a.telegram_id,d.mint,coalesce(
+       (SELECT max(p.closed_at) FROM sniper.positions p
+        WHERE p.telegram_id=a.telegram_id AND p.mint=d.mint AND p.status='closed'),
+       'epoch'::timestamptz))
+     AND NOT EXISTS (
      SELECT 1 FROM sniper.positions p WHERE p.telegram_id=a.telegram_id AND p.mint=d.mint
        AND p.status IN ('buy_pending','open','sell_pending','parked'))
    AND NOT EXISTS (SELECT 1 FROM sniper.live_orders o WHERE o.telegram_id=a.telegram_id AND o.mint=d.mint
@@ -501,18 +509,7 @@ BEGIN
     END IF;
   END IF;
 
-  IF EXISTS (
-    SELECT 1
-      FROM sniper.live_orders o
-     WHERE o.telegram_id = p_telegram_id
-       AND o.mint = p_mint
-       AND o.side = 'buy'
-       AND o.status = 'failed'
-       AND (o.signature IS NOT NULL
-         OR o.broadcast_started_at IS NOT NULL
-         OR o.submitted_at IS NOT NULL)
-       AND NOT sniper.buy_failure_proven_not_sent(o)
-  ) THEN
+  IF sniper.buy_has_ambiguous_failure(p_telegram_id,p_mint) THEN
     RAISE EXCEPTION 'boost_prior_order_execution_ambiguous';
   END IF;
 
@@ -537,6 +534,209 @@ BEGIN
     p_side, p_amount, p_amount_unit
   );
 END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.sniper_live_entry_candidates_mux_v2()
+ RETURNS TABLE(telegram_id bigint, mint text, launch_at timestamp with time zone, entry_at timestamp with time zone, entry_price_sol numeric, entry_trader text, max_trade_sol numeric, max_slippage_bps integer, execution_route text, source_keys text[], source_details jsonb)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+#variable_conflict use_column
+DECLARE
+  v_capacity_users bigint[];
+  v_effective_users bigint[];
+  v_has_effective_capacity boolean;
+BEGIN
+  SELECT s.configured_users,s.effective_users,s.has_effective_capacity
+    INTO v_capacity_users,v_effective_users,v_has_effective_capacity
+    FROM sniper.mux_capacity_snapshot() s;
+  IF NOT coalesce(v_has_effective_capacity,false) THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+WITH dex AS MATERIALIZED (
+  SELECT d.*,
+         row_number() OVER (ORDER BY d.entry_at DESC, d.mint) AS ordinality
+  FROM sniper.mux_dex_candidates(v_effective_users) d
+),
+pump AS MATERIALIZED (
+  SELECT p.*,
+         row_number() OVER (ORDER BY p.entry_at DESC, p.mint) AS ordinality
+  FROM sniper.mux_pump_candidates(v_capacity_users) p
+),
+boost_listing AS MATERIALIZED (
+  SELECT b.*,
+         row_number() OVER (ORDER BY b.entry_at DESC, b.mint) AS ordinality
+  FROM sniper.mux_boost_candidates(v_capacity_users) b
+  -- Explicit eligible Boost/Ads keep priority. An actual DEX-eligible row,
+  -- not source membership alone, can own this user/mint. Otherwise Boost stays.
+  WHERE NOT EXISTS (SELECT 1 FROM dex d WHERE d.telegram_id=b.telegram_id AND d.mint=b.mint)
+     OR EXISTS (
+       SELECT 1 FROM public.sniper_discovery_candidates c
+       JOIN public.sniper_smart_money_source_settings cfg ON cfg.singleton IS TRUE
+       CROSS JOIN LATERAL pg_catalog.unnest(c.source_keys) sk
+       WHERE c.mint=b.mint
+         AND sk IN ('dex_latest_boost','dex_top_boost','dex_latest_ads')
+         AND cfg.discovery_sources #>> '{boost_listing,enabled}'='true'
+         AND cfg.discovery_sources #>> ARRAY['boost_listing','sources',sk]='true'
+         AND CASE WHEN pg_catalog.pg_input_is_valid(c.source_details->sk->>'observed_at','timestamptz')
+           THEN (c.source_details->sk->>'observed_at')::timestamptz
+             BETWEEN pg_catalog.now()-interval '180 seconds' AND pg_catalog.now()+interval '5 seconds'
+           ELSE false END
+     )
+),
+merged AS (
+  -- Boost/Ads first; DEX qualifies independently; Boost remains fallback.
+  -- First matching lane owns the mint per user.
+  SELECT b.telegram_id,b.mint,b.launch_at,b.entry_at,b.entry_price_sol,b.entry_trader,
+         b.max_trade_sol,b.max_slippage_bps,'boost_listing'::text AS execution_route,
+         b.ordinality, 3 AS route_priority
+  FROM boost_listing b
+  UNION ALL
+  SELECT d.telegram_id,d.mint,d.launch_at,d.entry_at,d.entry_price_sol,d.entry_trader,
+         d.max_trade_sol,d.max_slippage_bps,'jupiter'::text AS execution_route,
+         d.ordinality, 2 AS route_priority
+  FROM dex d
+  WHERE NOT EXISTS (
+    SELECT 1 FROM boost_listing b
+    WHERE b.telegram_id=d.telegram_id AND b.mint=d.mint
+  )
+  UNION ALL
+  SELECT p.telegram_id,p.mint,p.launch_at,p.entry_at,p.entry_price_sol,p.entry_trader,
+         p.max_trade_sol,p.max_slippage_bps,'pump'::text AS execution_route,
+         p.ordinality, 1 AS route_priority
+  FROM pump p
+  WHERE NOT sniper.buy_has_ambiguous_failure(p.telegram_id,p.mint)
+    AND NOT EXISTS (
+    SELECT 1 FROM boost_listing b
+    WHERE b.telegram_id=p.telegram_id AND b.mint=p.mint
+  )
+    AND NOT EXISTS (
+      SELECT 1 FROM dex d
+      WHERE d.telegram_id=p.telegram_id AND d.mint=p.mint
+    )
+)
+SELECT m.telegram_id,m.mint,m.launch_at,m.entry_at,m.entry_price_sol,m.entry_trader,
+       m.max_trade_sol,m.max_slippage_bps,m.execution_route,
+       ARRAY(
+         SELECT DISTINCT src.source_key
+         FROM unnest(
+           ARRAY_REMOVE(ARRAY[
+             CASE WHEN NULLIF(t.source,'') IS NOT NULL
+                        AND t.source <> 'legacy_unattributed'
+                  THEN 'trade:' || t.source END,
+             CASE WHEN NULLIF(l.source,'') IS NOT NULL THEN 'launch:' || l.source END
+           ], NULL) || COALESCE(dc.source_keys, ARRAY[]::text[])
+         ) AS src(source_key)
+         WHERE src.source_key IS NOT NULL
+         ORDER BY src.source_key
+       ) AS source_keys,
+       jsonb_build_object(
+         'trade_source', t.source,
+         'launch_source', l.source,
+         'discovery_source_details', COALESCE(dc.source_details, '{}'::jsonb),
+         'discovery_source_keys', COALESCE(to_jsonb(dc.source_keys), '[]'::jsonb),
+         'provider_presence', COALESCE(dc.provider_presence, '{}'::jsonb),
+         'matched_trade_at', t.event_at,
+         'matched_trade_trader', t.trader
+       ) AS source_details
+FROM merged m
+LEFT JOIN LATERAL (
+  SELECT tt.source,tt.event_at,tt.trader
+  FROM sniper.token_trades tt
+  WHERE tt.mint=m.mint
+    AND tt.side='buy'
+    AND tt.event_at=m.entry_at
+    AND (m.entry_trader IS NULL OR tt.trader=m.entry_trader)
+  ORDER BY tt.id DESC
+  LIMIT 1
+) t ON true
+LEFT JOIN LATERAL (
+  SELECT ll.source
+  FROM sniper.launches ll
+  WHERE ll.mint=m.mint
+    AND ll.event_at=m.launch_at
+  ORDER BY ll.event_at DESC
+  LIMIT 1
+) l ON true
+LEFT JOIN LATERAL (
+  SELECT
+    ARRAY(
+      SELECT k.source_key
+      FROM unnest(COALESCE(dcc.source_keys, ARRAY[]::text[])) AS k(source_key)
+      JOIN LATERAL (
+        SELECT dcc.source_details -> k.source_key AS detail
+      ) raw ON true
+      WHERE jsonb_typeof(raw.detail) = 'object'
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at') IS NOT NULL
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at')
+          ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        AND pg_catalog.pg_input_is_valid(
+          COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at'),
+          'timestamp with time zone'
+        )
+        AND (COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at'))::timestamptz
+            <= CASE WHEN m.execution_route IN ('boost_listing','jupiter') THEN dcc.last_seen_at ELSE m.entry_at END
+      ORDER BY k.source_key
+    ) AS source_keys,
+    COALESCE((
+      SELECT jsonb_object_agg(k.source_key, dcc.source_details -> k.source_key)
+      FROM unnest(COALESCE(dcc.source_keys, ARRAY[]::text[])) AS k(source_key)
+      JOIN LATERAL (
+        SELECT dcc.source_details -> k.source_key AS detail
+      ) raw ON true
+      WHERE jsonb_typeof(raw.detail) = 'object'
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at') IS NOT NULL
+        AND COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at')
+          ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+        AND pg_catalog.pg_input_is_valid(
+          COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at'),
+          'timestamp with time zone'
+        )
+        AND (COALESCE(raw.detail ->> 'source_message_at', raw.detail ->> 'last_observed_at', raw.detail ->> 'observed_at'))::timestamptz
+            <= CASE WHEN m.execution_route IN ('boost_listing','jupiter') THEN dcc.last_seen_at ELSE m.entry_at END
+    ), '{}'::jsonb) AS source_details,
+    -- Observations after the trade are telemetry only; never add them to source_keys.
+    COALESCE((SELECT jsonb_object_agg(sk, dcc.source_details->sk)
+      FROM pg_catalog.unnest(dcc.source_keys) sk
+      JOIN public.sniper_smart_money_source_settings cfg ON cfg.singleton IS TRUE
+      WHERE sk IN ('dexscreener_active','geckoterminal_new_pools')
+        AND cfg.discovery_sources #>> '{dex_selection,enabled}'='true'
+        AND cfg.discovery_sources #>> ARRAY['dex_selection','sources',sk]='true'
+        AND CASE WHEN pg_catalog.pg_input_is_valid(dcc.source_details->sk->>'observed_at','timestamptz')
+          THEN (dcc.source_details->sk->>'observed_at')::timestamptz
+            BETWEEN pg_catalog.now()-interval '45 seconds' AND pg_catalog.now()+interval '5 seconds'
+          ELSE false END), '{}'::jsonb) AS provider_presence
+  FROM public.sniper_discovery_candidates dcc
+  WHERE dcc.mint=m.mint
+  ORDER BY dcc.last_seen_at DESC
+  LIMIT 1
+) dc ON true
+LEFT JOIN LATERAL (
+  SELECT detail.value AS signal,
+         (detail.value->>'source_message_at')::timestamptz AS message_at
+  FROM jsonb_each(coalesce(dc.source_details,'{}'::jsonb)) detail
+  WHERE m.execution_route = 'boost_listing'
+    AND (detail.key='telegram:gmgn' OR left(detail.key,5)='gmgn_')
+    AND CASE WHEN pg_catalog.pg_input_is_valid(detail.value->>'source_message_at','timestamptz')
+               AND pg_catalog.pg_input_is_valid(detail.value->>'observed_at','timestamptz')
+        THEN (detail.value->>'source_message_at')::timestamptz BETWEEN pg_catalog.now()-interval '180 seconds' AND pg_catalog.now()+interval '5 seconds'
+         AND (detail.value->>'observed_at')::timestamptz BETWEEN pg_catalog.now()-interval '180 seconds' AND pg_catalog.now()+interval '5 seconds'
+        ELSE false END
+  ORDER BY message_at DESC
+  LIMIT 1
+) gmgn ON true
+LEFT JOIN LATERAL (
+ SELECT
+  CASE WHEN jsonb_typeof(gmgn.signal->'metrics'->'market_cap_usd')='number' THEN (gmgn.signal->'metrics'->>'market_cap_usd')::numeric END cap,
+  CASE WHEN jsonb_typeof(gmgn.signal->'metrics'->'holders')='number' THEN (gmgn.signal->'metrics'->>'holders')::numeric END holders,
+  CASE WHEN jsonb_typeof(gmgn.signal->'metrics'->'volume_5m_usd')='number' THEN (gmgn.signal->'metrics'->>'volume_5m_usd')::numeric END volume,
+  CASE WHEN jsonb_typeof(gmgn.signal->'metrics'->'price_change_5m_pct')='number' THEN (gmgn.signal->'metrics'->>'price_change_5m_pct')::numeric END growth
+) metrics ON true
+ORDER BY m.ordinality,m.entry_at DESC,m.mint
+LIMIT 100;
+END;
 $function$;
 
 -- Verify policy with synthetic, non-persisted records, not a live order.
