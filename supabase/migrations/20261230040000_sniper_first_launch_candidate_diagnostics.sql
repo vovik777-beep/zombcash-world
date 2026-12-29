@@ -11,8 +11,7 @@ WITH recent_signals AS MATERIALIZED (
   SELECT f.*, l.is_mayhem, l.creator_buy_sol, l.source AS registered_launch_source
   FROM sniper.first_launch_buys f
   JOIN sniper.launches l ON l.mint=f.mint AND l.creator=f.creator
-  WHERE f.event_at >= pg_catalog.clock_timestamp()-interval '30 seconds'
-     OR f.received_at >= pg_catalog.clock_timestamp()-interval '30 seconds'
+  WHERE f.received_at >= pg_catalog.clock_timestamp()-interval '30 seconds'
   ORDER BY f.received_at DESC, f.event_at DESC
   LIMIT greatest(1,least(coalesce(p_limit,32),32))
 ),
