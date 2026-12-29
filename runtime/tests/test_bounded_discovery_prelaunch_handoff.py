@@ -105,6 +105,43 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await task
 
+    async def test_freshness_only_mode_hands_off_without_market_guards(self):
+        target = self.target(MINTS[0], 3, exclude_mayhem=True)
+        done = asyncio.Event()
+        async def rpc(method,path,payload=None):
+            if path == "rpc/sniper_pre_launch_ready_targets":
+                return [target]
+            if path == "rpc/sniper_pre_launch_claim_complete_diagnostic":
+                done.set()
+                return {"ok":True}
+            raise AssertionError(path)
+        settings = AsyncMock(return_value={"pre_launch_entry":{"enabled":True}})
+        with (patch("sniper_live_engine.PRE_LAUNCH_FRESHNESS_ONLY_MODE",True),
+              patch("sniper_execution.live_execution_enabled",return_value=True),
+              patch("sniper_execution.live_buy_enabled",return_value=True),
+              patch("sniper_execution.live_execution_ready",return_value=True),
+              patch("sniper_live_engine._get_pump_curve_mayhem_status",new=AsyncMock()) as mayhem,
+              patch("sniper_live_engine._pre_launch_creator_is_holder",new=AsyncMock()) as holder,
+              patch("sniper_live_engine.submit_live_order",new=AsyncMock(
+                  return_value={"status":"confirmed","orderId":"freshness-only-order"}
+              )) as submit):
+            task = asyncio.create_task(
+                pre_launch_entry_worker(rpc,{},settings,admission=AsyncMock(return_value=True))
+            )
+            try:
+                await asyncio.wait_for(done.wait(),timeout=1)
+                submit.assert_awaited_once()
+                mayhem.assert_not_awaited()
+                holder.assert_not_awaited()
+                self.assertEqual(
+                    submit.await_args.kwargs["source_attribution"]["entry_price_gate"]["method"],
+                    "freshness_only_observation",
+                )
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
     async def test_mayhem_and_vertical_rejections_never_handoff(self):
         unsafe = self.target(MINTS[0],1,exclude_mayhem=True)
         exhausted = self.target(MINTS[1],2)
