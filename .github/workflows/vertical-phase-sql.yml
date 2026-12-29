@@ -1,0 +1,49 @@
+name: Vertical phase PostgreSQL regression
+on:
+  pull_request:
+    paths:
+      - 'runtime/supabase/migrations/20261230030000_vertical_phase_seconds.sql'
+      - 'supabase/migrations/20261230030000_vertical_phase_seconds.sql'
+      - 'runtime/scripts/vertical_phase_*.sql'
+      - '.github/workflows/vertical-phase-sql.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/supabase/migrations/20261230030000_vertical_phase_seconds.sql'
+      - 'supabase/migrations/20261230030000_vertical_phase_seconds.sql'
+      - 'runtime/scripts/vertical_phase_*.sql'
+      - '.github/workflows/vertical-phase-sql.yml'
+permissions:
+  contents: read
+jobs:
+  postgres-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: vertical_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: vertical_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d vertical_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: vertical_ci_only
+      PGDATABASE: vertical_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run isolated fixture and migration
+        run: |
+          cmp runtime/supabase/migrations/20261230030000_vertical_phase_seconds.sql supabase/migrations/20261230030000_vertical_phase_seconds.sql
+          psql -v ON_ERROR_STOP=1 -f runtime/scripts/vertical_phase_fixture.sql
+          psql -v ON_ERROR_STOP=1 -f runtime/supabase/migrations/20261230030000_vertical_phase_seconds.sql
+          psql -v ON_ERROR_STOP=1 -f runtime/scripts/vertical_phase_regression.sql
