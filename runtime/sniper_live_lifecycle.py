@@ -772,6 +772,15 @@ async def reconcile_external_failed_sell_fills(
             if not isinstance(fill, dict) or fill.get("quoteMint") is not None:
                 pending += 1
                 continue
+            current_balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+            if (
+                not isinstance(current_balance, dict)
+                or str(current_balance.get("rawAmount", "")) != "0"
+                or not isinstance(current_balance.get("decimals"), int)
+                or isinstance(current_balance.get("decimals"), bool)
+            ):
+                pending += 1
+                continue
             try:
                 filled_tokens = Decimal(str(fill.get("tokenAmount")))
                 filled_sol = Decimal(str(fill.get("solAmount")))
