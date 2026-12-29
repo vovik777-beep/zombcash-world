@@ -2676,7 +2676,54 @@ def _staged_exit_target_quantity(row: dict, quantity: Decimal, stage: int) -> De
     return amount.quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
 
 
-def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, stale_schedule):
+def _duplicate_name_group_key(row: dict) -> tuple[int, str] | None:
+    """Group open positions by account + normalized ticker/name, never by mint."""
+    if not isinstance(row, dict):
+        return None
+    try:
+        account = int(row.get("telegram_id") or 0)
+    except (TypeError, ValueError):
+        return None
+    label = row.get("token_symbol") or row.get("token_name") or row.get("history_token_name")
+    normalized = re.sub(r"[^A-Z0-9]+", "", str(label or "").upper())
+    if account <= 0 or len(normalized) < 2:
+        return None
+    return account, normalized
+
+
+def _duplicate_name_group_counts(rows: list) -> dict[tuple[int, str], int]:
+    """Count distinct mints sharing a token label within one account."""
+    grouped: dict[tuple[int, str], set[str]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        key = _duplicate_name_group_key(row)
+        mint = str(row.get("mint") or "") if isinstance(row, dict) else ""
+        if key is not None and mint:
+            grouped.setdefault(key, set()).add(mint)
+    return {key: len(mints) for key, mints in grouped.items() if len(mints) >= 2}
+
+
+def _duplicate_name_stagnant_priority(row: dict, current: datetime,
+                                      group_counts: dict[tuple[int, str], int]) -> bool:
+    """Promote only a non-growing duplicate-label position whose existing idle timer is due."""
+    key = _duplicate_name_group_key(row)
+    if key is None or group_counts.get(key, 0) < 2 or not _live_mark_is_fresh(row, current):
+        return False
+    try:
+        net = float(row.get("net_pnl_pct"))
+        peak = float(row.get("peak_net_pnl_pct") or 0)
+        idle_seconds = int(row.get("idle_exit_seconds") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    moved_at = _parse_datetime(row.get("last_movement_at")) or _parse_datetime(row.get("opened_at"))
+    return bool(
+        math.isfinite(net) and math.isfinite(peak)
+        and net <= 0 and peak < 5
+        and idle_seconds > 0 and moved_at is not None
+        and current >= moved_at + timedelta(seconds=idle_seconds)
+    )
+
+
+def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, stale_schedule, duplicate_name_counts=None):
     """Risk exits then fresh opportunities, then round-robin stale recovery."""
     if not isinstance(row, dict):
         return (5, 0.0)
@@ -2689,7 +2736,11 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
             )
         except (TypeError, ValueError, OverflowError):
             reason = None
-        return (1 if reason == "stop" else 2 if reason or _dex_idle_exit_due(row, current) else 3, 0.0)
+        if reason == "stop":
+            return (1, 0.0)
+        if _duplicate_name_stagnant_priority(row, current, duplicate_name_counts or {}):
+            return (2, -1.0)
+        return (2 if reason or _dex_idle_exit_due(row, current) else 3, 0.0)
     return (4, stale_schedule.get(str(row.get("position_id") or ""), 0.0))
 
 
@@ -2799,8 +2850,10 @@ async def process_live_exit_positions(
     for position_id in list(stale_schedule):
         if position_id not in active_ids:
             stale_schedule.pop(position_id, None)
+    duplicate_name_counts = _duplicate_name_group_counts(rows)
     ordered_rows = sorted(rows, key=lambda row: _live_exit_priority(
-        row, current, flash_dump_mints, exit_stages, staged_exit_state_available, stale_schedule,
+        row, current, flash_dump_mints, exit_stages, staged_exit_state_available,
+        stale_schedule, duplicate_name_counts,
     ))
     checked = triggered = stale = errors = stale_probes = stale_deferred = changed_signal = 0
     started_at = time.monotonic()
