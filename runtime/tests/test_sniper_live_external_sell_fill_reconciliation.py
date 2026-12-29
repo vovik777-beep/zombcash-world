@@ -45,6 +45,19 @@ CASES = [
         "block_time": 1798502546,
         "slot": 487188571,
     },
+    {
+        "position_id": "4e9056ed-6a4a-4df0-840d-3e590fd17feb",
+        "failed_order_id": "5dc454f2-ab2b-497d-a708-e8164b97afe6",
+        "failed_signature": "2NDxWDYJSEk4CKT7UA7qh2yMskZy9M91ATkzZXHeNM5hbHNrry4wE5aspdDE7r5k7TZy9hvb8KmEsvU9a8LzGLQT",
+        "mint": "3PmHqRt4trxaW43C9ZWsayu2ceBdtdtDBpLhaeofpump",
+        "signature": "5gdqjYxvBey2GomEccxU4MezrVZV8MzesvZrr3QexJGijkz733oa4MDo4mZMdXUFXmo6KVqi93YKAVomLxtYEACf",
+        "amount": "21048.608207",
+        "sol": "0.004149415",
+        "failed_at": "2026-12-29T00:31:08+00:00",
+        "event_at": "2026-12-29T00:31:09+00:00",
+        "block_time": 1798504269,
+        "slot": 487196544,
+    },
 ]
 
 
@@ -119,15 +132,15 @@ class SniperLiveExternalSellFillReconciliationTests(IsolatedAsyncioTestCase):
         ):
             result = await reconcile_external_failed_sell_fills(
                 request, signature_status_fetcher=status_fetcher,
-                transaction_fetcher=transaction_fetcher, limit=3,
+                transaction_fetcher=transaction_fetcher, limit=10,
             )
 
-        self.assertEqual(result, {"checked": 3, "applied": 3, "pending": 0, "errors": 0})
+        self.assertEqual(result, {"checked": 4, "applied": 4, "pending": 0, "errors": 0})
         applied_payloads = [
             payload for path, payload in calls
             if path == "rpc/sniper_live_position_apply_external_sell_fill"
         ]
-        self.assertEqual(len(applied_payloads), 3)
+        self.assertEqual(len(applied_payloads), 4)
         self.assertEqual(
             {payload["p_signature"] for payload in applied_payloads},
             {case["signature"] for case in CASES},
