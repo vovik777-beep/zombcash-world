@@ -49,24 +49,38 @@ class ShredStreamHealthTests(unittest.TestCase):
         self.assertEqual(state["preLaunchShredEventsReceived"], 1)
         self.assertEqual(output.qsize(), 1)
 
-    def test_missing_credentials_are_reported_by_worker(self):
+    def test_pumpdata_is_primary_even_when_legacy_shredstream_credentials_exist(self):
         async def run():
             state = {}
+            started = __import__("asyncio").Event()
+
             async def settings():
                 return {"pre_launch_entry": {"enabled": True}}
-            with patch.dict("os.environ", {}, clear=True):
-                task = __import__("asyncio").create_task(
-                    shred.pre_launch_shredstream_worker(settings, state)
-                )
-                await __import__("asyncio").sleep(0.05)
-                task.cancel()
-                try:
-                    await task
-                except __import__("asyncio").CancelledError:
-                    pass
-            self.assertIn(state["preLaunchShredStatus"], {"connecting", "pumpdata_reconnecting"})
-            self.assertIn("PUMP_SHREDSTREAM_ENDPOINT", state["preLaunchShredMissingEnv"])
-            self.assertIn("PUMP_SHREDSTREAM_TOKEN", state["preLaunchShredMissingEnv"])
+
+            async def fake_pumpdata(on_create, worker_state, seen):
+                worker_state["preLaunchShredProvider"] = "pumpdata"
+                worker_state["preLaunchShredStatus"] = "connecting"
+                started.set()
+                await __import__("asyncio").Event().wait()
+
+            with patch.dict("os.environ", {
+                "PUMP_SHREDSTREAM_ENDPOINT": "https://legacy-shred.invalid",
+                "PUMP_SHREDSTREAM_TOKEN": "legacy-token",
+            }):
+                with patch.object(shred, "_pumpdata_create_feed", fake_pumpdata):
+                    task = __import__("asyncio").create_task(
+                        shred.pre_launch_shredstream_worker(settings, state)
+                    )
+                    await __import__("asyncio").wait_for(started.wait(), timeout=1)
+                    task.cancel()
+                    try:
+                        await task
+                    except __import__("asyncio").CancelledError:
+                        pass
+
+            self.assertEqual(state["preLaunchShredProvider"], "pumpdata")
+            self.assertEqual(state["preLaunchShredStatus"], "connecting")
+            self.assertEqual(state["preLaunchShredMissingEnv"], [])
 
         __import__("asyncio").run(run())
 
