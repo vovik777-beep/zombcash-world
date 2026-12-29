@@ -61,6 +61,7 @@ BEGIN
   -- fields remain null, never a synthetic zero. The existing JSON ledger
   -- stores one compact snapshot per admitted order, no new market-wide table.
   IF v_strategy IN ('pre_launch_entry','first_launch','dex','boost_listing','pump') THEN
+    BEGIN
     SELECT l.creator INTO v_creator FROM sniper.launches l WHERE l.mint=v_order.mint;
     v_creator := coalesce(v_creator,nullif(p_source_attribution->>'creator',''));
     SELECT * INTO v_quality
@@ -96,6 +97,12 @@ BEGIN
     IF pg_catalog.pg_column_size(v_attribution||jsonb_build_object('entry_market_snapshot',v_snapshot))<=16384 THEN
       v_attribution := v_attribution||jsonb_build_object('entry_market_snapshot',v_snapshot);
     END IF;
+    EXCEPTION WHEN OTHERS THEN
+      -- Optional analytics must not disable otherwise valid LIVE entries.
+      -- Preserve the risk check above and the original attribution.
+      v_attribution := p_source_attribution||jsonb_build_object('entry_market_snapshot_status','unavailable');
+      IF pg_catalog.pg_column_size(v_attribution)>16384 THEN v_attribution := p_source_attribution; END IF;
+    END;
   END IF;
   UPDATE sniper.live_orders
      SET source_attribution=v_attribution, updated_at=pg_catalog.now()
