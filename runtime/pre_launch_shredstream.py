@@ -224,7 +224,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
 
     The pending RPC is bounded to eight newest events. Chain evidence is fetched
     concurrently so one slow signature/curve lookup cannot consume the entire
-    freshness window for every other event in the batch. The database's 15-second
+    freshness window for every other event in the batch. The database's 30-second
     received_at check remains the final authority when promoting an event.
     """
     while True:

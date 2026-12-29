@@ -52,7 +52,11 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         item=await self.queue.get()
         self.assertEqual(item[0]["_preLaunchReceivedAtMs"],self.now-1000)
         self.assertEqual(self.state["preLaunchFreeFeedDuplicateDrops"],1)
-        self.assertFalse(self.enqueue(self.queue,{**data,"signature":"E"*88,"eventAt":self.now-16000},"pumpdev",self.state))
+        within_window = {**data,"signature":"E"*88,"eventAt":self.now-16000}
+        self.assertTrue(self.enqueue(self.queue,within_window,"pumpdev",self.state))
+        self.queue.get_nowait()
+        stale = {**data,"signature":"F"*88,"eventAt":self.now-31000}
+        self.assertFalse(self.enqueue(self.queue,stale,"pumpdev",self.state))
         self.assertFalse(self.enqueue(self.queue,{**data,"eventType":"migration"},"pumpdev",self.state))
         self.assertFalse(self.enqueue(self.queue,{**data,"signature":"invalid"},"pumpportal",self.state))
 
@@ -99,6 +103,8 @@ class CaptureTests(unittest.TestCase):
         self.assertTrue(self.capture.pre_launch_buy_wanted(self.buy()))
         self.assertFalse(self.capture.raw_wanted(MINT))
         self.now+=15001
+        self.assertTrue(self.capture.pre_launch_window_open(MINT))
+        self.now+=15000
         self.assertFalse(self.capture.pre_launch_buy_wanted(self.buy(),claim=True))
         self.assertFalse(self.capture.needs_subscription(MINT))
 
