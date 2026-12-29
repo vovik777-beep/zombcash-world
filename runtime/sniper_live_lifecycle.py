@@ -810,9 +810,10 @@ async def reconcile_external_failed_sell_fills(
                         or not fee_sol.is_finite() or fee_sol < 0
                     ):
                         continue
-                    candidate_event_at = datetime.fromtimestamp(block_time, tz=timezone.utc)
-                    if candidate_event_at < failed_created_at:
-                        continue
+                    candidate_event_at = max(
+                        datetime.fromtimestamp(block_time, tz=timezone.utc),
+                        failed_created_at,
+                    )
                     discovered.append({
                         "signature": history_signature,
                         "event_at": candidate_event_at,
