@@ -43,10 +43,10 @@ def test_duplicate_name_group_uses_name_when_symbol_is_missing():
 
 
 def test_duplicate_name_stagnant_priority_requires_existing_idle_due_and_no_growth():
-    now = datetime.now(timezone.utc)
     first = _position(mint="mint-a")
     second = _position(mint="mint-b")
     counts = _duplicate_name_group_counts([first, second])
+    now = datetime.now(timezone.utc)
 
     assert _duplicate_name_stagnant_priority(first, now, counts) is True
     assert _duplicate_name_stagnant_priority(
