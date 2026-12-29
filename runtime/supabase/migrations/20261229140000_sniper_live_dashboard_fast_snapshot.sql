@@ -195,8 +195,8 @@ SELECT pg_catalog.jsonb_build_object(
         WHEN q.source_attribution ->> 'execution_route' = 'boost_listing' THEN 'boost_listing'
         ELSE q.entry_strategy END,
       'createdAt', q.created_at,
-      'walletNetChangeSol', CASE WHEN q.net_lamports IS NULL THEN NULL ELSE q.net_lamports::numeric / 1000000000 END,
-      'walletFeeSol', CASE WHEN q.fee_lamports IS NULL THEN NULL ELSE q.fee_lamports::numeric / 1000000000 END
+      'walletNetChangeSol', CASE WHEN wt.net_lamports IS NULL THEN NULL ELSE wt.net_lamports::numeric / 1000000000 END,
+      'walletFeeSol', CASE WHEN wt.fee_lamports IS NULL THEN NULL ELSE wt.fee_lamports::numeric / 1000000000 END
     ) ORDER BY q.created_at DESC)
     FROM (
       SELECT o.id, o.mint, o.side, o.amount, o.amount_unit, o.status, o.signature,
