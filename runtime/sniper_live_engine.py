@@ -1497,8 +1497,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     "stage_timings_ms": stage_trace.get("timings_ms", {}),
                 }
                 await _pre_launch_retry_claim_once(
-                    supabase_request, state, target, "preflight_error", "preflight_exception",
-                    received_at_ms=at, details=error_details,
+                    supabase_request, state, target, "preflight_error", "preflight_exception",                    received_at_ms=at, details=error_details,
                 )
                 log.warning("[Sniper][PreLaunch] preflight failed (%s)",type(exc).__name__)
                 return None
@@ -2997,8 +2996,7 @@ async def _expire_verified_stale_unknown_sells_for_mint(
         key=lambda item: _parse_datetime(item.get("created_at"))
         or datetime.min.replace(tzinfo=timezone.utc)
     )
-    for item in candidates:
-        order_id = str(item["order_id"])
+    for item in candidates:        order_id = str(item["order_id"])
         created_at = _parse_datetime(item.get("created_at"))
         if created_at is None:
             continue
@@ -4497,8 +4495,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                         ("firstLaunchWorkerBuyUnknown", "unknown"),
                         ("firstLaunchWorkerBuyFailed", "failed"),
                         ("firstLaunchWorkerBuyErrors", "errors"),
-                    ):
-                        state[counter] = int(state.get(counter, 0)) + int(result.get(result_key, 0) or 0)
+                    ):                        state[counter] = int(state.get(counter, 0)) + int(result.get(result_key, 0) or 0)
                     log.info(
                         "[Sniper][FirstLaunch] candidate_processed mint=%s checked=%s submitted=%s confirmed=%s unknown=%s failed=%s errors=%s sweep_ms=%s",
                         mint, result.get("checked", 0), result.get("submitted", 0),
@@ -4913,6 +4910,8 @@ async def live_exit_worker(supabase_request, state) -> None:
                                 len(state.get("liveUnknownSellOrders") or []),
                                 result.get("stale_probes", 0), result.get("stale_deferred", 0),
                                 result.get("changed_signal", 0), result.get("sweep_ms", 0),
+                                result.get("dispatched", 0), result.get("execution_deferred", 0),
+                                len(inflight_sells),
                             )
                             last_log_at = now_monotonic
                 now_monotonic = time.monotonic()
@@ -4955,4 +4954,3 @@ async def live_exit_worker(supabase_request, state) -> None:
         if pending:
             # Do not cancel a possibly broadcast transaction on scanner shutdown.
             await asyncio.gather(*pending, return_exceptions=True)
-
