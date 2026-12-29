@@ -874,13 +874,19 @@ def _dex_discovery_watch_priority(row, now=None):
 
 
 def _rank_dex_discovery_watch_targets(rows, now=None):
-    """Sort the small DB-approved shortlist locally; no extra database/provider work."""
+    """Preserve SQL priority; refine locally only when optional market fields are present."""
     candidates = [
         row for row in (rows or [])
         if isinstance(row, dict)
         and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools"}
         and row.get("mint")
     ]
+    # The current RPC contract intentionally returns only mint/source_key.
+    # Its SQL ordering is authoritative; refine locally only when a caller
+    # supplies the market fields (tests/future RPC versions).
+    market_fields = {"observed_at", "buys_m5", "sells_m5", "liquidity_usd", "volume_h1_usd"}
+    if not any(market_fields.intersection(row) for row in candidates):
+        return candidates
     return sorted(
         candidates,
         key=lambda row: _dex_discovery_watch_priority(row, now),
