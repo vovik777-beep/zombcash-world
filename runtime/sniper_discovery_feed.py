@@ -106,6 +106,7 @@ DEFAULT_DISCOVERY_SOURCE_SETTINGS = {
     "new_launches": {"enabled": True, "sources": {"pumpdev": True, "pumpportal_launches": True}},
     "dex_selection": {"enabled": True, "sources": {
         "dexscreener_active": True, "geckoterminal_new_pools": True,
+        "dexscreener_trending_5m": True, "geckoterminal_trending_5m": True,
     }},
     "boost_listing": {"enabled": True, "sources": {
         "dex_latest_boost": True, "dex_top_boost": True, "dex_latest_ads": True,
@@ -230,6 +231,7 @@ def _remember(bucket, mint, source, detail=None):
         refresh_presence = source in {
             "dexscreener_active", "geckoterminal_new_pools",
             "dex_latest_boost", "dex_top_boost", "dex_latest_ads",
+            "dexscreener_trending_5m", "geckoterminal_trending_5m",
         }
         observed = {**detail, "observed_at": observed_at}
         if refresh_presence:
@@ -468,6 +470,117 @@ async def _load_gecko_new_pools(session, bucket, stats, feed_state=None):
     except Exception as exc:
         stats[source] = 0
         log.info("[Discovery] GeckoTerminal unavailable (%s)", type(exc).__name__)
+
+
+
+def _walk_dexscreener_trending_pairs(value):
+    found, stack = [], [value]
+    while stack and len(found) < 100:
+        current = stack.pop()
+        if isinstance(current, dict):
+            base = current.get("baseToken")
+            if str(current.get("chainId") or "").lower() == "solana" and isinstance(base, dict) and MINT_RE.fullmatch(str(base.get("address") or "")):
+                found.append(current)
+            else:
+                stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current[:500])
+    return found
+
+
+def _parse_dexscreener_trending_html(html):
+    text = str(html or "")
+    decoder = json.JSONDecoder()
+    for pattern in (r"(?:window\.)?__SERVER_DATA\s*=\s*", r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>'):
+        match = re.search(pattern, text, re.I)
+        if not match:
+            continue
+        payload = text[match.end():].split("</script>", 1)[0].strip()
+        try:
+            parsed, _ = decoder.raw_decode(payload)
+        except (ValueError, TypeError):
+            continue
+        rows = _walk_dexscreener_trending_pairs(parsed)
+        if rows:
+            return rows
+    return []
+
+
+async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None):
+    global DEX_SOURCE_BACKOFF_UNTIL
+    source = "dexscreener_trending_5m"
+    if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
+        stats[source] = "disabled"
+        return
+    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+        stats[source] = "backoff"
+        return
+    url = "https://dexscreener.com/solana/5m?rankBy=trendingScoreM5&order=desc"
+    try:
+        async with session.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ZombieCashDiscovery/1.0)", "Accept": "text/html,application/xhtml+xml"}) as response:
+            if response.status == 429:
+                raise RuntimeError("provider_rate_limited")
+            response.raise_for_status()
+            html = await response.text()
+        rows = _parse_dexscreener_trending_html(html)
+        accepted = 0
+        for rank, item in enumerate(rows, 1):
+            mint = str((item.get("baseToken") or {}).get("address") or "").strip()
+            if not MINT_RE.fullmatch(mint):
+                continue
+            _remember(bucket, mint, source, {
+                "discovery_lane": "trending_5m", "rank": rank,
+                "pair": str(item.get("pairAddress") or "")[:128],
+                "dex_id": str(item.get("dexId") or "")[:64],
+                "trend_score": _optional_nonnegative(item.get("trendingScore")),
+                "source_url": url,
+            })
+            accepted += 1
+        stats[source] = accepted
+        if not rows:
+            log.info("[Discovery] DexScreener 5m trending page returned no parseable Solana pairs")
+    except Exception as exc:
+        stats[source] = 0
+        if "rate_limited" in str(exc).lower() or "429" in str(exc).lower():
+            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
+        log.info("[Discovery] DexScreener 5m trending unavailable (%s)", type(exc).__name__)
+
+
+async def _load_geckoterminal_trending_5m(session, bucket, stats, feed_state=None):
+    source = "geckoterminal_trending_5m"
+    if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
+        stats[source] = "disabled"
+        return
+    try:
+        raw = await _json(session, f"{GECKO_API}/networks/solana/trending_pools",
+                          headers={"accept": "application/json"},
+                          params={"duration": "5m", "page": "1", "include": "base_token"})
+        rows = raw.get("data") or [] if isinstance(raw, dict) else []
+        accepted = 0
+        for rank, item in enumerate(rows, 1):
+            attrs = item.get("attributes") or {}
+            relationships = item.get("relationships") or {}
+            base = ((relationships.get("base_token") or {}).get("data") or {}).get("id") or ""
+            mint = str(base).removeprefix("solana_")
+            if not MINT_RE.fullmatch(mint):
+                continue
+            txns = attrs.get("transactions") or {}
+            m5 = txns.get("m5") or {}
+            _remember(bucket, mint, source, {
+                "discovery_lane": "trending_5m", "rank": rank,
+                "pool": str(attrs.get("address") or "")[:128],
+                "name": str(attrs.get("name") or "")[:120],
+                "reserve_usd": _optional_nonnegative(attrs.get("reserve_in_usd")),
+                "volume_5m_usd": _optional_nonnegative((attrs.get("volume_usd") or {}).get("m5")),
+                "buys_5m": _optional_count(m5.get("buys")),
+                "sells_5m": _optional_count(m5.get("sells")),
+                "trend_duration": "5m",
+            })
+            accepted += 1
+        stats[source] = accepted
+    except Exception as exc:
+        stats[source] = 0
+        log.info("[Discovery] GeckoTerminal 5m trending unavailable (%s)", type(exc).__name__)
 
 
 async def _load_telegram_rss(session, bucket, stats, feed_state=None):
@@ -710,8 +823,15 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS, prewarm_lp
     global DEX_SOURCE_BACKOFF_UNTIL
     # Prioritise event-driven GMGN candidates so a DexScreener 429 cannot starve them.
     gmgn_mints = [mint for mint, row in bucket.items() if any(key.startswith('gmgn_') for key in row.get('sources', set()))]
-    other_mints = [mint for mint in bucket if mint not in set(gmgn_mints)]
-    mints = (gmgn_mints + other_mints)[:max_mints]
+    gmgn_set = set(gmgn_mints)
+    trending_mints = [
+        mint for mint, row in bucket.items()
+        if mint not in gmgn_set and any(key in {"dexscreener_trending_5m", "geckoterminal_trending_5m"}
+                                        for key in row.get("sources", set()))
+    ]
+    priority_set = gmgn_set | set(trending_mints)
+    other_mints = [mint for mint in bucket if mint not in priority_set]
+    mints = (gmgn_mints + trending_mints + other_mints)[:max_mints]
     enriched = []
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         enriched = [_gmgn_fallback_candidate(mint, bucket[mint]) for mint in gmgn_mints[:max_mints]]
@@ -1235,6 +1355,18 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                     source_tasks.append(_load_dexscreener_active(session, bucket, stats, feed_state))
                 else:
                     stats["dexscreener_active"] = "disabled"
+                if (_source_enabled("SNIPER_SOURCE_DEXSCREENER", True)
+                        and discovery_source_enabled(feed_state, "dex_selection", "dexscreener_trending_5m")
+                        and (feed_state.get("firstBuyOnlyEnabled") is not True or feed_state.get("dexLiveCaptureEnabled") is True)):
+                    source_tasks.append(_load_dexscreener_trending_5m(session, bucket, stats, feed_state))
+                else:
+                    stats["dexscreener_trending_5m"] = "disabled"
+                if (_source_enabled("SNIPER_SOURCE_GECKOTERMINAL", True)
+                        and discovery_source_enabled(feed_state, "dex_selection", "geckoterminal_trending_5m")
+                        and (feed_state.get("firstBuyOnlyEnabled") is not True or feed_state.get("dexLiveCaptureEnabled") is True)):
+                    source_tasks.append(_load_geckoterminal_trending_5m(session, bucket, stats, feed_state))
+                else:
+                    stats["geckoterminal_trending_5m"] = "disabled"
                 if _source_enabled("SNIPER_SOURCE_TELEGRAM_PUBLIC", True) and discovery_source_enabled(feed_state, "telegram_social", "telegram_public"):
                     source_tasks.append(_load_telegram_rss(session, bucket, stats, feed_state))
                 else:

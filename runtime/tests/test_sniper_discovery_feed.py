@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
+from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_dexscreener_trending_5m, _load_geckoterminal_trending_5m, _parse_dexscreener_trending_html, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -509,3 +509,45 @@ class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
             self.assertEqual(_bounded_dex_watch_poll_delay(None), 7.5)
 
 
+
+
+class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
+    def test_dexscreener_parser_keeps_only_solana_trending_pairs(self):
+        html = '<script>window.__SERVER_DATA = {"pairs":[' + (
+            '{"chainId":"solana","baseToken":{"address":"' + MINT + '"},"pairAddress":"pool-sol"},'
+            '{"chainId":"ethereum","baseToken":{"address":"0x' + '1' * 40 + '"}}'
+        ) + ']};</script>'
+        rows = _parse_dexscreener_trending_html(html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pairAddress"], "pool-sol")
+
+    def test_gecko_trending_uses_five_minute_rank_and_marks_source_attribute(self):
+        stats, bucket, calls = {}, {}, []
+        async def read_json(session, url, **kwargs):
+            calls.append((url, kwargs))
+            return {"data": [{
+                "attributes": {"address": "pool-1", "name": "Token / SOL",
+                               "reserve_in_usd": "900",
+                               "volume_usd": {"m5": "120"},
+                               "transactions": {"m5": {"buys": 8, "sells": 3}}},
+                "relationships": {"base_token": {"data": {"id": "solana_" + MINT}}},
+            }]}
+        with patch("sniper_discovery_feed._json", read_json):
+            asyncio.run(_load_geckoterminal_trending_5m(None, bucket, stats, {}))
+        self.assertEqual(stats["geckoterminal_trending_5m"], 1)
+        self.assertEqual(calls[0][1]["params"]["duration"], "5m")
+        detail = bucket[MINT]["details"]["geckoterminal_trending_5m"]
+        self.assertEqual(detail["discovery_lane"], "trending_5m")
+        self.assertEqual(detail["rank"], 1)
+        self.assertEqual(detail["buys_5m"], 8)
+
+    def test_trending_sources_can_be_disabled_independently(self):
+        settings = _discovery_settings_normalize({
+            "dex_selection": {"enabled": True, "sources": {
+                "dexscreener_trending_5m": False,
+                "geckoterminal_trending_5m": True,
+            }},
+        })
+        state = {"discoverySourceSettings": settings}
+        self.assertFalse(discovery_source_enabled(state, "dex_selection", "dexscreener_trending_5m"))
+        self.assertTrue(discovery_source_enabled(state, "dex_selection", "geckoterminal_trending_5m"))
