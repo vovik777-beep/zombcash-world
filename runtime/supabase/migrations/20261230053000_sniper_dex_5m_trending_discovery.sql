@@ -47,7 +47,10 @@ AS $function$
        AND c.liquidity_observed_at BETWEEN pg_catalog.now()-interval '180 seconds' AND pg_catalog.now()+interval '5 seconds'
      )
    )
- ORDER BY c.last_seen_at DESC,c.volume_h1_usd DESC,c.mint
+ ORDER BY CASE WHEN k.source_key IN ('dexscreener_trending_5m','geckoterminal_trending_5m') THEN 0 ELSE 1 END,
+   CASE WHEN pg_catalog.pg_input_is_valid(c.source_details->k.source_key->>'rank','integer')
+     THEN (c.source_details->k.source_key->>'rank')::integer ELSE 999999 END,
+   c.last_seen_at DESC,c.volume_h1_usd DESC,c.mint
  LIMIT 50;
 $function$
 
@@ -66,6 +69,8 @@ WITH active_signals AS MATERIALIZED (
     AND coalesce(d.buys_m5,0) >= 1
     AND coalesce(d.buys_m5,0) >= coalesce(d.sells_m5,0)
     AND d.change_m5_pct BETWEEN 0.1 AND 20
+    AND NOT EXISTS (SELECT 1 FROM sniper.dex_discovery_market_candidates() t
+      WHERE t.mint=d.mint AND t.source_key IN ('dexscreener_trending_5m','geckoterminal_trending_5m'))
 ), discovery_signals AS MATERIALIZED (
   SELECT c.mint,c.pair_address,c.dex_id,c.quote_mint,c.liquidity_usd,c.volume_h1_usd,
          c.buys_m5,c.sells_m5,c.change_m5_pct,c.observed_at,c.market_cap_usd,
