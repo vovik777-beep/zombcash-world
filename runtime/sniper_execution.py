@@ -280,6 +280,15 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
     return 503, None, last_provider
 
 
+def _simulation_only_bytes(raw: bytes) -> bytes:
+    """Preserve the exact message but make execution cryptographically impossible."""
+    transaction = VersionedTransaction.from_bytes(raw)
+    message = transaction.message
+    return bytes(VersionedTransaction.populate(
+        message, [Signature.default()] * int(message.header.num_required_signatures)
+    ))
+
+
 async def _simulate_signed_rpc(session, payload, rpc_url):
     """Maintain the mandatory BUY cost check on the best available execution RPC."""
     for url, headers, name in _rpc_providers(broadcast=True, explicit_primary=rpc_url):
@@ -355,6 +364,13 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
     """
     if method == "sendTransaction":
         raise LiveExecutionError("read_rpc_cannot_broadcast")
+    if method == "simulateTransaction":
+        if len(params) != 2 or not isinstance(params[1], dict):
+            raise LiveExecutionError("simulation_payload_invalid")
+        params = [
+            base64.b64encode(_simulation_only_bytes(base64.b64decode(params[0], validate=True))).decode("ascii"),
+            {**params[1], "sigVerify": False},
+        ]
     providers = _rpc_providers(reserve_first=True)
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
@@ -1543,11 +1559,11 @@ async def _guard_jupiter_buy_cost(signed_bytes: bytes, *, public_key: str, mint:
         account_keys = [str(key) for key in resolved_keys]
         if not account_keys or account_keys[0] != public_key or len(account_keys) > 100:
             raise LiveExecutionError("jupiter_buy_cost_check_unavailable")
-        encoded = base64.b64encode(signed_bytes).decode("ascii")
+        encoded = base64.b64encode(_simulation_only_bytes(signed_bytes)).decode("ascii")
         result = await _solana_rpc_call("simulateTransaction", [encoded, {
             "encoding": "base64",
             "commitment": "confirmed",
-            "sigVerify": True,
+            "sigVerify": False,
             "replaceRecentBlockhash": False,
             "accounts": {"encoding": "base64", "addresses": account_keys},
         }])
@@ -1740,6 +1756,8 @@ async def execute_jupiter_local_trade(
     if signature and not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         raise LiveExecutionError("jupiter_signed_signature_invalid")
 
+    if side == "buy" and not signature:
+        raise LiveExecutionError("jupiter_buy_signature_unavailable")
     if before_broadcast is not None:
         if not signature:
             raise LiveExecutionError("manual_conversion_signature_unavailable")
@@ -2784,13 +2802,13 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
         )
         config = {
             "encoding": "base64", "commitment": "confirmed",
-            "sigVerify": True, "replaceRecentBlockhash": False,
+            "sigVerify": False, "replaceRecentBlockhash": False,
         }
         if request_accounts is not None:
             config["accounts"] = request_accounts
         payload = {
             "jsonrpc": "2.0", "id": 1, "method": "simulateTransaction",
-            "params": [base64.b64encode(signed_bytes).decode("ascii"), config],
+            "params": [base64.b64encode(_simulation_only_bytes(signed_bytes)).decode("ascii"), config],
         }
         result = await _simulate_signed_rpc(session, payload, rpc_url)
         if not isinstance(result, dict) or result.get("error"):
@@ -2894,9 +2912,15 @@ async def execute_pumpportal_local_trade(
     pool: str = "auto",
     entry_reference_price_sol=None,
     require_reference_price: bool = True,
+    before_broadcast=None,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
-    if side == "buy" and pool in {"jupiter", "zombcash_direct"}:
+    jupiter_requested = side == "buy" and pool in {"jupiter", "zombcash_direct"}
+
+    async def reserve_jupiter_buy(signature, last_valid_block_height):
+        await before_broadcast(signature, last_valid_block_height, "jupiter")
+
+    if jupiter_requested:
         # Jupiter is the primary BUY route for non-First-Launch strategies and
         # the direct ZOMBCASH cycle. PumpPortal is a fallback ONLY when Jupiter
         # explicitly reports that no usable route/token route exists before
@@ -2909,6 +2933,7 @@ async def execute_pumpportal_local_trade(
                 amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                 pool="jupiter", entry_reference_price_sol=entry_reference_price_sol,
                 require_reference_price=require_reference_price,
+                before_broadcast=reserve_jupiter_buy if before_broadcast is not None else None,
             )
             if isinstance(jupiter_result, dict):
                 jupiter_result["executionRoute"] = "jupiter"
@@ -3059,6 +3084,8 @@ async def execute_pumpportal_local_trade(
                 },
             ],
         }
+        if side == "buy" and before_broadcast is not None:
+            await before_broadcast(local_signature, None, "pumpportal_fallback" if jupiter_requested else "pumpportal")
         try:
             broadcast_started = time.perf_counter()
             response_status, rpc_result, execution_provider = await _send_signed_rpc(
@@ -3073,6 +3100,15 @@ async def execute_pumpportal_local_trade(
 
             if response_status == 429 or response_status >= 500:
                 return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_response_unknown", "side": side, "mint": mint}
+
+            if side == "buy" and (response_status != 200 or rpc_error or
+                                      not isinstance(rpc_result, dict) or
+                                      rpc_result.get("result") != local_signature):
+                # A signed payload has crossed the trust boundary. Even a
+                # provider claiming preflight rejection cannot prove non-execution.
+                # Never construct a second BUY here; reconcile the saved signature.
+                return {"signature": local_signature, "status": "unknown",
+                        "errorCode": "buy_relay_outcome_unverified", "side": side, "mint": mint}
 
             # -32002 is a definitive preflight/simulation rejection: the RPC did
             # not relay this transaction. It is safe to ask the independent
@@ -3096,23 +3132,12 @@ async def execute_pumpportal_local_trade(
                     )
                     for line in sim_logs
                 )
-                too_much_sol_6002 = any(
-                    isinstance(line, str) and (
-                        "Error Number: 6002" in line
-                        or "custom program error: 0x1772" in line.lower()
-                        or "TooMuchSolRequired" in line
-                    )
-                    for line in sim_logs
-                )
-                retry_stale_quote = (side == "sell" and overflow_6024) or (side == "buy" and too_much_sol_6002)
+                retry_stale_quote = (side == "sell" and overflow_6024)
                 if retry_stale_quote:
-                    retry_reason = "buy quote moved (6002)" if side == "buy" else "sell overflow (6024)"
+                    retry_reason = "sell overflow (6024)"
                     log.warning("Pump %s preflight rejection; rebuilding once with a fresh quote at unchanged slippage mint=%s", retry_reason, mint)
                     try:
                         retry_signed = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
-                        if side == "buy":
-                            await _guard_pump_buy_cost(session, rpc_url, retry_signed, public_key=public_key,
-                                                       mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
                         retry_transaction = VersionedTransaction.from_bytes(retry_signed)
                         retry_signature = str(retry_transaction.signatures[0]) if retry_transaction.signatures else None
                         if not retry_signature or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", retry_signature):
@@ -3248,6 +3273,9 @@ async def execute_pumpportal_local_trade(
             if signature != local_signature:
                 return {"signature": local_signature, "status": "unknown", "errorCode": "broadcast_signature_mismatch", "side": side, "mint": mint}
         except LiveExecutionError:
+            if side == "buy":
+                return {"signature": local_signature, "status": "unknown",
+                        "errorCode": "buy_relay_outcome_unverified", "side": side, "mint": mint}
             raise
         except Exception as exc:
             log.warning("Solana transaction broadcast outcome unknown (%s)", type(exc).__name__)
@@ -3295,3 +3323,4 @@ async def execute_pumpportal_local_trade(
             side, mint, (time.perf_counter() - confirmation_started) * 1000,
         )
         return {"signature": signature, "status": "unknown", "errorCode": "confirmation_timeout", "side": side, "mint": mint}
+
