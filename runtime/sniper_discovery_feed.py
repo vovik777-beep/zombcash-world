@@ -1126,7 +1126,11 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
                         ranked = _rank_dex_discovery_watch_targets(value)
                         rotated = _rotate_dex_watch_targets(ranked, feed_state)
                         shortlist = rotated[:DEX_DISCOVERY_WATCH_SHORTLIST]
-                        previously_subscribed = set(_DISCOVERY_SUBSCRIPTION_UNTIL)
+                        now_before_admission = time.monotonic()
+                        previously_subscribed = {
+                            mint for mint, until in _DISCOVERY_SUBSCRIPTION_UNTIL.items()
+                            if until > now_before_admission
+                        }
                         queued = _queue_discovery_subscriptions(
                             shortlist, dex_mint_queues, feed_state,
                             shard_count, capture_policy=capture_policy,
