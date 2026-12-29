@@ -24,7 +24,11 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
-from pre_launch_entry import (\n    build_live_candidate_attribution, pre_launch_claim_retry_once,\n    pre_launch_verified_proofs_get, pre_launch_verified_proofs_put,\n    PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS,\n)
+from pre_launch_entry import (
+    build_live_candidate_attribution, pre_launch_claim_retry_once,
+    pre_launch_verified_proofs_get, pre_launch_verified_proofs_put,
+    PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS,
+)
 from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
@@ -1258,6 +1262,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     mayhem_status = cached_proofs["mayhem_status"]
                     holder_result = cached_proofs["creator_is_top20_holder"]
                     proof_started = float(cached_proofs["checked_at"])
+                    stage_trace["proof_cache_reused"] = True
                     state["preLaunchChainProofsReused"] = int(state.get("preLaunchChainProofsReused", 0)) + 1
                 else:
                     mayhem_status = False
