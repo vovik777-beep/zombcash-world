@@ -106,8 +106,14 @@ class PreLaunchEntryTests(unittest.TestCase):
 
     def test_preflight_retry_budget_rejects_stale_or_near_expiry_events(self):
         now_ms = 1_798_500_000_000
+        self.assertTrue(pre_launch_claim_retry_once(
+            {}, 123, 456, now_ms - 25_000, now_ms=now_ms,
+        ))
         self.assertFalse(pre_launch_claim_retry_once(
-            {}, 123, 456, now_ms - 12_000, now_ms=now_ms,
+            {}, 123, 456, now_ms - 27_000, now_ms=now_ms,
+        ))
+        self.assertFalse(pre_launch_claim_retry_once(
+            {}, 123, 456, now_ms - 31_000, now_ms=now_ms,
         ))
         self.assertFalse(pre_launch_claim_retry_once(
             {}, 123, 456, now_ms + 11_000, now_ms=now_ms,
