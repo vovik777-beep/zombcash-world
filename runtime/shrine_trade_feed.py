@@ -192,8 +192,8 @@ def enqueue_fresh_launch_mint(queue, mint, queued_at_ms, feed_state):
 
 
 def take_shrine_subscription(mint_queue, paper_mint_queue, dex_mint_queue=None):
-    """DEX signals first, then new launches, then Paper subscriptions."""
-    for queue in (dex_mint_queue, mint_queue, paper_mint_queue):
+    """Fresh launches first, then DEX signals, then Paper subscriptions."""
+    for queue in (mint_queue, dex_mint_queue, paper_mint_queue):
         if queue is None:
             continue
         try:
@@ -1265,9 +1265,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     async def subscribe_dispatcher():
                         nonlocal subscription_sequence
                         while launch_enabled.is_set() and not ws.closed:
-                            # New launch subscriptions must win the free slots: otherwise
-                            # a backlog of old Paper positions can occupy 18/20 slots and
-                            # leave newly-created tokens without first-minute trade signals.
+                            # Protected live positions keep first priority. After that,
+                            # fresh CREATE launches must win over the DEX/Paper queues so
+                            # their first-minute trade tape is not starved by older signals.
                             next_subscription = None
                             if position_mint_queue is not None:
                                 try:
