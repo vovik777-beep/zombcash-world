@@ -122,6 +122,7 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
               patch("sniper_execution.live_execution_ready",return_value=True),
               patch("sniper_live_engine._get_pump_curve_mayhem_status",new=AsyncMock()) as mayhem,
               patch("sniper_live_engine._pre_launch_creator_is_holder",new=AsyncMock()) as holder,
+              patch("sniper_live_engine._entry_risk_budget",side_effect=AssertionError("profitability guard must be bypassed")),
               patch("sniper_live_engine.submit_live_order",new=AsyncMock(
                   return_value={"status":"confirmed","orderId":"freshness-only-order"}
               )) as submit):
