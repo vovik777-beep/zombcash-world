@@ -531,7 +531,7 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
     if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         stats[source] = "backoff"
         return
-    url = "https://dexscreener.com/solana/5m?rankBy=trendingScoreM5&order=desc"
+    url = "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc"
     try:
         async with session.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ZombieCashDiscovery/1.0)", "Accept": "text/html,application/xhtml+xml"}) as response:
             if response.status == 429:
@@ -1027,7 +1027,7 @@ def _rank_dex_discovery_watch_targets(rows, now=None):
     candidates = [
         row for row in (rows or [])
         if isinstance(row, dict)
-        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools"}
+        and str(row.get("source_key") or "") in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m"}
         and row.get("mint")
     ]
     # The current RPC contract intentionally returns only mint/source_key.
@@ -1142,7 +1142,7 @@ def _queue_discovery_subscriptions(rows, dex_mint_queues, feed_state, shard_coun
             break
         if bounded:
             source = row.get("source_key")
-            if source not in {"dexscreener_active", "geckoterminal_new_pools"}:
+            if source not in {"dexscreener_active", "geckoterminal_new_pools", "dexscreener_trending_5m", "geckoterminal_trending_5m"}:
                 continue
             if not discovery_source_enabled(feed_state, "dex_selection", source):
                 continue

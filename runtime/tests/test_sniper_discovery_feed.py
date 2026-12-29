@@ -569,7 +569,10 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
             def raise_for_status(self): return None
             async def text(self): return f'<a href="/solana/{pair}"></a>'
         class Session:
-            def get(self, *args, **kwargs): return Response()
+            def __init__(self): self.requested_urls = []
+            def get(self, *args, **kwargs):
+                self.requested_urls.append(args[0])
+                return Response()
         async def read_json(session, url, **kwargs):
             calls.append(url)
             return {"pairs": [{
@@ -578,9 +581,82 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
                 "dexId": "raydium",
             }]}
         bucket, stats = {}, {}
+        session = Session()
         with patch("sniper_discovery_feed._json", read_json), patch("sniper_discovery_feed.time.monotonic", return_value=0):
-            asyncio.run(_load_dexscreener_trending_5m(Session(), bucket, stats, {}))
+            asyncio.run(_load_dexscreener_trending_5m(session, bucket, stats, {}))
+        self.assertEqual(session.requested_urls[0], "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc")
         self.assertEqual(stats["dexscreener_trending_5m"], 1)
         self.assertEqual(len(calls), 1)
         self.assertIn(pair, calls[0])
         self.assertEqual(bucket[MINT]["details"]["dexscreener_trending_5m"]["rank"], 1)
+
+
+class TrendingBoundedTapeAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        _DISCOVERY_SUBSCRIPTION_UNTIL.clear()
+        _GMGN_SUBSCRIPTION_TIMES.clear()
+        _OTHER_SUBSCRIPTION_TIMES.clear()
+
+    def test_both_five_minute_trending_sources_enter_bounded_raw_tape(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {}
+            def add_dex(self, mint, source):
+                self.dex[mint] = (200000, source)
+                return True
+
+        queue = asyncio.Queue(maxsize=8)
+        state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
+        rows = [
+            {"mint": "So11111111111111111111111111111111111111112",
+             "source_key": "dexscreener_trending_5m"},
+            {"mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+             "source_key": "geckoterminal_trending_5m"},
+        ]
+        capture = Capture()
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0), \
+             patch("sniper_discovery_feed.time.time", return_value=1000.0), \
+             patch("sniper_discovery_feed.enqueue_fresh_launch_mint", return_value=True):
+            queued = _queue_discovery_subscriptions(rows, [queue], state, 1, capture_policy=capture)
+
+        self.assertEqual(queued, 2)
+        self.assertEqual(queue.qsize(), 0)  # enqueue helper was isolated; both mints were admitted.
+        self.assertEqual(
+            {source for _, source in capture.dex.values()},
+            {"dexscreener_trending_5m", "geckoterminal_trending_5m"},
+        )
+        self.assertEqual(len(_OTHER_SUBSCRIPTION_TIMES), 2)
+
+    def test_trending_source_switch_still_blocks_capture(self):
+        class Capture:
+            def __init__(self):
+                self.dex = {}
+            def add_dex(self, mint, source):
+                self.dex[mint] = (200000, source)
+                return True
+
+        queue = asyncio.Queue(maxsize=8)
+        state = {
+            "firstBuyOnlyEnabled": True,
+            "dexLiveCaptureEnabled": True,
+            "discoverySourceSettings": _discovery_settings_normalize({
+                "dex_selection": {"enabled": True, "sources": {
+                    "dexscreener_trending_5m": False,
+                    "geckoterminal_trending_5m": True,
+                }},
+            }),
+        }
+        rows = [
+            {"mint": "So11111111111111111111111111111111111111112",
+             "source_key": "dexscreener_trending_5m"},
+            {"mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+             "source_key": "geckoterminal_trending_5m"},
+        ]
+        capture = Capture()
+        with patch("sniper_discovery_feed.time.monotonic", return_value=100.0), \
+             patch("sniper_discovery_feed.time.time", return_value=1000.0), \
+             patch("sniper_discovery_feed.enqueue_fresh_launch_mint", return_value=True):
+            queued = _queue_discovery_subscriptions(rows, [queue], state, 1, capture_policy=capture)
+
+        self.assertEqual(queued, 1)
+        self.assertEqual({source for _, source in capture.dex.values()}, {"geckoterminal_trending_5m"})
