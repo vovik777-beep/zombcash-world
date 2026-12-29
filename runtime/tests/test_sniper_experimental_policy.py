@@ -78,5 +78,5 @@ class ExperimentalEngineIntegrationTests(TestCase):
             self.assertEqual(_live_entry_lot_size(row), 0.002)
             self.assertNotEqual(_candidate_request_priority(row), "buy_top")
         with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT":"1"}, clear=True):
-            self.assertEqual(_live_entry_lot_size(row), 0.004)
+            self.assertEqual(_live_entry_lot_size(row), 0.002)
             self.assertEqual(_candidate_request_priority(row), "buy_top")

@@ -399,9 +399,8 @@ def _prioritize_gecko_gmgn_cto(rows: list[dict]) -> list[dict]:
 
 
 def _live_entry_lot_size(row: dict) -> float:
-    """Use the configured lot; exact-pair doubling is disabled by default."""
-    amount = float(row.get("max_trade_sol") or 0)
-    return amount * 2.0 if not experimental_entry_enabled() and _is_gecko_gmgn_cto_combo(row) else amount
+    """All Live entry strategies use the same configured per-trade lot."""
+    return float(row.get("max_trade_sol") or 0)
 
 
 def _boost_candidate_priority(row: dict, now: datetime) -> float:
@@ -677,7 +676,7 @@ async def process_live_entry_candidates(
             amount = _live_entry_lot_size(row)
             if exact_gecko_gmgn_cto and not experimental_entry_enabled():
                 log.info(
-                    "[Sniper] exact GeckoTerminal + GMGN CTO combo: priority boost and double lot mint=%s amount_sol=%.8f",
+                    "[Sniper] exact GeckoTerminal + GMGN CTO combo: priority boost only; configured lot unchanged mint=%s amount_sol=%.8f",
                     mint, amount,
                 )
             if telegram_id in blocked_users:

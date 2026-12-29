@@ -88,12 +88,21 @@ class GeckoGmgnCtoExactComboTests(unittest.TestCase):
             "source_keys": ["geckoterminal_new_pools", "gmgn_cto"],
         }
 
-    def test_exact_pair_uses_configured_lot_by_default_and_legacy_override_is_explicit(self):
+    def test_exact_pair_always_uses_configured_lot_even_with_legacy_double_flag(self):
         self.assertTrue(_is_gecko_gmgn_cto_combo(self.combo))
         with patch.dict("os.environ", {}, clear=True):
             self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.002)
         with patch.dict("os.environ", {"SNIPER_ENABLE_LEGACY_GECKO_GMGN_DOUBLE_LOT": "1"}, clear=True):
-            self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.004)
+            self.assertAlmostEqual(_live_entry_lot_size(self.combo), 0.002)
+
+    def test_every_strategy_uses_its_configured_lot_without_multipliers(self):
+        for row in (
+            {"max_trade_sol": 0.002, "execution_route": "dex"},
+            {"max_trade_sol": 0.002, "execution_route": "boost_listing"},
+            {"max_trade_sol": 0.002, "execution_route": "pre_launch"},
+            {"max_trade_sol": 0.002, "execution_route": "pump"},
+        ):
+            self.assertAlmostEqual(_live_entry_lot_size(row), 0.002)
 
     def test_gecko_source_alone_does_not_get_priority_or_double_lot(self):
         row = {
