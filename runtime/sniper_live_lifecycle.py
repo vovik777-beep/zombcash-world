@@ -669,14 +669,12 @@ async def reconcile_external_failed_sell_fills(
     supabase_request, *, signature_status_fetcher=fetch_signature_status,
     transaction_fetcher=fetch_confirmed_transaction, limit=3,
 ) -> dict:
-    """Apply a verified external SELL following a failed full-position SELL."""
+    """Apply a verified external SELL, using wallet history when trade-feed coverage is absent."""
     try:
         rows = await supabase_request(
             "POST", "rpc/sniper_live_external_failed_sell_candidates", payload={}
         )
     except Exception as exc:
-        # Keep the existing reconciler operational while this additive RPC
-        # migration is being rolled out independently.
         log.info(
             "[Sniper] External failed-SELL reconciliation unavailable (%s)",
             type(exc).__name__,
@@ -717,21 +715,15 @@ async def reconcile_external_failed_sell_fills(
         event_at = parse_time(candidate.get("event_at"))
         failed_created_at = parse_time(candidate.get("failed_order_created_at"))
         if (
-            not all((failed_order_id, failed_signature, position_id, wallet_id, mint, signature))
-            or signature == failed_signature
-            or expected_quantity is None or event_token_amount is None
-            or event_at is None or failed_created_at is None or event_at < failed_created_at
+            not all((failed_order_id, failed_signature, position_id, wallet_id, mint))
+            or expected_quantity is None or failed_created_at is None
         ):
             pending += 1
             continue
+
         try:
             expected = Decimal(str(expected_quantity))
-            event_amount = Decimal(str(event_token_amount))
-            if (
-                not expected.is_finite() or expected <= 0
-                or not event_amount.is_finite() or event_amount <= 0
-                or event_amount != expected
-            ):
+            if not expected.is_finite() or expected <= 0:
                 pending += 1
                 continue
 
@@ -745,6 +737,7 @@ async def reconcile_external_failed_sell_fills(
                 or not wallet.get("publicKey")
                 or wallet.get("orderStatus") != "failed"
                 or str(wallet.get("signature") or "").strip() != failed_signature
+                or wallet.get("hasFill") is True
             ):
                 pending += 1
                 continue
@@ -753,12 +746,112 @@ async def reconcile_external_failed_sell_fills(
             if classify_signature_status(failed_status) != "failed":
                 pending += 1
                 continue
+
+            chain_discovered = False
+            cached_transaction = None
+            if not signature or event_token_amount is None or event_at is None:
+                # The mint-specific Helius trade subscription is deliberately short-lived.
+                # A later wallet-originated swap can therefore be absent from token_trades.
+                # Scan the managed wallet's confirmed history and require a complete scan
+                # plus exactly one full-position SELL before recording any event.
+                history_scan = await fetch_wallet_signatures_since_with_status(
+                    str(wallet["publicKey"]),
+                    max(1, int(failed_created_at.timestamp()) - 5),
+                    max_pages=5,
+                )
+                history = history_scan.get("signatures", []) if isinstance(history_scan, dict) else []
+                if not isinstance(history, list) or not isinstance(history_scan, dict) or history_scan.get("complete") is not True:
+                    pending += 1
+                    continue
+
+                discovered = []
+                for item in history:
+                    if not isinstance(item, dict):
+                        continue
+                    history_signature = str(item.get("signature") or "").strip()
+                    history_block_time = item.get("blockTime")
+                    if (
+                        not history_signature or history_signature == failed_signature
+                        or item.get("err") is not None
+                        or not isinstance(history_block_time, int)
+                        or isinstance(history_block_time, bool)
+                        or history_block_time < int(failed_created_at.timestamp()) - 5
+                    ):
+                        continue
+                    external_status = await signature_status_fetcher(history_signature)
+                    if classify_signature_status(external_status) != "confirmed":
+                        continue
+                    transaction = await fetch_once(history_signature)
+                    meta = transaction.get("meta") if isinstance(transaction, dict) else None
+                    slot = transaction.get("slot") if isinstance(transaction, dict) else None
+                    block_time = transaction.get("blockTime") if isinstance(transaction, dict) else None
+                    if (
+                        not isinstance(meta, dict) or "err" not in meta or meta.get("err") is not None
+                        or not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0
+                        or not isinstance(block_time, int) or isinstance(block_time, bool) or block_time <= 0
+                        or block_time < int(failed_created_at.timestamp()) - 5
+                    ):
+                        continue
+                    fill = extract_live_fill(
+                        transaction, wallet_public_key=str(wallet["publicKey"]),
+                        mint=mint, side="sell",
+                    )
+                    if not isinstance(fill, dict) or fill.get("quoteMint") is not None:
+                        continue
+                    try:
+                        filled_tokens = Decimal(str(fill.get("tokenAmount")))
+                        filled_sol = Decimal(str(fill.get("solAmount")))
+                        fee_sol = Decimal(str(fill.get("feeSol")))
+                    except (InvalidOperation, TypeError, ValueError):
+                        continue
+                    if (
+                        not filled_tokens.is_finite() or filled_tokens != expected
+                        or not filled_sol.is_finite() or filled_sol <= 0
+                        or not fee_sol.is_finite() or fee_sol < 0
+                    ):
+                        continue
+                    candidate_event_at = datetime.fromtimestamp(block_time, tz=timezone.utc)
+                    if candidate_event_at < failed_created_at:
+                        continue
+                    discovered.append({
+                        "signature": history_signature,
+                        "event_at": candidate_event_at,
+                        "token_amount": filled_tokens,
+                        "transaction": transaction,
+                    })
+
+                if len(discovered) != 1:
+                    pending += 1
+                    continue
+                selected = discovered[0]
+                signature = selected["signature"]
+                event_at = selected["event_at"]
+                event_token_amount = selected["token_amount"]
+                cached_transaction = selected["transaction"]
+                chain_discovered = True
+
+            if (
+                not signature or signature == failed_signature
+                or event_token_amount is None or event_at is None
+                or event_at < failed_created_at
+            ):
+                pending += 1
+                continue
+            try:
+                event_amount = Decimal(str(event_token_amount))
+                if not event_amount.is_finite() or event_amount <= 0 or event_amount != expected:
+                    pending += 1
+                    continue
+            except (InvalidOperation, TypeError, ValueError):
+                pending += 1
+                continue
+
             external_status = await signature_status_fetcher(signature)
             if classify_signature_status(external_status) != "confirmed":
                 pending += 1
                 continue
 
-            transaction = await fetch_once(signature)
+            transaction = cached_transaction or await fetch_once(signature)
             meta = transaction.get("meta") if isinstance(transaction, dict) else None
             if not isinstance(meta, dict) or "err" not in meta or meta.get("err") is not None:
                 pending += 1
@@ -806,6 +899,22 @@ async def reconcile_external_failed_sell_fills(
                 pending += 1
                 continue
 
+            if chain_discovered:
+                recorded = await supabase_request(
+                    "POST", "rpc/sniper_live_external_sell_trade_event_record",
+                    payload={
+                        "p_mint": mint,
+                        "p_signature": signature,
+                        "p_trader": str(wallet["publicKey"]),
+                        "p_token_amount": str(filled_tokens),
+                        "p_sol_amount": str(filled_sol),
+                        "p_event_at": event_at.isoformat(),
+                    },
+                )
+                if not isinstance(recorded, dict) or recorded.get("recorded") is not True:
+                    pending += 1
+                    continue
+
             result = await supabase_request(
                 "POST", "rpc/sniper_live_position_apply_external_sell_fill",
                 payload={
@@ -824,9 +933,9 @@ async def reconcile_external_failed_sell_fills(
             if isinstance(result, dict) and result.get("applied") is True:
                 applied += 1
                 log.warning(
-                    "[Sniper] External confirmed SELL fill reconciled position=%s mint=%s failed_order=%s signature=%s tokens=%s sol=%s",
+                    "[Sniper] External confirmed SELL fill reconciled position=%s mint=%s failed_order=%s signature=%s tokens=%s sol=%s chain_discovered=%s",
                     position_id, mint, failed_order_id, signature,
-                    str(filled_tokens), str(filled_sol),
+                    str(filled_tokens), str(filled_sol), chain_discovered,
                 )
             else:
                 pending += 1
@@ -837,7 +946,6 @@ async def reconcile_external_failed_sell_fills(
                 failed_order_id, mint, type(exc).__name__,
             )
     return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
-
 
 async def reconcile_failed_signed_sell_orders(
     supabase_request, *, signature_status_fetcher=fetch_signature_status,
