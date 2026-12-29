@@ -42,7 +42,8 @@ AS $function$
 DECLARE
   v_count integer := 0;
 BEGIN
-  IF pg_catalog.jsonb_typeof(p_items) <> 'array'
+  IF p_items IS NULL
+     OR pg_catalog.jsonb_typeof(p_items) <> 'array'
      OR pg_catalog.jsonb_array_length(p_items) > 8
      OR p_retry_seconds IS NULL
      OR p_retry_seconds < 0.5 OR p_retry_seconds > 3.0 THEN
