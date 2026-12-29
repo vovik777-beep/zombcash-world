@@ -47,32 +47,32 @@ signal_rows AS (
     cb.creator_window_sol,
     EXISTS (
       SELECT 1 FROM sniper.wallets w
-      WHERE w.telegram_id=f.telegram_id AND w.status='active'
+      WHERE w.telegram_id=s.telegram_id AND w.status='active'
         AND w.custody_mode='managed' AND w.vault_secret_id IS NOT NULL
     ) AS wallet_ok,
     NOT EXISTS (
       SELECT 1 FROM sniper.positions p
-      WHERE p.telegram_id=f.telegram_id AND p.mint=f.mint
+      WHERE p.telegram_id=s.telegram_id AND p.mint=f.mint
     ) AS no_position,
     NOT EXISTS (
       SELECT 1 FROM sniper.live_orders o
-      WHERE o.telegram_id=f.telegram_id AND o.mint=f.mint AND o.side='buy'
+      WHERE o.telegram_id=s.telegram_id AND o.mint=f.mint AND o.side='buy'
         AND NOT sniper.buy_failure_retryable_before_broadcast(o)
     ) AS no_nonretryable_buy,
     (SELECT count(*) FROM sniper.live_orders o
-     WHERE o.telegram_id=f.telegram_id AND o.mint=f.mint AND o.side='buy') <= 1 AS attempts_ok,
+     WHERE o.telegram_id=s.telegram_id AND o.mint=f.mint AND o.side='buy') <= 1 AS attempts_ok,
     (
       (SELECT count(*) FROM sniper.positions p
-       WHERE p.telegram_id=f.telegram_id
+       WHERE p.telegram_id=s.telegram_id
          AND p.status IN ('buy_pending','open','sell_pending'))
       +
       (SELECT count(*) FROM sniper.live_orders o
-       WHERE o.telegram_id=f.telegram_id AND o.side='buy'
+       WHERE o.telegram_id=s.telegram_id AND o.side='buy'
          AND (o.status IN ('prepared','broadcasting','submitted','unknown')
            OR (o.status='confirmed' AND NOT EXISTS (
              SELECT 1 FROM sniper.live_order_fills ff WHERE ff.order_id=o.id
            ))))
-      < sniper.live_effective_open_limit(f.telegram_id,s.max_open_positions)
+      < sniper.live_effective_open_limit(s.telegram_id,s.max_open_positions)
     ) AS slot_ok
   FROM recent_signals f
   CROSS JOIN eligible_users s
