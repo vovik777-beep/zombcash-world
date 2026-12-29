@@ -74,6 +74,14 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
                 return [slow,fast]
             if path == "rpc/sniper_pre_launch_vertical_reversal_guard":
                 return [{"action":"allow","reason":"clear"}]
+            if path == "rpc/sniper_pre_launch_entry_flow_check":
+                return [{
+                    "independent_buyers_5s": 3,
+                    "independent_buy_sol_3s": 1.0,
+                    "independent_buy_sol_5s": 1.5,
+                    "sell_sol_5s": 0.2,
+                    "top_wallet_share": 0.40,
+                }]
             if path == "rpc/sniper_pre_launch_claim_complete":
                 return {"ok":True}
             raise AssertionError(path)
