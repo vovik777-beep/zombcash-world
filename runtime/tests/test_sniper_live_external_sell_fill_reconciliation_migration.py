@@ -23,7 +23,7 @@ class SniperLiveExternalSellFillReconciliationMigrationTests(unittest.TestCase):
         self.assertIn("o.error_code = 'confirmed_sell_chain_failure'", self.migration)
         self.assertIn("o.amount = p.quantity", self.migration)
         self.assertIn("event.token_amount = p.quantity", self.migration)
-        self.assertIn("event.event_at >= failed.created_at", self.migration)
+        self.assertIn("tt.event_at >= failed.created_at", self.migration)
         self.assertNotIn("p.status IN ('open','parked')", self.migration)
 
     def test_apply_rpc_revalidates_identity_and_excludes_parked_positions(self):
