@@ -204,9 +204,8 @@ class FastHandoffRegressionTests(unittest.TestCase):
         start=source.index("async def pre_launch_entry_worker")
         end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
         worker=source[start:end]
-        self.assertIn('async with priority_context("buy")',worker)
-        self.assertIn("return await submit_live_order(**kwargs)",worker)
-        self.assertIn("result = await _submit_pre_launch_buy(",worker)
+        self.assertEqual(worker.count('async with priority_context("buy")'),2)
+        self.assertIn("result = await submit_live_order(",worker)
         priority=(RUNTIME/"supabase_priority.py").read_text()
         self.assertIn('"emergency_sell": 0, "sell": 1',priority)
         self.assertIn('"buy": 3, "buy_low": 4, "background": 5',priority)
