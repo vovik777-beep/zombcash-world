@@ -1,75 +1,14 @@
--- Recover candidates between Discovery, Live DEX selection and Pre-Launch execution.
--- No BUY authorization, wallet, sizing, slot, TP/SL or order-lifecycle rules are changed.
+-- Recover active DexScreener/GeckoTerminal candidates in the existing DEX lane.
+-- Pre-Launch flow ranking and completion-driven bounded preflight are already
+-- present in Production; this migration preserves them and only updates source
+-- freshness/route ownership plus DEX discovery breadth.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 
--- DEX Selection: let fresh DexScreener Active / GeckoTerminal discovery records
--- enter the existing Jupiter DEX lane. Keep the same on-chain buyer, flow,
--- concentration, freshness and vertical-reversal checks in the downstream path.
-DO $dex_discovery_live_candidates$
-DECLARE
-  v_definition text;
-  v_old text;
-  v_new text;
-BEGIN
-  SELECT pg_catalog.pg_get_functiondef(
-    'public.sniper_live_dex_entry_candidates()'::regprocedure
-  ) INTO v_definition;
-
-  v_old := E'    AND d.change_m5_pct BETWEEN 0.1 AND 20\n),\nmarket AS MATERIALIZED (';
-  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
-    RAISE EXCEPTION 'dex_active_signals_anchor_missing';
-  END IF;
-
-  v_new := E'    AND d.change_m5_pct BETWEEN 0.1 AND 20\n  UNION ALL\n'
-    || E'  (\n'
-    || E'  SELECT c.mint,c.pair_address,c.dex_id,c.quote_mint,c.liquidity_usd,\n'
-    || E'         c.volume_h1_usd,c.buys_m5,c.sells_m5,c.change_m5_pct,\n'
-    || E'         c.last_seen_at AS observed_at,c.market_cap_usd,\n'
-    || E'         ''discovery''::text AS signal_lane,l.creator,l.event_at AS launch_event,l.is_mayhem\n'
-    || E'  FROM public.sniper_discovery_candidates c\n'
-    || E'  LEFT JOIN sniper.launches l ON l.mint=c.mint\n'
-    || E'  WHERE c.pair_address IS NOT NULL AND c.dex_id IS NOT NULL\n'
-    || E'    AND c.liquidity_usd >= 1500 AND c.volume_h1_usd >= 750\n'
-    || E'    AND c.market_observed_fields @> ARRAY[''volume_h1_usd'',''buys_m5'',''sells_m5'',''change_m5_pct'']::text[]\n'
-    || E'    AND c.buys_m5 >= 1 AND c.buys_m5 >= c.sells_m5\n'
-    || E'    AND c.change_m5_pct BETWEEN 0.1 AND 100\n'
-    || E'    AND c.liquidity_observed_at BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'    AND c.last_seen_at BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'    AND EXISTS (\n'
-    || E'      SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS sk(source_key)\n'
-    || E'      JOIN public.sniper_smart_money_source_settings cfg ON cfg.singleton IS TRUE\n'
-    || E'      WHERE sk.source_key IN (''dexscreener_active'',''geckoterminal_new_pools'')\n'
-    || E'        AND cfg.discovery_sources #>> ''{dex_selection,enabled}'' = ''true''\n'
-    || E'        AND cfg.discovery_sources #>> ARRAY[''dex_selection'',''sources'',sk.source_key] = ''true''\n'
-    || E'        AND CASE WHEN pg_catalog.pg_input_is_valid(\n'
-    || E'          COALESCE(NULLIF(c.source_details -> sk.source_key ->> ''last_observed_at'',''''), NULLIF(c.source_details -> sk.source_key ->> ''observed_at'','''')), ''timestamptz'')\n'
-    || E'          THEN COALESCE(c.source_details -> sk.source_key ->> ''last_observed_at'', c.source_details -> sk.source_key ->> ''observed_at'')::timestamptz\n'
-    || E'            BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'          ELSE false END\n'
-    || E'    )\n'
-    || E'    AND NOT EXISTS (\n'
-    || E'      SELECT 1 FROM sniper.dex_signal_observations old\n'
-    || E'      WHERE old.mint=c.mint\n'
-    || E'        AND old.observed_at BETWEEN pg_catalog.now()-interval ''45 seconds'' AND pg_catalog.now()\n'
-    || E'        AND old.liquidity_usd >= 1500 AND old.volume_h1_usd >= 750\n'
-    || E'        AND coalesce(old.buys_m5,0) >= 1\n'
-    || E'        AND coalesce(old.buys_m5,0) >= coalesce(old.sells_m5,0)\n'
-    || E'        AND old.change_m5_pct BETWEEN 0.1 AND 20\n'
-    || E'    )\n'
-    || E'  ORDER BY c.last_seen_at DESC,c.volume_h1_usd DESC,c.mint\n'
-    || E'  LIMIT 50\n'
-    || E'  )\n),\nmarket AS MATERIALIZED (';
-
-  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
-  EXECUTE v_definition;
-END;
-$dex_discovery_live_candidates$;
-
--- Route DEX-selection discoveries through the DEX/Jupiter lane rather than
--- allowing a Telegram co-source to silently capture the mint in Boost/Listing.
--- Explicit Boost/Ads sources retain their existing priority.
-DO $dex_selection_route_ownership$
+-- The existing DEX mux already consumes dex_discovery_market_candidates().
+-- Refresh provider-presence timestamps separately from payload-change time,
+-- widen discovery-only profile freshness, and increase the bounded intake.
+DO $dex_discovery_market_candidates$
 DECLARE
   v_definition text;
   v_old text;
@@ -77,82 +16,141 @@ DECLARE
   v_count integer;
 BEGIN
   SELECT pg_catalog.pg_get_functiondef(
-    'public.sniper_live_boost_listing_entry_candidates()'::regprocedure
+    'sniper.dex_discovery_market_candidates()'::regprocedure
   ) INTO v_definition;
 
-  v_old := E'      AND CASE\n'
-    || E'        WHEN pg_catalog.pg_input_is_valid(\n'
-    || E'          NULLIF(c.source_details -> sk.source_key ->> ''observed_at'', ''''),\n'
-    || E'          ''timestamptz''\n'
-    || E'        )\n'
-    || E'        THEN (c.source_details -> sk.source_key ->> ''observed_at'')::timestamptz\n'
-    || E'             BETWEEN pg_catalog.now() - interval ''180 seconds''\n'
-    || E'                 AND pg_catalog.now() + interval ''5 seconds''\n'
-    || E'        ELSE false\n'
-    || E'      END\n'
-    || E'    )';
-  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
-    RAISE EXCEPTION 'boost_source_freshness_anchor_missing';
+  v_old := 'c.source_details->sk->>''observed_at''';
+  v_new := 'COALESCE(c.source_details->sk->>''last_observed_at'',c.source_details->sk->>''observed_at'')';
+  v_count := (pg_catalog.length(v_definition) - pg_catalog.length(
+    pg_catalog.replace(v_definition, v_old, '')
+  )) / pg_catalog.length(v_old);
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'dex_discovery_observed_at_anchor_count_%', v_count;
   END IF;
-  v_new := E'      AND CASE\n'
-    || E'        WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> sk.source_key ->> ''last_observed_at'', ''''), ''timestamptz'')\n'
-    || E'        THEN (c.source_details -> sk.source_key ->> ''last_observed_at'')::timestamptz\n'
-    || E'             BETWEEN pg_catalog.now() - interval ''180 seconds'' AND pg_catalog.now() + interval ''5 seconds''\n'
-    || E'        WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> sk.source_key ->> ''observed_at'', ''''), ''timestamptz'')\n'
-    || E'        THEN (c.source_details -> sk.source_key ->> ''observed_at'')::timestamptz\n'
-    || E'             BETWEEN pg_catalog.now() - interval ''180 seconds'' AND pg_catalog.now() + interval ''5 seconds''\n'
-    || E'        ELSE false\n'
-    || E'      END\n'
-    || E'    )';
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
 
-  v_old := E'          ''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'',\n          ''geckoterminal_new_pools''\n';
-  v_new := E'          ''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads''\n';
+  v_old := 'BETWEEN pg_catalog.now()-interval ''45 seconds'' AND pg_catalog.now()+interval ''5 seconds''';
+  v_count := (pg_catalog.length(v_definition) - pg_catalog.length(
+    pg_catalog.replace(v_definition, v_old, '')
+  )) / pg_catalog.length(v_old);
+  IF v_count <> 3 THEN
+    RAISE EXCEPTION 'dex_discovery_freshness_anchor_count_%', v_count;
+  END IF;
+  v_definition := pg_catalog.replace(
+    v_definition, v_old,
+    'BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds'''
+  );
+
+  v_old := 'c.change_m5_pct BETWEEN 0.1 AND 20';
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'dex_discovery_m5_anchor_missing';
+  END IF;
+  v_definition := pg_catalog.replace(v_definition, v_old, 'c.change_m5_pct BETWEEN 0.1 AND 100');
+
+  v_old := 'LIMIT 12;';
+  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
+    RAISE EXCEPTION 'dex_discovery_limit_anchor_missing';
+  END IF;
+  v_definition := pg_catalog.replace(v_definition, v_old, 'LIMIT 50;');
+
+  EXECUTE v_definition;
+END;
+$dex_discovery_market_candidates$;
+
+-- DEX Selection owns DexScreener Active and GeckoTerminal discovery candidates.
+-- Telegram-only Boost/Listing must not capture them ahead of DEX flow guards.
+-- Explicit Boost/Ads sources continue to retain their existing priority.
+DO $boost_listing_dex_ownership$
+DECLARE
+  v_definition text;
+  v_old text;
+  v_new text;
+BEGIN
+  SELECT pg_catalog.pg_get_functiondef(
+    'sniper.mux_boost_candidates(bigint[])'::regprocedure
+  ) INTO v_definition;
+
+  v_old := E'          ''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'',
+          ''geckoterminal_new_pools''';
   IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
     RAISE EXCEPTION 'boost_gecko_source_overlap_anchor_missing';
   END IF;
+  v_new := E'          ''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads''';
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
 
-  v_old := E'    AND c.last_seen_at BETWEEN pg_catalog.now() - interval ''180 seconds''\n                           AND pg_catalog.now() + interval ''5 seconds''\n    AND EXISTS (';
+  v_old := E'    AND c.last_seen_at BETWEEN pg_catalog.now() - interval ''180 seconds''
+                           AND pg_catalog.now() + interval ''5 seconds''
+    AND EXISTS (';
   IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
     RAISE EXCEPTION 'boost_dex_selection_route_anchor_missing';
   END IF;
-  v_new := E'    AND c.last_seen_at BETWEEN pg_catalog.now() - interval ''180 seconds''\n                           AND pg_catalog.now() + interval ''5 seconds''\n'
-    || E'    AND NOT (\n'
-    || E'      EXISTS (\n'
-    || E'        SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS dsk(source_key)\n'
-    || E'        JOIN public.sniper_smart_money_source_settings cfg ON cfg.singleton IS TRUE\n'
-    || E'        WHERE dsk.source_key IN (''dexscreener_active'',''geckoterminal_new_pools'')\n'
-    || E'          AND cfg.discovery_sources #>> ''{dex_selection,enabled}'' = ''true''\n'
-    || E'          AND cfg.discovery_sources #>> ARRAY[''dex_selection'',''sources'',dsk.source_key] = ''true''\n'
-    || E'          AND CASE\n'
-    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> dsk.source_key ->> ''last_observed_at'',''''), ''timestamptz'')\n'
-    || E'            THEN (c.source_details -> dsk.source_key ->> ''last_observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> dsk.source_key ->> ''observed_at'',''''), ''timestamptz'')\n'
-    || E'            THEN (c.source_details -> dsk.source_key ->> ''observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'            ELSE false END\n'
-    || E'      )\n'
-    || E'      AND NOT EXISTS (\n'
-    || E'        SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS bsk(source_key)\n'
-    || E'        WHERE bsk.source_key = ANY (ARRAY[''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'']::text[])\n'
-    || E'          AND CASE\n'
-    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> bsk.source_key ->> ''last_observed_at'',''''), ''timestamptz'')\n'
-    || E'            THEN (c.source_details -> bsk.source_key ->> ''last_observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> bsk.source_key ->> ''observed_at'',''''), ''timestamptz'')\n'
-    || E'            THEN (c.source_details -> bsk.source_key ->> ''observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''\n'
-    || E'            ELSE false END\n'
-    || E'      )\n'
-    || E'    )\n'
+  v_new := E'    AND c.last_seen_at BETWEEN pg_catalog.now() - interval ''180 seconds''
+                           AND pg_catalog.now() + interval ''5 seconds''
+'
+    || E'    AND NOT (
+'
+    || E'      EXISTS (
+'
+    || E'        SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS dsk(source_key)
+'
+    || E'        JOIN public.sniper_smart_money_source_settings cfg ON cfg.singleton IS TRUE
+'
+    || E'        WHERE dsk.source_key IN (''dexscreener_active'',''geckoterminal_new_pools'')
+'
+    || E'          AND cfg.discovery_sources #>> ''{dex_selection,enabled}'' = ''true''
+'
+    || E'          AND cfg.discovery_sources #>> ARRAY[''dex_selection'',''sources'',dsk.source_key] = ''true''
+'
+    || E'          AND CASE
+'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> dsk.source_key ->> ''last_observed_at'',''''), ''timestamptz'')
+'
+    || E'            THEN (c.source_details -> dsk.source_key ->> ''last_observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''
+'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> dsk.source_key ->> ''observed_at'',''''), ''timestamptz'')
+'
+    || E'            THEN (c.source_details -> dsk.source_key ->> ''observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''
+'
+    || E'            ELSE false END
+'
+    || E'      )
+'
+    || E'      AND NOT EXISTS (
+'
+    || E'        SELECT 1 FROM pg_catalog.unnest(c.source_keys) AS bsk(source_key)
+'
+    || E'        WHERE bsk.source_key = ANY (ARRAY[''dex_latest_boost'',''dex_top_boost'',''dex_latest_ads'']::text[])
+'
+    || E'          AND CASE
+'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> bsk.source_key ->> ''last_observed_at'',''''), ''timestamptz'')
+'
+    || E'            THEN (c.source_details -> bsk.source_key ->> ''last_observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''
+'
+    || E'            WHEN pg_catalog.pg_input_is_valid(NULLIF(c.source_details -> bsk.source_key ->> ''observed_at'',''''), ''timestamptz'')
+'
+    || E'            THEN (c.source_details -> bsk.source_key ->> ''observed_at'')::timestamptz BETWEEN pg_catalog.now()-interval ''180 seconds'' AND pg_catalog.now()+interval ''5 seconds''
+'
+    || E'            ELSE false END
+'
+    || E'      )
+'
+    || E'    )
+'
     || E'    AND EXISTS (';
+  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+
+  -- Use the provider's latest observation to keep unchanged profile rows fresh.
+  v_old := 'c.source_details -> sk.source_key ->> ''observed_at''';
+  v_new := 'COALESCE(c.source_details -> sk.source_key ->> ''last_observed_at'', c.source_details -> sk.source_key ->> ''observed_at'')';
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
 
   EXECUTE v_definition;
 END;
-$dex_selection_route_ownership$;
+$boost_listing_dex_ownership$;
 
--- Discovery provenance can be newer than the matching on-chain BUY trade.
--- Retain provider observations from the current candidate snapshot and use the
--- last-observed timestamp for freshness; this does not change order eligibility.
+-- The candidate mux may match an on-chain trade before a provider re-observation.
+-- Keep last-seen discovery provenance for Jupiter and Boost/Listing lanes.
 DO $dex_source_attribution_window$
 DECLARE
   v_definition text;
@@ -183,45 +181,29 @@ BEGIN
     RAISE EXCEPTION 'dex_source_attribution_window_anchor_count_%', v_count;
   END IF;
   v_definition := pg_catalog.replace(v_definition, v_old, v_new);
+
   EXECUTE v_definition;
 END;
 $dex_source_attribution_window$;
 
--- Pre-Launch: preserve the 15-second event freshness and every existing
--- market-quality gate, but rank the ready batch by measured flow quality.
--- The worker preflights at most four candidates concurrently and submits
--- orders sequentially through the existing canonical lifecycle.
-DO $pre_launch_quality_rank$
+-- Pre-Launch ready-target ranking and its 15-second freshness gate are already
+-- deployed. Assert those protections remain in place; do not rewrite the worker
+-- or increase its existing bounded completion-driven concurrency.
+DO $pre_launch_quality_is_already_ranked$
 DECLARE
   v_definition text;
-  v_old text;
-  v_new text;
 BEGIN
   SELECT pg_catalog.pg_get_functiondef(
     'public.sniper_pre_launch_ready_targets(integer)'::regprocedure
   ) INTO v_definition;
-
-  v_old := E'SELECT e.*\n    FROM fresh e\n    CROSS JOIN LATERAL sniper.live_entry_flow_quality(e.mint,e.creator,statement_timestamp()) s';
-  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
-    RAISE EXCEPTION 'pre_launch_market_ready_metrics_anchor_missing';
+  IF pg_catalog.strpos(v_definition, 'independent_buyers_5s DESC') = 0
+     OR pg_catalog.strpos(v_definition, 'independent_buy_sol_3s DESC') = 0
+     OR pg_catalog.strpos(v_definition, 'top_wallet_share ASC') = 0
+     OR pg_catalog.strpos(v_definition, 'interval ''15 seconds''') = 0 THEN
+    RAISE EXCEPTION 'pre_launch_quality_rank_or_freshness_missing';
   END IF;
-  v_new := E'SELECT e.*, s.independent_buyers_5s, s.independent_buy_sol_3s,\n'
-    || E'           s.independent_buy_sol_5s, s.sell_sol_5s, s.top_wallet_share\n'
-    || E'    FROM fresh e\n'
-    || E'    CROSS JOIN LATERAL sniper.live_entry_flow_quality(e.mint,e.creator,statement_timestamp()) s';
-  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
-
-  v_old := 'row_number() OVER(PARTITION BY u.telegram_id ORDER BY e.received_at DESC,e.id DESC) AS user_rank';
-  v_new := 'row_number() OVER(PARTITION BY u.telegram_id ORDER BY e.independent_buyers_5s DESC, e.independent_buy_sol_3s DESC, e.independent_buy_sol_5s DESC, e.top_wallet_share ASC, e.sell_sol_5s ASC, e.received_at DESC,e.id DESC) AS user_rank';
-  IF pg_catalog.strpos(v_definition, v_old) = 0 THEN
-    RAISE EXCEPTION 'pre_launch_quality_rank_anchor_missing';
-  END IF;
-  v_definition := pg_catalog.replace(v_definition, v_old, v_new);
-
-
-  EXECUTE v_definition;
 END;
-$pre_launch_quality_rank$;
+$pre_launch_quality_is_already_ranked$;
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;
