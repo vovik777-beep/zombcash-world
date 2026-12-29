@@ -86,7 +86,8 @@ class PreLaunchNoBarrierTests(unittest.IsolatedAsyncioTestCase):
             fast_submitted.set()
             return {"status":"confirmed","orderId":"mock"}
         settings = AsyncMock(return_value={"pre_launch_entry":{"enabled":True}})
-        with (patch("sniper_execution.live_execution_enabled",return_value=True),
+        with (patch("sniper_live_engine.PRE_LAUNCH_FRESHNESS_ONLY_MODE",False),
+              patch("sniper_execution.live_execution_enabled",return_value=True),
               patch("sniper_execution.live_buy_enabled",return_value=True),
               patch("sniper_execution.live_execution_ready",return_value=True),
               patch("sniper_live_engine._pre_launch_creator_is_holder",side_effect=holder),
