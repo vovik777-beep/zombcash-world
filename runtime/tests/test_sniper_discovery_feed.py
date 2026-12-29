@@ -521,6 +521,17 @@ class FiveMinuteTrendingDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["pairAddress"], "pool-sol")
 
+    def test_dexscreener_parser_accepts_embedded_javascript_object_literal(self):
+        html = """<script>window.__SERVER_DATA = {
+            route: { data: { dexScreenerData: { pairs: [
+                { chainId: 'solana', baseToken: { address: '""" + MINT + """' }, pairAddress: 'pair-sol', },
+                { chainId: 'ethereum', baseToken: { address: '0x""" + "1" * 40 + """' } },
+            ] } } },
+        };</script>"""
+        rows = _parse_dexscreener_trending_html(html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pairAddress"], "pair-sol")
+
     def test_gecko_trending_uses_five_minute_rank_and_marks_source_attribute(self):
         stats, bucket, calls = {}, {}, []
         async def read_json(session, url, **kwargs):
