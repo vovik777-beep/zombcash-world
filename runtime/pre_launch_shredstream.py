@@ -96,23 +96,34 @@ def _stream_thread(out: queue.Queue, stop: threading.Event, endpoint: str,
         state["preLaunchShredDisconnectedAt"] = int(time.time() * 1000)
 
 
-def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bool:
-    """Technical Pump curve readiness only; deliberately no token-quality scoring."""
+def _pre_launch_curve_readiness_reason(curve_state: Any, expected_curve: str = "") -> str | None:
+    """Return a diagnostic reason while preserving the canonical fail-closed curve checks."""
     if not isinstance(curve_state, dict):
-        return False
+        return "curve_account_unavailable"
     address = str(curve_state.get("address") or "")
-    if not address or (expected_curve and address != expected_curve):
-        return False
+    if not address:
+        return "curve_address_missing"
+    if expected_curve and address != expected_curve:
+        return "curve_address_mismatch"
     if curve_state.get("complete") is not False:
-        return False
+        return "curve_not_open"
     try:
         token_reserves = int(curve_state.get("real_token_reserves") or 0)
         # Match the canonical BUY executor: it requires real SOL quote reserves,
         # not merely virtual reserves used for curve pricing.
         quote_reserves = int(curve_state.get("real_quote_reserves") or 0)
     except (TypeError, ValueError, OverflowError):
-        return False
-    return token_reserves > 0 and quote_reserves > 0
+        return "curve_reserves_invalid"
+    if token_reserves <= 0:
+        return "curve_token_reserves_empty"
+    if quote_reserves <= 0:
+        return "curve_sol_reserves_empty"
+    return None
+
+
+def pump_curve_execution_ready(curve_state: Any, expected_curve: str = "") -> bool:
+    """Technical Pump curve readiness only; deliberately no token-quality scoring."""
+    return _pre_launch_curve_readiness_reason(curve_state, expected_curve) is None
 
 
 async def _pre_launch_batch_statuses(rows, state):
@@ -152,16 +163,19 @@ async def _pre_launch_batch_statuses(rows, state):
     return statuses
 
 async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
-    """Fetch and validate one CREATE concurrently; this helper never writes or buys."""
+    """Fetch and validate one CREATE concurrently; inconclusive paths are reason-coded."""
+    def inconclusive(reason: str, **details) -> dict:
+        return {"kind": "inconclusive", "reason": reason, **details}
+
     if not isinstance(row, dict):
-        return {"kind": "inconclusive"}
+        return inconclusive("create_row_invalid")
     mint = str(row.get("mint") or "")
     signature = str(row.get("creation_signature") or "")
     creation_slot = row.get("creation_slot")
     if not mint or not signature or not isinstance(creation_slot, int):
-        return {"kind": "inconclusive"}
+        return inconclusive("create_identity_invalid")
     if not isinstance(status, dict):
-        return {"kind": "inconclusive"}
+        return inconclusive("signature_status_unavailable")
     if status.get("err") is not None:
         return {
             "kind": "rejected", "mint": mint, "signature": signature,
@@ -170,18 +184,37 @@ async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
             "error": "signature_status_chain_error",
         }
     if status.get("confirmationStatus") not in {"confirmed", "finalized"}:
-        return {"kind": "inconclusive"}
+        return inconclusive(
+            "signature_not_confirmed",
+            confirmation_status=status.get("confirmationStatus"),
+        )
     if status.get("slot") != creation_slot:
-        # Slot mismatch can be a fork/replay or malformed provider event.
-        return {"kind": "inconclusive"}
+        return inconclusive(
+            "signature_slot_mismatch",
+            confirmation_slot=status.get("slot"),
+        )
+    transaction_started = time.monotonic()
     try:
         transaction = await asyncio.wait_for(
             fetch_confirmed_transaction(signature, attempts=2), timeout=2.5,
         )
     except asyncio.TimeoutError:
-        return {"kind": "inconclusive"}
-    if not isinstance(transaction, dict) or transaction.get("slot") != creation_slot:
-        return {"kind": "inconclusive"}
+        return inconclusive(
+            "transaction_lookup_timeout",
+            stage_ms={"transaction": round((time.monotonic()-transaction_started)*1000.0,1)},
+        )
+    transaction_ms = round((time.monotonic()-transaction_started)*1000.0,1)
+    if not isinstance(transaction, dict):
+        return inconclusive(
+            "transaction_unavailable",
+            stage_ms={"transaction": transaction_ms},
+        )
+    if transaction.get("slot") != creation_slot:
+        return inconclusive(
+            "transaction_slot_mismatch",
+            transaction_slot=transaction.get("slot"),
+            stage_ms={"transaction": transaction_ms},
+        )
     meta = transaction.get("meta")
     message = (transaction.get("transaction") or {}).get("message") or {}
     keys = message.get("accountKeys") or []
@@ -202,20 +235,33 @@ async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
             "confirmation_slot": transaction.get("slot"),
             "error": "confirmed_transaction_missing_mint_or_failed",
         }
+    curve_started = time.monotonic()
     try:
         curve_state = await asyncio.wait_for(
             _get_pump_curve_state(mint, force_refresh=True), timeout=2.0,
         )
     except asyncio.TimeoutError:
-        return {"kind": "inconclusive"}
+        return inconclusive(
+            "curve_lookup_timeout",
+            stage_ms={
+                "transaction": transaction_ms,
+                "curve": round((time.monotonic()-curve_started)*1000.0,1),
+            },
+        )
+    curve_ms = round((time.monotonic()-curve_started)*1000.0,1)
     expected_curve = str(row.get("bonding_curve") or "")
-    if not pump_curve_execution_ready(curve_state, expected_curve):
-        return {"kind": "inconclusive"}
+    curve_reason = _pre_launch_curve_readiness_reason(curve_state, expected_curve)
+    if curve_reason:
+        return inconclusive(
+            curve_reason,
+            stage_ms={"transaction": transaction_ms, "curve": curve_ms},
+        )
     return {
         "kind": "curve_ready", "mint": mint, "signature": signature,
         "creation_slot": creation_slot,
         "confirmation_slot": transaction.get("slot"),
         "mayhem_mode": curve_state.get("is_mayhem_mode"),
+        "stage_ms": {"transaction": transaction_ms, "curve": curve_ms},
     }
 
 
@@ -288,16 +334,31 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 await sleep(0.5)
                 continue
 
-            for item in evidence:
+            inconclusive_reasons = {}
+            for row, item in zip(rows, evidence):
+                mint_label = str(row.get("mint") or "")[:48] if isinstance(row, dict) else "unknown"
                 if isinstance(item, BaseException):
                     inconclusive += 1
+                    reason = "evidence_exception_" + type(item).__name__
+                    inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
                     log.warning(
-                        "[Sniper] Pre-Launch confirmation item failed (%s)",
-                        type(item).__name__,
+                        "[Sniper][PreLaunch] confirmation inconclusive mint=%s reason=%s",
+                        mint_label, reason,
                     )
                     continue
-                if not isinstance(item, dict) or item.get("kind") == "inconclusive":
+                if not isinstance(item, dict):
                     inconclusive += 1
+                    reason = "evidence_result_invalid"
+                    inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
+                    continue
+                if item.get("kind") == "inconclusive":
+                    inconclusive += 1
+                    reason = str(item.get("reason") or "inconclusive_unspecified")
+                    inconclusive_reasons[reason] = inconclusive_reasons.get(reason, 0) + 1
+                    log.info(
+                        "[Sniper][PreLaunch] confirmation inconclusive mint=%s reason=%s stage_ms=%s",
+                        mint_label, reason, item.get("stage_ms") or {},
+                    )
                     continue
                 mint = str(item.get("mint") or "")
                 signature = str(item.get("signature") or "")
@@ -359,10 +420,11 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             if rows:
                 log.info(
                     "[Sniper][PreLaunch] confirmation batch rows=%s confirmed=%s rejected=%s inconclusive=%s "
-                    "pending_rpc_ms=%.1f status_ms=%.1f chain_evidence_ms=%.1f total_ms=%.1f",
-                    len(rows), confirmed, rejected, inconclusive, pending_query_ms, status_ms,
-                    evidence_ms, confirm_cycle_ms,
+                    "inconclusive_reasons=%s pending_rpc_ms=%.1f status_ms=%.1f chain_evidence_ms=%.1f total_ms=%.1f",
+                    len(rows), confirmed, rejected, inconclusive, inconclusive_reasons,
+                    pending_query_ms, status_ms, evidence_ms, confirm_cycle_ms,
                 )
+                state["preLaunchConfirmInconclusiveReasonsLastBatch"] = dict(inconclusive_reasons)
             state["preLaunchConfirmConfirmed"] = confirmed
             state["preLaunchConfirmRejected"] = rejected
             state["preLaunchConfirmInconclusive"] = inconclusive
