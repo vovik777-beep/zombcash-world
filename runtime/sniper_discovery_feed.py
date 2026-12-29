@@ -395,7 +395,8 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
     source = "dexscreener_active"
     flow_source = "dexscreener_profiles_flow"
     state = feed_state if isinstance(feed_state, dict) else {}
-    active_enabled = discovery_source_enabled(state, "dex_selection", source)
+    active_enabled = (_source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
+                      and discovery_source_enabled(state, "dex_selection", source))
     flow_enabled = discovery_source_enabled(state, "dex_selection", flow_source)
     if not active_enabled and not flow_enabled:
         stats[source] = "disabled"
@@ -1414,8 +1415,8 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                     for key in ("dex_latest_boost", "dex_top_boost", "dex_latest_ads"):
                         stats[key] = "disabled"
                 if (_source_enabled("SNIPER_SOURCE_DEXSCREENER", True)
-                        and _source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
-                        and (discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active")
+                        and ((_source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
+                              and discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active"))
                              or discovery_source_enabled(feed_state, "dex_selection", "dexscreener_profiles_flow"))
                         and (feed_state.get("firstBuyOnlyEnabled") is not True
                              or feed_state.get("dexLiveCaptureEnabled") is True)):
