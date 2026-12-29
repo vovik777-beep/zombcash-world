@@ -1179,10 +1179,29 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 await sleep(2)
                 continue
             _schedule_live_profitability_refresh(supabase_request)
+            ready_query_started = time.monotonic()
             targets = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_ready_targets",
                 payload={"p_limit": 4},
             )
+            ready_query_ms = round((time.monotonic() - ready_query_started) * 1000.0, 1)
+            if isinstance(targets, list) and targets:
+                now_ms = int(time.time() * 1000)
+                target_ages = []
+                for row in targets[:4]:
+                    attribution = row.get("attribution") if isinstance(row, dict) else None
+                    received_at = attribution.get("pre_launch_received_at_ms") if isinstance(attribution, dict) else None
+                    if isinstance(received_at, (int, float)):
+                        target_ages.append(max(0, now_ms - int(received_at)))
+                state["preLaunchReadyTargetsQueryLastMs"] = ready_query_ms
+                state["preLaunchReadyTargetsQueryCount"] = int(state.get("preLaunchReadyTargetsQueryCount", 0)) + 1
+                state["preLaunchReadyTargetsMaxAgeMs"] = max(target_ages, default=0)
+                log.info(
+                    "[Sniper][PreLaunch] ready_targets fetched=%s rpc_ms=%.1f oldest_event_age_ms=%s",
+                    len(targets[:4]), ready_query_ms, max(target_ages, default=0),
+                )
+            else:
+                state["preLaunchReadyTargetsQueryLastMs"] = ready_query_ms
             if not isinstance(targets, list) or not targets:
                 state["preLaunchEntryWorkerStatus"] = "ready"
                 # Market writes/confirmed CREATE wake this worker, with a quiet
