@@ -578,9 +578,12 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
             log.info("[Discovery] DexScreener 5m trending page returned no parseable Solana pairs")
     except Exception as exc:
         stats[source] = 0
-        if "rate_limited" in str(exc).lower() or "429" in str(exc).lower():
+        status = getattr(exc, "status", None)
+        message = str(exc).lower()
+        if status == 429 or "rate_limited" in message or "429" in message:
             DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
-        log.info("[Discovery] DexScreener 5m trending unavailable (%s)", type(exc).__name__)
+        log.info("[Discovery] DexScreener 5m trending unavailable status=%s error=%s",
+                 status if status is not None else "n/a", type(exc).__name__)
 
 
 async def _load_geckoterminal_trending_5m(session, bucket, stats, feed_state=None):
