@@ -14,7 +14,7 @@ LAUNCH_MAX_AGE_MS = 60_000
 DEX_WINDOW_MS = 45_000
 DEX_MAX_ACTIVE_MINTS = 12
 MAX_TRACKED = 4096
-PRE_LAUNCH_WINDOW_MS = 15_000
+PRE_LAUNCH_WINDOW_MS = 30_000
 PRE_LAUNCH_MAX_MINTS = 16
 PRE_LAUNCH_MAX_BUYS = 64
 
@@ -182,7 +182,7 @@ class SignalCapturePolicy:
                          and time.monotonic() < self.state.get("_preLaunchAdmissionUntil", 0)))
 
     def register_pre_launch(self, launch):
-        """At most 16 CREATE mints, 15s from actual event; never extend on duplicate."""
+        """At most 16 CREATE mints, 30s from actual event; never extend on duplicate."""
         if not self.enabled:
             return True  # legacy capture already covers this, do not expand it
         if not self._pre_launch_on() or not isinstance(launch, dict):
