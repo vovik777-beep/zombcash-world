@@ -863,7 +863,7 @@ async def process_live_entry_candidates(
                     "execution_route": str(route),
                     "source_status": "attributed" if row.get("source_keys") else "candidate_rpc_source_missing",
                     "candidate_feed": str(row.get("_candidate_feed") or ("prefetched_rows" if prefetched_rows is not None else "unknown"))[:64],
-                    "entry_risk_budget": risk_budget,
+                    "entry_risk_budget": _entry_risk_budget(row) or risk_budget,
                     "candidate_snapshot": {
                         "captured_at": final_now.isoformat(),
                         "entry_at": row.get("entry_at"),
@@ -4037,6 +4037,8 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
             pending = {asyncio.create_task(_resolve_first_launch_mint(item)): item
                        for item in ordered_mints}
             state["firstLaunchWorkerEvents"] = int(state.get("firstLaunchWorkerEvents", 0)) + len(events_by_key)
+            state.setdefault("firstLaunchWorkerCandidates", 0)
+            state.setdefault("firstLaunchWorkerNoCandidate", 0)
             try:
                 while pending or matched:
                     if launch_enabled is not None and not launch_enabled.is_set():
