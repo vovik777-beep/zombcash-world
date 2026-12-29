@@ -2743,6 +2743,7 @@ def _supabase_live_prepare_gate_error(path, status, raw):
     """
     if path not in {
         "rpc/sniper_live_order_prepare",
+        "rpc/sniper_live_pre_launch_order_prepare",
         "rpc/sniper_live_zombcash_direct_order_prepare",
         "rpc/sniper_live_boost_listing_order_prepare",
     } or status != 400:
@@ -2773,8 +2774,24 @@ def _supabase_live_prepare_gate_error(path, status, raw):
         "invalid_zombcash_direct_order",
         "zombcash_direct_buy_not_enabled",
         "zombcash_direct_amount_mismatch",
+        "pre_launch_entry_disabled",
+        "pre_launch_create_not_curve_ready",
+        "pre_launch_insufficient_buy_volume_5s",
+        "pre_launch_net_sell_pressure",
+        "pre_launch_concentrated_buy_volume",
+        "pre_launch_curve_low_entry_not_ready",
+        "invalid_pre_launch_order_request",
     }
-    return message if message in allowed_messages else None
+    if message in allowed_messages:
+        return message
+    # These two gates include observed values in the SQL exception message.
+    # Return only a stable allowlisted code; never forward the raw error body.
+    if isinstance(message, str):
+        if message.startswith("pre_launch_insufficient_independent_buyers:"):
+            return "pre_launch_insufficient_independent_buyers"
+        if message.startswith("pre_launch_insufficient_buy_volume_3s:"):
+            return "pre_launch_insufficient_buy_volume_3s"
+    return None
 
 
 async def _supabase_request(method, path, *, payload=None, params=None):
