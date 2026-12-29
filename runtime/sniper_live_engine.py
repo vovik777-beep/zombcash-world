@@ -1132,12 +1132,6 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
     from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
     from supabase_priority import priority_context
 
-    async def _submit_pre_launch_buy(**kwargs):
-        # Reserve the existing BUY priority for order preparation, wallet binding,
-        # balance/secret checks and transitions. SELL priorities remain higher.
-        async with priority_context("buy"):
-            return await submit_live_order(**kwargs)
-
     while True:
         try:
             source_settings = await settings_loader()
@@ -1496,7 +1490,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
                             }
                             try:
-                                result = await _submit_pre_launch_buy(
+                                async with priority_context("buy"):
+                                    result = await submit_live_order(
                                     telegram_id=telegram_id,
                                     client_order_id=client_order_id,
                                     mint=mint,
@@ -1523,7 +1518,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                         "retrying same idempotency key mint=%s error=%s",
                                         mint[:64], handoff_first_error_type,
                                     )
-                                    result = await _submit_pre_launch_buy(
+                                    async with priority_context("buy"):
+                                    result = await submit_live_order(
                                         telegram_id=telegram_id,
                                         client_order_id=client_order_id,
                                         mint=mint,
