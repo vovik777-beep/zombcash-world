@@ -461,7 +461,7 @@ async def _load_gecko_new_pools(session, bucket, stats, feed_state=None):
             _remember(bucket, mint, source, {
                 "pool": str(attrs.get("address") or "")[:128],
                 "name": str(attrs.get("name") or "")[:120],
-                "reserve_usd": _num(attrs.get("reserve_in_usd")),
+                "reserve_usd": _optional_nonnegative(attrs.get("reserve_in_usd")),
             })
         stats[source] = len(rows)
     except Exception as exc:
@@ -642,6 +642,35 @@ def _best_pair(rows, mint):
     return max(matches, key=lambda x: x[0])[1] if matches else None
 
 
+def _fresh_gecko_reserve_for_pair(source_details, pair_address, *, now=None, max_age_seconds=45):
+    """Return Gecko reserve only for the exact selected pool and a recent observation."""
+    if not isinstance(source_details, dict) or not pair_address:
+        return None
+    detail = source_details.get("geckoterminal_new_pools")
+    if not isinstance(detail, dict):
+        return None
+    if str(detail.get("pool") or "").strip() != str(pair_address).strip():
+        return None
+    reserve = _optional_nonnegative(detail.get("reserve_usd"))
+    if reserve is None:
+        return None
+    raw_observed_at = detail.get("last_observed_at") or detail.get("observed_at")
+    if not isinstance(raw_observed_at, str) or not raw_observed_at.strip():
+        return None
+    try:
+        observed_at = datetime.fromisoformat(raw_observed_at.replace("Z", "+00:00"))
+        if observed_at.tzinfo is None:
+            observed_at = observed_at.replace(tzinfo=timezone.utc)
+        observed_at = observed_at.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    now = now or datetime.now(timezone.utc)
+    age_seconds = (now - observed_at).total_seconds()
+    if age_seconds < -5 or age_seconds > max(0, int(max_age_seconds)):
+        return None
+    return reserve, observed_at.isoformat()
+
+
 def _best_sol_pair(rows, mint):
     matches = []
     for pair in rows if isinstance(rows, list) else []:
@@ -719,17 +748,23 @@ async def _enrich_candidates(session, bucket, *, max_mints=MAX_MINTS, prewarm_lp
             changes = pair.get("priceChange") or {}
             source_row = bucket[mint]
             details = source_row["details"]
+            pair_address = str(pair.get("pairAddress") or "")[:128]
             liquidity = _optional_nonnegative((pair.get("liquidity") or {}).get("usd"))
+            liquidity_observed_at = datetime.now(timezone.utc).isoformat() if liquidity is not None else None
+            if liquidity is None:
+                gecko_liquidity = _fresh_gecko_reserve_for_pair(details, pair_address)
+                if gecko_liquidity is not None:
+                    liquidity, liquidity_observed_at = gecko_liquidity
             enriched.append({
                 "mint": mint,
                 "token_name": str(base.get("name") or "")[:96],
                 "token_symbol": str(base.get("symbol") or "")[:24],
-                "pair_address": str(pair.get("pairAddress") or "")[:128],
+                "pair_address": pair_address,
                 "dex_id": str(pair.get("dexId") or "")[:48],
                 "quote_mint": str(quote.get("address") or "")[:64],
                 "price_usd": _num(pair.get("priceUsd"), None),
                 "liquidity_usd": liquidity,
-                "liquidity_observed_at": datetime.now(timezone.utc).isoformat() if liquidity is not None else None,
+                "liquidity_observed_at": liquidity_observed_at,
                 "volume_m5_usd": _optional_nonnegative(volume.get("m5")),
                 "volume_h1_usd": _optional_nonnegative(volume.get("h1")),
                 "buys_m5": _optional_count(m5.get("buys")),
