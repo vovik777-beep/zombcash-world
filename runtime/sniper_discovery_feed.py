@@ -405,7 +405,7 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
         stats[source + "_recent_updates"] = "disabled"
         stats[flow_source] = "disabled"
         return
-    if time.monotonic() < DEX_TRENDING_BACKOFF_UNTIL:
+    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
         stats[source] = "backoff"
         stats[source + "_recent_updates"] = "backoff"
         return
