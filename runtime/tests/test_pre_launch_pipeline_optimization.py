@@ -242,7 +242,8 @@ class FastHandoffRegressionTests(unittest.TestCase):
         start=source.index("async def pre_launch_entry_worker")
         end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
         worker=source[start:end]
-        self.assertIn("asyncio.gather(\n                        mayhem_task, holder_task, return_exceptions=True",worker)
+        self.assertIn("mayhem_result, holder_result = await asyncio.gather(",worker)
+        self.assertIn("mayhem_task, holder_task, return_exceptions=True",worker)
         self.assertIn("preLaunchMayhemUnverified",worker)
         self.assertIn("preLaunchCreatorHolderUnverified",worker)
         self.assertIn("creator_is_holder = holder_result",worker)
