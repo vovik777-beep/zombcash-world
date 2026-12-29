@@ -2808,7 +2808,7 @@ async def _supabase_request(method, path, *, payload=None, params=None):
     }
     request_priority = current_priority_name()
     try:
-        queue_wait_ms = await asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(request_priority), timeout=3.0)
+        queue_wait_ms = await asyncio.wait_for(_SUPABASE_REQUEST_GATE.acquire(), timeout=3.0)
     except asyncio.TimeoutError as exc:
         # Local contention is not itself a database outage; keep queue bounds.
         raise RuntimeError("Supabase request queue saturated") from exc
