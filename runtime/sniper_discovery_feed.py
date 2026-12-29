@@ -541,9 +541,16 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
         return
     url = "https://dexscreener.com/solana?rankBy=trendingScoreM5&order=desc"
     try:
-        async with session.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ZombieCashDiscovery/1.0)", "Accept": "text/html,application/xhtml+xml"}) as response:
+        async with session.get(url, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://dexscreener.com/solana",
+        }) as response:
             if response.status == 429:
                 raise RuntimeError("provider_rate_limited")
+            if response.status == 403:
+                raise RuntimeError("provider_access_denied")
             response.raise_for_status()
             html = await response.text()
         rows = _parse_dexscreener_trending_html(html)
@@ -580,7 +587,9 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
         stats[source] = 0
         status = getattr(exc, "status", None)
         message = str(exc).lower()
-        if status == 429 or "rate_limited" in message or "429" in message:
+        if status == 403 or "access_denied" in message:
+            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + max(300.0, DEX_SOURCE_BACKOFF_SECONDS)
+        elif status == 429 or "rate_limited" in message or "429" in message:
             DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
         log.info("[Discovery] DexScreener 5m trending unavailable status=%s error=%s",
                  status if status is not None else "n/a", type(exc).__name__)
