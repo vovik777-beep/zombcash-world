@@ -978,9 +978,15 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             trade_request["pool"] = "raydium"
             raw, status, content_type = candidate_raw, candidate_status, candidate_content_type
         else:
+            candidate_detail = candidate_raw.decode("utf-8", "replace")
+            candidate_detail = candidate_detail.replace(str(trade_request.get("publicKey") or ""), "[wallet]")
+            candidate_detail = candidate_detail.replace(str(trade_request.get("mint") or ""), "[mint]")
+            candidate_detail = re.sub(r"https?://\\S+", "[url]", candidate_detail)
+            candidate_detail = " ".join(candidate_detail.split())[:240] or "empty_error_body"
             log.warning(
-                "PumpPortal documented Raydium fallback rejected side=%s http=%s content_type=%s",
-                trade_request.get("action"), candidate_status, candidate_content_type,
+                "PumpPortal documented Raydium fallback rejected side=%s mint=%s http=%s content_type=%s provider_error=%s",
+                trade_request.get("action"), str(trade_request.get("mint") or "")[:48],
+                candidate_status, candidate_content_type, candidate_detail,
             )
 
     if status != 200:
@@ -992,7 +998,8 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
         detail = re.sub(r"https?://\\S+", "[url]", detail)
         detail = " ".join(detail.split())[:240] or "empty_error_body"
         log.warning(
-            "PumpPortal Local transaction build failed http=%s content_type=%s provider_error=%s",
+            "PumpPortal Local transaction build failed side=%s mint=%s http=%s content_type=%s provider_error=%s",
+            trade_request.get("action"), str(trade_request.get("mint") or "")[:48],
             status, content_type, detail,
         )
         raise LiveExecutionError("pumpportal_transaction_build_failed")
