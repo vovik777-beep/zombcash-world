@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import asyncio
 import math
 import re
 import time
@@ -16,6 +17,40 @@ MAX_TRACKED = 4096
 PRE_LAUNCH_WINDOW_MS = 15_000
 PRE_LAUNCH_MAX_MINTS = 16
 PRE_LAUNCH_MAX_BUYS = 64
+
+
+def wake_exit_for_persisted_sells(state, events, *, now_ms=None, monotonic=None):
+    """Coalesced hint after durable SELL ticks for known live positions only.
+
+    Risk and order admission remain in the exit worker. No network/DB calls.
+    """
+    if not isinstance(state, dict):
+        return False
+    wake = state.get("_liveExitWakeEvent")
+    protected = state.get("_shrineProtectedMints", ())
+    if not isinstance(wake, asyncio.Event) or not protected:
+        return False
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    monotonic = time.monotonic() if monotonic is None else monotonic
+    last = state.get("_persistedSellWakeAt")
+    if last is not None and monotonic - last < 1.0:
+        return False
+    for event in events:
+        if (not isinstance(event, dict) or event.get("mint") not in protected
+                or str(event.get("side") or "").lower() != "sell"
+                or not event.get("signature")):
+            continue
+        try:
+            stamp = int(event.get("eventAt") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not now_ms - 5000 <= stamp <= now_ms:
+            continue
+        state["_persistedSellWakeAt"] = monotonic
+        state["livePersistedSellWakeSignals"] = int(state.get("livePersistedSellWakeSignals", 0)) + 1
+        wake.set()
+        return True
+    return False
 
 
 class SignalCapturePolicy:
