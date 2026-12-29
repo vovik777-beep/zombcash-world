@@ -1270,7 +1270,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     )
                     return None
                 if not PRE_LAUNCH_FRESHNESS_ONLY_MODE:
-    # Chain proofs are stable for a short, explicit TTL. A 3-second
+                    # Chain proofs are stable for a short, explicit TTL. A 3-second
                     # scheduling delay must not trigger duplicate RPC checks when these
                     # exact CREATE/creator proofs are still valid. Dynamic DB market gates
                     # below are always re-evaluated before BUY.
@@ -1467,8 +1467,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             action="complete", details={"stage": "pre_submit_freshness"},
                         )
                         return None
-else:
-    attribution["entry_price_gate"] = {"method": "freshness_only_observation"}
+                else:
+                    attribution["entry_price_gate"] = {"method": "freshness_only_observation"}
                 return target, attribution, received_ms, proof_started
 
             async def _bounded_preflight(target):
