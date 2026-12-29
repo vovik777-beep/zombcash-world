@@ -670,9 +670,18 @@ async def reconcile_external_failed_sell_fills(
     transaction_fetcher=fetch_confirmed_transaction, limit=3,
 ) -> dict:
     """Apply a verified external SELL following a failed full-position SELL."""
-    rows = await supabase_request(
-        "POST", "rpc/sniper_live_external_failed_sell_candidates", payload={}
-    )
+    try:
+        rows = await supabase_request(
+            "POST", "rpc/sniper_live_external_failed_sell_candidates", payload={}
+        )
+    except Exception as exc:
+        # Keep the existing reconciler operational while this additive RPC
+        # migration is being rolled out independently.
+        log.info(
+            "[Sniper] External failed-SELL reconciliation unavailable (%s)",
+            type(exc).__name__,
+        )
+        return {"checked": 0, "applied": 0, "pending": 0, "errors": 1}
     if not isinstance(rows, list):
         return {"checked": 0, "applied": 0, "pending": 0, "errors": 1}
     checked = applied = pending = errors = 0
