@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT
+from sniper_discovery_feed import _queue_discovery_subscriptions, _rank_dex_discovery_watch_targets, _bounded_dex_watch_poll_delay, _DISCOVERY_SUBSCRIPTION_UNTIL, _GMGN_SUBSCRIPTION_TIMES, _OTHER_SUBSCRIPTION_TIMES, _remember, _gmgn_fallback_candidate, _enrich_candidates, _discovery_settings_normalize, discovery_source_enabled, _load_dex_sources, _load_dexscreener_active, _load_gecko_new_pools, _load_telegram_rss, _load_gmgn_events, _persist_discovery_batch, _discovery_row_fingerprint, _DISCOVERY_INGEST_RECENT, _rotate_dex_watch_targets, DEX_DISCOVERY_WATCH_SHORTLIST
 
 
 def test_remember_stamps_each_source_observation_independently():
@@ -369,6 +369,17 @@ def test_dexscreener_active_collector_obeys_source_switch():
     assert stats["dexscreener_active"] == "disabled"
 
 
+def test_dex_watch_cursor_rotates_past_previously_serviced_targets():
+    rows = [{"mint": f"mint-{index}"} for index in range(48)]
+    state = {"_dexDiscoveryWatchCursorMint": "mint-3"}
+    rotated = _rotate_dex_watch_targets(rows, state)
+    assert [row["mint"] for row in rotated[:5]] == [
+        "mint-4", "mint-5", "mint-6", "mint-7", "mint-8",
+    ]
+    assert len(rotated) == 48
+    assert DEX_DISCOVERY_WATCH_SHORTLIST == 48
+
+
 class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
     def setUp(self):
         _DISCOVERY_SUBSCRIPTION_UNTIL.clear()
@@ -411,7 +422,7 @@ class BoundedDexDiscoveryAdmissionTests(unittest.TestCase):
         queues = [queue]
         capture = Capture()
         state = {"firstBuyOnlyEnabled": True, "dexLiveCaptureEnabled": True}
-        rows = [{"mint": self._mint(i), "source_key": "dexscreener_active"} for i in range(24)]
+        rows = [{"mint": self._mint(i), "source_key": "dexscreener_active"} for i in range(48)]
         with patch("sniper_discovery_feed.time.monotonic", side_effect=[100, 105, 110, 115, 120]):
             queued = 0
             for _ in range(5):
