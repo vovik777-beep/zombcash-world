@@ -16,8 +16,6 @@ AS $function$
   || CASE
        WHEN r.order_id IS NOT NULL THEN jsonb_build_object(
          'execution_route','jupiter',
-         'take_profit_pct',coalesce(d.take_profit_pct,10),
-         'stop_loss_pct',coalesce(d.stop_loss_pct,50),
          'idle_exit_seconds',CASE
            WHEN p.last_mark_at BETWEEN pg_catalog.now()-interval '20 seconds'
                                     AND pg_catalog.now()+interval '5 seconds'
