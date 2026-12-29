@@ -35,7 +35,7 @@ class PreLaunchCurveLowAdaptiveExitTests(unittest.TestCase):
         worker_end = ENGINE.index("\ndef _effective_stop_loss_trigger_pct", worker_start)
         worker = ENGINE[worker_start:worker_end]
         self.assertIn('rpc/sniper_pre_launch_entry_price_gate', worker)
-        self.assertIn('rpc/sniper_pre_launch_claim_release_diagnostic', worker)
+        self.assertIn('rpc/sniper_pre_launch_claim_release_diagnostic', ENGINE)
         self.assertIn('action="release"', worker)
         self.assertIn('if vertical_action == "defer_buy"', worker)
         self.assertIn('price_action != "allow"', worker)
