@@ -35,7 +35,7 @@ $old$;
    )
 $new$;
 
-  IF pg_catalog.position(v_old IN v_def) = 0 THEN
+  IF pg_catalog.strpos(v_def, v_old) = 0 THEN
     RAISE EXCEPTION 'failed_signed_sell_join_pattern_not_found';
   END IF;
   v_def := pg_catalog.replace(v_def, v_old, v_new);
@@ -62,7 +62,7 @@ $old$;
      )
 $new$;
 
-  IF pg_catalog.position(v_old IN v_def) = 0 THEN
+  IF pg_catalog.strpos(v_def, v_old) = 0 THEN
     RAISE EXCEPTION 'zero_balance_close_order_pointer_pattern_not_found';
   END IF;
   v_def := pg_catalog.replace(v_def, v_old, v_new);
