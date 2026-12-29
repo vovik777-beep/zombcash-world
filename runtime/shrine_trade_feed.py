@@ -1265,9 +1265,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     async def subscribe_dispatcher():
                         nonlocal subscription_sequence
                         while launch_enabled.is_set() and not ws.closed:
-                            # New launch subscriptions must win the free slots: otherwise
-                            # a backlog of old Paper positions can occupy 18/20 slots and
-                            # leave newly-created tokens without first-minute trade signals.
+                            # Protected live positions keep first priority. After that,
+                            # fresh CREATE launches must win over the DEX/Paper queues so
+                            # their first-minute trade tape is not starved by older signals.
                             next_subscription = None
                             if position_mint_queue is not None:
                                 try:
