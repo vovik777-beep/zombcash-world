@@ -185,8 +185,8 @@ SELECT pg_catalog.jsonb_build_object(
   'orders', coalesce((
     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
       'id', q.id, 'mint', q.mint,
-      'tokenSymbol', coalesce(q.token_symbol, ''),
-      'tokenName', coalesce(q.token_name, q.token_symbol),
+      'tokenSymbol', coalesce(l.token_symbol, ''),
+      'tokenName', coalesce(l.token_name, l.token_symbol),
       'side', q.side, 'amount', q.amount, 'amountUnit', q.amount_unit,
       'status', q.status, 'signature', q.signature,
       'entryStrategy', CASE
@@ -200,7 +200,21 @@ SELECT pg_catalog.jsonb_build_object(
     ) ORDER BY q.created_at DESC)
     FROM (
       SELECT o.id, o.mint, o.side, o.amount, o.amount_unit, o.status, o.signature,
-             o.created_at, o.wallet_id, o.telegram_id, o.source_attribution, o.entry_strategy
+             o.created_at, o.wallet_id, o.telegram_id, o.source_attribution,
+             CASE
+               WHEN EXISTS(SELECT 1 FROM sniper.dex_entry_orders dr WHERE dr.order_id=o.id AND dr.telegram_id=o.telegram_id)
+                 OR EXISTS(
+                   SELECT 1
+                   FROM sniper.positions dp
+                   JOIN sniper.dex_entry_orders dr ON dr.order_id=dp.entry_order_id
+                   WHERE dp.telegram_id=o.telegram_id
+                     AND (dp.last_exit_order_id=o.id OR EXISTS(
+                       SELECT 1 FROM sniper.live_order_fills f
+                       WHERE f.order_id=o.id AND f.position_id=dp.id
+                     ))
+                 )
+               THEN 'dex' ELSE NULL
+             END AS entry_strategy
       FROM sniper.live_orders o
       JOIN wallet w ON w.id = o.wallet_id
       WHERE o.telegram_id = p_telegram_id
