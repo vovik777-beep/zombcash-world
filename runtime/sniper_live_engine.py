@@ -1492,16 +1492,16 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             try:
                                 async with priority_context("buy"):
                                     result = await submit_live_order(
-                                    telegram_id=telegram_id,
-                                    client_order_id=client_order_id,
-                                    mint=mint,
-                                    side="buy",
-                                    amount=amount,
-                                    supabase_request=supabase_request,
-                                    pool="pump",
-                                    source_attribution=attribution,
-                                    pre_launch_entry=True,
-                                )
+                                        telegram_id=telegram_id,
+                                        client_order_id=client_order_id,
+                                        mint=mint,
+                                        side="buy",
+                                        amount=amount,
+                                        supabase_request=supabase_request,
+                                        pool="pump",
+                                        source_attribution=attribution,
+                                        pre_launch_entry=True,
+                                    )
                             except asyncio.CancelledError:
                                 raise
                             except Exception as first_handoff_error:
@@ -1519,17 +1519,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                         mint[:64], handoff_first_error_type,
                                     )
                                     async with priority_context("buy"):
-                                    result = await submit_live_order(
-                                        telegram_id=telegram_id,
-                                        client_order_id=client_order_id,
-                                        mint=mint,
-                                        side="buy",
-                                        amount=amount,
-                                        supabase_request=supabase_request,
-                                        pool="pump",
-                                        source_attribution=attribution,
-                                        pre_launch_entry=True,
-                                    )
+                                        result = await submit_live_order(
+                                            telegram_id=telegram_id,
+                                            client_order_id=client_order_id,
+                                            mint=mint,
+                                            side="buy",
+                                            amount=amount,
+                                            supabase_request=supabase_request,
+                                            pool="pump",
+                                            source_attribution=attribution,
+                                            pre_launch_entry=True,
+                                        )
                                 else:
                                     raise
                             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
