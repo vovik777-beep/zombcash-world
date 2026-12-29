@@ -1098,6 +1098,7 @@ async def _bounded_dex_watch_worker(launch_enabled, supabase_request, dex_mint_q
                 from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready
                 if live_buy_enabled() and live_execution_enabled() and live_execution_ready():
                     value = await supabase_request("POST", "rpc/sniper_live_dex_discovery_watch_targets", payload={})
+                    queued = 0
                     if isinstance(value, list):
                         ranked = _rank_dex_discovery_watch_targets(value)
                         queued = _queue_discovery_subscriptions(
