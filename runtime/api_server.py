@@ -4978,6 +4978,16 @@ async def sniper_wallet_balance(request):
     if not rpc_url.startswith("https://"):
         return web.json_response({"error": "Solana balance service is not configured."}, status=503)
     try:
+        import uuid as _uuid
+        requested_burns = request.query.get("burn_requests", "")
+        if len(requested_burns) > 925:
+            return web.json_response({"error": "Too many burn requests"}, status=400)
+        try:
+            burn_request_ids = list(dict.fromkeys(str(_uuid.UUID(value)) for value in requested_burns.split(",") if value))
+        except (ValueError, AttributeError):
+            return web.json_response({"error": "Invalid burn request id"}, status=400)
+        if len(burn_request_ids) > 25:
+            return web.json_response({"error": "Too many burn requests"}, status=400)
         wallet = await _supabase_request(
             "POST", "rpc/sniper_wallet_get",
             payload={"p_telegram_id": int(telegram_id)},
@@ -4990,33 +5000,62 @@ async def sniper_wallet_balance(request):
             "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
             "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
         )
-        timeout = ClientTimeout(total=18, connect=5)
-        async with ClientSession(timeout=timeout) as session:
-            async def rpc_call(method, params, request_id):
-                async with session.post(
-                    rpc_url,
-                    json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
-                    headers={"Content-Type": "application/json"},
-                ) as response:
-                    if response.status != 200:
-                        raise RuntimeError("Solana RPC returned a non-200 response")
-                    payload = await response.json(content_type=None)
-                if not isinstance(payload, dict) or payload.get("error"):
-                    raise RuntimeError("Solana RPC returned an error")
-                return payload.get("result")
+        async def read_chain_state():
+            timeout = ClientTimeout(total=18, connect=5)
+            async with ClientSession(timeout=timeout) as session:
+                async def rpc_call(method, params, request_id):
+                    async with session.post(
+                        rpc_url,
+                        json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                        headers={"Content-Type": "application/json"},
+                    ) as response:
+                        if response.status != 200:
+                            raise RuntimeError("Solana RPC returned a non-200 response")
+                        payload = await response.json(content_type=None)
+                    if not isinstance(payload, dict) or payload.get("error"):
+                        raise RuntimeError("Solana RPC returned an error")
+                    return payload.get("result")
+    
+                balance_result, token_results = await asyncio.gather(
+                    rpc_call("getBalance", [public_key, {"commitment": "confirmed"}], 1),
+                    asyncio.gather(*[
+                        rpc_call(
+                            "getTokenAccountsByOwner",
+                            [public_key, {"programId": program_id},
+                             {"encoding": "jsonParsed", "commitment": "confirmed"}],
+                            index + 2,
+                        )
+                        for index, program_id in enumerate(token_programs)
+                    ]),
+                )
+    
+            return balance_result, token_results
 
-            balance_result, token_results = await asyncio.gather(
-                rpc_call("getBalance", [public_key, {"commitment": "confirmed"}], 1),
-                asyncio.gather(*[
-                    rpc_call(
-                        "getTokenAccountsByOwner",
-                        [public_key, {"programId": program_id},
-                         {"encoding": "jsonParsed", "commitment": "confirmed"}],
-                        index + 2,
-                    )
-                    for index, program_id in enumerate(token_programs)
-                ]),
-            )
+        async def read_burn_state():
+            burn_rows = []
+            burn_available = False
+            burn_unavailable_reason = None
+            try:
+                from sniper_wallet_burn import reconcile_burn_status
+                burn_rows = await asyncio.wait_for(reconcile_burn_status(int(telegram_id), _supabase_request),timeout=18)
+                burn_available = isinstance(burn_rows, list)
+                if not burn_available:
+                    burn_unavailable_reason = "burn_status_response_invalid"
+            except Exception as burn_exc:
+                burn_unavailable_reason = getattr(
+                    burn_exc, "code", "burn_status_reconciliation_unavailable"
+                )
+                log.warning("Parked burn reconciliation unavailable (%s)", type(burn_exc).__name__)
+            return burn_rows, burn_available, burn_unavailable_reason
+
+        chain_state, burn_state = await asyncio.gather(read_chain_state(), read_burn_state(), return_exceptions=True)
+        if isinstance(chain_state, BaseException):
+            raise chain_state
+        balance_result, token_results = chain_state
+        if isinstance(burn_state, BaseException):
+            burn_rows, burn_available, burn_unavailable_reason = [], False, "burn_status_reconciliation_unavailable"
+        else:
+            burn_rows, burn_available, burn_unavailable_reason = burn_state
 
         lamports = balance_result.get("value") if isinstance(balance_result, dict) else None
         if isinstance(lamports, bool) or not isinstance(lamports, int) or lamports < 0:
@@ -5025,29 +5064,38 @@ async def sniper_wallet_balance(request):
         # Aggregate raw integer units per mint to avoid floating-point rounding
         # and preserve balances spread across multiple token accounts.
         totals = {}
-        for token_result in token_results:
+        seen_accounts = set()
+        for program_id, token_result in zip(token_programs, token_results):
             if not isinstance(token_result,dict) or not isinstance(token_result.get("value"),list):
                 raise RuntimeError("invalid_token_accounts_response")
             values = token_result["value"]
             for account in values if isinstance(values, list) else []:
-                info = (((account or {}).get("account") or {}).get("data") or {}).get("parsed", {}).get("info", {})
-                mint = str(info.get("mint") or "")
-                token_amount = info.get("tokenAmount") if isinstance(info, dict) else None
-                if not mint or not isinstance(token_amount, dict):
-                    continue
+                if not isinstance(account, dict) or not isinstance(account.get("account"), dict):
+                    raise RuntimeError("invalid_token_account_row")
+                address = account.get("pubkey")
+                account_data = account["account"]
+                info = ((account_data.get("data") or {}).get("parsed") or {}).get("info")
+                if (not isinstance(address, str) or not address or address in seen_accounts
+                        or account_data.get("owner") != program_id or not isinstance(info, dict)
+                        or info.get("owner") != public_key):
+                    raise RuntimeError("invalid_or_duplicate_token_account")
+                seen_accounts.add(address)
+                mint = info.get("mint")
+                token_amount = info.get("tokenAmount")
+                if not isinstance(mint, str) or not mint or not isinstance(token_amount, dict):
+                    raise RuntimeError("invalid_token_account_data")
                 raw_amount = token_amount.get("amount")
                 decimals = token_amount.get("decimals")
-                if not isinstance(raw_amount, str) or not raw_amount.isdigit():
-                    continue
+                if not isinstance(raw_amount, str) or not raw_amount.isascii() or not raw_amount.isdigit():
+                    raise RuntimeError("invalid_token_account_amount")
                 if isinstance(decimals, bool) or not isinstance(decimals, int) or not 0 <= decimals <= 18:
-                    continue
+                    raise RuntimeError("invalid_token_account_decimals")
                 amount_int = int(raw_amount)
                 if amount_int <= 0:
                     continue
                 item = totals.setdefault(mint, {"raw": 0, "decimals": decimals, "accounts": 0})
                 if item["decimals"] != decimals:
-                    log.warning("Token mint returned inconsistent decimals for wallet asset")
-                    continue
+                    raise RuntimeError("token_mint_inconsistent_decimals")
                 item["raw"] += amount_int
                 item["accounts"] += 1
 
@@ -5081,26 +5129,29 @@ async def sniper_wallet_balance(request):
             "accounts": usdc_token["accounts"] if usdc_token else 0,
             "commitment": "confirmed",
         }
-        burn_rows = []
-        burn_available = False
-        burn_unavailable_reason = None
-        try:
-            from sniper_wallet_burn import reconcile_burn_status
-            burn_rows = await asyncio.wait_for(reconcile_burn_status(int(telegram_id), _supabase_request),timeout=18)
-            burn_available = isinstance(burn_rows, list)
-            if not burn_available:
-                burn_unavailable_reason = "burn_status_response_invalid"
-        except Exception as burn_exc:
-            burn_unavailable_reason = getattr(
-                burn_exc, "code", "burn_status_reconciliation_unavailable"
-            )
-            log.warning("Parked burn reconciliation unavailable (%s)", type(burn_exc).__name__)
         parked_positions = await _supabase_request(
             "POST", "rpc/sniper_live_parked_positions",
             payload={"p_telegram_id": int(telegram_id)},
         )
         if not isinstance(parked_positions, list):
-            parked_positions = []
+            raise RuntimeError("parked_position_state_unavailable")
+        # Only the active wallet may be joined to the confirmed token snapshot.
+        if not wallet.get("walletId"):
+            raise RuntimeError("active_wallet_id_unavailable")
+        parked_positions = [row for row in parked_positions if isinstance(row, dict)
+                            and str(row.get("wallet_id")) == str(wallet["walletId"])]
+        burn_receipts = []
+        if burn_request_ids:
+            try:
+                result = await asyncio.wait_for(_supabase_request(
+                    "POST", "rpc/sniper_wallet_burn_receipts",
+                    payload={"p_telegram_id": int(telegram_id),
+                             "p_request_ids": burn_request_ids}), timeout=4)
+                if isinstance(result, list):
+                    burn_receipts = result
+            except Exception as exc:
+                # Missing receipt data never unlocks a pending operation.
+                log.warning("Parked burn receipt lookup unavailable (%s)", type(exc).__name__)
         active_burns = {
             str(item.get("position_id") or ""): item
             for item in burn_rows if isinstance(item, dict)
@@ -5126,6 +5177,7 @@ async def sniper_wallet_balance(request):
             "parkedActionsRecovery": True,
             "activeParkedSellRequests": [request_id for owner,request_id in _ACTIVE_PARKED_SELL_REQUESTS if owner==int(telegram_id)],
             "burnAvailable": burn_available,
+            "burnReceipts": burn_receipts,
             "burnUnavailableReason": burn_unavailable_reason,
             "commitment": "confirmed",
         }, headers={"Cache-Control": "no-store"})
@@ -5364,6 +5416,8 @@ async def sniper_wallet_parked_burn(request):
             "burn_and_close_simulation_failed",
             "parked_position_has_no_confirmed_burnable_balance",
             "parked_position_quantity_exceeds_token_precision",
+            "multiple_live_positions_for_mint",
+            "parked_burn_mint_mismatch",
             "token_account_not_initialized_or_frozen",
             "insufficient_sol_for_burn_fee_and_reserve",
             "pending_live_order_reconciliation_required",
