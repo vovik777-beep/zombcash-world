@@ -24,7 +24,7 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
-from pre_launch_entry import (build_live_candidate_attribution, pre_launch_claim_retry_once,\n                                pre_launch_verified_proofs_get, pre_launch_verified_proofs_put)
+from pre_launch_entry import (\n    build_live_candidate_attribution, pre_launch_claim_retry_once,\n    pre_launch_verified_proofs_get, pre_launch_verified_proofs_put,\n)
 from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
