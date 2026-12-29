@@ -444,7 +444,7 @@ _MAYHEM_REFUSAL_LIMIT = 4096
 
 # A reused terminal order is not a new purchase. Cache its exact cycle,
 # without changing the existing deterministic client-order UUID.
-_TERMINAL_ENTRY_CYCLES: dict[tuple[int, str, str], float] = {}
+_TERMINAL_ENTRY_CYCLES: dict[tuple[int, str, str, str], float] = {}
 _TERMINAL_ENTRY_CYCLE_TTL = 1800.0
 
 
@@ -454,7 +454,10 @@ def _entry_cycle_key(row):
     except (TypeError, ValueError):
         return None
     mint, launch_at = str(row.get("mint") or ""), str(row.get("launch_at") or "")
-    return (user, mint, launch_at) if user > 0 and mint and launch_at else None
+    lane = str(row.get("execution_route") or "pump")
+    if row.get("_candidate_feed") == "sniper_first_launch_event_candidates":
+        lane = "first_launch"
+    return (user, mint, launch_at, lane) if user > 0 and mint and launch_at else None
 
 
 def _entry_cycle_cached(row):
@@ -774,7 +777,8 @@ async def process_live_entry_candidates(
                     **(
                         {"strategy": "first_launch"}
                         if str(row.get("_candidate_feed") or "") == "sniper_first_launch_event_candidates"
-                        else {}
+                        else {"strategy": "dex" if route == "jupiter" else
+                              "boost_listing" if route == "boost_listing" else "pump"}
                     ),
                     "source_keys": row.get("source_keys") if isinstance(row.get("source_keys"), list) else [],
                     "source_details": row.get("source_details") if isinstance(row.get("source_details"), dict) else {},
