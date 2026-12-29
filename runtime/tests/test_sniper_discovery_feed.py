@@ -371,9 +371,9 @@ def test_dexscreener_profiles_flow_can_run_without_legacy_active_lane():
     bucket, stats = {}, {}
     with patch("sniper_discovery_feed._json", read_profiles):
         asyncio.run(_load_dexscreener_active(None, bucket, stats, {"discoverySourceSettings": settings}))
-    self.assertNotIn("dexscreener_active", bucket[mint]["sources"])
-    self.assertIn("dexscreener_profiles_flow", bucket[mint]["sources"])
-    self.assertEqual(bucket[mint]["details"]["dexscreener_profiles_flow"]["discovery_lane"], "flow_only")
+    assert "dexscreener_active" not in bucket[mint]["sources"]
+    assert "dexscreener_profiles_flow" in bucket[mint]["sources"]
+    assert bucket[mint]["details"]["dexscreener_profiles_flow"]["discovery_lane"] == "flow_only"
 
 
 def test_dexscreener_active_collector_obeys_source_switch():
