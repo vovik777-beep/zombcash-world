@@ -1415,7 +1415,8 @@ async def _general_discovery_worker(launch_enabled, supabase_request, dex_mint_q
                         stats[key] = "disabled"
                 if (_source_enabled("SNIPER_SOURCE_DEXSCREENER", True)
                         and _source_enabled("SNIPER_SOURCE_DEXSCREENER_ACTIVE", True)
-                        and discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active")
+                        and (discovery_source_enabled(feed_state, "dex_selection", "dexscreener_active")
+                             or discovery_source_enabled(feed_state, "dex_selection", "dexscreener_profiles_flow"))
                         and (feed_state.get("firstBuyOnlyEnabled") is not True
                              or feed_state.get("dexLiveCaptureEnabled") is True)):
                     source_tasks.append(_load_dexscreener_active(session, bucket, stats, feed_state))
