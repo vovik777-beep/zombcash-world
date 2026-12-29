@@ -42,6 +42,8 @@ _GMGN_SUBSCRIPTION_TIMES = deque()
 _OTHER_SUBSCRIPTION_TIMES = deque()
 DEX_SOURCE_BACKOFF_UNTIL = 0.0
 DEX_SOURCE_BACKOFF_SECONDS = 180
+DEX_TRENDING_BACKOFF_UNTIL = 0.0
+DEX_TRENDING_BACKOFF_SECONDS = 300
 
 # GMGN fast and general Discovery collectors share one candidate table.
 # Serialize their writes and coalesce identical observations arriving together.
@@ -403,7 +405,7 @@ async def _load_dexscreener_active(session, bucket, stats, feed_state=None):
         stats[source + "_recent_updates"] = "disabled"
         stats[flow_source] = "disabled"
         return
-    if time.monotonic() < DEX_SOURCE_BACKOFF_UNTIL:
+    if time.monotonic() < DEX_TRENDING_BACKOFF_UNTIL:
         stats[source] = "backoff"
         stats[source + "_recent_updates"] = "backoff"
         return
@@ -549,7 +551,7 @@ def _extract_dexscreener_trending_pair_ids(html, *, limit=30):
 
 
 async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None):
-    global DEX_SOURCE_BACKOFF_UNTIL
+    global DEX_TRENDING_BACKOFF_UNTIL
     source = "dexscreener_trending_5m"
     if not discovery_source_enabled(feed_state or {}, "dex_selection", source):
         stats[source] = "disabled"
@@ -606,9 +608,9 @@ async def _load_dexscreener_trending_5m(session, bucket, stats, feed_state=None)
         status = getattr(exc, "status", None)
         message = str(exc).lower()
         if status == 403 or "access_denied" in message:
-            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + max(300.0, DEX_SOURCE_BACKOFF_SECONDS)
+            DEX_TRENDING_BACKOFF_UNTIL = time.monotonic() + DEX_TRENDING_BACKOFF_SECONDS
         elif status == 429 or "rate_limited" in message or "429" in message:
-            DEX_SOURCE_BACKOFF_UNTIL = time.monotonic() + DEX_SOURCE_BACKOFF_SECONDS
+            DEX_TRENDING_BACKOFF_UNTIL = time.monotonic() + DEX_TRENDING_BACKOFF_SECONDS
         log.info("[Discovery] DexScreener 5m trending unavailable status=%s error=%s",
                  status if status is not None else "n/a", type(exc).__name__)
 
