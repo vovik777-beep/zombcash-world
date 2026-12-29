@@ -46,6 +46,6 @@ AS $function$
    coalesce(d.buys_m5,0) DESC,
    d.observed_at DESC,d.mint
  LIMIT 48;
-$function$
+$function$;
 
 COMMIT;
