@@ -358,6 +358,20 @@ def test_dexscreener_active_collector_adds_latest_and_recent_solana_profiles():
     assert stats["dexscreener_active_recent_updates"] == 0
 
 
+def test_dexscreener_trending_backoff_does_not_block_profile_flow():
+    async def read_profiles(session, url, **kwargs):
+        return [{"chainId": "solana", "tokenAddress": MINT, "url": "https://dexscreener.com/solana/token"}]
+    bucket, stats = {}, {}
+    state = {"_dexscreenerRecentUpdatesNextAt": 200}
+    with patch("sniper_discovery_feed.DEX_TRENDING_BACKOFF_UNTIL", 400), \
+         patch("sniper_discovery_feed.DEX_SOURCE_BACKOFF_UNTIL", 0), \
+         patch("sniper_discovery_feed.time.monotonic", return_value=100), \
+         patch("sniper_discovery_feed._json", read_profiles):
+        asyncio.run(_load_dexscreener_active(None, bucket, stats, state))
+    assert "dexscreener_profiles_flow" in bucket[MINT]["sources"]
+    assert stats["dexscreener_profiles_flow"] == 1
+
+
 def test_dexscreener_profiles_flow_can_run_without_legacy_active_lane():
     mint = MINT
     async def read_profiles(session, url, **kwargs):
