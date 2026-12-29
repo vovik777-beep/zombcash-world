@@ -7,6 +7,7 @@ from pre_launch_entry import (
     PreLaunchCreate,
     build_source_attribution,
     build_live_candidate_attribution,
+    pre_launch_claim_retry_once,
     parse_pre_launch_create,
     pre_launch_enabled,
     technical_execution_ready,
@@ -89,6 +90,31 @@ class PreLaunchEntryTests(unittest.TestCase):
         )
         self.assertEqual(attr["source_keys"], ["pre_launch:pumpdata"])
         self.assertEqual(attr["source_status"], "attributed")
+
+    def test_preflight_retry_budget_allows_one_retry_only_while_fresh(self):
+        now_ms = 1_798_500_000_000
+        state = {}
+        self.assertTrue(pre_launch_claim_retry_once(
+            state, 123, 456, now_ms - 1000, now_ms=now_ms,
+        ))
+        self.assertFalse(pre_launch_claim_retry_once(
+            state, 123, 456, now_ms - 1000, now_ms=now_ms + 100,
+        ))
+        self.assertTrue(pre_launch_claim_retry_once(
+            state, 124, 456, now_ms - 1000, now_ms=now_ms,
+        ))
+
+    def test_preflight_retry_budget_rejects_stale_or_near_expiry_events(self):
+        now_ms = 1_798_500_000_000
+        self.assertFalse(pre_launch_claim_retry_once(
+            {}, 123, 456, now_ms - 12_000, now_ms=now_ms,
+        ))
+        self.assertFalse(pre_launch_claim_retry_once(
+            {}, 123, 456, now_ms + 11_000, now_ms=now_ms,
+        ))
+        self.assertFalse(pre_launch_claim_retry_once(
+            {}, 123, 456, True, now_ms=now_ms,
+        ))
 
     def test_live_candidate_attribution_does_not_invent_unknown_source(self):
         attr = build_live_candidate_attribution(

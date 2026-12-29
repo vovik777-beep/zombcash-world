@@ -9,11 +9,57 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import time
 from typing import Any
 
 
 STRATEGY_KEY = "pre_launch_entry"
 SETTING_KEY = "pre_launch_entry"
+
+
+_PRE_LAUNCH_RETRY_MAX_AGE_MS = 15_000
+_PRE_LAUNCH_RETRY_FUTURE_SKEW_MS = 10_000
+_PRE_LAUNCH_RETRY_MIN_REMAINING_MS = 3_500
+
+
+def pre_launch_claim_retry_once(state: Any, create_id: Any, telegram_id: Any,
+                                received_at_ms: Any, *, now_ms: int | None = None) -> bool:
+    """Allow one bounded retry of a transient preflight failure while CREATE is fresh.
+
+    This is only an in-process retry budget. The durable claim release and the
+    canonical SQL BUY preparation remain authoritative; it never authorizes BUY.
+    """
+    if not isinstance(state, dict):
+        return False
+    if (not isinstance(create_id, int) or isinstance(create_id, bool) or create_id <= 0
+            or not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0
+            or isinstance(received_at_ms, bool)):
+        return False
+    try:
+        event_ms = int(received_at_ms)
+        current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    age_ms = current_ms - event_ms
+    if (age_ms < -_PRE_LAUNCH_RETRY_FUTURE_SKEW_MS
+            or age_ms >= _PRE_LAUNCH_RETRY_MAX_AGE_MS - _PRE_LAUNCH_RETRY_MIN_REMAINING_MS):
+        return False
+
+    attempts = state.setdefault("_preLaunchClaimRetryOnce", {})
+    if not isinstance(attempts, dict):
+        attempts = {}
+        state["_preLaunchClaimRetryOnce"] = attempts
+    for old_key, attempted_at in list(attempts.items()):
+        if (not isinstance(attempted_at, int) or isinstance(attempted_at, bool)
+                or current_ms - attempted_at > 30_000 or current_ms < attempted_at - 10_000):
+            attempts.pop(old_key, None)
+    key = f"{create_id}:{telegram_id}"
+    if key in attempts:
+        return False
+    attempts[key] = current_ms
+    while len(attempts) > 256:
+        attempts.pop(next(iter(attempts)))
+    return True
 
 
 @dataclass(frozen=True)

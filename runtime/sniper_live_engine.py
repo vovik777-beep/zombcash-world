@@ -24,7 +24,7 @@ from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orde
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
 )
-from pre_launch_entry import build_live_candidate_attribution
+from pre_launch_entry import build_live_candidate_attribution, pre_launch_claim_retry_once
 from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, PENDING as LP_PENDING, UNKNOWN as LP_UNKNOWN, is_pumpfun_mint
 
@@ -1094,6 +1094,38 @@ async def _pre_launch_claim_diagnostic(
         return False
 
 
+async def _pre_launch_retry_claim_once(
+    supabase_request, state, target, outcome, reason, *, received_at_ms, details=None,
+):
+    """Release one transient preflight claim for a single fresh, idempotent retry."""
+    try:
+        create_id = int(target.get("create_id")) if isinstance(target, dict) else 0
+        telegram_id = int(target.get("telegram_id")) if isinstance(target, dict) else 0
+    except (TypeError, ValueError):
+        create_id = telegram_id = 0
+    retry_allowed = pre_launch_claim_retry_once(
+        state, create_id, telegram_id, received_at_ms,
+    )
+    diagnostic_details = dict(details) if isinstance(details, dict) else {}
+    if retry_allowed:
+        diagnostic_details["retry_attempt"] = 1
+        state["preLaunchPreflightRetryReleased"] = int(
+            state.get("preLaunchPreflightRetryReleased", 0)
+        ) + 1
+        action = "release"
+        log.info(
+            "[Sniper][PreLaunch] transient preflight failure released for one retry "
+            "create_id=%s reason=%s", create_id, str(reason)[:96],
+        )
+    else:
+        diagnostic_details["retry_attempts_exhausted"] = True
+        action = "record"
+    return await _pre_launch_claim_diagnostic(
+        supabase_request, target, outcome, reason,
+        action=action, details=diagnostic_details,
+    )
+
+
 async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader,
                                  *, sleep=asyncio.sleep, admission=None) -> None:
     """Execute only confirmed, curve-ready CREATEs through the canonical Live lifecycle."""
@@ -1222,16 +1254,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     return None
                 if exclude_mayhem and mayhem_status is None:
                     state["preLaunchMayhemUnverified"] = int(state.get("preLaunchMayhemUnverified", 0)) + 1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "preflight_error", "mayhem_status_unverified",
-                        details={"stage": "mayhem_check"},
+                    await _pre_launch_retry_claim_once(
+                        supabase_request, state, target, "preflight_error", "mayhem_status_unverified",
+                        received_at_ms=received_ms, details={"stage": "mayhem_check"},
                     )
                     log.warning("[Sniper][PreLaunch] Mayhem status unverified; BUY blocked mint=%s", mint[:64])
                     return None
                 if isinstance(holder_result, BaseException):
                     state["preLaunchCreatorHolderUnverified"] = int(state.get("preLaunchCreatorHolderUnverified", 0)) + 1
-                    await _pre_launch_claim_diagnostic(
-                        supabase_request, target, "preflight_error", "creator_holder_lookup_failed",
+                    await _pre_launch_retry_claim_once(
+                        supabase_request, state, target, "preflight_error", "creator_holder_lookup_failed",
+                        received_at_ms=received_ms,
                         details={"stage": "creator_holder_check", "error_type": type(holder_result).__name__},
                     )
                     log.warning("[Sniper][PreLaunch] TOP-20 holder lookup failed; BUY blocked mint=%s reason=%s",
@@ -1376,16 +1409,17 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         return await asyncio.wait_for(_preflight(target), timeout=min(3.0,remaining))
                     except asyncio.TimeoutError:
                         state["preLaunchPreflightTimeouts"] = int(state.get("preLaunchPreflightTimeouts",0))+1
-                        await _pre_launch_claim_diagnostic(
-                            supabase_request, target, "preflight_timeout", "preflight_deadline_exceeded",
+                        await _pre_launch_retry_claim_once(
+                            supabase_request, state, target, "preflight_timeout", "preflight_deadline_exceeded",
+                            received_at_ms=at, details={"stage": "bounded_preflight"},
                         )
                         return None
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
-                        await _pre_launch_claim_diagnostic(
-                            supabase_request, target, "preflight_error", "preflight_exception",
-                            details={"error_type": type(exc).__name__},
+                        await _pre_launch_retry_claim_once(
+                            supabase_request, state, target, "preflight_error", "preflight_exception",
+                            received_at_ms=at, details={"error_type": type(exc).__name__},
                         )
                         log.warning("[Sniper][PreLaunch] preflight failed (%s)",type(exc).__name__)
                         return None
@@ -1433,6 +1467,8 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                         continue
                     mint = str(target["mint"])
                     signature = str(target["creation_signature"])
+                    handoff_retry_attempted = False
+                    handoff_first_error_type = None
                     try:
                             telegram_id = int(target.get("telegram_id"))
                             amount = float(target.get("max_trade_sol"))
@@ -1452,17 +1488,47 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                                 "captured_at": datetime.now(timezone.utc).isoformat(),
                                 "entry_at": datetime.fromtimestamp(received_ms / 1000, timezone.utc).isoformat(),
                             }
-                            result = await submit_live_order(
-                                telegram_id=telegram_id,
-                                client_order_id=client_order_id,
-                                mint=mint,
-                                side="buy",
-                                amount=amount,
-                                supabase_request=supabase_request,
-                                pool="pump",
-                                source_attribution=attribution,
-                                pre_launch_entry=True,
-                            )
+                            try:
+                                result = await submit_live_order(
+                                    telegram_id=telegram_id,
+                                    client_order_id=client_order_id,
+                                    mint=mint,
+                                    side="buy",
+                                    amount=amount,
+                                    supabase_request=supabase_request,
+                                    pool="pump",
+                                    source_attribution=attribution,
+                                    pre_launch_entry=True,
+                                )
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as first_handoff_error:
+                                # Reuse the exact deterministic client_order_id. The canonical
+                                # prepare RPC returns any prepared/broadcasting/submitted/unknown
+                                # order instead of creating or broadcasting a duplicate.
+                                if (int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS
+                                        and await _still_admitted()
+                                        and int(time.time() * 1000) - received_ms < PRE_LAUNCH_WINDOW_MS):
+                                    handoff_retry_attempted = True
+                                    handoff_first_error_type = type(first_handoff_error).__name__
+                                    log.warning(
+                                        "[Sniper][PreLaunch] transient BUY handoff error; "
+                                        "retrying same idempotency key mint=%s error=%s",
+                                        mint[:64], handoff_first_error_type,
+                                    )
+                                    result = await submit_live_order(
+                                        telegram_id=telegram_id,
+                                        client_order_id=client_order_id,
+                                        mint=mint,
+                                        side="buy",
+                                        amount=amount,
+                                        supabase_request=supabase_request,
+                                        pool="pump",
+                                        source_attribution=attribution,
+                                        pre_launch_entry=True,
+                                    )
+                                else:
+                                    raise
                             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
                             order_id = result.get("orderId") if isinstance(result, dict) else None
                             order_error = result.get("errorCode") if isinstance(result, dict) else None
@@ -1504,9 +1570,13 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                             )
                             continue
                         failed += 1
+                        handoff_details = {"error_type": type(exc).__name__}
+                        if handoff_retry_attempted:
+                            handoff_details["retry_attempted"] = True
+                            handoff_details["first_error_type"] = handoff_first_error_type
                         await _pre_launch_claim_diagnostic(
                             supabase_request, target, "handoff_error", "submit_live_order_exception",
-                            details={"error_type": type(exc).__name__},
+                            details=handoff_details,
                         )
                         log.warning("[Sniper][PreLaunch] BUY handoff failed mint=%s reason=%s",
                                     mint[:64], type(exc).__name__)
@@ -1523,7 +1593,15 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             state["preLaunchEntryFailed"] = failed
             state["preLaunchEntryLastAt"] = int(time.time() * 1000)
             state["preLaunchEntryWorkerStatus"] = "ready"
-            await sleep(0.5)
+            wake = state.get("_preLaunchReadyWakeEvent")
+            if isinstance(wake, asyncio.Event):
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+                wake.clear()
+            else:
+                await sleep(0.5)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
