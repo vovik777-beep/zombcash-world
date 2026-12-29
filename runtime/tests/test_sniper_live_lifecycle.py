@@ -1009,6 +1009,28 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["errorCode"], "first_launch_event_stale_before_broadcast")
         self.assertNotIn("rpc/sniper_live_order_wallet_secret", paths)
 
+    async def test_profitability_capacity_is_a_safe_rejection_not_attribution_error(self):
+        request, calls = self.make_supabase()
+        async def bounded_request(method, path, payload=None):
+            if path == "rpc/sniper_live_order_set_source_attribution_v2":
+                calls.append((path, payload or {}))
+                return {"accepted": False, "errorCode": "live_profitability_lane_capacity"}
+            return await request(method, path, payload)
+        async def executor(**kwargs):
+            raise AssertionError("risk-rejected BUY must never sign")
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), patch("sniper_live_lifecycle.live_buy_enabled", return_value=True):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.01, supabase_request=bounded_request, executor=executor,
+                balance_checker=self.balance_ok,
+                source_attribution={"strategy":"first_launch", "entry_risk_budget":{"lane":"first_launch","max_parallel":2,"basis":"route"}},
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "live_profitability_lane_capacity")
+        paths = [path for path, _ in calls]
+        self.assertNotIn("rpc/sniper_live_order_wallet_get", paths)
+        self.assertNotIn("rpc/sniper_live_order_wallet_secret", paths)
+
     async def test_buy_source_attribution_failure_stops_before_wallet_access(self):
         request, calls = self.make_supabase()
         async def failing_request(method, path, payload=None):
