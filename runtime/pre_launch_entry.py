@@ -70,7 +70,7 @@ def pre_launch_verified_proofs_put(state: Any, *, mint: str, signature: str,
     }
     for old_key, proof in list(cache.items()):
         old_at = proof.get("checked_at") if isinstance(proof, dict) else None
-        if not isinstance(old_at, (int, float)) or now < old_at or now - old_at > _PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS:
+        if not isinstance(old_at, (int, float)) or now < old_at or now - old_at > PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS:
             cache.pop(old_key, None)
     while len(cache) > 256:
         cache.pop(next(iter(cache)))
