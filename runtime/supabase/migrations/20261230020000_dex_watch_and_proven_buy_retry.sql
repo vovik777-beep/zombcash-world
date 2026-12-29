@@ -33,6 +33,20 @@ AS $safe$
 $safe$;
 REVOKE ALL ON FUNCTION sniper.buy_failure_proven_not_sent(sniper.live_orders) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Prevent fallback from Boost into DEX (or vice versa) after a potentially
+-- relayed BUY. A failed status alone is not a reconciliation result.
+CREATE OR REPLACE FUNCTION sniper.buy_has_ambiguous_failure(p_user bigint,p_mint text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path TO ''
+AS $safe$
+ SELECT EXISTS (
+   SELECT 1 FROM sniper.live_orders o
+   WHERE o.telegram_id=p_user AND o.mint=p_mint AND o.side='buy' AND o.status='failed'
+     AND (o.signature IS NOT NULL OR o.broadcast_started_at IS NOT NULL OR o.submitted_at IS NOT NULL)
+     AND NOT sniper.buy_failure_proven_not_sent(o)
+ );
+$safe$;
+REVOKE ALL ON FUNCTION sniper.buy_has_ambiguous_failure(bigint,text) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION sniper.dex_cycle_can_prepare(p_user bigint,p_mint text,p_cycle timestamptz)
 RETURNS boolean LANGUAGE sql STABLE SET search_path TO ''
 AS $safe$
@@ -221,6 +235,7 @@ WHERE opt.enabled AND s.enabled AND s.live_armed AND s.mode='live'
           SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id=o.id
         )))
   )
+  AND NOT sniper.buy_has_ambiguous_failure(s.telegram_id,d.mint)
   AND sniper.dex_cycle_can_prepare(s.telegram_id,d.mint,coalesce(c.closed_at,'epoch'::timestamptz))
   AND CASE WHEN p_capacity_users IS NULL THEN ((
     (SELECT count(*) FROM sniper.positions p
@@ -379,6 +394,12 @@ BEGIN
   -- Serialize with every existing Pump/manual order prepare for this account.
   PERFORM 1 FROM sniper.user_settings s WHERE s.telegram_id=p_telegram_id FOR UPDATE;
 
+  -- A DEX candidate must remain DEX-eligible at locked preparation, even
+  -- if a separate Boost signal would still qualify.
+  IF NOT EXISTS (SELECT 1 FROM public.sniper_live_dex_entry_candidates() d
+                 WHERE d.telegram_id=p_telegram_id AND d.mint=p_mint) THEN
+    RAISE EXCEPTION 'dex_entry_not_authorized';
+  END IF;
   IF NOT public.sniper_live_dex_entry_allowed_v2(p_telegram_id,p_mint,p_amount) THEN
     IF NOT public.sniper_live_exact_gecko_gmgn_cto_double_lot_allowed(
       p_telegram_id,p_mint,p_amount
@@ -392,18 +413,14 @@ BEGIN
   FROM sniper.positions p
   WHERE p.telegram_id=p_telegram_id AND p.mint=p_mint AND p.status='closed';
 
-  IF NOT sniper.dex_cycle_can_prepare(p_telegram_id,p_mint,cycle) THEN
+  IF sniper.buy_has_ambiguous_failure(p_telegram_id,p_mint)
+     OR NOT sniper.dex_cycle_can_prepare(p_telegram_id,p_mint,cycle) THEN
     RAISE EXCEPTION 'dex_cycle_not_safely_retryable';
   END IF;
   SELECT r.order_id INTO v_previous_order_id
   FROM sniper.dex_entry_orders r
   WHERE r.telegram_id=p_telegram_id AND r.mint=p_mint AND r.cycle_at=cycle;
   IF FOUND THEN
-    -- A retry must still qualify as DEX, not solely via Boost fallback.
-    IF NOT EXISTS (SELECT 1 FROM public.sniper_live_dex_entry_candidates() d
-                   WHERE d.telegram_id=p_telegram_id AND d.mint=p_mint) THEN
-      RAISE EXCEPTION 'dex_entry_not_authorized';
-    END IF;
     v_attempt := 2;
     v_client_order_id := pg_catalog.md5('sniper-dex-safe-retry:' || v_previous_order_id::text)::uuid;
   END IF;
@@ -546,4 +563,3 @@ END;
 $smoke$;
 NOTIFY pgrst,'reload schema';
 COMMIT;
-
