@@ -1789,6 +1789,8 @@ async def submit_live_order(
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
             **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy or pre_launch_usdc_quote) else {}),
             **({"required_quote_mint": USDC_MINT} if pre_launch_usdc_quote else {}),
+            **({"pre_launch_entry": pre_launch_entry}
+               if selected_executor is execute_pumpportal_local_trade else {}),
             **({"before_broadcast": reserve_buy_signature}
                if side == "buy" and selected_executor in {execute_pumpportal_local_trade, execute_shrine_local_trade} else {}),
         )
