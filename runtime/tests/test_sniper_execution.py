@@ -1674,6 +1674,7 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
         )
         self.assertIn("await asyncio.sleep(0.25)", worker)
         self.assertIn("retrying unsigned build once", worker)
+        self.assertIn('"buy_prebroadcast_" + retry_code + "_retry_exhausted"', worker)
         self.assertIn(
             '**({"pre_launch_entry": pre_launch_entry} if selected_executor is execute_pumpportal_local_trade else {}),',
             lifecycle,
