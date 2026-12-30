@@ -135,7 +135,15 @@ async def handle_quote_conversion(owner, body, request):
         output=int(str(simulation.get("outAmount") or "0"))
         if not 0<minimum<=output:
             raise ValueError("conversion_quote_unavailable")
+        cost = simulation.get("manualCostLamports")
+        if type(cost) is not int or cost < 0:
+            raise ValueError("conversion_cost_unavailable")
+        if minimum <= cost:
+            return {"ok":False,"status":"uneconomic","mint":mint,"amount":str(qty),
+                    "outLamports":str(output),"minOutLamports":str(minimum),
+                    "costLamports":str(cost),"netMinLamports":str(minimum-cost)}
         return {"ok":True,"status":"ready","mint":mint,"amount":str(qty),
+                "costLamports":str(cost),"netMinLamports":str(minimum-cost),
                 "walletBalance":str(balance["amount"]),"outLamports":str(output),
                 "minOutLamports":str(minimum),"slippageBps":MANUAL_SLIPPAGE_BPS,
                 "requestId":str(uuid.uuid4())}
