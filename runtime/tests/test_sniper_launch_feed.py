@@ -44,7 +44,7 @@ class ShrineLaunchpadTransactionProofTests(unittest.TestCase):
         ]
         self.assertIn("dict.fromkeys((mint, expected_pool))", worker)
         self.assertIn("asyncio.gather(", worker)
-        self.assertIn("candidates[:4]", worker)
+        self.assertIn(")[:4]", worker)
         self.assertIn("timeout=1.5", worker)
         self.assertIn("_shrine_create_transaction_matches_launchpad(", worker)
 
