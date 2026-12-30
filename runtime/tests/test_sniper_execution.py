@@ -1658,6 +1658,29 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 await execution._solana_rpc_call("getTransaction", ["sig", {"commitment": "confirmed"}])
 
 
+class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
+    def test_only_prelaunch_buy_retries_http400_before_signing(self):
+        from pathlib import Path
+        execution = Path("sniper_execution.py").read_text(encoding="utf-8")
+        lifecycle = Path("sniper_live_lifecycle.py").read_text(encoding="utf-8")
+        worker = execution[
+            execution.index("async def execute_pumpportal_local_trade"):
+            execution.index("async def execute_jupiter_local_trade")
+        ]
+        self.assertIn("pre_launch_entry: bool = False", worker)
+        self.assertIn(
+            'if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":',
+            worker,
+        )
+        self.assertIn("await asyncio.sleep(0.25)", worker)
+        self.assertIn("retrying unsigned build once", worker)
+        self.assertIn(
+            '**({"pre_launch_entry": pre_launch_entry} if selected_executor is execute_pumpportal_local_trade else {}),',
+            lifecycle,
+        )
+        self.assertLess(worker.index("retrying unsigned build once"), worker.index("prepare_signed_ms"))
+
+
 class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.wallet = Keypair()
