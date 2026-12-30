@@ -15,6 +15,7 @@ import os
 import re
 import time
 import threading
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
@@ -31,6 +32,26 @@ from solders.address_lookup_table_account import AddressLookupTable, ID as ADDRE
 log = logging.getLogger("zombcash.sniper.execution")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PUMPPORTAL_LOCAL_URL = "https://pumpportal.fun/api/trade-local"
+
+def _pumpportal_trade_local_url() -> tuple[str, bool]:
+    """Build the Local API URL with an optional API key, without exposing it in logs."""
+    url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
+    api_key = os.getenv("PUMPPORTAL_API_KEY", "").strip()
+    parsed = urlsplit(url)
+    query = parse_qsl(parsed.query, keep_blank_values=True)
+    configured = any(
+        key.lower() in {"api-key", "api_key"} and bool(value)
+        for key, value in query
+    )
+    if api_key and not configured:
+        query.append(("api-key", api_key))
+        configured = True
+        url = urlunsplit((
+            parsed.scheme, parsed.netloc, parsed.path,
+            urlencode(query), parsed.fragment,
+        ))
+    return url, configured
+
 JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
 SHRINE_SOL_API_URL = "https://sol.shrine.trade/api"
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -971,7 +992,7 @@ async def _pumpportal_post_unsigned(session, trade_url: str, *, json_payload=Non
 
 async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: Pubkey):
     """Fetch and safely amend an unsigned PumpPortal message; never signs or broadcasts."""
-    trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
+    trade_url, api_key_configured = _pumpportal_trade_local_url()
     if not trade_url.startswith("https://"):
         raise LiveExecutionError("pumpportal_trade_local_url_invalid")
     raw, status, content_type = await _pumpportal_post_unsigned(
@@ -1013,6 +1034,11 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             )
 
     if status != 200:
+        if status == 400:
+            log.warning(
+                "PumpPortal HTTP 400 configuration diagnostic api_key_configured=%s pool=%s",
+                api_key_configured, str(trade_request.get("pool") or "default")[:24],
+            )
         # Capture only a short, redacted provider diagnostic; never log wallet
         # material, full request data, transaction bytes, or endpoint headers.
         detail = raw.decode("utf-8", "replace")
