@@ -19,7 +19,7 @@ from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
-from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready, fetch_signature_status, probe_read_rpc_providers
+from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready, fetch_signature_status, probe_read_rpc_providers, _solana_rpc_call
 from pre_launch_entry import PreLaunchCreate, build_source_attribution
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
@@ -32,12 +32,61 @@ PRE_LAUNCH_FRESHNESS_MS = 30_000
 PRE_LAUNCH_DEDUP_MAX = 2048
 PRE_LAUNCH_ADMISSION_TTL = 2.0
 
+SHRINE_ADVANCED_CREATE_PROTOCOLS = frozenset({
+    "PUMPFUN", "PUMPFUN_MAYHEM", "BONK", "STONKFUN", "METEORA_DBC",
+})
+
+
+def normalize_shrine_advanced_create_event(payload, now_ms=None):
+    """Convert Shrine's transaction-level CREATE event into the guarded Pre-Launch envelope."""
+    if not isinstance(payload, dict) or str(payload.get("action") or "").lower() != "create":
+        return None
+    protocol = str(payload.get("protocol") or "").strip().upper()
+    if protocol not in SHRINE_ADVANCED_CREATE_PROTOCOLS:
+        return None
+    mint = str(payload.get("mint") or "").strip()
+    signature = str(payload.get("signature") or "").strip()
+    pool = str(payload.get("pool") or "").strip()
+    creator = str(payload.get("creator") or "").strip()
+    quote_mint = str(payload.get("quoteMint") or "").strip()
+    slot = payload.get("block")
+    timestamp = payload.get("timestamp")
+    if (not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint)
+            or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature)
+            or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", pool)
+            or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", quote_mint)
+            or type(slot) is not int or slot <= 0):
+        return None
+    try:
+        timestamp = float(timestamp)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(timestamp) or timestamp <= 0:
+        return None
+    event_ms = int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp)
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    if not now_ms - PRE_LAUNCH_FRESHNESS_MS <= event_ms <= now_ms + 2_000:
+        return None
+    if creator and not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", creator):
+        creator = ""
+    return {
+        "mint": mint, "signature": signature, "eventType": "create", "txType": "create",
+        "eventAt": event_ms, "creator": creator or None, "bondingCurve": pool,
+        "launchProtocol": protocol, "launchpad": str(payload.get("launchpad") or protocol)[:32],
+        "quoteMint": quote_mint, "pool": pool,
+        "name": str(payload.get("name") or "")[:96],
+        "symbol": str(payload.get("symbol") or "TOKEN")[:24],
+        "uri": str(payload.get("uri") or "")[:512] or None,
+        "decimals": payload.get("decimals") if type(payload.get("decimals")) is int else None,
+    }
+
+
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
     """Nonblocking CREATE-only capture; retain original receive time."""
     mint = str((launch or {}).get("mint") or "").strip()
     signature = str((launch or {}).get("signature") or "").strip()
     kind = str((launch or {}).get("eventType") or (launch or {}).get("txType") or "").lower()
-    if kind not in {"create", "new_token"} or source not in {"pumpdev", "pumpportal"}:
+    if kind not in {"create", "new_token"} or source not in {"pumpdev", "pumpportal", "shrine"}:
         state["preLaunchFreeFeedNonCreate"] = int(state.get("preLaunchFreeFeedNonCreate", 0)) + 1
         return False
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", mint) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
@@ -783,6 +832,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
     launch_enabled = asyncio.Event()
     pumpportal_mint_queue = asyncio.Queue(maxsize=1000)
     pre_launch_free_create_queue = asyncio.Queue(maxsize=PRE_LAUNCH_FREE_QUEUE_MAXSIZE)
+    shrine_create_signature_queue = asyncio.Queue(maxsize=64)
     FEED_STATE["_preLaunchReadyWakeEvent"] = asyncio.Event()
     FEED_STATE["_preLaunchConfirmWakeEvent"] = asyncio.Event()
     shrine_mint_queues = [asyncio.Queue(maxsize=25) for _ in range(SHRINE_SOCKET_SHARDS)]
@@ -1184,7 +1234,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return False
         received_ms = launch["_preLaunchReceivedAtMs"]
         status = None
-        for attempt in range(2):
+        status_attempts = 5 if source == "shrine" else 2
+        for attempt in range(status_attempts):
             if int(time.time()*1000) - received_ms >= PRE_LAUNCH_FRESHNESS_MS:
                 return False
             try:
@@ -1194,8 +1245,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             slot = status.get("slot") if isinstance(status, dict) else None
             if isinstance(slot, int) and not isinstance(slot, bool) and slot > 0:
                 break
-            if attempt == 0:
-                await asyncio.sleep(0.25)
+            if attempt + 1 < status_attempts:
+                await asyncio.sleep(min(0.25 * (attempt + 1), 1.0))
         slot = status.get("slot") if isinstance(status, dict) else None
         if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0 or status.get("err") is not None:
             FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
@@ -1220,6 +1271,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             "source_attribution": build_source_attribution(create, event_source=source),
         }
         attribution = envelope["source_attribution"]
+        if source == "shrine":
+            attribution.update({
+                "launch_protocol": str(launch.get("launchProtocol") or "")[:32],
+                "launchpad": str(launch.get("launchpad") or "")[:32],
+                "quote_mint": str(launch.get("quoteMint") or "")[:44],
+                "source_platform": "shrine",
+            })
         async with priority_context("buy"):
             result = await supabase_request(
                 "POST", "rpc/sniper_pre_launch_create_upsert",
@@ -1265,6 +1323,223 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 or not capture.register_pre_launch(launch)):
             return False
         return _enqueue_pre_launch_free_feed(pre_launch_free_create_queue, launch, source, FEED_STATE)
+
+    def _queue_shrine_create_signature_lookup(launch):
+        settings = FEED_STATE.get("discoverySourceSettings")
+        branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+        if (not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True
+                or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
+                or not getattr(supabase_request, "db_available", lambda: True)()
+                or not isinstance(launch, dict)
+                or not MINT_RE.fullmatch(str(launch.get("mint") or ""))):
+            return False
+        lookup_seen = FEED_STATE.setdefault("_shrineCreateSignatureLookupSeen", {})
+        now_mono = time.monotonic()
+        for old_mint, seen_at in list(lookup_seen.items()):
+            if now_mono - seen_at > 30.0:
+                lookup_seen.pop(old_mint, None)
+        if mint in lookup_seen:
+            return False
+        if shrine_create_signature_queue.full():
+            FEED_STATE["shrineCreateSignatureLookupQueueDrops"] = int(
+                FEED_STATE.get("shrineCreateSignatureLookupQueueDrops", 0)
+            ) + 1
+            return False
+        try:
+            shrine_create_signature_queue.put_nowait((dict(launch), int(time.time() * 1000)))
+            lookup_seen[mint] = now_mono
+            while len(lookup_seen) > 2048:
+                lookup_seen.pop(next(iter(lookup_seen)))
+            FEED_STATE["shrineCreateSignatureLookupQueued"] = int(
+                FEED_STATE.get("shrineCreateSignatureLookupQueued", 0)
+            ) + 1
+            return True
+        except asyncio.QueueFull:
+            return False
+
+    async def shrine_create_signature_lookup_worker() -> None:
+        """Free-tier fallback: resolve the just-created mint's transaction signature via Solana RPC."""
+        while True:
+            launch, queued_at_ms = await shrine_create_signature_queue.get()
+            try:
+                mint = str(launch.get("mint") or "")
+                event_at = int(launch.get("eventAt") or queued_at_ms)
+                if int(time.time() * 1000) - event_at >= PRE_LAUNCH_FRESHNESS_MS:
+                    FEED_STATE["shrineCreateSignatureLookupStaleDrops"] = int(
+                        FEED_STATE.get("shrineCreateSignatureLookupStaleDrops", 0)
+                    ) + 1
+                    continue
+                # Give the transaction-level stream a short chance to deliver the
+                # signature first. The free new_token feed remains a no-key fallback.
+                await asyncio.sleep(0.4)
+                advanced_seen = FEED_STATE.get("_shrineAdvancedCreateSeenMints", {})
+                seen_at = advanced_seen.get(mint) if isinstance(advanced_seen, dict) else None
+                if isinstance(seen_at, (int, float)) and time.monotonic() - seen_at <= 5.0:
+                    FEED_STATE["shrineCreateSignatureLookupAdvancedDedup"] = int(
+                        FEED_STATE.get("shrineCreateSignatureLookupAdvancedDedup", 0)
+                    ) + 1
+                    continue
+                signature_row = None
+                for attempt in range(3):
+                    if int(time.time() * 1000) - event_at >= PRE_LAUNCH_FRESHNESS_MS:
+                        break
+                    try:
+                        rows = await asyncio.wait_for(
+                            _solana_rpc_call(
+                                "getSignaturesForAddress",
+                                [mint, {"limit": 10, "commitment": "confirmed"}],
+                            ),
+                            timeout=2.5,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        rows = None
+                    candidates = []
+                    if isinstance(rows, list):
+                        for row_index, row in enumerate(rows):
+                            if not isinstance(row, dict) or row.get("err") is not None:
+                                continue
+                            signature = str(row.get("signature") or "")
+                            slot = row.get("slot")
+                            block_time = row.get("blockTime")
+                            if (not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature)
+                                    or type(slot) is not int or slot <= 0
+                                    or type(block_time) is not int):
+                                continue
+                            delta_ms = abs(block_time * 1000 - event_at)
+                            if delta_ms <= 10_000:
+                                # getSignaturesForAddress is newest-first; for a same-slot
+                                # launch and immediate dev-buy, prefer the oldest matching
+                                # signature because the mint's CREATE is the first transaction.
+                                candidates.append((delta_ms, slot, -row_index, signature))
+                    if candidates:
+                        _delta, _slot, _order, signature = min(
+                            candidates, key=lambda item: (item[0], item[1], item[2])
+                        )
+                        signature_row = signature
+                        break
+                    if attempt < 2:
+                        await asyncio.sleep(0.25 * (attempt + 1))
+                if not signature_row:
+                    FEED_STATE["shrineCreateSignatureLookupMisses"] = int(
+                        FEED_STATE.get("shrineCreateSignatureLookupMisses", 0)
+                    ) + 1
+                    continue
+                resolved = {
+                    **launch, "signature": signature_row, "eventType": "create",
+                    "txType": "create", "eventAt": event_at,
+                }
+                if _pre_launch_free_feed_create(resolved, "shrine"):
+                    FEED_STATE["shrineCreateSignatureLookupResolved"] = int(
+                        FEED_STATE.get("shrineCreateSignatureLookupResolved", 0)
+                    ) + 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                FEED_STATE["shrineCreateSignatureLookupErrors"] = int(
+                    FEED_STATE.get("shrineCreateSignatureLookupErrors", 0)
+                ) + 1
+                log.warning("[Sniper][PreLaunch] Shrine free CREATE signature lookup failed error=%s",
+                            type(exc).__name__)
+            finally:
+                shrine_create_signature_queue.task_done()
+
+    async def shrine_advanced_create_worker() -> None:
+        """Receive transaction-level CREATE signatures for every supported Shrine launchpad."""
+        backoff = 5
+        last_slot = 0
+        while True:
+            await launch_enabled.wait()
+            api_key = os.getenv("SHRINE_API_KEY", "").strip()
+            if not api_key:
+                FEED_STATE.update({
+                    "shrineAdvancedCreateConnected": False,
+                    "shrineAdvancedCreateStatus": "missing_shrine_api_key",
+                })
+                await asyncio.sleep(30)
+                continue
+            try:
+                params = {
+                    "key": api_key,
+                    "protocols": "BONK,STONKFUN,METEORA_DBC",
+                    "actions": "create",
+                }
+                if last_slot > 0:
+                    params["sinceSlot"] = str(last_slot)
+                url = "wss://sol.shrine.trade/api/stream/ws?" + urlencode(params)
+                async with ClientSession(timeout=ClientTimeout(total=None)) as session:
+                    async with session.ws_connect(
+                        url, heartbeat=20,
+                        receive_timeout=90, max_msg_size=1_000_000,
+                    ) as ws:
+                        FEED_STATE.update({
+                            "shrineAdvancedCreateConnected": True,
+                            "shrineAdvancedCreateStatus": "connected",
+                            "shrineAdvancedCreateLastError": None,
+                        })
+                        log.info("[Sniper][PreLaunch] Shrine Advanced CREATE stream connected protocols=%s",
+                                 ",".join(sorted(SHRINE_ADVANCED_CREATE_PROTOCOLS)))
+                        backoff = 5
+                        async for message in ws:
+                            if message.type == WSMsgType.TEXT:
+                                try:
+                                    event = json.loads(message.data)
+                                except (TypeError, ValueError):
+                                    FEED_STATE["shrineAdvancedCreateMalformed"] = int(
+                                        FEED_STATE.get("shrineAdvancedCreateMalformed", 0)
+                                    ) + 1
+                                    continue
+                                if not isinstance(event, dict):
+                                    continue
+                                if event.get("type"):
+                                    event_type = str(event.get("type"))
+                                    if event_type == "lagged":
+                                        FEED_STATE["shrineAdvancedCreateLagged"] = int(
+                                            FEED_STATE.get("shrineAdvancedCreateLagged", 0)
+                                        ) + 1
+                                        log.warning("[Sniper][PreLaunch] Shrine Advanced stream reports lag; resuming from slot=%s",
+                                                    last_slot)
+                                    continue
+                                slot = event.get("block")
+                                if type(slot) is int and slot > last_slot:
+                                    last_slot = slot
+                                launch = normalize_shrine_advanced_create_event(event)
+                                if launch is None:
+                                    continue
+                                FEED_STATE["shrineAdvancedCreateEventsSeen"] = int(
+                                    FEED_STATE.get("shrineAdvancedCreateEventsSeen", 0)
+                                ) + 1
+                                FEED_STATE["shrineAdvancedCreateLastProtocol"] = launch["launchProtocol"]
+                                FEED_STATE["shrineAdvancedCreateLastMint"] = launch["mint"]
+                                if _pre_launch_free_feed_create(launch, "shrine"):
+                                    seen_mints = FEED_STATE.setdefault("_shrineAdvancedCreateSeenMints", {})
+                                    seen_mints[launch["mint"]] = time.monotonic()
+                                    while len(seen_mints) > 2048:
+                                        seen_mints.pop(next(iter(seen_mints)))
+                                    FEED_STATE["shrineAdvancedCreateQueued"] = int(
+                                        FEED_STATE.get("shrineAdvancedCreateQueued", 0)
+                                    ) + 1
+                            elif message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE, WSMsgType.ERROR):
+                                raise RuntimeError("shrine_advanced_create_socket_closed")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                FEED_STATE["shrineAdvancedCreateConnected"] = False
+                FEED_STATE["shrineAdvancedCreateStatus"] = "reconnecting"
+                FEED_STATE["shrineAdvancedCreateLastError"] = type(exc).__name__
+                status = getattr(exc, "status", None)
+                if status in {401, 403}:
+                    FEED_STATE["shrineAdvancedCreateStatus"] = "plan_or_key_required"
+                    log.error("[Sniper][PreLaunch] Shrine Advanced stream rejected credentials/plan http=%s; Live CREATE intake remains closed", status)
+                    await asyncio.sleep(300)
+                    continue
+                log.warning("[Sniper][PreLaunch] Shrine Advanced CREATE stream disconnected error=%s retry=%ss",
+                            type(exc).__name__, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60)
+            finally:
+                FEED_STATE["shrineAdvancedCreateConnected"] = False
 
     async def pumpdev_trade_worker() -> None:
         """Discover new Pump.fun tokens only while Auto Sniper is enabled; then capture their trades."""
@@ -2113,6 +2388,16 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             ),
             name="sniper-pre-launch-free-feed-2",
         )
+        application["shrine_advanced_create_task"] = asyncio.create_task(
+            shrine_advanced_create_worker(), name="sniper-shrine-advanced-create",
+        )
+        application["shrine_create_signature_lookup_tasks"] = [
+            asyncio.create_task(
+                shrine_create_signature_lookup_worker(),
+                name=f"sniper-shrine-create-signature-lookup-{index}",
+            )
+            for index in range(2)
+        ]
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         else:
@@ -2143,7 +2428,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 paper_position_subscription_worker(launch_enabled, shrine_paper_mint_queues, supabase_request, FEED_STATE)
             )
         application["shrine_trade_feed_tasks"] = [
-            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate, on_trade_event=queue_live_mark_event, capture_policy=capture, capture_raw_trade=capture_raw_trade, position_mint_queue=position_mint_queues[index]), name=f"shrine-trade-shard-{index}")
+            asyncio.create_task(shrine_trade_worker(launch_enabled, shrine_mint_queues[index], supabase_request, shrine_feed_states[index], shrine_paper_mint_queues[index], shard_index=index, shard_count=len(shrine_mint_queues), position_state=FEED_STATE, dex_mint_queue=shrine_dex_mint_queues[index], metadata_gate=shrine_metadata_gate, on_trade_event=queue_live_mark_event, capture_policy=capture, capture_raw_trade=capture_raw_trade, position_mint_queue=position_mint_queues[index], on_new_token=_queue_shrine_create_signature_lookup), name=f"shrine-trade-shard-{index}")
             for index in range(len(shrine_mint_queues))
         ]
         application["shrine_trade_aggregate_task"] = asyncio.create_task(
@@ -2215,6 +2500,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         pre_launch_entry_task = application.get("pre_launch_entry_task")
         pre_launch_free_feed_task = application.get("pre_launch_free_feed_task")
         pre_launch_free_feed_task_2 = application.get("pre_launch_free_feed_task_2")
+        shrine_advanced_create_task = application.get("shrine_advanced_create_task")
+        shrine_create_signature_lookup_tasks = application.get("shrine_create_signature_lookup_tasks", [])
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -2244,7 +2531,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
             first_buy_task, first_launch_entry_task, pre_launch_shred_task,
             pre_launch_confirmation_task, pre_launch_entry_task, pre_launch_free_feed_task,
-            pre_launch_free_feed_task_2,
+            pre_launch_free_feed_task_2, shrine_advanced_create_task,
+            *shrine_create_signature_lookup_tasks,
             position_subscription_task, trade_batch_task, launch_batch_task,
             task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,

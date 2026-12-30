@@ -1576,11 +1576,16 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             log.info("[Sniper][PreLaunch] BUY handoff queue wait mint=%s wait_ms=%.1f",
                      mint[:64], (time.monotonic()-ready_at)*1000.0)
             handoff_started = True
+            launch_protocol = str(attribution.get("launch_protocol") or "").upper()
+            execution_pool = (
+                "shrine" if launch_protocol in {"BONK", "STONKFUN", "METEORA_DBC"}
+                else "pump"
+            )
             async with priority_context("buy"):
                 result = await submit_live_order(
                     telegram_id=telegram_id, client_order_id=client_order_id,
                     mint=mint, side="buy", amount=amount,
-                    supabase_request=supabase_request, pool="pump",
+                    supabase_request=supabase_request, pool=execution_pool,
                     source_attribution=attribution, pre_launch_entry=True,
                 )
             status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"

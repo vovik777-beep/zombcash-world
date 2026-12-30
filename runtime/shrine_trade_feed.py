@@ -410,9 +410,11 @@ def normalize_shrine_new_token(payload, now_ms=None):
         return None
     is_launchpad_create = protocol in SHRINE_LAUNCHPAD_CREATE_PROTOCOLS
     valid_creator = MINT_RE.fullmatch(creator) is not None
+    launchpad = str(payload.get("launchpad") or protocol)[:32]
     observation = {
         "mint": mint, "pool": pool, "quote": quote, "supply": supply,
         "protocol": protocol,
+        "launchpad": launchpad,
         "observationKind": "launch" if is_launchpad_create else "pool",
         "creator": creator if valid_creator else None,
         "decimals": decimals,
@@ -431,7 +433,7 @@ def normalize_shrine_new_token(payload, now_ms=None):
             "pool": "pump" if protocol == "PUMPFUN" and supply == 1_000_000_000 else pool,
             "name": observation["name"], "symbol": observation["symbol"],
             "uri": observation["uri"], "eventType": "create", "eventAt": observed,
-            "launchProtocol": protocol,
+            "launchProtocol": protocol, "launchpad": launchpad,
             "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
         }
     return {
@@ -699,7 +701,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None, capture_policy=None, capture_raw_trade=None, position_mint_queue=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None, capture_policy=None, capture_raw_trade=None, position_mint_queue=None, on_new_token=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     metadata_gate = metadata_gate if metadata_gate is not None else ShrineMetadataGate()
@@ -1578,6 +1580,20 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         ) + 1
                                     if launch_capture_allowed and mint not in active and mint not in registered_launches:
                                         enqueue_fresh_launch_mint(mint_queue, mint, int(time.time() * 1000), feed_state)
+                                    if (launch_capture_allowed and protocol in {"BONK", "STONKFUN", "METEORA_DBC"}
+                                            and callable(on_new_token)):
+                                        try:
+                                            on_new_token({
+                                                **launch, "signature": None, "eventType": "create",
+                                                "quoteMint": discovered["quote"],
+                                                "launchpad": launch.get("launchpad") or protocol,
+                                            })
+                                        except Exception as callback_exc:
+                                            feed_state["shrineCreateSignatureLookupQueueErrors"] = int(
+                                                feed_state.get("shrineCreateSignatureLookupQueueErrors", 0)
+                                            ) + 1
+                                            log.warning("[Sniper] Shrine CREATE signature lookup enqueue failed (%s)",
+                                                        type(callback_exc).__name__)
                                     # Keep the existing live First Launch candidate path
                                     # strictly Pump.fun-only. Other launchpads are observed
                                     # and their trades recorded for attribution; no BUY route

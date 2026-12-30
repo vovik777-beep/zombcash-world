@@ -22,6 +22,7 @@ from sniper_execution import (
     LiveExecutionDisabled,
     LiveExecutionError,
     execute_pumpportal_local_trade,
+    execute_shrine_local_trade,
     simulate_pumpportal_sell,
     simulate_jupiter_sell,
     simulate_shrine_sell,
@@ -1237,8 +1238,15 @@ async def submit_live_order(
         raise ValueError("invalid_trade_side")
     if side == "buy" and not live_buy_enabled():
         raise LiveExecutionDisabled("live_buys_temporarily_disabled")
-    if side == "buy" and pool not in {"auto", "pump", "jupiter", "boost_listing", "zombcash_direct"}:
+    external_prelaunch_protocols = {"BONK", "STONKFUN", "METEORA_DBC"}
+    external_prelaunch_buy = (
+        side == "buy" and pre_launch_entry and isinstance(source_attribution, dict)
+        and str(source_attribution.get("launch_protocol") or "").upper() in external_prelaunch_protocols
+    )
+    if side == "buy" and pool not in {"auto", "pump", "jupiter", "boost_listing", "zombcash_direct", "shrine"}:
         raise LiveExecutionDisabled("live_buy_route_not_verified")
+    if side == "buy" and pool == "shrine" and not external_prelaunch_buy:
+        raise LiveExecutionDisabled("shrine_buy_route_prelaunch_only")
     try:
         numeric_amount = float(amount)
     except (TypeError, ValueError) as exc:
@@ -1290,11 +1298,18 @@ async def submit_live_order(
             raise LiveExecutionDisabled("dex_entry_not_authorized")
         curve_state = None
     elif side == "buy" and pre_launch_entry:
-        settings, curve_state = await asyncio.gather(
-            supabase_request("POST", "rpc/sniper_user_settings_get",
-                             payload={"p_telegram_id": telegram_id}),
-            _get_pump_curve_state(mint, force_refresh=True),
-        )
+        if external_prelaunch_buy:
+            settings = await supabase_request(
+                "POST", "rpc/sniper_user_settings_get",
+                payload={"p_telegram_id": telegram_id},
+            )
+            curve_state = None
+        else:
+            settings, curve_state = await asyncio.gather(
+                supabase_request("POST", "rpc/sniper_user_settings_get",
+                                 payload={"p_telegram_id": telegram_id}),
+                _get_pump_curve_state(mint, force_refresh=True),
+            )
     elif side == "buy" and zombcash_direct_buy:
         settings = await supabase_request(
             "POST", "rpc/sniper_user_settings_get",
@@ -1340,24 +1355,33 @@ async def submit_live_order(
     # this avoids an untracked standalone conversion and leaves no intermediate
     # USDC balance if the token BUY fails. No token-quality gates are added.
     if side == "buy" and pre_launch_entry:
-        if not isinstance(curve_state, dict) or not isinstance(curve_state.get("complete"), bool):
-            raise LiveExecutionDisabled("pump_curve_reserves_unverified")
-        if curve_state["complete"]:
-            raise LiveExecutionDisabled("pump_curve_already_completed")
-        quote_mint = str(curve_state.get("quote_mint") or "")
-        sol_quote = quote_mint in {
-            "11111111111111111111111111111111",
-            "So11111111111111111111111111111111111111112",
-        }
-        pre_launch_usdc_quote = quote_mint == USDC_MINT
-        if not sol_quote and not pre_launch_usdc_quote:
-            raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
-        try:
-            if int(curve_state.get("real_token_reserves") or 0) <= 0 or int(curve_state.get("real_quote_reserves") or 0) <= 0:
+        if external_prelaunch_buy:
+            quote_mint = str(source_attribution.get("quote_mint") or "")
+            if quote_mint not in {
+                "11111111111111111111111111111111",
+                "So11111111111111111111111111111111111111112",
+            }:
+                raise LiveExecutionDisabled("shrine_prelaunch_non_sol_quote_unsupported")
+            pool = "shrine"
+        else:
+            if not isinstance(curve_state, dict) or not isinstance(curve_state.get("complete"), bool):
                 raise LiveExecutionDisabled("pump_curve_reserves_unverified")
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
-        pool = "jupiter" if pre_launch_usdc_quote else "pump"
+            if curve_state["complete"]:
+                raise LiveExecutionDisabled("pump_curve_already_completed")
+            quote_mint = str(curve_state.get("quote_mint") or "")
+            sol_quote = quote_mint in {
+                "11111111111111111111111111111111",
+                "So11111111111111111111111111111111111111112",
+            }
+            pre_launch_usdc_quote = quote_mint == USDC_MINT
+            if not sol_quote and not pre_launch_usdc_quote:
+                raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
+            try:
+                if int(curve_state.get("real_token_reserves") or 0) <= 0 or int(curve_state.get("real_quote_reserves") or 0) <= 0:
+                    raise LiveExecutionDisabled("pump_curve_reserves_unverified")
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
+            pool = "jupiter" if pre_launch_usdc_quote else "pump"
 
     # Last-mile Pump curve quality gate for ordinary strategies only.
     if side == "buy" and not pre_launch_entry and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
@@ -1500,6 +1524,7 @@ async def submit_live_order(
                 "strategy", "entry_mode", "event_type", "event_source",
                 "creation_signature", "creation_slot", "mint", "bonding_curve",
                 "creator", "block0_applicable", "block0_fee_sol", "block0_fee_status",
+                "launch_protocol", "launchpad", "quote_mint", "source_platform",
             ):
                 value = source_attribution.get(key)
                 if value is None or isinstance(value, (str, int, float, bool)):
@@ -1746,8 +1771,13 @@ async def submit_live_order(
         if not getattr(supabase_request, "db_available", lambda: True)():
             raise LiveExecutionError("database_unavailable_after_buy_reservation")
 
+    selected_executor = (
+        execute_shrine_local_trade
+        if side == "buy" and requested_execution_pool == "shrine" and executor is execute_pumpportal_local_trade
+        else executor
+    )
     try:
-        result = await executor(
+        result = await selected_executor(
             public_key=str(wallet["publicKey"]),
             secret_key_base58=secret,
             mint=mint,
@@ -1760,7 +1790,7 @@ async def submit_live_order(
             **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy or pre_launch_usdc_quote) else {}),
             **({"required_quote_mint": USDC_MINT} if pre_launch_usdc_quote else {}),
             **({"before_broadcast": reserve_buy_signature}
-               if side == "buy" and executor is execute_pumpportal_local_trade else {}),
+               if side == "buy" and selected_executor in {execute_pumpportal_local_trade, execute_shrine_local_trade} else {}),
         )
     except LiveExecutionDisabled as exc:
         if buy_reservation_attempted:
@@ -1820,6 +1850,8 @@ async def submit_live_order(
         if actual_route not in {"jupiter", "pumpportal_fallback"}:
             if requested_execution_pool in {"jupiter", "zombcash_direct"}:
                 actual_route = "pumpportal_fallback"
+            elif requested_execution_pool == "shrine":
+                actual_route = "shrine"
             elif str(source_attribution.get("candidate_feed") or "") == "sniper_first_launch_event_candidates":
                 actual_route = "first_launch_pumpportal"
             else:

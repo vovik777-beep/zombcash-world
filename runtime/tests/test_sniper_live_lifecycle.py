@@ -1356,6 +1356,38 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
 
+    async def test_external_shrine_prelaunch_uses_same_order_prepare_without_pump_curve_lookup(self):
+        request, calls = self.make_supabase(settings={
+            "enabled": True, "mode": "live", "live_armed": True,
+            "exclude_mayhem": False, "max_slippage_bps": 300,
+        })
+        async def executor(**kwargs):
+            self.assertEqual(kwargs["pool"], "shrine")
+            self.assertEqual(kwargs["side"], "buy")
+            self.assertEqual(kwargs["amount"], 0.002)
+            return {"status": "failed", "errorCode": "test_executor_stop"}
+
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=AsyncMock(side_effect=AssertionError("Pump curve must not be queried for BONK"))):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.002, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok, pre_launch_entry=True, pool="shrine",
+                source_attribution={
+                    "strategy": "pre_launch_entry",
+                    "candidate_feed": "sniper_pre_launch_ready_targets",
+                    "launch_protocol": "BONK",
+                    "quote_mint": "So11111111111111111111111111111111111111112",
+                    "event_source": "shrine",
+                },
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "test_executor_stop")
+        self.assertIn("rpc/sniper_live_pre_launch_order_prepare", [path for path, _ in calls])
+        self.assertIn("rpc/sniper_live_order_set_execution_route", [path for path, _ in calls])
+
     async def test_prelaunch_usdc_quote_uses_atomic_jupiter_route(self):
         request, calls = self.make_supabase(settings={
             "enabled": True, "mode": "live", "live_armed": True,

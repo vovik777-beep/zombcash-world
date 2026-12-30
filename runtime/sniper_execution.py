@@ -2228,6 +2228,67 @@ def _shrine_headers() -> dict[str, str]:
     return headers
 
 
+async def _shrine_get_buy_order(
+    *, public_key: str, mint: str, amount: float,
+    max_slippage_bps: int, priority_fee_sol: float | None = None,
+) -> dict:
+    """Build an unsigned Shrine BUY transaction; signing remains local."""
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
+        raise LiveExecutionError("invalid_wallet_public_key")
+    if not MINT_RE.fullmatch(str(mint or "")):
+        raise LiveExecutionError("invalid_token_mint")
+    if not 1 <= int(max_slippage_bps) <= 5000:
+        raise LiveExecutionError("invalid_stored_slippage")
+    try:
+        quantity = Decimal(str(amount))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise LiveExecutionError("invalid_shrine_buy_amount") from exc
+    if not quantity.is_finite() or quantity <= 0:
+        raise LiveExecutionError("invalid_shrine_buy_amount")
+    fee = float(os.getenv("SNIPER_PRIORITY_FEE_SOL", "0.000001")) if priority_fee_sol is None else float(priority_fee_sol)
+    if not math.isfinite(fee) or fee < 0 or fee > 0.000001:
+        raise LiveExecutionError("invalid_shrine_priority_fee")
+    payload = {
+        "action": "buy", "publicKey": public_key, "mint": mint,
+        "amount": float(quantity), "slippage": int(max_slippage_bps) / 100.0,
+        "priorityFee": fee,
+    }
+    await _wait_for_shrine_request_slot()
+    timeout = ClientTimeout(total=18, connect=5)
+    async with ClientSession(timeout=timeout) as session:
+        async with session.post(
+            SHRINE_SOL_API_URL + "/local-trade",
+            json=payload, headers=_shrine_headers(),
+        ) as response:
+            data = await response.json(content_type=None)
+            if response.status == 429:
+                _note_shrine_rate_limit()
+            if response.status != 200 or not isinstance(data, dict) or not isinstance(data.get("tx"), str):
+                provider_error = str(
+                    (data.get("error") or data.get("message") or "transaction_unavailable")
+                    if isinstance(data, dict) else "invalid_response"
+                )
+                provider_error = re.sub(r"[^A-Za-z0-9_.:-]+", "_", provider_error)[:80]
+                log.warning("Shrine BUY order rejected http=%s provider_error=%s", response.status, provider_error)
+                raise LiveExecutionError("shrine_buy_" + provider_error)
+    try:
+        raw = base64.b64decode(data["tx"], validate=True)
+        if not raw or len(raw) > 1_000_000:
+            raise ValueError("invalid transaction length")
+        unsigned = VersionedTransaction.from_bytes(raw)
+        required = int(unsigned.message.header.num_required_signatures)
+        signer_keys = list(unsigned.message.account_keys[:required])
+        if Pubkey.from_string(public_key) not in signer_keys:
+            raise LiveExecutionError("shrine_order_wallet_not_required_signer")
+        if len(unsigned.signatures) != required:
+            raise LiveExecutionError("shrine_transaction_signature_slots_invalid")
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError("shrine_buy_transaction_invalid") from exc
+    return data
+
+
 async def _shrine_get_sell_order(
     *, public_key: str, mint: str, amount: float,
     max_slippage_bps: int, priority_fee_sol: float | None = None,
@@ -2326,6 +2387,10 @@ async def _simulate_shrine_order(order: dict) -> dict:
         "router": "shrine",
         "expectedOut": str(order.get("expectedOut") or order.get("amountOut") or ""),
         "minAmountOut": str(order.get("minAmountOut") or ""),
+        "preBalances": value.get("preBalances") if isinstance(value.get("preBalances"), list) else None,
+        "postBalances": value.get("postBalances") if isinstance(value.get("postBalances"), list) else None,
+        "preTokenBalances": value.get("preTokenBalances") if isinstance(value.get("preTokenBalances"), list) else None,
+        "postTokenBalances": value.get("postTokenBalances") if isinstance(value.get("postTokenBalances"), list) else None,
     }
 
 
@@ -2674,6 +2739,52 @@ async def _broadcast_signed_transaction_via_rpc(
     return {"signature": signature, "status": "unknown", "errorCode": provider + "_confirmation_timeout", "side": side, "mint": mint}
 
 
+def _shrine_buy_simulation_safe(
+    simulation: dict, order: dict, *, public_key: str, mint: str,
+    amount: float, priority_fee_sol: float | None,
+) -> bool:
+    """Require successful simulation, positive wallet token delta and bounded SOL debit."""
+    if not isinstance(simulation, dict) or simulation.get("ok") is not True:
+        return False
+    try:
+        raw_tx = base64.b64decode(order.get("tx"), validate=True)
+        transaction = VersionedTransaction.from_bytes(raw_tx)
+        account_keys = [str(key) for key in transaction.message.account_keys]
+        wallet_index = account_keys.index(public_key)
+        pre = simulation.get("preBalances")
+        post = simulation.get("postBalances")
+        if (not isinstance(pre, list) or not isinstance(post, list)
+                or wallet_index >= len(pre) or wallet_index >= len(post)
+                or type(pre[wallet_index]) is not int or type(post[wallet_index]) is not int):
+            return False
+        debit = pre[wallet_index] - post[wallet_index]
+        pre_tokens = simulation.get("preTokenBalances") or []
+        post_tokens = simulation.get("postTokenBalances") or []
+        def token_raw(rows):
+            total = 0
+            for item in rows:
+                if not isinstance(item, dict) or item.get("mint") != mint or item.get("owner") != public_key:
+                    continue
+                amount_data = item.get("uiTokenAmount")
+                raw_amount = amount_data.get("amount") if isinstance(amount_data, dict) else None
+                if not isinstance(raw_amount, str) or not raw_amount.isdigit():
+                    return None
+                total += int(raw_amount)
+            return total
+        before = token_raw(pre_tokens)
+        after = token_raw(post_tokens)
+        if before is None or after is None or after <= before:
+            return False
+        requested = int(Decimal(str(amount)) * Decimal(1_000_000_000))
+        fee = int(Decimal(str(priority_fee_sol or 0)) * Decimal(1_000_000_000))
+        # The canonical BUY wallet reserve allows at most 0.003 SOL of recoverable
+        # account rent/overhead in addition to the requested SOL and network fee.
+        maximum_debit = requested + fee + 3_000_000 + 100_000
+        return debit > 0 and debit <= maximum_debit
+    except Exception:
+        return False
+
+
 async def execute_shrine_local_trade(
     *,
     public_key: str,
@@ -2684,12 +2795,13 @@ async def execute_shrine_local_trade(
     max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     pool: str = "shrine",
+    before_broadcast=None,
 ) -> dict:
-    """Freshly build, simulate, locally sign and broadcast one Shrine SELL through our RPC."""
+    """Build, simulate, locally sign and broadcast a Shrine BUY or SELL."""
     if not live_execution_enabled():
         raise LiveExecutionDisabled("live_execution_globally_disabled")
-    if side != "sell":
-        raise LiveExecutionDisabled("shrine_fallback_sell_only")
+    if side not in {"buy", "sell"}:
+        raise LiveExecutionDisabled("shrine_trade_side_unsupported")
     try:
         keypair = Keypair.from_base58_string(secret_key_base58)
     except Exception as exc:
@@ -2697,15 +2809,28 @@ async def execute_shrine_local_trade(
     if str(keypair.pubkey()) != public_key:
         raise LiveExecutionError("wallet_key_mismatch")
 
-    pool_address = pool.split(":", 1)[1] if pool.startswith("shrine:") else None
-    order, simulation, _modified = await _get_preflighted_shrine_sell_order(
-        public_key=public_key, mint=mint, amount=amount,
-        max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-        pool_address=pool_address,
-    )
-    if simulation.get("ok") is not True:
-        log.warning("Shrine SELL unsigned simulation rejected mint=%s", mint)
-        raise LiveExecutionError("shrine_sell_preflight_failed")
+    if side == "buy":
+        order = await _shrine_get_buy_order(
+            public_key=public_key, mint=mint, amount=amount,
+            max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+        )
+        simulation = await _simulate_shrine_order(order)
+        if not _shrine_buy_simulation_safe(
+            simulation, order, public_key=public_key, mint=mint,
+            amount=amount, priority_fee_sol=priority_fee_sol,
+        ):
+            log.warning("Shrine BUY unsigned simulation rejected mint=%s", mint)
+            raise LiveExecutionError("shrine_buy_preflight_failed")
+    else:
+        pool_address = pool.split(":", 1)[1] if pool.startswith("shrine:") else None
+        order, simulation, _modified = await _get_preflighted_shrine_sell_order(
+            public_key=public_key, mint=mint, amount=amount,
+            max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+            pool_address=pool_address,
+        )
+        if simulation.get("ok") is not True:
+            log.warning("Shrine SELL unsigned simulation rejected mint=%s", mint)
+            raise LiveExecutionError("shrine_sell_preflight_failed")
 
     signed_bytes = _sign_versioned_transaction(str(order["tx"]), keypair, "shrine")
     signed_transaction = VersionedTransaction.from_bytes(signed_bytes)
@@ -2721,12 +2846,16 @@ async def execute_shrine_local_trade(
 
     if signer_index != 0 or any(item == Signature.default() for item in signed_transaction.signatures):
         raise LiveExecutionError("shrine_transaction_required_signatures_incomplete")
+    if side == "buy" and callable(before_broadcast):
+        await before_broadcast(signature, order.get("lastValidBlockHeight"), "shrine")
     result = await _broadcast_signed_transaction_via_rpc(
         signed_bytes, signature=signature, side=side, mint=mint, provider="shrine",
     )
     if result.get("status") == "confirmed":
         result["outputAmount"] = str(order.get("expectedOut") or "")
         result["router"] = "shrine"
+        if side == "buy":
+            result["executionRoute"] = "shrine"
     return result
 
 

@@ -282,6 +282,18 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertLess(secret,broadcast)
 
 
+class ShrineExecutionRouteMigrationTests(unittest.TestCase):
+    def test_shrine_route_is_limited_to_external_prelaunch_sources(self):
+        migration = (
+            ROOT / "supabase/migrations/20261230130000_allow_shrine_prelaunch_execution_route.sql"
+        ).read_text()
+        self.assertIn("'shrine'", migration)
+        self.assertIn("source_attribution->>'strategy' = 'pre_launch_entry'", migration)
+        self.assertIn("IN ('BONK','STONKFUN','METEORA_DBC')", migration)
+        self.assertIn("status = 'broadcasting'", migration)
+        self.assertIn("GRANT EXECUTE", migration)
+
+
 class PumpDataPrimarySourceTests(unittest.TestCase):
     def test_pumpdata_is_primary_and_shredstream_credentials_cannot_override_it(self):
         source=(RUNTIME/"pre_launch_shredstream.py").read_text()
@@ -334,6 +346,7 @@ class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
              "_pre_launch_confirm_evidence"},
             {
                 "Any": object,
+                "SHRINE_LAUNCHPAD_CREATE_PROGRAMS": {},
                 "fetch_confirmed_transaction": AsyncMock(return_value=transaction),
                 "_get_pump_curve_state": AsyncMock(return_value=curve),
             },
@@ -383,6 +396,71 @@ class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["reason"], reason)
                 self.assertIn("transaction", result["stage_ms"])
                 self.assertIn("curve", result["stage_ms"])
+
+    async def test_verified_shrine_launchpad_create_uses_pool_owner_proof(self):
+        pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        transaction = {
+            "slot": 7,
+            "meta": {"err": None, "loadedAddresses": {}},
+            "transaction": {"message": {"accountKeys": [MINT, pool, "LaunchLabProgram"]}},
+        }
+        pool_check = AsyncMock(return_value={"address": pool, "owner": "LaunchLabProgram", "data_len": 256})
+        ns = extract_helpers(
+            "pre_launch_shredstream.py",
+            {"_pre_launch_curve_readiness_reason", "pump_curve_execution_ready",
+             "_pre_launch_confirm_evidence"},
+            {
+                "Any": object,
+                "SHRINE_LAUNCHPAD_CREATE_PROGRAMS": {"BONK": "LaunchLabProgram"},
+                "SHRINE_SOL_QUOTE_MINTS": {"So11111111111111111111111111111111111111112"},
+                "fetch_confirmed_transaction": AsyncMock(return_value=transaction),
+                "_get_pump_curve_state": AsyncMock(),
+                "_get_shrine_launchpad_pool_state": pool_check,
+            },
+        )
+        row = {
+            **self.row(), "bonding_curve": pool,
+            "attribution": {
+                "launch_protocol": "BONK",
+                "quote_mint": "So11111111111111111111111111111111111111112",
+            },
+        }
+        result = await ns["_pre_launch_confirm_evidence"](row, self.status)
+        self.assertEqual(result["kind"], "curve_ready")
+        self.assertEqual(result["launch_protocol"], "BONK")
+        pool_check.assert_awaited_once_with(pool, "BONK")
+
+    async def test_shrine_launchpad_pool_missing_from_create_transaction_fails_closed(self):
+        pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        pool_check = AsyncMock(return_value={"address": pool, "owner": "LaunchLabProgram", "data_len": 256})
+        ns = extract_helpers(
+            "pre_launch_shredstream.py",
+            {"_pre_launch_curve_readiness_reason", "pump_curve_execution_ready",
+             "_pre_launch_confirm_evidence"},
+            {
+                "Any": object,
+                "SHRINE_LAUNCHPAD_CREATE_PROGRAMS": {"BONK": "LaunchLabProgram"},
+                "SHRINE_SOL_QUOTE_MINTS": {"So11111111111111111111111111111111111111112"},
+                "fetch_confirmed_transaction": AsyncMock(return_value={
+                    "slot": 7,
+                    "meta": {"err": None, "loadedAddresses": {}},
+                    "transaction": {"message": {"accountKeys": [MINT, "LaunchLabProgram"]}},
+                }),
+                "_get_pump_curve_state": AsyncMock(),
+                "_get_shrine_launchpad_pool_state": pool_check,
+            },
+        )
+        row = {
+            **self.row(), "bonding_curve": pool,
+            "attribution": {
+                "launch_protocol": "BONK",
+                "quote_mint": "So11111111111111111111111111111111111111112",
+            },
+        }
+        result = await ns["_pre_launch_confirm_evidence"](row, self.status)
+        self.assertEqual(result["kind"], "rejected")
+        self.assertEqual(result["error"], "confirmed_transaction_missing_launchpad_pool")
+        pool_check.assert_not_awaited()
 
     async def test_valid_chain_and_curve_evidence_remains_curve_ready(self):
         ns = self.helpers(self.transaction, self.curve)

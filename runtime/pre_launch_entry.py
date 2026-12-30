@@ -195,8 +195,24 @@ def build_live_candidate_attribution(base: Any, *, mint: str, signature: str,
                                      creation_slot: int, received_at_ms: int | None) -> dict:
     """Attach explicit Pre-Launch source provenance to the eventual Live BUY."""
     source = str((base or {}).get("event_source") or "").strip().lower() if isinstance(base, dict) else ""
-    known_sources = {"pumpdev", "pumpportal", "shredstream", "pumpdata"}
-    source_key = f"pre_launch:{source}" if source in known_sources else None
+    known_sources = {"pumpdev", "pumpportal", "shredstream", "pumpdata", "shrine"}
+    launch_protocol = (
+        str(base.get("launch_protocol") or "").strip().lower()
+        if isinstance(base, dict) else ""
+    )
+    launchpad = (
+        str(base.get("launchpad") or "").strip().lower()
+        if isinstance(base, dict) else ""
+    )
+    launchpad_slug = "".join(
+        character for character in launchpad if character.isalnum() or character in "_-"
+    )[:32]
+    if source == "shrine" and launch_protocol in {"bonk", "stonkfun", "meteora_dbc"}:
+        source_key = f"pre_launch:shrine:{launch_protocol}"
+        if launch_protocol == "meteora_dbc" and launchpad_slug not in {"", "meteora", "meteora_dbc"}:
+            source_key += f":{launchpad_slug}"
+    else:
+        source_key = f"pre_launch:{source}" if source in known_sources else None
     observed_at = None
     if isinstance(received_at_ms, (int, float)) and received_at_ms > 0:
         observed_at = datetime.fromtimestamp(received_at_ms / 1000.0, tz=timezone.utc).isoformat()
@@ -205,6 +221,8 @@ def build_live_candidate_attribution(base: Any, *, mint: str, signature: str,
         source_details[source_key] = {
             "observed_at": observed_at,
             "event_source": source,
+            "launch_protocol": launch_protocol or None,
+            "launchpad": str(base.get("launchpad") or "")[:32] if isinstance(base, dict) else None,
             "creation_signature": str(signature or ""),
             "creation_slot": int(creation_slot),
         }
