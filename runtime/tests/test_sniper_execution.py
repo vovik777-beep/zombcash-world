@@ -39,7 +39,7 @@ from sniper_execution import (
     diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
     _validate_dex_buy_economics,
-    _validate_jupiter_pump_quote_route,
+    _validate_jupiter_pump_v3_quote_simulation,
     USDC_MINT,
 )
 from solders.hash import Hash
@@ -1312,39 +1312,54 @@ class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
 
 
 class JupiterPumpQuoteRouteTests(unittest.TestCase):
-    def _order(self, include_usdc=True):
+    def _order_and_simulation(self, include_usdc=True, discriminator=None):
         payer = Keypair()
-        router = Pubkey.new_unique()
-        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
         base_mint = Pubkey.from_string(MINT)
-        quote_mint = Pubkey.from_string(USDC_MINT if include_usdc else "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB")
-        keys = [payer.pubkey(), router, pump_program, base_mint, quote_mint]
-        instruction = CompiledInstruction(1, bytes([1]), bytes([2, 3, 4]))
+        quote_mint = Pubkey.from_string(
+            USDC_MINT if include_usdc else "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+        )
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        keys = [payer.pubkey(), Pubkey.new_unique(), base_mint, quote_mint, pump_program]
+        keys.extend(Pubkey.new_unique() for _ in range(13))
+        instruction = CompiledInstruction(1, bytes([1]), bytes([2, 3]))
         message = MessageV0(
-            MessageHeader(1, 0, 4), keys, Hash.default(), [instruction], [],
+            MessageHeader(1, 0, 17), keys, Hash.default(), [instruction], [],
         )
         transaction = VersionedTransaction.populate(message, [Signature.default()])
         encoded = base64.b64encode(bytes(transaction)).decode("ascii")
-        return {"transaction": encoded}, keys
+        disc = discriminator or bytes([7, 5, 29, 196, 245, 23, 101, 80])
+        inner_data = base58.b58encode(disc + bytes(16)).decode("ascii")
+        simulation = {
+            "ok": True,
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{
+                    "programIdIndex": 4,
+                    "accounts": list(range(1, 18)),
+                    "data": inner_data,
+                }],
+            }],
+        }
+        return {"transaction": encoded}, simulation, keys
 
-    def test_jupiter_route_must_contain_pump_program_base_and_usdc_quote(self):
+    def test_jupiter_route_requires_simulated_pump_v3_buy_with_usdc_quote(self):
         async def run():
-            order, keys = self._order(include_usdc=True)
+            order, simulation, keys = self._order_and_simulation(include_usdc=True)
             with patch("sniper_execution._resolve_message_v0_account_keys",
                        new=AsyncMock(return_value=keys)):
-                await _validate_jupiter_pump_quote_route(
-                    order, mint=MINT, quote_mint=USDC_MINT,
+                await _validate_jupiter_pump_v3_quote_simulation(
+                    order, simulation, mint=MINT, quote_mint=USDC_MINT,
                 )
         asyncio.run(run())
 
     def test_jupiter_route_without_usdc_quote_is_rejected(self):
         async def run():
-            order, keys = self._order(include_usdc=False)
+            order, simulation, keys = self._order_and_simulation(include_usdc=False)
             with patch("sniper_execution._resolve_message_v0_account_keys",
                        new=AsyncMock(return_value=keys)):
-                with self.assertRaisesRegex(LiveExecutionError, "jupiter_pump_quote_route_missing"):
-                    await _validate_jupiter_pump_quote_route(
-                        order, mint=MINT, quote_mint=USDC_MINT,
+                with self.assertRaisesRegex(LiveExecutionError, "jupiter_pump_v3_usdc_route_missing"):
+                    await _validate_jupiter_pump_v3_quote_simulation(
+                        order, simulation, mint=MINT, quote_mint=USDC_MINT,
                     )
         asyncio.run(run())
 
