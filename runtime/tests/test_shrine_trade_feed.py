@@ -31,6 +31,7 @@ from shrine_trade_feed import (
     shrine_market_stream_stale,
     trusted_shrine_event_quote,
     normalize_shrine_new_token,
+    SHRINE_NEW_TOKEN_PROTOCOLS,
     parse_shrine_subscription_ack,
     select_shrine_quiet_preemption,
     remember_shrine_value,
@@ -183,10 +184,39 @@ class ShrineLaunchDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["pool"], payload["pool"])
         self.assertEqual(result["supply"], 1_000_000_000)
         self.assertIsNone(normalize_shrine_new_token(payload, now_ms=observed + 61_000))
-        self.assertIsNone(normalize_shrine_new_token(dict(payload, creator=None), now_ms=observed))
-        self.assertIsNone(normalize_shrine_new_token(dict(payload, protocol="PUMPSWAP"), now_ms=observed))
+        self.assertIsNone(normalize_shrine_new_token(dict(payload, protocol="UNKNOWN"), now_ms=observed))
+        self.assertEqual(set(SHRINE_NEW_TOKEN_PROTOCOLS),
+                         {"PUMPFUN", "PUMPSWAP", "METEORA", "RAYDIUM", "ORCA", "BONK", "STONKFUN"})
         custom_supply = normalize_shrine_new_token(dict(payload, supply=5_000_000), now_ms=observed)
         self.assertEqual(custom_supply["launch"]["pool"], payload["pool"])
+
+    def test_all_launchpad_protocols_are_classified_as_launches(self):
+        observed = 1788976012000
+        base = {
+            "mint": MINT, "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
+            "creator": "7ZbfkTHfyeMdXt98sdvJHT2kY9hrYntJm2A5aepK8ypn",
+            "quote": SOL, "supply": 1_000_000_000, "decimals": 6,
+            "timestamp": 1788976012, "name": "Example", "symbol": "EX",
+        }
+        for protocol in ("PUMPFUN", "METEORA_DBC", "BONK", "STONKFUN"):
+            result = normalize_shrine_new_token(dict(base, protocol=protocol), now_ms=observed)
+            self.assertEqual(result["observation"]["observationKind"], "launch")
+            self.assertEqual(result["launch"]["launchProtocol"], protocol)
+            self.assertEqual(result["launch"]["source"], "shrine")
+
+    def test_amm_pool_creates_are_observations_not_launch_candidates(self):
+        observed = 1788976012000
+        base = {
+            "mint": MINT, "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
+            "quote": SOL, "supply": 1_000_000_000, "decimals": 6,
+            "timestamp": 1788976012,
+        }
+        for protocol in ("PUMPSWAP", "METEORA", "RAYDIUM", "ORCA"):
+            result = normalize_shrine_new_token(dict(base, protocol=protocol), now_ms=observed)
+            self.assertEqual(result["observation"]["observationKind"], "pool")
+            self.assertIsNone(result["launch"])
+        result = normalize_shrine_new_token(dict(base, protocol="RAYDIUM", creator="bad"), now_ms=observed)
+        self.assertIsNone(result["launch"])
 
     def test_ack_correlates_even_if_error_has_no_mint(self):
         self.assertEqual(parse_shrine_subscription_ack('4312[{"error":"not_found"}]'), (12, {"error": "not_found"}))
