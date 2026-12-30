@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlencode
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from supabase_priority import priority_context
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from pre_launch_shredstream import pre_launch_shredstream_worker, pre_launch_confirmation_worker
@@ -25,7 +26,7 @@ from sniper_discovery_feed import discovery_paper_worker, social_discovery_worke
 from sniper_signal_capture import SignalCapturePolicy, wake_exit_for_persisted_sells
 
 
-PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 32
+PRE_LAUNCH_FREE_QUEUE_MAXSIZE = 128
 PRE_LAUNCH_FREE_HANDLER_TIMEOUT_SECONDS = 4.0
 PRE_LAUNCH_FRESHNESS_MS = 30_000
 PRE_LAUNCH_DEDUP_MAX = 2048
@@ -1163,7 +1164,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             if time.monotonic() < FEED_STATE.get("_preLaunchAdmissionUntil", 0):
                 return FEED_STATE.get("preLaunchAdmissionAvailable") is True
             try:
-                value = await supabase_request("POST", "rpc/sniper_pre_launch_admission", payload={})
+                async with priority_context("buy"):
+                    value = await supabase_request("POST", "rpc/sniper_pre_launch_admission", payload={})
                 allowed = value is True
             except asyncio.CancelledError:
                 raise
@@ -1218,19 +1220,20 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             "source_attribution": build_source_attribution(create, event_source=source),
         }
         attribution = envelope["source_attribution"]
-        result = await supabase_request(
-            "POST", "rpc/sniper_pre_launch_create_upsert",
-            payload={
-                "p_mint": create.mint,
-                "p_creation_signature": create.signature,
-                "p_creation_slot": create.creation_slot,
-                "p_bonding_curve": create.bonding_curve or None,
-                "p_creator": create.creator or None,
-                "p_event_source": str(attribution.get("event_source") or source),
-                "p_received_at_ms": envelope["received_at_ms"],
-                "p_attribution": attribution,
-            },
-        )
+        async with priority_context("buy"):
+            result = await supabase_request(
+                "POST", "rpc/sniper_pre_launch_create_upsert",
+                payload={
+                    "p_mint": create.mint,
+                    "p_creation_signature": create.signature,
+                    "p_creation_slot": create.creation_slot,
+                    "p_bonding_curve": create.bonding_curve or None,
+                    "p_creator": create.creator or None,
+                    "p_event_source": str(attribution.get("event_source") or source),
+                    "p_received_at_ms": envelope["received_at_ms"],
+                    "p_attribution": attribution,
+                },
+            )
         if isinstance(result, dict) and result.get("reason") == "stale_over_30s":
             FEED_STATE["preLaunchFreeFeedStaleDrops"] = int(FEED_STATE.get("preLaunchFreeFeedStaleDrops", 0)) + 1
             return False
@@ -2055,19 +2058,20 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 return
             enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(create.mint, len(shrine_mint_queues))],
                                       create.mint, int(time.time()*1000), FEED_STATE)
-            result = await supabase_request(
-                "POST", "rpc/sniper_pre_launch_create_upsert",
-                payload={
-                    "p_mint": create.mint,
-                    "p_creation_signature": create.signature,
-                    "p_creation_slot": create.creation_slot,
-                    "p_bonding_curve": create.bonding_curve or None,
-                    "p_creator": create.creator or None,
-                    "p_event_source": str(attribution.get("event_source") or "shredstream"),
-                    "p_received_at_ms": envelope.get("received_at_ms"),
-                    "p_attribution": attribution,
-                },
-            )
+            async with priority_context("buy"):
+                result = await supabase_request(
+                    "POST", "rpc/sniper_pre_launch_create_upsert",
+                    payload={
+                        "p_mint": create.mint,
+                        "p_creation_signature": create.signature,
+                        "p_creation_slot": create.creation_slot,
+                        "p_bonding_curve": create.bonding_curve or None,
+                        "p_creator": create.creator or None,
+                        "p_event_source": str(attribution.get("event_source") or "pumpdata"),
+                        "p_received_at_ms": envelope.get("received_at_ms"),
+                        "p_attribution": attribution,
+                    },
+                )
             if not isinstance(result, dict) or result.get("ok") is not True:
                 FEED_STATE["preLaunchShredPersistErrors"] = int(FEED_STATE.get("preLaunchShredPersistErrors", 0)) + 1
                 raise RuntimeError("pre_launch_create_persist_failed")
@@ -2101,6 +2105,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 FEED_STATE, _pre_launch_settings_loader, admission=_pre_launch_admission_available,
             ),
             name="sniper-pre-launch-free-feed",
+        )
+        application["pre_launch_free_feed_task_2"] = asyncio.create_task(
+            _run_pre_launch_free_feed_worker(
+                pre_launch_free_create_queue, _persist_pre_launch_free_feed_create,
+                FEED_STATE, _pre_launch_settings_loader, admission=_pre_launch_admission_available,
+            ),
+            name="sniper-pre-launch-free-feed-2",
         )
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
@@ -2203,6 +2214,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         pre_launch_confirmation_task = application.get("pre_launch_confirmation_task")
         pre_launch_entry_task = application.get("pre_launch_entry_task")
         pre_launch_free_feed_task = application.get("pre_launch_free_feed_task")
+        pre_launch_free_feed_task_2 = application.get("pre_launch_free_feed_task_2")
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -2232,6 +2244,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
             first_buy_task, first_launch_entry_task, pre_launch_shred_task,
             pre_launch_confirmation_task, pre_launch_entry_task, pre_launch_free_feed_task,
+            pre_launch_free_feed_task_2,
             position_subscription_task, trade_batch_task, launch_batch_task,
             task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,

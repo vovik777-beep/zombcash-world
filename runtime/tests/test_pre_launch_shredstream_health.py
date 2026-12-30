@@ -1,3 +1,4 @@
+import asyncio
 import queue
 import threading
 import types
@@ -83,6 +84,85 @@ class ShredStreamHealthTests(unittest.TestCase):
             self.assertEqual(state["preLaunchShredMissingEnv"], [])
 
         __import__("asyncio").run(run())
+
+
+class PumpDataHandlerQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pumpdata_create_ingest_is_bounded_and_runs_two_handlers_concurrently(self):
+        state = {}
+        feed_started = asyncio.Event()
+        active = 0
+        max_active = 0
+        handled = []
+
+        async def settings():
+            return {"pre_launch_entry": {"enabled": True}}
+
+        async def fake_pumpdata(on_create, worker_state, seen):
+            now_ms = int(__import__("time").time() * 1000)
+            for index in range(2):
+                accepted = await on_create({
+                    "received_at_ms": now_ms,
+                    "create": {"mint": f"mint-{index}"},
+                })
+                self.assertTrue(accepted)
+            feed_started.set()
+            await asyncio.Event().wait()
+
+        async def handler(envelope):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.05)
+            handled.append(envelope["create"]["mint"])
+            active -= 1
+
+        self.assertEqual(shred.PUMPDATA_CREATE_MAX_AGE_MS, 30_000)
+        self.assertEqual(shred.PUMPDATA_CREATE_HANDLER_WORKERS, 2)
+        with patch.object(shred, "_pumpdata_create_feed", fake_pumpdata):
+            task = asyncio.create_task(shred.pre_launch_shredstream_worker(settings, state, handler))
+            await asyncio.wait_for(feed_started.wait(), timeout=1)
+            for _ in range(30):
+                if len(handled) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertCountEqual(handled, ["mint-0", "mint-1"])
+        self.assertEqual(max_active, 2)
+        self.assertEqual(state["preLaunchPumpDataHandlerQueued"], 2)
+        self.assertEqual(state["preLaunchPumpDataHandlerProcessed"], 2)
+        self.assertEqual(state["preLaunchPumpDataHandlerQueueDepth"], 0)
+
+    async def test_pumpdata_handler_queue_rejects_stale_events(self):
+        state = {}
+        feed_started = asyncio.Event()
+
+        async def settings():
+            return {"pre_launch_entry": {"enabled": True}}
+
+        async def fake_pumpdata(on_create, worker_state, seen):
+            accepted = await on_create({
+                "received_at_ms": int(__import__("time").time() * 1000) - 31_000,
+                "create": {"mint": "stale-mint"},
+            })
+            self.assertFalse(accepted)
+            feed_started.set()
+            await asyncio.Event().wait()
+
+        async def handler(_envelope):
+            self.fail("stale CREATE must not reach persistence")
+
+        with patch.object(shred, "_pumpdata_create_feed", fake_pumpdata):
+            task = asyncio.create_task(shred.pre_launch_shredstream_worker(settings, state, handler))
+            await asyncio.wait_for(feed_started.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertEqual(state["preLaunchPumpDataHandlerStaleDrops"], 1)
+        self.assertEqual(state.get("preLaunchPumpDataHandlerQueued", 0), 0)
 
 
 if __name__ == "__main__":

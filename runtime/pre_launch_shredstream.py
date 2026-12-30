@@ -22,6 +22,9 @@ from sniper_execution import fetch_confirmed_transaction, fetch_signature_status
 log = logging.getLogger("zombcash.sniper.pre_launch_shredstream")
 QUEUE_MAXSIZE = 256
 DEDUP_TTL_SECONDS = 900
+PUMPDATA_CREATE_MAX_AGE_MS = 30_000
+PUMPDATA_CREATE_HANDLER_QUEUE_MAXSIZE = 128
+PUMPDATA_CREATE_HANDLER_WORKERS = 2
 
 def pump_curve_execution_ready(state: Any, expected_curve: str = "") -> bool:
     """Fail closed unless the confirmed mint has a live, incomplete Pump curve."""
@@ -580,7 +583,7 @@ async def _pumpdata_create_feed(on_create, state: dict, seen: dict[str, float]) 
                         continue
                     received_ms = int(event.get("seen_ms") or time.time() * 1000)
                     age_ms = max(0, int(time.time() * 1000) - received_ms)
-                    if age_ms >= 15_000:
+                    if age_ms >= PUMPDATA_CREATE_MAX_AGE_MS:
                         state["preLaunchShredStaleDrops"] = int(state.get("preLaunchShredStaleDrops", 0)) + 1
                         continue
                     now = time.monotonic()
@@ -607,7 +610,9 @@ async def _pumpdata_create_feed(on_create, state: dict, seen: dict[str, float]) 
                     state["preLaunchShredLastMint"] = mint
                     state["preLaunchPumpDataLastSlot"] = max(int(state.get("preLaunchPumpDataLastSlot", 0)), slot)
                     if callable(on_create):
-                        await on_create(envelope)
+                        accepted = await on_create(envelope)
+                        if accepted is False:
+                            seen.pop(dedup_key, None)
                 elif message.type in {aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR}:
                     raise RuntimeError("pumpdata_websocket_closed")
     raise RuntimeError("pumpdata_websocket_ended")
@@ -615,67 +620,145 @@ async def _pumpdata_create_feed(on_create, state: dict, seen: dict[str, float]) 
 
 async def pre_launch_shredstream_worker(settings_loader, state: dict,
                                         on_create=None) -> None:
-    """Observe Shreds only while enabled; emit deduplicated create envelopes."""
+    """Observe PumpData CREATEs and hand them to a bounded, concurrent persistence queue."""
     seen: dict[str, float] = {}
     thread = None
     stop = None
     events: queue.Queue = queue.Queue(maxsize=QUEUE_MAXSIZE)
     last_health_log = 0.0
     worker_started = False
-    while True:
-        try:
-            settings = await settings_loader()
-            if not worker_started:
-                worker_started = True
-                log.info("[Sniper] Pre-Launch ShredStream worker started")
-            enabled = bool(
-                isinstance(settings, dict)
-                and isinstance(settings.get("pre_launch_entry"), dict)
-                and settings["pre_launch_entry"].get("enabled") is True
-            )
-            if not enabled:
-                state["preLaunchShredEnabled"] = False
-                state["preLaunchShredStatus"] = "disabled"
-                if time.monotonic() - last_health_log >= 30:
-                    log.info("[Sniper] Pre-Launch ShredStream health enabled=false settings_status=%s",
-                             state.get("discoverySourceSettingsStatus", "unknown"))
-                    last_health_log = time.monotonic()
-                if stop is not None:
-                    stop.set()
-                    if thread is not None and thread.is_alive():
-                        state["preLaunchShredStatus"] = "stopping_stream"
-                    else:
-                        thread = None
-                        stop = None
-                await asyncio.sleep(1)
-                continue
+    handler_queue: asyncio.Queue = asyncio.Queue(maxsize=PUMPDATA_CREATE_HANDLER_QUEUE_MAXSIZE)
+    handler_tasks = []
 
-            state["preLaunchShredEnabled"] = True
-            if thread is not None and not thread.is_alive():
-                thread = None
-                stop = None
-            # PumpData is the primary CREATE feed and replaces ShredStream.
-            # ShredStream credentials are intentionally ignored: they must not
-            # change provider selection or route the worker back to ShredStream.
-            state["preLaunchShredProvider"] = "pumpdata"
-            state["preLaunchShredMissingEnv"] = []
-            state["preLaunchShredConnected"] = False
+    async def _handle_create_queue() -> None:
+        while True:
+            envelope = await handler_queue.get()
             try:
-                await _pumpdata_create_feed(on_create, state, seen)
+                settings = await settings_loader()
+                branch = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+                if not isinstance(branch, dict) or branch.get("enabled") is not True:
+                    state["preLaunchPumpDataHandlerDisabledDrops"] = int(
+                        state.get("preLaunchPumpDataHandlerDisabledDrops", 0)
+                    ) + 1
+                    continue
+                received_ms = envelope.get("received_at_ms") if isinstance(envelope, dict) else None
+                if (not isinstance(received_ms, (int, float))
+                        or int(time.time() * 1000) - int(received_ms) >= PUMPDATA_CREATE_MAX_AGE_MS):
+                    state["preLaunchPumpDataHandlerStaleDrops"] = int(
+                        state.get("preLaunchPumpDataHandlerStaleDrops", 0)
+                    ) + 1
+                    continue
+                await on_create(envelope)
+                state["preLaunchPumpDataHandlerProcessed"] = int(
+                    state.get("preLaunchPumpDataHandlerProcessed", 0)
+                ) + 1
             except asyncio.CancelledError:
                 raise
-            except Exception as feed_exc:
+            except Exception as exc:
+                state["preLaunchPumpDataHandlerErrors"] = int(
+                    state.get("preLaunchPumpDataHandlerErrors", 0)
+                ) + 1
+                log.warning(
+                    "[Sniper][PreLaunch] PumpData CREATE handler failed (%s)",
+                    type(exc).__name__,
+                )
+            finally:
+                handler_queue.task_done()
+                state["preLaunchPumpDataHandlerQueueDepth"] = handler_queue.qsize()
+
+    async def _enqueue_create(envelope) -> bool:
+        received_ms = envelope.get("received_at_ms") if isinstance(envelope, dict) else None
+        if (not isinstance(received_ms, (int, float))
+                or int(time.time() * 1000) - int(received_ms) >= PUMPDATA_CREATE_MAX_AGE_MS):
+            state["preLaunchPumpDataHandlerStaleDrops"] = int(
+                state.get("preLaunchPumpDataHandlerStaleDrops", 0)
+            ) + 1
+            return False
+        try:
+            handler_queue.put_nowait(envelope)
+        except asyncio.QueueFull:
+            state["preLaunchPumpDataHandlerQueueDrops"] = int(
+                state.get("preLaunchPumpDataHandlerQueueDrops", 0)
+            ) + 1
+            state["preLaunchPumpDataHandlerQueueDepth"] = handler_queue.qsize()
+            return False
+        state["preLaunchPumpDataHandlerQueued"] = int(
+            state.get("preLaunchPumpDataHandlerQueued", 0)
+        ) + 1
+        state["preLaunchPumpDataHandlerQueueDepth"] = handler_queue.qsize()
+        return True
+
+    if callable(on_create):
+        handler_tasks = [
+            asyncio.create_task(
+                _handle_create_queue(),
+                name=f"sniper-pre-launch-pumpdata-handler-{index + 1}",
+            )
+            for index in range(PUMPDATA_CREATE_HANDLER_WORKERS)
+        ]
+
+    try:
+        while True:
+            try:
+                settings = await settings_loader()
+                if not worker_started:
+                    worker_started = True
+                    log.info("[Sniper] Pre-Launch PumpData worker started")
+                enabled = bool(
+                    isinstance(settings, dict)
+                    and isinstance(settings.get("pre_launch_entry"), dict)
+                    and settings["pre_launch_entry"].get("enabled") is True
+                )
+                if not enabled:
+                    state["preLaunchShredEnabled"] = False
+                    state["preLaunchShredStatus"] = "disabled"
+                    if time.monotonic() - last_health_log >= 30:
+                        log.info("[Sniper] Pre-Launch PumpData health enabled=false settings_status=%s",
+                                 state.get("discoverySourceSettingsStatus", "unknown"))
+                        last_health_log = time.monotonic()
+                    if stop is not None:
+                        stop.set()
+                        if thread is not None and thread.is_alive():
+                            state["preLaunchShredStatus"] = "stopping_stream"
+                        else:
+                            thread = None
+                            stop = None
+                    await asyncio.sleep(1)
+                    continue
+
+                state["preLaunchShredEnabled"] = True
+                if thread is not None and not thread.is_alive():
+                    thread = None
+                    stop = None
+                # PumpData is the primary CREATE feed and replaces ShredStream.
+                # ShredStream credentials are intentionally ignored: they must not
+                # change provider selection or route the worker back to ShredStream.
+                state["preLaunchShredProvider"] = "pumpdata"
+                state["preLaunchShredMissingEnv"] = []
                 state["preLaunchShredConnected"] = False
-                state["preLaunchShredStatus"] = "pumpdata_reconnecting"
-                state["preLaunchShredLastError"] = type(feed_exc).__name__
-                log.warning("[Sniper] Primary PumpData CREATE feed disconnected (%s); retrying", type(feed_exc).__name__)
+                try:
+                    await _pumpdata_create_feed(
+                        _enqueue_create if callable(on_create) else None, state, seen,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as feed_exc:
+                    state["preLaunchShredConnected"] = False
+                    state["preLaunchShredStatus"] = "pumpdata_reconnecting"
+                    state["preLaunchShredLastError"] = type(feed_exc).__name__
+                    log.warning("[Sniper] Primary PumpData CREATE feed disconnected (%s); retrying", type(feed_exc).__name__)
+                    await asyncio.sleep(2)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                state["preLaunchShredStatus"] = "reconnecting"
+                state["preLaunchShredLastError"] = type(exc).__name__
+                log.warning("[Sniper] Pre-Launch observer loop failed (%s)", type(exc).__name__)
                 await asyncio.sleep(2)
-        except asyncio.CancelledError:
-            if stop is not None:
-                stop.set()
-            raise
-        except Exception as exc:
-            state["preLaunchShredStatus"] = "reconnecting"
-            state["preLaunchShredLastError"] = type(exc).__name__
-            log.warning("[Sniper] Pre-Launch observer loop failed (%s)", type(exc).__name__)
-            await asyncio.sleep(2)
+    finally:
+        if stop is not None:
+            stop.set()
+        for task in handler_tasks:
+            task.cancel()
+        if handler_tasks:
+            await asyncio.gather(*handler_tasks, return_exceptions=True)
