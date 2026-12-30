@@ -930,6 +930,28 @@ async def _pumpportal_post_unsigned(session, trade_url: str, *, json_payload=Non
                 status = response.status
                 content_type = response.content_type
                 retry_after = response.headers.get("Retry-After")
+                if status == 400:
+                    request_meta = json_payload if isinstance(json_payload, dict) else form_payload or {}
+                    request_id = (
+                        response.headers.get("x-request-id")
+                        or response.headers.get("cf-ray")
+                        or response.headers.get("x-correlation-id")
+                        or "unavailable"
+                    )
+                    request_id = re.sub(r"[^A-Za-z0-9_.:-]+", "_", str(request_id))[:80]
+                    log.warning(
+                        "PumpPortal HTTP 400 build diagnostics side=%s mint=%s pool=%s "
+                        "amount=%s denominated_in_sol=%s slippage_pct=%s priority_fee_sol=%s "
+                        "content_type=%s response_bytes=%s provider_request_id=%s",
+                        str(request_meta.get("action") or "")[:8],
+                        str(request_meta.get("mint") or "")[:48],
+                        str(request_meta.get("pool") or "default")[:24],
+                        str(request_meta.get("amount") or "")[:32],
+                        str(request_meta.get("denominatedInSol") or "")[:8],
+                        str(request_meta.get("slippage") or "")[:16],
+                        str(request_meta.get("priorityFee") or "")[:16],
+                        str(content_type or "")[:64], len(raw), request_id,
+                    )
         except (asyncio.TimeoutError, OSError, ClientError) as exc:
             if attempt == 0:
                 log.warning("PumpPortal unsigned build transport error; retrying once error_type=%s", type(exc).__name__)
