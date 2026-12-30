@@ -2628,6 +2628,7 @@ _MARKET_CANDIDATE_RPCS = frozenset({
     "rpc/sniper_dex_signal_upsert_batch",
     "rpc/sniper_pre_launch_admission",
     "rpc/sniper_pre_launch_create_pending",
+    "rpc/sniper_pre_launch_create_pending_with_attribution",
     "rpc/sniper_pre_launch_create_confirm",
     "rpc/sniper_pre_launch_create_upsert",
     "rpc/sniper_pre_launch_ready_targets",
