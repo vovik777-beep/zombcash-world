@@ -42,29 +42,76 @@ SHRINE_SOL_QUOTE_MINTS = {
 async def _get_shrine_launchpad_pool_state(pool: str, protocol: str) -> dict | None:
     """Verify a non-Pump launch curve/pool exists under the exact expected on-chain program."""
     expected_owner = SHRINE_LAUNCHPAD_CREATE_PROGRAMS.get(str(protocol or "").upper())
-    if not expected_owner or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(pool or "")):
+
+    def inconclusive(reason: str, *, actual_owner: str = "", lamports: Any = None,
+                     encoding: str = "", data_len: int | None = None) -> None:
+        log.info(
+            "[Sniper][PreLaunch] Shrine launchpad pool verification inconclusive "
+            "protocol=%s pool=%s reason=%s expected_owner=%s actual_owner=%s "
+            "lamports=%s encoding=%s data_len=%s",
+            str(protocol or "").upper(), str(pool or "")[:48], reason,
+            str(expected_owner or "")[:48], str(actual_owner or "")[:48],
+            lamports, encoding, data_len,
+        )
+
+    if not expected_owner:
+        inconclusive("unsupported_protocol")
+        return None
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(pool or "")):
+        inconclusive("invalid_pool_address")
         return None
     try:
         response = await _solana_rpc_call(
             "getAccountInfo", [pool, {"encoding": "base64", "commitment": "confirmed"}],
         )
         value = response.get("value") if isinstance(response, dict) else None
-        if not isinstance(value, dict) or value.get("owner") != expected_owner:
+        if value is None:
+            inconclusive("pool_account_not_found")
             return None
-        if value.get("executable") is True or int(value.get("lamports") or 0) <= 0:
+        if not isinstance(value, dict):
+            inconclusive("pool_account_response_invalid")
+            return None
+        actual_owner = str(value.get("owner") or "")
+        lamports = value.get("lamports")
+        if actual_owner != expected_owner:
+            inconclusive("pool_owner_mismatch", actual_owner=actual_owner, lamports=lamports)
+            return None
+        if value.get("executable") is True:
+            inconclusive("pool_account_executable", actual_owner=actual_owner, lamports=lamports)
+            return None
+        try:
+            if int(lamports or 0) <= 0:
+                inconclusive("pool_account_zero_lamports", actual_owner=actual_owner, lamports=lamports)
+                return None
+        except (TypeError, ValueError, OverflowError):
+            inconclusive("pool_account_lamports_invalid", actual_owner=actual_owner, lamports=lamports)
             return None
         account_data = value.get("data")
-        if not isinstance(account_data, list) or len(account_data) < 2 or account_data[1] != "base64":
+        encoding = str(account_data[1]) if isinstance(account_data, list) and len(account_data) > 1 else ""
+        if (not isinstance(account_data, list) or len(account_data) < 2
+                or account_data[1] != "base64" or not isinstance(account_data[0], str)):
+            inconclusive("pool_account_data_encoding_invalid", actual_owner=actual_owner,
+                         lamports=lamports, encoding=encoding)
             return None
-        raw = base64.b64decode(account_data[0], validate=True)
+        try:
+            raw = base64.b64decode(account_data[0], validate=True)
+        except (ValueError, TypeError):
+            inconclusive("pool_account_base64_invalid", actual_owner=actual_owner,
+                         lamports=lamports, encoding=encoding)
+            return None
         if len(raw) < 8:
+            inconclusive("pool_account_data_too_short", actual_owner=actual_owner,
+                         lamports=lamports, encoding=encoding, data_len=len(raw))
             return None
+        log.info(
+            "[Sniper][PreLaunch] Shrine launchpad pool verified protocol=%s pool=%s owner=%s data_len=%s",
+            str(protocol or "").upper(), str(pool)[:48], actual_owner[:48], len(raw),
+        )
         return {"address": pool, "owner": expected_owner, "data_len": len(raw)}
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        log.info("[Sniper][PreLaunch] Shrine launchpad pool verification inconclusive protocol=%s error=%s",
-                 protocol, type(exc).__name__)
+        inconclusive("pool_rpc_" + type(exc).__name__)
         return None
 
 
@@ -417,7 +464,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             pending_query_started = time.monotonic()
             async with priority_context("buy"):
                 rows = await supabase_request(
-                    "POST", "rpc/sniper_pre_launch_create_pending",
+                    "POST", "rpc/sniper_pre_launch_create_pending_with_attribution",
                     payload={"p_limit": 8},
                 )
             pending_query_ms = round((time.monotonic() - pending_query_started) * 1000.0, 1)
