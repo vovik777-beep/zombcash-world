@@ -657,9 +657,9 @@ def build_pumpportal_trade_request(
         raise ValueError("invalid_token_mint")
     if side not in {"buy", "sell"}:
         raise ValueError("invalid_trade_side")
-    # PumpPortal Local documents pump/raydium. "auto" is an internal
-    # instruction to omit pool so the provider applies its default route.
-    allowed_pools = {"pump", "raydium", "auto"}
+    # Keep explicit pool names aligned with PumpPortal Local's supported routes.
+    # "auto" remains an internal instruction to omit pool and use provider default.
+    allowed_pools = {"pump", "pump-amm", "raydium", "auto"}
     if pool not in allowed_pools:
         raise ValueError("invalid_trade_pool")
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -3406,6 +3406,35 @@ async def execute_pumpportal_local_trade(
                             retry_number, str(mint)[:48],
                         )
                         break
+                # A freshly-created Pump token can graduate from its bonding
+                # curve to PumpSwap before the 30-second CREATE window closes.
+                # PumpPortal documents "pump-amm" for that migrated pool. Try it
+                # only after the normal pump route has failed all bounded unsigned
+                # retries; no signature reservation or broadcast has happened yet.
+                if (not recovered and retry_code == "pumpportal_http_400"
+                        and trade_request.get("pool") == "pump"):
+                    fallback_request = {**trade_request, "pool": "pump-amm"}
+                    log.warning(
+                        "Pre-Launch PumpPortal BUY trying documented PumpSwap fallback after HTTP 400 mint=%s",
+                        str(mint)[:48],
+                    )
+                    try:
+                        signed_bytes = await _build_signed_pumpportal_transaction(
+                            session, fallback_request, keypair,
+                        )
+                    except LiveExecutionError as fallback_exc:
+                        retry_code = str(fallback_exc)
+                        log.warning(
+                            "Pre-Launch PumpPortal PumpSwap fallback failed error_code=%s mint=%s",
+                            retry_code[:80], str(mint)[:48],
+                        )
+                    else:
+                        trade_request = fallback_request
+                        recovered = True
+                        log.info(
+                            "Pre-Launch PumpPortal BUY recovered via PumpSwap fallback mint=%s",
+                            str(mint)[:48],
+                        )
                 if recovered:
                     error_code = ""
                 elif retry_code.startswith("pumpportal_http_"):
