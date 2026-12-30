@@ -43,18 +43,17 @@ def _safe_pre_launch_exception_message(exc: Exception) -> str:
         message = " ".join(str(exc).split())
     except Exception:
         return ""
-    message = re.sub(r"https?://\\S+", "[url]", message)
+    message = re.sub(r"https?://\S+", "[url]", message)
     message = re.sub(
-        r"(?i)\\b(authorization|bearer)\\s*[:=]?\\s*[^,;\\s]+",
-        r"\\1=[redacted]", message,
+        r"(?i)\b(authorization|bearer)\s*[:=]?\s*[^,;\s]+",
+        r"\1=[redacted]", message,
     )
     message = re.sub(
-        r"(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret(?:_key)?|password)\\b\\s*[:=]\\s*[^,;\\s]+",
-        r"\\1=[redacted]", message,
+        r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret(?:_key)?|password)\b\s*[:=]\s*[^,;\s]+",
+        r"\1=[redacted]", message,
     )
-    message = re.sub(r"\\b[1-9A-HJ-NP-Za-km-z]{32,100}\\b", "[identifier]", message)
+    message = re.sub(r"\b[1-9A-HJ-NP-Za-km-z]{32,100}\b", "[identifier]", message)
     return message[:160]
-
 
 LIVE_ENTRY_DATABASE_CHECKS = (
     "fill_ledger", "wallet_bound_orders", "cost_basis", "movement_tracking",
