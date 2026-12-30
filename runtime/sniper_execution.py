@@ -3347,7 +3347,12 @@ async def execute_pumpportal_local_trade(
                         "Pre-Launch PumpPortal BUY builder retry failed error_code=%s mint=%s",
                         str(retry_exc)[:80], str(mint)[:48],
                     )
-                    error_code = str(retry_exc)
+                    retry_code = str(retry_exc)
+                    if side == "buy" and retry_code.startswith("pumpportal_http_"):
+                        raise LiveExecutionError("buy_prebroadcast_" + retry_code) from retry_exc
+                    if side == "buy" and retry_code.startswith("pumpportal_"):
+                        raise LiveExecutionError("buy_prebroadcast_build_failed") from retry_exc
+                    raise
                 else:
                     log.info(
                         "Pre-Launch PumpPortal BUY builder recovered after HTTP 400 retry mint=%s",
@@ -3359,7 +3364,7 @@ async def execute_pumpportal_local_trade(
                 # Never use this marker in the post-send/rebuild branch.
                 if side == "buy" and error_code.startswith("pumpportal_http_"):
                     raise LiveExecutionError("buy_prebroadcast_" + error_code) from exc
-                if side == "buy" and error_code == "pumpportal_transaction_build_failed":
+                if side == "buy" and error_code.startswith("pumpportal_"):
                     raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
                 raise
         if side == "buy":
