@@ -131,7 +131,7 @@ def test_receipt_reconciles_native_sol_from_confirmed_metadata():
 def test_combined_confirmation_rechecks_quote_and_sends_only_one_mock_transaction(monkeypatch):
     position=str(uuid.uuid4())
     plan=[{"address":A,"close":True,"rent":2039280}]
-    quote={"rentLamports":2039280,"closeAccounts":1,"rentQuoteId":"approved"}
+    quote={"rentLamports":2039280,"closeAccounts":1,"rentQuoteId":"approved","netRentLamports":2034280}
     sent=[]; updates=[]; response_state={"bad_claim":False,"bad_finalize":False}
     async def rpc(method,args,**kwargs):
         if method=="getTokenAccountsByOwner": return {"value":[row(A,1000000)]}

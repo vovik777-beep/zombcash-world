@@ -101,7 +101,8 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
         assert method=="getTokenAccountsByOwner"
         return {}
     async def check(*args):
-        raise BurnError(state["reason"])
+        if state["reason"]:
+            raise BurnError(state["reason"])
     async def build(*args, **kwargs):
         assert args[1] is None
         calls.append("simulated")
@@ -116,10 +117,14 @@ def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_p
     normal=asyncio.run(preview(1,{"positionId":pid},db))
     assert normal["status"]=="check_inconclusive" and "simulated" not in calls
     reviewed=asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))
-    assert reviewed["status"]=="burn_ready" and reviewed["routeUnverified"] is True
-    assert reviewed["feeLamports"]==5000 and reviewed["broadcasted"] is False
+    assert reviewed["status"]=="check_inconclusive" and "simulated" not in calls
     combined=asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True,"reclaimRent":True},db))
-    assert combined["rentReclaimSupported"] is True and combined["rentLamports"]==2039280
+    assert combined["status"]=="check_inconclusive" and "simulated" not in calls
+    state["reason"]=None
+    verified=asyncio.run(preview(1,{"positionId":pid,"reclaimRent":True},db))
+    assert verified["status"]=="burn_ready" and verified["routeUnverified"] is False
+    assert verified["rentReclaimSupported"] is True and verified["rentLamports"]==2039280
+    assert verified["feeLamports"]==5000 and verified["broadcasted"] is False
     state["reason"]="safe_sell_route_available"
     assert asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))["status"]=="sell_available"
     assert all("claim" not in c and "send" not in c and "wallet_secret" not in c for c in calls)

@@ -1584,6 +1584,17 @@ async def _jupiter_get_order(
     return payload
 
 
+def _manual_jupiter_cost(order: dict) -> int:
+    """Conservative SOL cost; unknown fee fields must never authorize conversion."""
+    costs = []
+    for name in ("signatureFeeLamports", "prioritizationFeeLamports", "rentFeeLamports"):
+        value = order.get(name)
+        if type(value) is not int or value < 0:
+            raise LiveExecutionError("manual_conversion_cost_unavailable")
+        costs.append(value)
+    return sum(costs)
+
+
 async def _simulate_jupiter_order(order: dict) -> dict:
     """Simulate the exact unsigned Jupiter v2 transaction through read-only RPC."""
     encoded = order.get("transaction") if isinstance(order, dict) else None
@@ -1620,6 +1631,8 @@ async def _simulate_jupiter_order(order: dict) -> dict:
         "minAmountOut": str(order.get("otherAmountThreshold") or ""),
         "router": str(order.get("router") or ""),
         "priceImpact": order.get("priceImpact"),
+        "manualCostLamports": (sum(order[k] for k in ("signatureFeeLamports", "prioritizationFeeLamports", "rentFeeLamports"))
+                               if all(type(order.get(k)) is int and order[k] >= 0 for k in ("signatureFeeLamports", "prioritizationFeeLamports", "rentFeeLamports")) else None),
     }
 
 
@@ -1876,6 +1889,8 @@ async def execute_jupiter_local_trade(
             threshold = 0
         if threshold < manual_min_out_lamports or manual_min_out_lamports <= 0:
             raise LiveExecutionError("manual_conversion_quote_changed")
+        if threshold <= _manual_jupiter_cost(order):
+            raise LiveExecutionError("manual_conversion_below_cost")
 
     signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
     if side == "buy":

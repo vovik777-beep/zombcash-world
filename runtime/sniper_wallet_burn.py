@@ -505,12 +505,14 @@ async def _external_burn_target(telegram_id, body, supabase_request, wallet, *, 
 
 
 async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
-    if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN PARKED TOKEN - VALUE MAY REMAIN","BURN EXTERNAL TOKEN"}:
+    if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN EXTERNAL TOKEN"}:
         raise BurnError("explicit_parked_burn_confirmation_required")
     external = body.get("confirmation") == "BURN EXTERNAL TOKEN"
     if external and (body.get("assetOrigin") != "external_transfer" or body.get("positionId") or body.get("allowUnverifiedRoute") or body.get("reclaimRent") is not True):
         raise BurnError("explicit_external_burn_confirmation_required")
-    allow_unknown = body.get("confirmation") == "BURN PARKED TOKEN - VALUE MAY REMAIN" and body.get("allowUnverifiedRoute") is True
+    if body.get("allowUnverifiedRoute") is True:
+        raise BurnError("sell_route_check_inconclusive")
+    allow_unknown = False
     reclaim_rent = body.get("reclaimRent") is True
     if (allow_unknown or reclaim_rent) and (body.get("expectedQuantity") is None or body.get("expectedFeeLamports") is None):
         raise BurnError("explicit_burn_quantity_and_fee_required")
@@ -613,6 +615,8 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     )
     if amount_raw != preflight_raw:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
+    if not external and reclaim_rent and rent_quote.get("netRentLamports", 0) <= 0:
+        raise BurnError("burn_no_positive_rent_reclaim")
     if body.get("expectedFeeLamports") is not None and str(body["expectedFeeLamports"]) != str(fee_lamports):
         raise BurnError("burn_fee_changed_repeat_preview")
     if reclaim_rent and body["expectedRentQuote"] != rent_quote["rentQuoteId"]:
@@ -809,9 +813,8 @@ async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_re
                     "onChainAmount": _token_amount(chain_raw, decimals), "broadcasted": False}
         if exc.code.startswith("sell_route_check_inconclusive"):
             route_warning = exc.code
-            if body.get("allowUnverifiedRoute") is not True:
-                return {"ok": False, "status": "check_inconclusive", "reason": exc.code,
-                        "mint": mint, "broadcasted": False}
+            return {"ok": False, "status": "check_inconclusive", "reason": exc.code,
+                    "mint": mint, "broadcasted": False}
         else:
             raise
 

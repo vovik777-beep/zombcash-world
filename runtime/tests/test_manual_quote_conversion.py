@@ -24,7 +24,7 @@ def module():
     with patch.dict(sys.modules,{"sniper_execution":stub}):
         spec.loader.exec_module(m)
     m.get_wallet_token_balance.return_value={"amount":"1.25","decimals":6}
-    m.simulate_jupiter_sell.return_value={"ok":True,"outAmount":"222000","minAmountOut":"220000"}
+    m.simulate_jupiter_sell.return_value={"ok":True,"outAmount":"222000","minAmountOut":"220000","manualCostLamports":6000}
     return m
 
 class ConversionTests(unittest.IsolatedAsyncioTestCase):

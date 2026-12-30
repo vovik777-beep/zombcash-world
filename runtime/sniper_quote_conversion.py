@@ -36,7 +36,8 @@ def _decimal(value):
 def _quantity(info, balance):
     if info.get("blocked") is not False:
         raise ValueError("mint_has_active_trading_position_or_order")
-    amount = min(_decimal(info["available"]), _decimal(balance["amount"]))
+    chain_amount = _decimal(balance["amount"])
+    amount = chain_amount if info.get("assetScope") == "wallet_asset" else min(_decimal(info["available"]), chain_amount)
     decimals = int(balance["decimals"])
     if not 0 <= decimals <= 18 or amount <= 0 or amount != amount.quantize(Decimal(1).scaleb(-decimals)):
         raise ValueError("no_confirmed_convertible_amount")
@@ -126,6 +127,9 @@ async def handle_quote_conversion(owner, body, request):
         raise ValueError("conversion_execution_unavailable")
     balance = await get_wallet_token_balance(str(wallet["publicKey"]),mint)
     qty = _quantity(info,balance)
+    scope = info.get("assetScope", "sale_receipt")
+    if scope not in ("sale_receipt", "wallet_asset"):
+        raise ValueError("conversion_ledger_unavailable")
     if action=="preview":
         simulation = await simulate_jupiter_sell(public_key=str(wallet["publicKey"]),mint=mint,
             amount=qty,max_slippage_bps=MANUAL_SLIPPAGE_BPS)
@@ -135,11 +139,20 @@ async def handle_quote_conversion(owner, body, request):
         output=int(str(simulation.get("outAmount") or "0"))
         if not 0<minimum<=output:
             raise ValueError("conversion_quote_unavailable")
+        cost = simulation.get("manualCostLamports")
+        if type(cost) is not int or cost < 0:
+            raise ValueError("conversion_cost_unavailable")
+        if minimum <= cost:
+            return {"ok":False,"status":"uneconomic","mint":mint,"amount":str(qty),
+                    "outLamports":str(output),"minOutLamports":str(minimum),
+                    "costLamports":str(cost),"netMinLamports":str(minimum-cost)}
         return {"ok":True,"status":"ready","mint":mint,"amount":str(qty),
+                "costLamports":str(cost),"netMinLamports":str(minimum-cost),"assetScope":scope,
                 "walletBalance":str(balance["amount"]),"outLamports":str(output),
                 "minOutLamports":str(minimum),"slippageBps":MANUAL_SLIPPAGE_BPS,
                 "requestId":str(uuid.uuid4())}
-    if body.get("confirmation")!="CONVERT RECEIPT TO SOL":
+    expected_confirmation = "CONVERT WALLET ASSET TO SOL" if scope == "wallet_asset" else "CONVERT RECEIPT TO SOL"
+    if body.get("confirmation")!=expected_confirmation or (scope=="wallet_asset" and body.get("assetScope")!=scope):
         raise ValueError("explicit_conversion_confirmation_required")
     req = str(uuid.UUID(str(body.get("requestId") or "")))
     if _decimal(body.get("amount"))!=qty:
@@ -157,10 +170,15 @@ async def handle_quote_conversion(owner, body, request):
         nonlocal reserved
         if not getattr(request,"db_available",lambda:True)():
             raise ValueError("conversion_database_unavailable")
-        if await _rpc(request,"sniper_quote_conversion_claim",
+        fresh_balance = await get_wallet_token_balance(str(wallet["publicKey"]),mint)
+        if _quantity(info,fresh_balance) != qty:
+            raise ValueError("conversion_balance_changed_repeat_preview")
+        claim_rpc = "sniper_wallet_asset_conversion_claim" if "assetScope" in info else "sniper_quote_conversion_claim"
+        extra = {"p_asset_scope":scope} if "assetScope" in info else {}
+        if await _rpc(request,claim_rpc,
              p_telegram_id=owner,p_wallet_id=str(wallet["walletId"]),p_mint=mint,
              p_request_id=req,p_amount=str(qty),p_min_out_lamports=min_out,
-             p_signature=signature,p_last_valid_block_height=int(height) if height is not None else None) is not True:
+             p_signature=signature,p_last_valid_block_height=int(height) if height is not None else None,**extra) is not True:
             raise ValueError("conversion_already_reserved")
         reserved={"requestId":req,"signature":signature,"status":"pending","amount":str(qty)}
         if not getattr(request,"db_available",lambda:True)():

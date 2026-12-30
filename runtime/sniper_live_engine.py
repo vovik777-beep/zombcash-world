@@ -2053,6 +2053,7 @@ async def _prepare_safe_live_sell_chunk(
         # Manual preview/execution must visit all venues before the HTTP
         # deadline. A smaller probe is not proof that a venue is illiquid.
         route_attempts = [(pool, min(attempts, 2)) for pool, attempts in route_attempts]
+    proven_absent_routes: set[str] = set()
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         shrine_pool_address: str | None = None
@@ -2115,6 +2116,13 @@ async def _prepare_safe_live_sell_chunk(
                     "insufficient_liquidity", "pool_not_found", "market_not_found",
                     "token_not_tradable", "not tradable",
                 ))
+                if require_conclusive_routes and definitive_no_route and (
+                    candidate == unit or any(marker in error_text for marker in (
+                        "pool_not_found", "market_not_found", "token_not_tradable", "not tradable",
+                    ))
+                ):
+                    proven_absent_routes.add(pool)
+                    break
                 if require_conclusive_routes and not definitive_no_route:
                     route_check_inconclusive = True
                     if "429" in error_text or "rate_limited" in error_text:
@@ -2270,8 +2278,9 @@ async def _prepare_safe_live_sell_chunk(
                 break
             candidate = next_candidate
 
-    if manual_probe and require_conclusive_routes:
-        # Bounded checks cannot prove that every possible smaller lot fails.
+    if manual_probe and require_conclusive_routes and any(pool not in proven_absent_routes for pool, _ in route_attempts):
+        # A bounded probe is proof only for a venue that explicitly has no
+        # market, or rejected even the minimum representable amount.
         route_check_inconclusive = True
         route_check_inconclusive_reasons.append("manual:bounded_probe_no_safe_route")
     if route_check_inconclusive:
