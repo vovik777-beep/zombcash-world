@@ -173,3 +173,20 @@ class Background(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DisabledGuard(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_guard_bypasses_checks_without_provider_io_or_unknown_counts(self):
+        fetch = AsyncMock(return_value=report(market(0)))
+        guard = LPGuard(fetch=fetch, enabled=False)
+        self.assertEqual(guard.check(MINT), LOCKED)
+        self.assertEqual(guard.check(MINT, enqueue=False), LOCKED)
+        self.assertFalse(guard.prewarm(MINT, "raydium", POOL))
+        self.assertEqual(await guard.wait_for_pending(MINT), LOCKED)
+        self.assertEqual(guard.route_status(MINT, route(POOL2)), LOCKED)
+        fetch.assert_not_awaited()
+        snapshot = guard.snapshot()
+        self.assertFalse(snapshot["enabled"])
+        self.assertEqual(snapshot["cache"], 0)
+        self.assertEqual(snapshot["queued"], 0)
+        self.assertEqual(snapshot.get("unknown", 0), 0)

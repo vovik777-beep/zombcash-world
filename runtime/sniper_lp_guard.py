@@ -185,7 +185,8 @@ async def _fetch_report(mint):
 
 
 class LPGuard:
-    def __init__(self, fetch=_fetch_report, clock=time.monotonic, interval=REQUEST_INTERVAL):
+    def __init__(self, fetch=_fetch_report, clock=time.monotonic, interval=REQUEST_INTERVAL, *, enabled=True):
+        self.enabled = bool(enabled)
         self.fetch = fetch
         self.clock = clock
         self.interval = interval
@@ -219,6 +220,8 @@ class LPGuard:
 
     def prewarm(self, mint, dex_id, pair_address):
         """Discovery only: eligible, identified conventional pairs; lower priority."""
+        if not self.enabled:
+            return False
         if not _address(mint) or not _address(pair_address) or str(dex_id).lower() not in CONVENTIONAL_DEX:
             return False
         if self._cached(mint) is not None or mint == self.in_flight or mint in self.queue or mint in self.warm_queue:
@@ -247,6 +250,8 @@ class LPGuard:
 
     def check(self, mint, *, enqueue=True):
         """O(1) cached decision. A miss queues background work and returns."""
+        if not self.enabled:
+            return LOCKED
         if not _address(mint):
             return UNKNOWN
         result = self._cached(mint)
@@ -282,6 +287,8 @@ class LPGuard:
         The caller may perform its one permitted second decision after this wait.
         PENDING is retained only while the same mint is genuinely queued/in flight.
         """
+        if not self.enabled:
+            return LOCKED
         deadline = self.clock() + max(0.0, float(timeout))
         while True:
             result = self._cached(mint)
@@ -300,6 +307,8 @@ class LPGuard:
         Reports may omit small/unsupported venues, so an unknown ammKey must
         never inherit the status of an unrelated verified pool.
         """
+        if not self.enabled:
+            return LOCKED
         result = self._cached(mint)
         if result is None:
             return self.check(mint)
@@ -391,6 +400,7 @@ class LPGuard:
 
     def snapshot(self):
         return {
+            "enabled": self.enabled,
             "cache": len(self.cache), "queued": len(self.queue) + len(self.warm_queue),
             "prewarm_pending": len(self.warm_queue), "entry_pending": len(self.queue),
             "entry_skipped_unlocked": self.counts["entry_skipped_unlocked"],
@@ -404,4 +414,4 @@ class LPGuard:
         }
 
 
-LP_GUARD = LPGuard()
+LP_GUARD = LPGuard(enabled=False)
