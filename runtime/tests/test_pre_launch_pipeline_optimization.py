@@ -196,14 +196,14 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertIn("await _wait_ready(2.5)",worker)
         self.assertIn("asyncio.wait_for(wake.wait(), timeout=timeout)",worker)
 
-    def test_prelaunch_ready_target_poll_uses_buy_priority(self):
+    def test_prelaunch_ready_target_poll_uses_buy_top_priority(self):
         source = (RUNTIME / "sniper_live_engine.py").read_text(encoding="utf-8")
         start = source.index("async def pre_launch_entry_worker")
         end = source.index("def _effective_stop_loss_trigger_pct", start)
         worker = source[start:end]
         marker = '"rpc/sniper_pre_launch_ready_targets"'
         position = worker.index(marker)
-        context_position = worker.rfind('async with priority_context("buy")', 0, position)
+        context_position = worker.rfind('async with priority_context("buy_top")', 0, position)
         self.assertGreater(context_position, 0)
         self.assertLess(position - context_position, 300)
 
@@ -227,14 +227,14 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertIn("await _wait_ready(0.5)",worker)
         self.assertIn("event.set()",worker)
 
-    def test_prelaunch_order_handoff_uses_existing_buy_priority(self):
+    def test_prelaunch_order_handoff_uses_buy_top_priority(self):
         source=(RUNTIME/"sniper_live_engine.py").read_text()
         start=source.index("async def pre_launch_entry_worker")
         end=source.index("\ndef _effective_stop_loss_trigger_pct",start)
         worker=source[start:end]
-        self.assertGreaterEqual(worker.count('async with priority_context("buy")'),6)
+        self.assertGreaterEqual(worker.count('async with priority_context("buy")'),4)
         submit_pos = worker.index("result = await submit_live_order(")
-        context_pos = worker.rfind('async with priority_context("buy")', 0, submit_pos)
+        context_pos = worker.rfind('async with priority_context("buy_top")', 0, submit_pos)
         self.assertGreater(context_pos, 0)
         self.assertLess(submit_pos - context_pos, 200)
         priority=(RUNTIME/"supabase_priority.py").read_text()

@@ -36,6 +36,16 @@ class PreLaunchConfirmationPriorityTests(unittest.TestCase):
         self.assertIn('action="complete", details=details', source)
 
 
+    def test_prelaunch_ready_target_query_and_buy_handoff_use_buy_top_priority(self):
+        source = (ROOT / "runtime" / "sniper_live_engine.py").read_text(encoding="utf-8")
+        ready = source[source.index('"rpc/sniper_pre_launch_ready_targets"') - 160:
+                       source.index('"rpc/sniper_pre_launch_ready_targets"') + 180]
+        handoff = source[source.index("result = await submit_live_order(") - 100:
+                         source.index("result = await submit_live_order(") + 160]
+        self.assertIn('priority_context("buy_top")', ready)
+        self.assertIn('priority_context("buy_top")', handoff)
+
+
     def test_queue_saturation_is_reported_as_stable_error_code(self):
         source = (ROOT / "runtime" / "pre_launch_shredstream.py").read_text(encoding="utf-8")
         self.assertIn('"supabase request queue saturated": "supabase_request_queue_saturated"', source)
