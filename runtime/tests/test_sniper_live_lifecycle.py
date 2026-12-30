@@ -1392,7 +1392,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["errorCode"], "test_executor_stop")
-        self.assertIn("rpc/sniper_live_order_prepare", [path for path, _ in calls])
+        self.assertIn("rpc/sniper_live_pre_launch_order_prepare", [path for path, _ in calls])
         self.assertNotIn("pump_curve_non_sol_quote_unsupported",
                          [payload.get("p_error_code") for path, payload in calls
                           if path == "rpc/sniper_live_order_transition"])
