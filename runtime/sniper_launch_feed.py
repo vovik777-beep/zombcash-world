@@ -1234,7 +1234,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return False
         received_ms = launch["_preLaunchReceivedAtMs"]
         status = None
-        for attempt in range(2):
+        status_attempts = 5 if source == "shrine" else 2
+        for attempt in range(status_attempts):
             if int(time.time()*1000) - received_ms >= PRE_LAUNCH_FRESHNESS_MS:
                 return False
             try:
@@ -1244,8 +1245,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             slot = status.get("slot") if isinstance(status, dict) else None
             if isinstance(slot, int) and not isinstance(slot, bool) and slot > 0:
                 break
-            if attempt == 0:
-                await asyncio.sleep(0.25)
+            if attempt + 1 < status_attempts:
+                await asyncio.sleep(min(0.25 * (attempt + 1), 1.0))
         slot = status.get("slot") if isinstance(status, dict) else None
         if not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0 or status.get("err") is not None:
             FEED_STATE["preLaunchFreeFeedAwaitingConfirmation"] = int(FEED_STATE.get("preLaunchFreeFeedAwaitingConfirmation", 0)) + 1
