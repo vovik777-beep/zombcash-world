@@ -1445,6 +1445,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 continue
             try:
                 params = {
+                    "key": api_key,
                     "protocols": "BONK,STONKFUN,METEORA_DBC",
                     "actions": "create",
                 }
@@ -1453,7 +1454,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 url = "wss://sol.shrine.trade/api/stream/ws?" + urlencode(params)
                 async with ClientSession(timeout=ClientTimeout(total=None)) as session:
                     async with session.ws_connect(
-                        url, headers={"x-api-key": api_key}, heartbeat=20,
+                        url, heartbeat=20,
                         receive_timeout=90, max_msg_size=1_000_000,
                     ) as ws:
                         FEED_STATE.update({
