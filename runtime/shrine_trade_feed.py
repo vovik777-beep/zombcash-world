@@ -699,7 +699,7 @@ async def paper_position_subscription_worker(launch_enabled, paper_mint_queue, s
         await asyncio.sleep(PAPER_SUBSCRIPTION_REFRESH_SECONDS)
 
 
-async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None, capture_policy=None, capture_raw_trade=None, position_mint_queue=None):
+async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed_state, paper_mint_queue=None, *, shard_index=None, shard_count=SHRINE_SOCKET_SHARDS, position_state=None, dex_mint_queue=None, metadata_gate=None, on_trade_event=None, capture_policy=None, capture_raw_trade=None, position_mint_queue=None, on_new_token=None):
     """Consume Shrine's free Socket.IO per-token trade channel over Engine.IO WebSocket."""
     backoff = 15
     metadata_gate = metadata_gate if metadata_gate is not None else ShrineMetadataGate()
@@ -1578,6 +1578,20 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         ) + 1
                                     if launch_capture_allowed and mint not in active and mint not in registered_launches:
                                         enqueue_fresh_launch_mint(mint_queue, mint, int(time.time() * 1000), feed_state)
+                                    if (launch_capture_allowed and protocol in {"BONK", "STONKFUN", "METEORA_DBC"}
+                                            and callable(on_new_token)):
+                                        try:
+                                            on_new_token({
+                                                **launch, "signature": None, "eventType": "create",
+                                                "quoteMint": discovered["quote"],
+                                                "launchpad": protocol,
+                                            })
+                                        except Exception as callback_exc:
+                                            feed_state["shrineCreateSignatureLookupQueueErrors"] = int(
+                                                feed_state.get("shrineCreateSignatureLookupQueueErrors", 0)
+                                            ) + 1
+                                            log.warning("[Sniper] Shrine CREATE signature lookup enqueue failed (%s)",
+                                                        type(callback_exc).__name__)
                                     # Keep the existing live First Launch candidate path
                                     # strictly Pump.fun-only. Other launchpads are observed
                                     # and their trades recorded for attribution; no BUY route
