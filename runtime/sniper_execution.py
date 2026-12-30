@@ -2727,7 +2727,7 @@ async def _broadcast_signed_transaction_via_rpc(
         failing_program = None
         for line in raw_logs[-12:]:
             if isinstance(line, str):
-                line = re.sub(r"https?://\S+", "[url]", line)
+                line = re.sub(r"https?://\\S+", "[url]", line)
                 safe_logs.append(" ".join(line.split())[:220])
         for line in reversed(raw_logs):
             if isinstance(line, str) and " failed:" in line and line.startswith("Program "):
