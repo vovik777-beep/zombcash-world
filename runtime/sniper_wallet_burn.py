@@ -615,7 +615,7 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
     )
     if amount_raw != preflight_raw:
         raise BurnError("confirmed_balance_changed_repeat_preflight")
-    if reclaim_rent and rent_quote.get("netRentLamports", 0) <= 0:
+    if not external and reclaim_rent and rent_quote.get("netRentLamports", 0) <= 0:
         raise BurnError("burn_no_positive_rent_reclaim")
     if body.get("expectedFeeLamports") is not None and str(body["expectedFeeLamports"]) != str(fee_lamports):
         raise BurnError("burn_fee_changed_repeat_preview")
