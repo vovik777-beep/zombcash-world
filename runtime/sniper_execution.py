@@ -1357,7 +1357,7 @@ def _decode_base58_instruction_data(value: str) -> bytes:
     for char in value:
         number = number * 58 + alphabet.index(char)
     decoded = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
-    return b"\\x00" * (len(value) - len(value.lstrip("1"))) + decoded
+    return bytes([0]) * (len(value) - len(value.lstrip("1"))) + decoded
 
 
 async def _validate_jupiter_pump_v3_quote_simulation(
