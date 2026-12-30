@@ -441,7 +441,11 @@ class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
                 "Any": object,
                 "SHRINE_LAUNCHPAD_CREATE_PROGRAMS": {"BONK": "LaunchLabProgram"},
                 "SHRINE_SOL_QUOTE_MINTS": {"So11111111111111111111111111111111111111112"},
-                "fetch_confirmed_transaction": AsyncMock(return_value=self.transaction),
+                "fetch_confirmed_transaction": AsyncMock(return_value={
+                    "slot": 7,
+                    "meta": {"err": None, "loadedAddresses": {}},
+                    "transaction": {"message": {"accountKeys": [MINT, "LaunchLabProgram"]}},
+                }),
                 "_get_pump_curve_state": AsyncMock(),
                 "_get_shrine_launchpad_pool_state": pool_check,
             },
