@@ -1344,7 +1344,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "is_mayhem_mode": False,
                 "complete": False,
                 "real_quote_reserves": 1_000_000_000,
-                "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGkZwyTDt1v",
+                "quote_mint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
             }
         with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
              patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
@@ -1355,6 +1355,47 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     amount=0.005, supabase_request=request,
                 )
         self.assertFalse(any(path == "rpc/sniper_live_order_prepare" for path, _ in calls))
+
+    async def test_prelaunch_usdc_quote_uses_atomic_jupiter_route(self):
+        request, calls = self.make_supabase(settings={
+            "enabled": True, "mode": "live", "live_armed": True,
+            "exclude_mayhem": False, "max_slippage_bps": 300,
+        })
+
+        async def usdc_curve(mint, force_refresh=False):
+            self.assertEqual(mint, MINT)
+            self.assertTrue(force_refresh)
+            return {
+                "is_mayhem_mode": False,
+                "complete": False,
+                "real_token_reserves": 5_000_000_000,
+                "real_quote_reserves": 1_000_000_000,
+                "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            }
+
+        async def executor(**kwargs):
+            self.assertEqual(kwargs["pool"], "jupiter")
+            self.assertEqual(kwargs["amount"], 0.002)
+            self.assertEqual(kwargs["required_quote_mint"],
+                             "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+            self.assertIs(kwargs["require_reference_price"], False)
+            return {"status": "failed", "errorCode": "test_executor_stop"}
+
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+             patch("sniper_live_lifecycle._get_pump_curve_state", new=usdc_curve):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
+                amount=0.002, supabase_request=request, executor=executor,
+                balance_checker=self.balance_ok, pre_launch_entry=True,
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "test_executor_stop")
+        self.assertIn("rpc/sniper_live_order_prepare", [path for path, _ in calls])
+        self.assertNotIn("pump_curve_non_sol_quote_unsupported",
+                         [payload.get("p_error_code") for path, payload in calls
+                          if path == "rpc/sniper_live_order_transition"])
 
     async def test_completed_curve_blocks_new_live_buy_before_order_prepare(self):
         request, calls = self.make_supabase(settings={
