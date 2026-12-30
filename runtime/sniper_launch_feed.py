@@ -1439,7 +1439,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 continue
             try:
                 params = {
-                    "protocols": "PUMPFUN,PUMPFUN_MAYHEM,BONK,STONKFUN,METEORA_DBC",
+                    "protocols": "BONK,STONKFUN,METEORA_DBC",
                     "actions": "create",
                 }
                 if last_slot > 0:
