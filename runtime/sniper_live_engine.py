@@ -1593,7 +1593,10 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             order_error = result.get("errorCode") if isinstance(result, dict) else None
             if order_error == "live_profitability_lane_capacity":
                 state["preLaunchProfitabilitySkips"] = int(state.get("preLaunchProfitabilitySkips", 0)) + 1
-            if order_id and order_error in {"live_profitability_lane_capacity", "buy_prebroadcast_build_failed"}:
+            if order_id and (
+                order_error in {"live_profitability_lane_capacity", "buy_prebroadcast_build_failed"}
+                or str(order_error or "").startswith("buy_prebroadcast_pumpportal_http_")
+            ):
                 # Only the existing DB proof may release a post-handoff claim.
                 released = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_retry_release",
