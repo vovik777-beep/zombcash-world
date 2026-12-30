@@ -47,6 +47,8 @@ class ShrineLaunchpadTransactionProofTests(unittest.TestCase):
         self.assertIn(")[:4]", worker)
         self.assertIn("timeout=1.5", worker)
         self.assertIn("_shrine_create_transaction_matches_launchpad(", worker)
+        self.assertIn('launch_protocol != "PUMPFUN"', worker)
+        self.assertIn("if not require_launchpad_proof and candidates:", worker)
 
     def test_requires_matching_mint_pool_program_and_slot(self):
         mint = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
