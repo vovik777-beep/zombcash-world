@@ -8,6 +8,30 @@ from unittest.mock import patch
 import pre_launch_shredstream as shred
 
 
+class ShrineLaunchpadPoolProofTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pool_owner_must_match_launchpad_program(self):
+        pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        expected = shred.SHRINE_LAUNCHPAD_CREATE_PROGRAMS["BONK"]
+        response = {"value": {
+            "owner": expected, "lamports": 1_000_000,
+            "executable": False, "data": ["AAAAAAAAAAA=", "base64"],
+        }}
+        with patch.object(shred, "_solana_rpc_call", new=__import__("unittest").mock.AsyncMock(return_value=response)):
+            state = await shred._get_shrine_launchpad_pool_state(pool, "BONK")
+        self.assertEqual(state["address"], pool)
+        self.assertEqual(state["owner"], expected)
+
+    async def test_wrong_owner_and_unknown_protocol_fail_closed(self):
+        pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        response = {"value": {
+            "owner": "11111111111111111111111111111111", "lamports": 1_000_000,
+            "executable": False, "data": ["AAAAAAAAAAA=", "base64"],
+        }}
+        with patch.object(shred, "_solana_rpc_call", new=__import__("unittest").mock.AsyncMock(return_value=response)):
+            self.assertIsNone(await shred._get_shrine_launchpad_pool_state(pool, "BONK"))
+            self.assertIsNone(await shred._get_shrine_launchpad_pool_state(pool, "UNKNOWN"))
+
+
 class ShredStreamHealthTests(unittest.TestCase):
     def test_connection_is_reported_only_after_first_stream_event(self):
         event = types.SimpleNamespace(
