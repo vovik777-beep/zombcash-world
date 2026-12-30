@@ -39,6 +39,8 @@ from sniper_execution import (
     diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
     _validate_dex_buy_economics,
+    _validate_jupiter_pump_v3_quote_simulation,
+    USDC_MINT,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -1307,6 +1309,60 @@ class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         reverse_quote.assert_awaited_once()
         guard.assert_awaited_once()
         http_session.assert_not_called()
+
+
+class JupiterPumpQuoteRouteTests(unittest.TestCase):
+    def _order_and_simulation(self, include_usdc=True, discriminator=None):
+        payer = Keypair()
+        base_mint = Pubkey.from_string(MINT)
+        quote_mint = Pubkey.from_string(
+            USDC_MINT if include_usdc else "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+        )
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        keys = [payer.pubkey(), Pubkey.new_unique(), base_mint, quote_mint, pump_program]
+        keys.extend(Pubkey.new_unique() for _ in range(13))
+        instruction = CompiledInstruction(1, bytes([1]), bytes([2, 3]))
+        message = MessageV0(
+            MessageHeader(1, 0, 17), keys, Hash.default(), [instruction], [],
+        )
+        transaction = VersionedTransaction.populate(message, [Signature.default()])
+        encoded = base64.b64encode(bytes(transaction)).decode("ascii")
+        disc = discriminator or bytes([7, 5, 29, 196, 245, 23, 101, 80])
+        inner_data = base58.b58encode(disc + bytes(16)).decode("ascii")
+        simulation = {
+            "ok": True,
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{
+                    "programIdIndex": 4,
+                    "accounts": list(range(1, 18)),
+                    "data": inner_data,
+                }],
+            }],
+        }
+        return {"transaction": encoded}, simulation, keys
+
+    def test_jupiter_route_requires_simulated_pump_v3_buy_with_usdc_quote(self):
+        async def run():
+            order, simulation, keys = self._order_and_simulation(include_usdc=True)
+            with patch("sniper_execution._resolve_message_v0_account_keys",
+                       new=AsyncMock(return_value=keys)):
+                await _validate_jupiter_pump_v3_quote_simulation(
+                    order, simulation, mint=MINT, quote_mint=USDC_MINT,
+                )
+        asyncio.run(run())
+
+    def test_jupiter_route_without_usdc_quote_is_rejected(self):
+        async def run():
+            order, simulation, keys = self._order_and_simulation(include_usdc=False)
+            with patch("sniper_execution._resolve_message_v0_account_keys",
+                       new=AsyncMock(return_value=keys)):
+                with self.assertRaisesRegex(LiveExecutionError, "jupiter_pump_v3_usdc_route_missing"):
+                    await _validate_jupiter_pump_v3_quote_simulation(
+                        order, simulation, mint=MINT, quote_mint=USDC_MINT,
+                    )
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

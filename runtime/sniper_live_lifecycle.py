@@ -35,6 +35,7 @@ from sniper_execution import (
     live_execution_enabled,
     _get_pump_curve_state,
     _get_pump_curve_mayhem_status,
+    USDC_MINT,
 )
 from sniper_live_transaction import extract_live_fill
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
@@ -1247,7 +1248,7 @@ async def submit_live_order(
     # Settings and the authoritative Pump curve read are independent. Fetch
     # them concurrently to remove one full network round-trip from the BUY path;
     # all fail-closed checks still run before order preparation.
-    dex_buy = side == "buy" and pool == "jupiter"
+    dex_buy = side == "buy" and pool == "jupiter" and not pre_launch_entry
     boost_listing_buy = side == "buy" and pool == "boost_listing"
     normalized_boost_legacy_order_id = None
     if boost_legacy_client_order_id is not None:
@@ -1260,6 +1261,7 @@ async def submit_live_order(
     if boost_listing_buy and normalized_boost_legacy_order_id is None:
         raise LiveExecutionError("boost_listing_retry_identity_required")
     zombcash_direct_buy = side == "buy" and pool == "zombcash_direct"
+    pre_launch_usdc_quote = False
     if zombcash_direct_buy and mint != "6cCBF9gtyp3c6VmyxUWzETk3yFmxhjvPm15cxicfpump":
         raise LiveExecutionDisabled("zombcash_direct_mint_mismatch")
     alternate_route_mayhem_status = None
@@ -1333,25 +1335,29 @@ async def submit_live_order(
         if lp_status == LP_UNLOCKED:
             raise LiveExecutionDisabled("live_lp_unlocked")
 
-    # Pre-Launch checks only technical executability: a verified Pump-owned,
-    # open curve with SOL quote and non-zero reserves. No token-quality,
-    # Mayhem-policy, LP, momentum or reserve-size strategy filters apply.
+    # Pre-Launch accepts native-SOL curves and the official Pump USDC quote.
+    # USDC curves use one atomic Jupiter SOL -> USDC -> Pump V3 BUY route:
+    # this avoids an untracked standalone conversion and leaves no intermediate
+    # USDC balance if the token BUY fails. No token-quality gates are added.
     if side == "buy" and pre_launch_entry:
         if not isinstance(curve_state, dict) or not isinstance(curve_state.get("complete"), bool):
             raise LiveExecutionDisabled("pump_curve_reserves_unverified")
         if curve_state["complete"]:
             raise LiveExecutionDisabled("pump_curve_already_completed")
-        if curve_state.get("quote_mint") not in {
+        quote_mint = str(curve_state.get("quote_mint") or "")
+        sol_quote = quote_mint in {
             "11111111111111111111111111111111",
             "So11111111111111111111111111111111111111112",
-        }:
+        }
+        pre_launch_usdc_quote = quote_mint == USDC_MINT
+        if not sol_quote and not pre_launch_usdc_quote:
             raise LiveExecutionDisabled("pump_curve_non_sol_quote_unsupported")
         try:
             if int(curve_state.get("real_token_reserves") or 0) <= 0 or int(curve_state.get("real_quote_reserves") or 0) <= 0:
                 raise LiveExecutionDisabled("pump_curve_reserves_unverified")
         except (TypeError, ValueError, OverflowError) as exc:
             raise LiveExecutionDisabled("pump_curve_reserves_unverified") from exc
-        pool = "pump"
+        pool = "jupiter" if pre_launch_usdc_quote else "pump"
 
     # Last-mile Pump curve quality gate for ordinary strategies only.
     if side == "buy" and not pre_launch_entry and not dex_buy and not boost_listing_buy and not zombcash_direct_buy:
@@ -1714,7 +1720,7 @@ async def submit_live_order(
         secret = None
         return {"orderId": order_id, "status": "unknown", "errorCode": "database_unavailable_after_claim"}
 
-    requested_execution_pool = "jupiter" if boost_listing_buy else ("zombcash_direct" if zombcash_direct_buy else pool)
+    requested_execution_pool = "jupiter" if (boost_listing_buy or pre_launch_usdc_quote) else ("zombcash_direct" if zombcash_direct_buy else pool)
     reserved_buy_signature = None
     buy_reservation_attempted = False
 
@@ -1751,7 +1757,8 @@ async def submit_live_order(
             priority_fee_sol=float(execution_fee),
             pool=requested_execution_pool,
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
-            **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy) else {}),
+            **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy or pre_launch_usdc_quote) else {}),
+            **({"required_quote_mint": USDC_MINT} if pre_launch_usdc_quote else {}),
             **({"before_broadcast": reserve_buy_signature}
                if side == "buy" and executor is execute_pumpportal_local_trade else {}),
         )
