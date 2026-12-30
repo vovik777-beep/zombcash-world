@@ -39,6 +39,8 @@ from sniper_execution import (
     diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
     _validate_dex_buy_economics,
+    _validate_jupiter_pump_quote_route,
+    USDC_MINT,
 )
 from solders.hash import Hash
 from solders.instruction import AccountMeta, CompiledInstruction, Instruction
@@ -1307,6 +1309,45 @@ class JupiterCostDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         reverse_quote.assert_awaited_once()
         guard.assert_awaited_once()
         http_session.assert_not_called()
+
+
+class JupiterPumpQuoteRouteTests(unittest.TestCase):
+    def _order(self, include_usdc=True):
+        payer = Keypair()
+        router = Pubkey.new_unique()
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        base_mint = Pubkey.from_string(MINT)
+        quote_mint = Pubkey.from_string(USDC_MINT if include_usdc else "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB")
+        keys = [payer.pubkey(), router, pump_program, base_mint, quote_mint]
+        instruction = CompiledInstruction(1, b"\\x01", bytes([2, 3, 4]))
+        message = MessageV0(
+            MessageHeader(1, 0, 4), keys, Hash.default(), [instruction], [],
+        )
+        transaction = VersionedTransaction.populate(message, [Signature.default()])
+        encoded = base64.b64encode(bytes(transaction)).decode("ascii")
+        return {"transaction": encoded}, keys
+
+    def test_jupiter_route_must_contain_pump_program_base_and_usdc_quote(self):
+        async def run():
+            order, keys = self._order(include_usdc=True)
+            with patch("sniper_execution._resolve_message_v0_account_keys",
+                       new=AsyncMock(return_value=keys)):
+                await _validate_jupiter_pump_quote_route(
+                    order, mint=MINT, quote_mint=USDC_MINT,
+                )
+        asyncio.run(run())
+
+    def test_jupiter_route_without_usdc_quote_is_rejected(self):
+        async def run():
+            order, keys = self._order(include_usdc=False)
+            with patch("sniper_execution._resolve_message_v0_account_keys",
+                       new=AsyncMock(return_value=keys)):
+                with self.assertRaisesRegex(LiveExecutionError, "jupiter_pump_quote_route_missing"):
+                    await _validate_jupiter_pump_quote_route(
+                        order, mint=MINT, quote_mint=USDC_MINT,
+                    )
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()
