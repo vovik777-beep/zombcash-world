@@ -52,6 +52,10 @@ SHRINE_LAUNCH_SUBSCRIPTION_RESERVE = 1
 SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS = 30
 SHRINE_LAUNCH_PREEMPT_QUIET_SECONDS = 5
 SHRINE_MARKET_STALE_SECONDS = 60
+# Shrine's documented free new-token stream covers every launchpad and AMM venue.
+SHRINE_NEW_TOKEN_PROTOCOLS = ("PUMPFUN", "PUMPSWAP", "METEORA", "RAYDIUM", "ORCA", "BONK", "STONKFUN")
+SHRINE_LAUNCHPAD_CREATE_PROTOCOLS = frozenset({"PUMPFUN", "METEORA_DBC", "BONK", "STONKFUN"})
+SHRINE_POOL_CREATE_PROTOCOLS = frozenset({"PUMPSWAP", "METEORA", "RAYDIUM", "ORCA"})
 
 
 def shrine_market_stream_stale(now, last_fresh_trade, active_count, subscriptions_since_fresh):
@@ -70,7 +74,7 @@ def shrine_socket_shard_index(mint, shard_count=SHRINE_SOCKET_SHARDS):
 
 async def aggregate_shrine_feed_states(shard_states, feed_state, interval=1.0):
     """Aggregate isolated socket state for the existing API health response."""
-    additive = ("shrineTradeEventsSeen", "shrineTradeDbPausedDrops", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMetadataRateLimited", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
+    additive = ("shrineNewTokenObservations", "shrineLaunchpadCreates", "shrinePoolCreates", "shrineLaunchObservationPersistErrors", "shrineLaunchObservationDrops", "shrineTradeEventsSeen", "shrineTradeDbPausedDrops", "shrineTradePersistErrors", "shrineTradeQueueDrops", "shrineTradeQueueExpired", "shrineTradeQueueDeferred", "shrineTradeSubscriptionsSent", "shrineTradeInvalidEvents", "shrineTradeLaneBackpressure", "shrineTradeLaneErrors", "shrineTradeLaneDisconnectPending", "shrineTradePendingQuoteRetries", "shrineTradePendingQuoteDrops", "shrineTradeSubscriptionErrors", "shrineTradeQuoteLookupFailures", "shrineTradeMetadataRateLimited", "shrineTradeMarketCapPresent", "shrineTradeMarketCapMissing", "shrineTradeBatchRequests", "shrineTradeBatchEvents", "shrineTradeBatchFallbacks", "shrineNewTokensDiscovered", "shrineLaunchPersistErrors", "shrineTradeQuietPreemptions", "shrineTradeStaleReconnects", "shrineTradeFresh15", "shrineTradeLate15", "shrineTradeTimestampMissing", "shrineTradeFutureTimestamp", "tradesReceived")
     latest = ("shrineTradeLastEventAt", "shrineTradeLastSubscriptionAt", "lastTradeAt", "shrineTradeLastError", "shrineTradeLastEventMint", "shrineTradeLastSubscriptionMint", "shrineTradeLastInvalidReason", "shrineTradeLastInvalidContext", "shrineTradeLastSubscriptionError", "shrineTradeLastQuoteLookupError")
     while True:
         states = list(shard_states)
@@ -379,8 +383,11 @@ def shrine_market_cap_sol(payload, quote, sol_amount, quote_price=None, total_su
 
 
 def normalize_shrine_new_token(payload, now_ms=None):
-    """Use only actual PUMPFUN creates with verified identity and human-unit supply."""
-    if not isinstance(payload, dict) or str(payload.get("protocol") or "").upper() != "PUMPFUN":
+    """Normalize every Shrine launch/pool observation without treating AMM pools as token launches."""
+    if not isinstance(payload, dict):
+        return None
+    protocol = str(payload.get("protocol") or "").strip().upper()
+    if protocol not in (SHRINE_LAUNCHPAD_CREATE_PROTOCOLS | SHRINE_POOL_CREATE_PROTOCOLS):
         return None
     mint = str(payload.get("mint") or "").strip()
     pool = str(payload.get("pool") or "").strip()
@@ -388,23 +395,48 @@ def normalize_shrine_new_token(payload, now_ms=None):
     quote = str(payload.get("quote") or "").strip()
     supply = _positive_finite(payload.get("supply"))
     timestamp = _positive_finite(payload.get("timestamp"))
-    if not all(MINT_RE.fullmatch(value) for value in (mint, pool, creator, quote)) or not supply or not timestamp:
+    if not MINT_RE.fullmatch(mint) or not MINT_RE.fullmatch(pool) or not MINT_RE.fullmatch(quote) or not supply or not timestamp:
         return None
     observed = int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp)
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     if not now_ms - 60_000 <= observed <= now_ms + 5_000:
         return None
+    decimals = payload.get("decimals")
+    try:
+        decimals = int(decimals) if decimals is not None else None
+    except (TypeError, ValueError, OverflowError):
+        decimals = None
+    if decimals is not None and not 0 <= decimals <= 18:
+        return None
+    is_launchpad_create = protocol in SHRINE_LAUNCHPAD_CREATE_PROTOCOLS
+    valid_creator = MINT_RE.fullmatch(creator) is not None
+    observation = {
+        "mint": mint, "pool": pool, "quote": quote, "supply": supply,
+        "protocol": protocol,
+        "observationKind": "launch" if is_launchpad_create else "pool",
+        "creator": creator if valid_creator else None,
+        "decimals": decimals,
+        "name": str(payload.get("name") or "")[:96],
+        "symbol": str(payload.get("symbol") or "TOKEN")[:24],
+        "uri": str(payload.get("uri") or "")[:512] or None,
+        "eventAt": observed,
+    }
+    launch = None
+    # Keep only verified mint-creation protocols eligible for the existing
+    # launch observation path. AMM pool creations are recorded separately and
+    # never masquerade as a new token or a First Launch candidate.
+    if is_launchpad_create and valid_creator:
+        launch = {
+            "mint": mint, "source": "shrine", "creator": creator,
+            "pool": "pump" if protocol == "PUMPFUN" and supply == 1_000_000_000 else pool,
+            "name": observation["name"], "symbol": observation["symbol"],
+            "uri": observation["uri"], "eventType": "create", "eventAt": observed,
+            "launchProtocol": protocol,
+            "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
+        }
     return {
         "mint": mint, "pool": pool, "quote": quote, "supply": supply,
-        "launch": {
-            "mint": mint, "source": "shrine", "creator": creator,
-            "pool": "pump" if supply == 1_000_000_000 else pool,
-            "name": str(payload.get("name") or "")[:96],
-            "symbol": str(payload.get("symbol") or "TOKEN")[:24],
-            "uri": str(payload.get("uri") or "")[:512] or None,
-            "eventType": "create", "eventAt": observed,
-            "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
-        },
+        "protocol": protocol, "observation": observation, "launch": launch,
     }
 
 
@@ -682,7 +714,9 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
         pending_acks = {}
         active_ack_ids = {}
         launch_metadata = {}
+        launch_protocol_by_mint = {}
         launch_tasks = set()
+        observation_tasks = set()
         registered_launches = {}
         last_launch_prune_at = 0.0
         expiry_tasks = set()
@@ -724,7 +758,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     # before the first trade and subscribes without mint lookup.
                     max_active = SHRINE_MAX_ACTIVE_SUBSCRIPTIONS
                     if shard_index is not None:
-                        launch_packet = "42" + json.dumps(["subscribe_new_tokens", {"protocols": ["PUMPFUN"]}], separators=(",", ":"))
+                        launch_packet = "42" + json.dumps(["subscribe_new_tokens", {"protocols": list(SHRINE_NEW_TOKEN_PROTOCOLS)}], separators=(",", ":"))
                         if not await _safe_ws_send(ws, launch_packet, send_lock):
                             raise RuntimeError("shrine_new_token_subscribe_failed")
                         max_active -= SHRINE_LAUNCH_SUBSCRIPTION_RESERVE
@@ -751,6 +785,37 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             registered_launches.pop(event["mint"], None)
                             feed_state["shrineLaunchPersistErrors"] = int(feed_state.get("shrineLaunchPersistErrors", 0)) + 1
                             log.warning("[Sniper] Shrine launch persist failed (%s)", type(exc).__name__)
+
+                    async def persist_launch_source_observation(event):
+                        if not _shrine_database_available(supabase_request):
+                            _shrine_record_db_pause(feed_state)
+                            return
+                        try:
+                            await supabase_request(
+                                "POST", "rpc/sniper_launch_source_observation_upsert",
+                                payload={"p_event": event},
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            feed_state["shrineLaunchObservationPersistErrors"] = int(
+                                feed_state.get("shrineLaunchObservationPersistErrors", 0)
+                            ) + 1
+                            log.warning(
+                                "[Sniper] Shrine launch source observation persist failed protocol=%s error=%s",
+                                str(event.get("protocol") or "")[:24], type(exc).__name__,
+                            )
+
+                    def annotate_launch_protocol(event):
+                        if not isinstance(event, dict):
+                            return event
+                        protocol = launch_protocol_by_mint.get(str(event.get("mint") or ""))
+                        if protocol:
+                            event["launchProtocol"] = protocol
+                            # Preserve the existing generic source key; the exact
+                            # protocol lives in source_details for attribution only.
+                            event["launchSource"] = "shrine"
+                        return event
 
                     sol_usd_cache = metadata_gate.sol_usd_cache
                     sol_usd_lock = metadata_gate.sol_usd_lock
@@ -942,6 +1007,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                         )
                         if not normalized:
                             return None
+                        normalized = annotate_launch_protocol(normalized)
                         if not _shrine_database_available(supabase_request):
                             _shrine_record_db_pause(feed_state)
                             return False
@@ -952,7 +1018,10 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 await on_trade_event(normalized, "shrine")
                             except Exception:
                                 feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
-                        if capture_raw_trade is not None and not capture_raw_trade(normalized, "shrine"):
+                        launch_protocol = str(normalized.get("launchProtocol") or "").upper()
+                        if (capture_raw_trade is not None
+                                and launch_protocol not in (SHRINE_LAUNCHPAD_CREATE_PROTOCOLS - {"PUMPFUN"})
+                                and not capture_raw_trade(normalized, "shrine")):
                             return True
                         try:
                             persist_started = time.monotonic()
@@ -978,14 +1047,20 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                     async def persist_ready_batch(events):
                         # Live marks use their own bounded lane and must not wait
                         # behind the historical batch upsert.
+                        events = [annotate_launch_protocol(event) for event in events]
                         if on_trade_event is not None:
                             for event in events:
                                 try:
                                     await on_trade_event(event, "shrine")
                                 except Exception:
                                     feed_state["shrineTradeMarkQueueErrors"] = int(feed_state.get("shrineTradeMarkQueueErrors", 0)) + 1
-                        selected = [event for event in events
-                                    if capture_raw_trade is None or capture_raw_trade(event, "shrine")]
+                        selected = [
+                            event for event in events
+                            if (capture_raw_trade is None
+                                or str(event.get("launchProtocol") or "").upper()
+                                   in (SHRINE_LAUNCHPAD_CREATE_PROTOCOLS - {"PUMPFUN"})
+                                or capture_raw_trade(event, "shrine"))
+                        ]
                         if len(selected) >= 2:
                             if not await persist_shrine_trade_batch(selected, supabase_request, feed_state):
                                 return False
@@ -1469,24 +1544,57 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                 if not discovered:
                                     continue
                                 mint = discovered["mint"]
-                                if capture_policy is not None and not capture_policy.register_launch(discovered["launch"]):
-                                    continue
+                                protocol = discovered["protocol"]
+                                launch = discovered.get("launch")
+                                launch_capture_allowed = True
+                                if launch and capture_policy is not None:
+                                    launch_capture_allowed = capture_policy.register_launch(launch)
                                 if shrine_socket_shard_index(mint, shard_count) != int(shard_index):
                                     continue
                                 remember_shrine_value(launch_metadata, mint, discovered)
-                                remember_shrine_value(quote_mints, mint, discovered["quote"])
-                                remember_shrine_value(supply_by_mint, mint, discovered["supply"])
-                                if mint not in active and mint not in registered_launches:
-                                    enqueue_fresh_launch_mint(mint_queue, mint, int(time.time() * 1000), feed_state)
-                                # Do not wait for the database before subscribing.
-                                # Limit outstanding create writes and retain the
-                                # established PumpDev/PumpPortal launch discovery.
-                                if mint not in registered_launches and len(launch_tasks) < 16:
-                                    remember_shrine_value(registered_launches, mint, True)
-                                    task = asyncio.create_task(persist_discovered_launch(discovered["launch"]))
-                                    launch_tasks.add(task)
-                                    task.add_done_callback(launch_tasks.discard)
-                                    feed_state["shrineNewTokensDiscovered"] = int(feed_state.get("shrineNewTokensDiscovered", 0)) + 1
+                                if launch:
+                                    remember_shrine_value(launch_protocol_by_mint, mint, protocol)
+                                    remember_shrine_value(quote_mints, mint, discovered["quote"])
+                                    remember_shrine_value(supply_by_mint, mint, discovered["supply"])
+                                # Persist every provider observation, including AMM
+                                # pool creations, without promoting pools to launches.
+                                if len(observation_tasks) < 16:
+                                    task = asyncio.create_task(
+                                        persist_launch_source_observation(discovered["observation"])
+                                    )
+                                    observation_tasks.add(task)
+                                    task.add_done_callback(observation_tasks.discard)
+                                    feed_state["shrineNewTokenObservations"] = int(
+                                        feed_state.get("shrineNewTokenObservations", 0)
+                                    ) + 1
+                                else:
+                                    feed_state["shrineLaunchObservationDrops"] = int(
+                                        feed_state.get("shrineLaunchObservationDrops", 0)
+                                    ) + 1
+                                if launch:
+                                    if protocol in SHRINE_LAUNCHPAD_CREATE_PROTOCOLS:
+                                        feed_state["shrineLaunchpadCreates"] = int(
+                                            feed_state.get("shrineLaunchpadCreates", 0)
+                                        ) + 1
+                                    if launch_capture_allowed and mint not in active and mint not in registered_launches:
+                                        enqueue_fresh_launch_mint(mint_queue, mint, int(time.time() * 1000), feed_state)
+                                    # Keep the existing live First Launch candidate path
+                                    # strictly Pump.fun-only. Other launchpads are observed
+                                    # and their trades recorded for attribution; no BUY route
+                                    # or entry/exit mechanic is changed here.
+                                    if (protocol == "PUMPFUN" and launch_capture_allowed
+                                            and mint not in registered_launches and len(launch_tasks) < 16):
+                                        remember_shrine_value(registered_launches, mint, True)
+                                        task = asyncio.create_task(persist_discovered_launch(launch))
+                                        launch_tasks.add(task)
+                                        task.add_done_callback(launch_tasks.discard)
+                                        feed_state["shrineNewTokensDiscovered"] = int(
+                                            feed_state.get("shrineNewTokensDiscovered", 0)
+                                        ) + 1
+                                else:
+                                    feed_state["shrinePoolCreates"] = int(
+                                        feed_state.get("shrinePoolCreates", 0)
+                                    ) + 1
                                 continue
                             if event_name != "trade":
                                 continue
@@ -1495,6 +1603,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                             feed_state["shrineTradeLastEventMint"] = str(payload.get("mint") or "")[:64] if isinstance(payload, dict) else None
                             mint_value = str(payload.get("mint") or "").strip() if isinstance(payload, dict) else ""
                             if mint_value:
+                                annotate_launch_protocol(payload)
                                 retry_attempts.pop(mint_value, None)
                                 if mint_value in active:
                                     active_last_trade_at[mint_value] = time.monotonic()
@@ -1558,7 +1667,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                 reconnect_delay = backoff
                 backoff = min(backoff * 2, 180)
         finally:
-            tasks = tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks) + tuple(lane_tasks) + tuple(launch_tasks)
+            tasks = tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks) + tuple(lane_tasks) + tuple(launch_tasks) + tuple(observation_tasks)
             if dispatcher is not None:
                 tasks += (dispatcher,)
             for task in tasks:
