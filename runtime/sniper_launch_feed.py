@@ -1502,11 +1502,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 ) + 1
                                 FEED_STATE["shrineAdvancedCreateLastProtocol"] = launch["launchProtocol"]
                                 FEED_STATE["shrineAdvancedCreateLastMint"] = launch["mint"]
-                                seen_mints = FEED_STATE.setdefault("_shrineAdvancedCreateSeenMints", {})
-                                seen_mints[launch["mint"]] = time.monotonic()
-                                while len(seen_mints) > 2048:
-                                    seen_mints.pop(next(iter(seen_mints)))
                                 if _pre_launch_free_feed_create(launch, "shrine"):
+                                    seen_mints = FEED_STATE.setdefault("_shrineAdvancedCreateSeenMints", {})
+                                    seen_mints[launch["mint"]] = time.monotonic()
+                                    while len(seen_mints) > 2048:
+                                        seen_mints.pop(next(iter(seen_mints)))
                                     FEED_STATE["shrineAdvancedCreateQueued"] = int(
                                         FEED_STATE.get("shrineAdvancedCreateQueued", 0)
                                     ) + 1
