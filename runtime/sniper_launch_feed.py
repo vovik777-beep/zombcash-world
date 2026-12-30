@@ -13,13 +13,21 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from supabase_priority import priority_context
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
-from pre_launch_shredstream import pre_launch_shredstream_worker, pre_launch_confirmation_worker
+from pre_launch_shredstream import (
+    SHRINE_LAUNCHPAD_CREATE_PROGRAMS,
+    pre_launch_shredstream_worker,
+    pre_launch_confirmation_worker,
+)
 from sniper_paper_price_feed import live_price_mark_worker, paper_price_mark_worker, normalize_trade_feed_paper_mark, _save_live_price_mark
 from sniper_live_lifecycle import live_fill_reconciliation_worker
 from sniper_live_engine import live_entry_worker, live_exit_worker, parked_position_recovery_worker, first_launch_event_worker, zombcash_repeat_buy_worker, pre_launch_entry_worker
 from bitquery_candidate_metrics import bitquery_candidate_metrics_worker
 from sniper_lp_guard import LP_GUARD
-from sniper_execution import live_buy_enabled, live_execution_enabled, live_execution_ready, fetch_signature_status, probe_read_rpc_providers, _solana_rpc_call
+from sniper_execution import (
+    live_buy_enabled, live_execution_enabled, live_execution_ready,
+    fetch_signature_status, fetch_confirmed_transaction,
+    probe_read_rpc_providers, _solana_rpc_call,
+)
 from pre_launch_entry import PreLaunchCreate, build_source_attribution
 from shrine_trade_feed import SHRINE_SOCKET_SHARDS, ShrineMetadataGate, provider_retry_after_seconds, aggregate_shrine_feed_states, enqueue_fresh_launch_mint, paper_position_subscription_worker, shrine_socket_shard_index, shrine_trade_worker
 from sniper_discovery_feed import discovery_paper_worker, social_discovery_worker, discovery_source_enabled, discovery_source_settings_worker, _enrich_candidates
@@ -89,6 +97,33 @@ def normalize_shrine_advanced_create_event(payload, now_ms=None):
         "uri": str(payload.get("uri") or "")[:512] or None,
         "decimals": payload.get("decimals") if type(payload.get("decimals")) is int else None,
     }
+
+
+def _shrine_create_transaction_matches_launchpad(
+    transaction, *, mint: str, pool: str, protocol: str, slot: int,
+) -> bool:
+    """Accept only the confirmed transaction that binds mint, pool and launchpad program."""
+    if not isinstance(transaction, dict) or transaction.get("slot") != slot:
+        return False
+    meta = transaction.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return False
+    expected_program = SHRINE_LAUNCHPAD_CREATE_PROGRAMS.get(str(protocol or "").upper())
+    if not expected_program or not mint or not pool:
+        return False
+    message = (transaction.get("transaction") or {}).get("message") or {}
+    account_keys = message.get("accountKeys") or []
+    normalized = [
+        item if isinstance(item, str) else item.get("pubkey")
+        for item in account_keys if isinstance(item, (str, dict))
+    ]
+    loaded = meta.get("loadedAddresses") or {}
+    if isinstance(loaded, dict):
+        normalized.extend(
+            item for group in ("writable", "readonly")
+            for item in (loaded.get(group) or []) if isinstance(item, str)
+        )
+    return mint in normalized and pool in normalized and expected_program in normalized
 
 
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
@@ -1403,23 +1438,50 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     ) + 1
                     continue
                 signature_row = None
+                expected_pool = _pre_launch_curve_address(launch)
+                launch_protocol = str(launch.get("launchProtocol") or "").upper()
+                # Preserve the existing Pump.fun free-feed fallback. Pump.fun
+                # is confirmed by the canonical Pump curve proof downstream;
+                # non-Pump launchpads require a transaction-level pool/program proof here.
+                require_launchpad_proof = launch_protocol != "PUMPFUN"
+                if (require_launchpad_proof
+                        and (not expected_pool
+                             or launch_protocol not in SHRINE_LAUNCHPAD_CREATE_PROGRAMS)):
+                    FEED_STATE["shrineCreateSignatureLookupProofMisses"] = int(
+                        FEED_STATE.get("shrineCreateSignatureLookupProofMisses", 0)
+                    ) + 1
+                    continue
                 for attempt in range(3):
                     if int(time.time() * 1000) - event_at >= PRE_LAUNCH_FRESHNESS_MS:
                         break
-                    try:
-                        rows = await asyncio.wait_for(
-                            _solana_rpc_call(
-                                "getSignaturesForAddress",
-                                [mint, {"limit": 10, "commitment": "confirmed"}],
-                            ),
-                            timeout=2.5,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        rows = None
-                    candidates = []
-                    if isinstance(rows, list):
+                    async def _read_signature_history(address):
+                        try:
+                            return await asyncio.wait_for(
+                                _solana_rpc_call(
+                                    "getSignaturesForAddress",
+                                    [address, {"limit": 10, "commitment": "confirmed"}],
+                                ),
+                                timeout=1.5,
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            return None
+
+                    addresses = (
+                        tuple(dict.fromkeys((mint, expected_pool)))
+                        if require_launchpad_proof else (mint,)
+                    )
+                    histories = await asyncio.gather(
+                        *(_read_signature_history(address) for address in addresses),
+                        return_exceptions=True,
+                    )
+                    candidate_rows = []
+                    for rows in histories:
+                        if not isinstance(rows, list):
+                            if isinstance(rows, asyncio.CancelledError):
+                                raise rows
+                            continue
                         for row_index, row in enumerate(rows):
                             if not isinstance(row, dict) or row.get("err") is not None:
                                 continue
@@ -1432,15 +1494,47 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 continue
                             delta_ms = abs(block_time * 1000 - event_at)
                             if delta_ms <= 10_000:
-                                # getSignaturesForAddress is newest-first; for a same-slot
-                                # launch and immediate dev-buy, prefer the oldest matching
-                                # signature because the mint's CREATE is the first transaction.
-                                candidates.append((delta_ms, slot, -row_index, signature))
-                    if candidates:
-                        _delta, _slot, _order, signature = min(
-                            candidates, key=lambda item: (item[0], item[1], item[2])
-                        )
-                        signature_row = signature
+                                candidate_rows.append((delta_ms, slot, row_index, signature))
+                    candidates_by_signature = {}
+                    for delta_ms, slot, row_index, signature in candidate_rows:
+                        prior = candidates_by_signature.get(signature)
+                        candidate = (delta_ms, slot, row_index, signature)
+                        if prior is None or candidate < prior:
+                            candidates_by_signature[signature] = candidate
+                    candidates = sorted(
+                        candidates_by_signature.values(),
+                        key=lambda item: (item[0], item[1], item[2]),
+                    )[:4]
+                    if not require_launchpad_proof and candidates:
+                        signature_row = candidates[0][3]
+                        break
+
+                    async def _read_candidate_transaction(signature):
+                        try:
+                            return await asyncio.wait_for(
+                                fetch_confirmed_transaction(signature, attempts=1),
+                                timeout=1.5,
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            return None
+
+                    transactions = await asyncio.gather(
+                        *(_read_candidate_transaction(candidate[3]) for candidate in candidates),
+                        return_exceptions=True,
+                    )
+                    for candidate, transaction in zip(candidates, transactions):
+                        if isinstance(transaction, asyncio.CancelledError):
+                            raise transaction
+                        _delta_ms, slot, _row_index, signature = candidate
+                        if _shrine_create_transaction_matches_launchpad(
+                            transaction, mint=mint, pool=expected_pool,
+                            protocol=launch_protocol, slot=slot,
+                        ):
+                            signature_row = signature
+                            break
+                    if signature_row:
                         break
                     if attempt < 2:
                         await asyncio.sleep(0.25 * (attempt + 1))
@@ -1448,6 +1542,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     FEED_STATE["shrineCreateSignatureLookupMisses"] = int(
                         FEED_STATE.get("shrineCreateSignatureLookupMisses", 0)
                     ) + 1
+                    FEED_STATE["shrineCreateSignatureLookupProofMisses"] = int(
+                        FEED_STATE.get("shrineCreateSignatureLookupProofMisses", 0)
+                    ) + 1
+                    log.info(
+                        "[Sniper][PreLaunch] Shrine CREATE signature lookup found no transaction "
+                        "with matching mint/pool/program protocol=%s mint=%s pool=%s",
+                        launch_protocol, mint, expected_pool[:48],
+                    )
                     continue
                 resolved = {
                     **launch, "signature": signature_row, "eventType": "create",

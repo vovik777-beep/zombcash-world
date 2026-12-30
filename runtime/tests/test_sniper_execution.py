@@ -759,6 +759,16 @@ class SniperExecutionTests(unittest.TestCase):
         self.assertNotIn('"raydium-cpmm"', builder)
         self.assertLess(builder.index("candidate_status == 200"), builder.index("if status != 200:"))
 
+    def test_pumpportal_http_status_is_preserved_in_prebroadcast_buy_error(self):
+        from pathlib import Path
+        execution = Path("sniper_execution.py").read_text(encoding="utf-8")
+        engine = Path("sniper_live_engine.py").read_text(encoding="utf-8")
+        self.assertIn('raise LiveExecutionError(f"pumpportal_http_{int(status)}")', execution)
+        self.assertIn('error_code.startswith("pumpportal_http_")', execution)
+        self.assertIn('"buy_prebroadcast_" + error_code', execution)
+        self.assertIn('startswith("buy_prebroadcast_pumpportal_http_")', engine)
+
+
     def test_pumpportal_retries_form_encoded_request_after_json_400(self):
         from pathlib import Path
         source = Path("sniper_execution.py").read_text(encoding="utf-8")

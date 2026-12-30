@@ -26,11 +26,56 @@ from sniper_launch_feed import (
     _enqueue_pre_launch_free_feed,
     _run_pre_launch_free_feed_worker,
     normalize_shrine_advanced_create_event,
+    _shrine_create_transaction_matches_launchpad,
 )
 
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 
+
+
+class ShrineLaunchpadTransactionProofTests(unittest.TestCase):
+    def test_free_signature_lookup_is_bounded_and_checks_pool_history(self):
+        from pathlib import Path
+        source = Path("sniper_launch_feed.py").read_text(encoding="utf-8")
+        worker = source[
+            source.index("async def shrine_create_signature_lookup_worker"):
+            source.index("async def shrine_advanced_create_worker")
+        ]
+        self.assertIn("dict.fromkeys((mint, expected_pool))", worker)
+        self.assertIn("asyncio.gather(", worker)
+        self.assertIn(")[:4]", worker)
+        self.assertIn("timeout=1.5", worker)
+        self.assertIn("_shrine_create_transaction_matches_launchpad(", worker)
+        self.assertIn('launch_protocol != "PUMPFUN"', worker)
+        self.assertIn("if not require_launchpad_proof and candidates:", worker)
+
+    def test_requires_matching_mint_pool_program_and_slot(self):
+        mint = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
+        pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        from pre_launch_shredstream import SHRINE_LAUNCHPAD_CREATE_PROGRAMS
+        program = SHRINE_LAUNCHPAD_CREATE_PROGRAMS["METEORA_DBC"]
+        transaction = {
+            "slot": 123,
+            "meta": {"err": None, "loadedAddresses": {"writable": [pool], "readonly": []}},
+            "transaction": {"message": {"accountKeys": [mint, program]}},
+        }
+        self.assertTrue(_shrine_create_transaction_matches_launchpad(
+            transaction, mint=mint, pool=pool, protocol="METEORA_DBC", slot=123,
+        ))
+        self.assertFalse(_shrine_create_transaction_matches_launchpad(
+            transaction, mint=mint, pool=pool, protocol="METEORA_DBC", slot=124,
+        ))
+        self.assertFalse(_shrine_create_transaction_matches_launchpad(
+            transaction, mint=mint, pool=pool, protocol="BONK", slot=123,
+        ))
+        missing_pool = {
+            "slot": 123, "meta": {"err": None},
+            "transaction": {"message": {"accountKeys": [mint, program]}},
+        }
+        self.assertFalse(_shrine_create_transaction_matches_launchpad(
+            missing_pool, mint=mint, pool=pool, protocol="METEORA_DBC", slot=123,
+        ))
 
 
 class ShrineAdvancedCreateEventTests(unittest.TestCase):
