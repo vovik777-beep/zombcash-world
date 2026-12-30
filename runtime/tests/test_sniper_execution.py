@@ -1698,13 +1698,15 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
             'if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":',
             worker,
         )
-        self.assertIn("await asyncio.sleep(0.25)", worker)
-        self.assertIn("retrying unsigned build once", worker)
+        self.assertIn("enumerate((0.25, 0.5), start=1)", worker)
+        self.assertIn("await asyncio.sleep(delay_seconds)", worker)
+        self.assertIn("retrying unsigned build", worker)
+        self.assertIn('retry_code != "pumpportal_http_400"', worker)
         self.assertIn('"buy_prebroadcast_" + retry_code + "_retry_exhausted"', worker)
         self.assertIn('"pre_launch_entry": pre_launch_pumpportal_buy', lifecycle)
         self.assertIn('source_attribution.get("strategy") == "pre_launch_entry"', lifecycle)
         self.assertIn("selected_executor is execute_pumpportal_local_trade", lifecycle)
-        self.assertLess(worker.index("retrying unsigned build once"), worker.index("prepare_signed_ms"))
+        self.assertLess(worker.index("retrying unsigned build"), worker.index("prepare_signed_ms"))
 
 
 class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
@@ -1769,6 +1771,71 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(build.await_count, 2)
         sleep.assert_awaited_once_with(0.25)
         self.assertEqual(events, [("reserve", signature, "pumpportal"), ("relay", signature)])
+
+    async def test_prelaunch_http400_second_delayed_retry_recovers_before_signing(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        events = []
+        signature = str(self.tx.signatures[0])
+
+        async def reserve(sig, height, route):
+            events.append(("reserve", sig, route))
+
+        async def relay(session, payload, sig):
+            events.append(("relay", sig))
+            return 200, {"result": sig}, "test"
+
+        build = AsyncMock(side_effect=[
+            LiveExecutionError("pumpportal_http_400"),
+            LiveExecutionError("pumpportal_http_400"),
+            bytes(self.tx),
+        ])
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}),
+            patch("sniper_execution._build_signed_pumpportal_transaction", new=build),
+            patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()),
+            patch("sniper_execution._send_signed_rpc", side_effect=relay),
+            patch("sniper_execution.fetch_signature_status", new=AsyncMock(return_value={"confirmationStatus": "confirmed", "slot": 123, "err": None})),
+            patch("sniper_execution.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            result = await execute_pumpportal_local_trade(
+                **self.kwargs, before_broadcast=reserve, pre_launch_entry=True,
+            )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(build.await_count, 3)
+        self.assertEqual(
+            [call.args[0] for call in sleep.await_args_list],
+            [0.25, 0.5],
+        )
+        self.assertEqual(events, [("reserve", signature, "pumpportal"), ("relay", signature)])
+
+    async def test_prelaunch_http400_retry_exhaustion_never_signs_or_broadcasts(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        build = AsyncMock(side_effect=[
+            LiveExecutionError("pumpportal_http_400"),
+            LiveExecutionError("pumpportal_http_400"),
+            LiveExecutionError("pumpportal_http_400"),
+        ])
+        reserve = AsyncMock()
+        relay = AsyncMock()
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}),
+            patch("sniper_execution._build_signed_pumpportal_transaction", new=build),
+            patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()),
+            patch("sniper_execution._send_signed_rpc", new=relay),
+            patch("sniper_execution.asyncio.sleep", new=AsyncMock()),
+        ):
+            with self.assertRaisesRegex(
+                LiveExecutionError,
+                "buy_prebroadcast_pumpportal_http_400_retry_exhausted",
+            ):
+                await execute_pumpportal_local_trade(
+                    **self.kwargs, before_broadcast=reserve, pre_launch_entry=True,
+                )
+        self.assertEqual(build.await_count, 3)
+        reserve.assert_not_awaited()
+        relay.assert_not_awaited()
+
 
     async def test_non_prelaunch_http400_does_not_retry_builder(self):
         from sniper_execution import execute_pumpportal_local_trade

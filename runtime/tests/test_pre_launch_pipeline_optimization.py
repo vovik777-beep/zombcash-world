@@ -49,13 +49,13 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         ns = extract_helpers("sniper_launch_feed.py", {"_pre_launch_curve_address"})
         self.assertEqual(
             ns["_pre_launch_curve_address"]({
-                "mint": MINT, "pool": "Pool111", "launchProtocol": "METEORA_DBC",
+                "mint": MINT, "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy", "launchProtocol": "METEORA_DBC",
             }),
-            "Pool111",
+            "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
         )
         self.assertEqual(
-            ns["_pre_launch_curve_address"]({"bondingCurve": "Curve111", "pool": "Pool222"}),
-            "Curve111",
+            ns["_pre_launch_curve_address"]({"bondingCurve": MINT, "pool": "Pool222"}),
+            MINT,
         )
         self.assertEqual(ns["_pre_launch_curve_address"](None), "")
 
@@ -512,6 +512,7 @@ class EntryPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def _run_worker(self, targets, submit, *, admission=None, enabled=True):
         import json
         import math
+        import re
         import sys
         import types
         import uuid
@@ -547,8 +548,8 @@ class EntryPipelineTests(unittest.IsolatedAsyncioTestCase):
             return {"pre_launch_entry": {"enabled": enabled}}
 
         ns = extract_helpers("sniper_live_engine.py",
-            {"pre_launch_entry_worker", "_pre_launch_timed_stage"},
-            dict(json=json, math=math, uuid=uuid, datetime=datetime, timezone=timezone,
+            {"pre_launch_entry_worker", "_pre_launch_timed_stage", "_safe_pre_launch_exception_message"},
+            dict(json=json, math=math, re=re, uuid=uuid, datetime=datetime, timezone=timezone,
                  PRE_LAUNCH_WINDOW_MS=30000, PRE_LAUNCH_CHAIN_PROOF_TTL_SECONDS=10,
                  build_live_candidate_attribution=lambda attribution, **kw: dict(attribution),
                  _pre_launch_claim_diagnostic=diagnostics, _pre_launch_retry_claim_once=retry,

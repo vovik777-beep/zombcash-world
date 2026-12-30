@@ -42,12 +42,21 @@ PRE_LAUNCH_ADMISSION_TTL = 2.0
 
 
 def _pre_launch_curve_address(launch):
-    """Use the verified launchpad pool as the external CREATE curve/pool address."""
+    """Return only an actual Base58 curve/pool address, never a provider route label."""
     if not isinstance(launch, dict):
         return ""
-    return str(
-        launch.get("bondingCurve") or launch.get("bonding_curve") or launch.get("pool") or ""
-    ).strip()
+    for value in (
+        launch.get("bondingCurve"),
+        launch.get("bonding_curve"),
+        launch.get("pool"),
+    ):
+        candidate = str(value or "").strip()
+        if re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", candidate):
+            return candidate
+    # Providers such as PumpPortal may put the route label ("pump"/"raydium")
+    # in the pool field. That is not an on-chain address and must not be used
+    # as a bonding-curve proof; the verifier derives the canonical PDA from mint.
+    return ""
 
 
 SHRINE_ADVANCED_CREATE_PROTOCOLS = frozenset({

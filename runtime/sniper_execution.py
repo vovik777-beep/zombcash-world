@@ -3354,38 +3354,53 @@ async def execute_pumpportal_local_trade(
         try:
             signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
         except LiveExecutionError as exc:
-            # PumpPortal can briefly lag a just-created curve. A single delayed
-            # rebuild is safe only here: the response was HTTP 400 and no
-            # transaction has been signed or broadcast yet.
+            # A just-created Pump curve may not be indexed by PumpPortal yet.
+            # Retry only while the request is still unsigned and only for
+            # Pre-Launch BUY HTTP 400. These bounded retries cannot duplicate a
+            # transaction because signing/reservation/broadcast have not begun.
             error_code = str(exc)
             if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":
-                log.warning(
-                    "Pre-Launch PumpPortal BUY builder returned HTTP 400; retrying unsigned build once "
-                    "after 250ms mint=%s pool=%s",
-                    str(mint)[:48], str(pool)[:24],
-                )
-                await asyncio.sleep(0.25)
-                try:
-                    signed_bytes = await _build_signed_pumpportal_transaction(
-                        session, trade_request, keypair,
-                    )
-                except LiveExecutionError as retry_exc:
+                retry_code = error_code
+                recovered = False
+                for retry_number, delay_seconds in enumerate((0.25, 0.5), start=1):
                     log.warning(
-                        "Pre-Launch PumpPortal BUY builder retry failed error_code=%s mint=%s",
-                        str(retry_exc)[:80], str(mint)[:48],
+                        "Pre-Launch PumpPortal BUY builder returned HTTP 400; retrying unsigned build "
+                        "attempt=%s/2 delay_ms=%s mint=%s pool=%s",
+                        retry_number, int(delay_seconds * 1000),
+                        str(mint)[:48], str(pool)[:24],
                     )
-                    retry_code = str(retry_exc)
-                    if side == "buy" and retry_code.startswith("pumpportal_http_"):
-                        raise LiveExecutionError("buy_prebroadcast_" + retry_code + "_retry_exhausted") from retry_exc
-                    if side == "buy" and retry_code.startswith("pumpportal_"):
-                        raise LiveExecutionError("buy_prebroadcast_build_failed") from retry_exc
-                    raise
-                else:
-                    log.info(
-                        "Pre-Launch PumpPortal BUY builder recovered after HTTP 400 retry mint=%s",
-                        str(mint)[:48],
-                    )
+                    await asyncio.sleep(delay_seconds)
+                    try:
+                        signed_bytes = await _build_signed_pumpportal_transaction(
+                            session, trade_request, keypair,
+                        )
+                    except LiveExecutionError as retry_exc:
+                        retry_code = str(retry_exc)
+                        log.warning(
+                            "Pre-Launch PumpPortal BUY builder retry failed attempt=%s/2 error_code=%s mint=%s",
+                            retry_number, retry_code[:80], str(mint)[:48],
+                        )
+                        # A non-400 error is not assumed transient. Do not spend
+                        # more requests on an unsupported/invalid build.
+                        if retry_code != "pumpportal_http_400":
+                            break
+                    else:
+                        recovered = True
+                        log.info(
+                            "Pre-Launch PumpPortal BUY builder recovered after HTTP 400 retry attempt=%s mint=%s",
+                            retry_number, str(mint)[:48],
+                        )
+                        break
+                if recovered:
                     error_code = ""
+                elif retry_code.startswith("pumpportal_http_"):
+                    raise LiveExecutionError(
+                        "buy_prebroadcast_" + retry_code + "_retry_exhausted"
+                    ) from exc
+                elif retry_code.startswith("pumpportal_"):
+                    raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
+                else:
+                    raise LiveExecutionError(retry_code or "pumpportal_transaction_build_failed") from exc
             if error_code:
                 # This is the initial builder, before any sendTransaction call.
                 # Never use this marker in the post-send/rebuild branch.
