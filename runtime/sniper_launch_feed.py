@@ -1440,8 +1440,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 signature_row = None
                 expected_pool = _pre_launch_curve_address(launch)
                 launch_protocol = str(launch.get("launchProtocol") or "").upper()
-                if (not expected_pool
-                        or launch_protocol not in SHRINE_LAUNCHPAD_CREATE_PROGRAMS):
+                # Preserve the existing Pump.fun free-feed fallback. Pump.fun
+                # is confirmed by the canonical Pump curve proof downstream;
+                # non-Pump launchpads require a transaction-level pool/program proof here.
+                require_launchpad_proof = launch_protocol != "PUMPFUN"
+                if (require_launchpad_proof
+                        and (not expected_pool
+                             or launch_protocol not in SHRINE_LAUNCHPAD_CREATE_PROGRAMS)):
                     FEED_STATE["shrineCreateSignatureLookupProofMisses"] = int(
                         FEED_STATE.get("shrineCreateSignatureLookupProofMisses", 0)
                     ) + 1
@@ -1497,6 +1502,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         candidates_by_signature.values(),
                         key=lambda item: (item[0], item[1], item[2]),
                     )[:4]
+                    if not require_launchpad_proof and candidates:
+                        signature_row = candidates[0][3]
+                        break
 
                     async def _read_candidate_transaction(signature):
                         try:
