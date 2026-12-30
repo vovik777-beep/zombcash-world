@@ -608,6 +608,42 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await worker
 
+    async def test_two_free_feed_workers_process_candidates_concurrently(self):
+        queue = asyncio.Queue(maxsize=128)
+        state = {}
+        active = 0
+        max_active = 0
+        processed = []
+
+        async def handler(launch, source):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.05)
+            processed.append((launch["signature"], source))
+            active -= 1
+
+        async def settings():
+            return {"pre_launch_entry": {"enabled": True}}
+
+        self.assertTrue(_enqueue_pre_launch_free_feed(
+            queue, {"mint": MINT, "signature": "D"*88, "eventType": "create"}, "pumpdev", state,
+        ))
+        self.assertTrue(_enqueue_pre_launch_free_feed(
+            queue, {"mint": MINT, "signature": "E"*88, "eventType": "create"}, "pumpportal", state,
+        ))
+        workers = [
+            asyncio.create_task(_run_pre_launch_free_feed_worker(queue, handler, state, settings))
+            for _ in range(2)
+        ]
+        await asyncio.wait_for(queue.join(), 0.5)
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+
+        self.assertEqual(len(processed), 2)
+        self.assertEqual(max_active, 2)
+
     async def test_queue_full_is_nonblocking_and_counted(self):
         queue = asyncio.Queue(maxsize=1)
         queue.put_nowait(({}, "occupied"))
