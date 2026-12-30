@@ -32,6 +32,16 @@ PRE_LAUNCH_FRESHNESS_MS = 30_000
 PRE_LAUNCH_DEDUP_MAX = 2048
 PRE_LAUNCH_ADMISSION_TTL = 2.0
 
+
+def _pre_launch_curve_address(launch):
+    """Use the verified launchpad pool as the external CREATE curve/pool address."""
+    if not isinstance(launch, dict):
+        return ""
+    return str(
+        launch.get("bondingCurve") or launch.get("bonding_curve") or launch.get("pool") or ""
+    ).strip()
+
+
 SHRINE_ADVANCED_CREATE_PROTOCOLS = frozenset({
     "PUMPFUN", "PUMPFUN_MAYHEM", "BONK", "STONKFUN", "METEORA_DBC",
 })
@@ -1262,7 +1272,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 cached.pop(next(iter(cached)))
         create = PreLaunchCreate(
             mint=mint, signature=signature, creation_slot=slot,
-            bonding_curve=str((launch or {}).get("bondingCurve") or ""),
+            bonding_curve=_pre_launch_curve_address(launch),
             creator=str((launch or {}).get("creator") or ""),
         )
         envelope = {

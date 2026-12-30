@@ -45,6 +45,20 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.queue = asyncio.Queue(maxsize=32)
         self.state = {}
 
+    def test_shrine_new_token_pool_is_used_as_prelaunch_curve_address(self):
+        ns = extract_helpers("sniper_launch_feed.py", {"_pre_launch_curve_address"})
+        self.assertEqual(
+            ns["_pre_launch_curve_address"]({
+                "mint": MINT, "pool": "Pool111", "launchProtocol": "METEORA_DBC",
+            }),
+            "Pool111",
+        )
+        self.assertEqual(
+            ns["_pre_launch_curve_address"]({"bondingCurve": "Curve111", "pool": "Pool222"}),
+            "Curve111",
+        )
+        self.assertEqual(ns["_pre_launch_curve_address"](None), "")
+
     async def test_dedupe_across_providers_original_time_and_stale_events(self):
         data=launch(self.now-1000)
         self.assertTrue(self.enqueue(self.queue,data,"pumpdev",self.state))
