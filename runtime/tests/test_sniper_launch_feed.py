@@ -25,11 +25,45 @@ from sniper_launch_feed import (
     _mark_first_launch_persisted,
     _enqueue_pre_launch_free_feed,
     _run_pre_launch_free_feed_worker,
+    normalize_shrine_advanced_create_event,
 )
 
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 
+
+
+class ShrineAdvancedCreateEventTests(unittest.TestCase):
+    def test_normalizes_signed_create_for_supported_launchpads(self):
+        now_ms = 1788976012000
+        base = {
+            "action": "create", "protocol": "BONK", "launchpad": "BONK",
+            "mint": MINT, "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
+            "quoteMint": "So11111111111111111111111111111111111111112",
+            "creator": "7ZbfkTHfyeMdXt98sdvJHT2kY9hrYntJm2A5aepK8ypn",
+            "signature": "D"*88, "block": 445627693,
+            "timestamp": now_ms/1000, "name": "Example", "symbol": "EX",
+        }
+        for protocol in ("PUMPFUN", "PUMPFUN_MAYHEM", "BONK", "STONKFUN", "METEORA_DBC"):
+            event = normalize_shrine_advanced_create_event(
+                dict(base, protocol=protocol), now_ms=now_ms,
+            )
+            self.assertIsNotNone(event)
+            self.assertEqual(event["launchProtocol"], protocol)
+            self.assertEqual(event["signature"], "D"*88)
+            self.assertEqual(event["eventType"], "create")
+
+    def test_rejects_non_create_missing_signature_or_stale_event(self):
+        now_ms = 1788976012000
+        base = {
+            "action": "create", "protocol": "BONK", "mint": MINT,
+            "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
+            "quoteMint": "So11111111111111111111111111111111111111112",
+            "signature": "D"*88, "block": 445627693, "timestamp": now_ms/1000,
+        }
+        self.assertIsNone(normalize_shrine_advanced_create_event(dict(base, action="buy"), now_ms=now_ms))
+        self.assertIsNone(normalize_shrine_advanced_create_event(dict(base, signature=""), now_ms=now_ms))
+        self.assertIsNone(normalize_shrine_advanced_create_event(dict(base, timestamp=(now_ms-31_000)/1000), now_ms=now_ms))
 
 
 class TradeHistoryRetentionTests(unittest.IsolatedAsyncioTestCase):
@@ -631,6 +665,9 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
         ))
         self.assertTrue(_enqueue_pre_launch_free_feed(
             queue, {"mint": MINT, "signature": "E"*88, "eventType": "create"}, "pumpportal", state,
+        ))
+        self.assertTrue(_enqueue_pre_launch_free_feed(
+            queue, {"mint": MINT, "signature": "F"*88, "eventType": "create"}, "shrine", state,
         ))
         workers = [
             asyncio.create_task(_run_pre_launch_free_feed_worker(queue, handler, state, settings))
