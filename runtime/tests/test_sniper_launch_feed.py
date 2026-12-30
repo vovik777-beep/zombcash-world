@@ -546,6 +546,26 @@ class SniperMonitoringRestoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(restored)
         self.assertFalse(event.is_set())
 
+    async def test_startup_retries_transient_preference_failure_then_restores_live(self):
+        event = asyncio.Event()
+        calls = 0
+        delays = []
+        async def fake_supabase(method, path, *, payload=None):
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise RuntimeError("temporary queue pressure")
+            return True
+        async def fake_sleep(delay):
+            delays.append(delay)
+        restored = await _restore_launch_monitoring_opt_in(
+            fake_supabase, event, sleep=fake_sleep,
+        )
+        self.assertTrue(restored)
+        self.assertTrue(event.is_set())
+        self.assertEqual(calls, 3)
+        self.assertEqual(delays, [0.35, 0.7])
+
     async def test_fails_closed_when_preference_lookup_fails(self):
         event = asyncio.Event()
         async def fake_supabase(method, path, *, payload=None):
