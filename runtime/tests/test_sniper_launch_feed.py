@@ -24,6 +24,7 @@ from sniper_launch_feed import (
     _dexscreener_pair_activity,
     _mark_first_launch_persisted,
     _enqueue_pre_launch_free_feed,
+    _pre_launch_curve_address,
     _run_pre_launch_free_feed_worker,
     normalize_shrine_advanced_create_event,
     _shrine_create_transaction_matches_launchpad,
@@ -32,6 +33,17 @@ from sniper_launch_feed import (
 
 MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 
+
+
+class PreLaunchCurveAddressNormalizationTests(unittest.TestCase):
+    def test_pool_route_labels_are_never_treated_as_onchain_addresses(self):
+        self.assertEqual(_pre_launch_curve_address({"pool": "pump"}), "")
+        self.assertEqual(_pre_launch_curve_address({"bondingCurve": "pump", "pool": "raydium"}), "")
+
+    def test_valid_curve_or_pool_address_is_preserved(self):
+        pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
+        self.assertEqual(_pre_launch_curve_address({"bondingCurve": pool, "pool": "pump"}), pool)
+        self.assertEqual(_pre_launch_curve_address({"pool": pool}), pool)
 
 
 class ShrineLaunchpadTransactionProofTests(unittest.TestCase):
