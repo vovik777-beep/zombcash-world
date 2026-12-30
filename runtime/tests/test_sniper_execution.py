@@ -1736,6 +1736,54 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(sig == Signature.default() for sig in simulation.signatures))
         self.assertFalse(params[1]["sigVerify"])
 
+    async def test_prelaunch_http400_rebuilds_once_before_any_signature_or_broadcast(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        events = []
+        signature = str(self.tx.signatures[0])
+
+        async def reserve(sig, height, route):
+            events.append(("reserve", sig, route))
+
+        async def relay(session, payload, sig):
+            events.append(("relay", sig))
+            return 200, {"result": sig}, "test"
+
+        build = AsyncMock(side_effect=[
+            LiveExecutionError("pumpportal_http_400"),
+            bytes(self.tx),
+        ])
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}),
+            patch("sniper_execution._build_signed_pumpportal_transaction", new=build),
+            patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()),
+            patch("sniper_execution._send_signed_rpc", side_effect=relay),
+            patch("sniper_execution.fetch_signature_status", new=AsyncMock(return_value={"confirmationStatus": "confirmed", "slot": 123, "err": None})),
+            patch("sniper_execution.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            result = await execute_pumpportal_local_trade(
+                **self.kwargs, before_broadcast=reserve, pre_launch_entry=True,
+            )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(build.await_count, 2)
+        sleep.assert_awaited_once_with(0.25)
+        self.assertEqual(events, [("reserve", signature, "pumpportal"), ("relay", signature)])
+
+    async def test_non_prelaunch_http400_does_not_retry_builder(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        build = AsyncMock(side_effect=LiveExecutionError("pumpportal_http_400"))
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}),
+            patch("sniper_execution._build_signed_pumpportal_transaction", new=build),
+            patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()),
+            patch("sniper_execution._send_signed_rpc", new=AsyncMock()) as relay,
+        ):
+            with self.assertRaisesRegex(LiveExecutionError, "buy_prebroadcast_pumpportal_http_400"):
+                await execute_pumpportal_local_trade(**self.kwargs, pre_launch_entry=False)
+        self.assertEqual(build.await_count, 1)
+        relay.assert_not_awaited()
+
+
     async def test_relay_rejection_never_rebuilds_buy_and_preserves_reserved_signature(self):
         from sniper_execution import execute_pumpportal_local_trade
         events = []
