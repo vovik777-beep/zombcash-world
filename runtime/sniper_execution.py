@@ -3349,7 +3349,7 @@ async def execute_pumpportal_local_trade(
                     )
                     retry_code = str(retry_exc)
                     if side == "buy" and retry_code.startswith("pumpportal_http_"):
-                        raise LiveExecutionError("buy_prebroadcast_" + retry_code) from retry_exc
+                        raise LiveExecutionError("buy_prebroadcast_" + retry_code + "_retry_exhausted") from retry_exc
                     if side == "buy" and retry_code.startswith("pumpportal_"):
                         raise LiveExecutionError("buy_prebroadcast_build_failed") from retry_exc
                     raise
