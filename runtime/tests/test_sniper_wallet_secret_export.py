@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from solders.keypair import Keypair
+from sniper_wallets import _base58_encode
 
 import api_server as api
 
@@ -85,7 +86,7 @@ class WalletSecretExportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_secret_export_consumes_grant_and_validates_key_matches_wallet(self):
         keypair = Keypair()
-        secret = keypair.to_base58_string()
+        secret = _base58_encode(bytes(keypair))
         grant = "one-time-export-grant"
         api._WALLET_SECRET_EXPORT_GRANTS[grant] = {
             "telegram_id": "123456", "expires": time.time() + 60,
@@ -151,7 +152,7 @@ class WalletSecretExportTests(unittest.IsolatedAsyncioTestCase):
         })
         rpc = AsyncMock(side_effect=[
             {"publicKey": str(other.pubkey()), "status": "active", "custodyMode": "managed"},
-            keypair.to_base58_string(),
+            _base58_encode(bytes(keypair)),
         ])
         with patch.object(api, "_read_survivor_session", return_value="123456"), patch.object(
             api, "_supabase_request", new=rpc
