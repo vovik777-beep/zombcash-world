@@ -101,6 +101,22 @@ class PreLaunchEntryTests(unittest.TestCase):
                 self.assertEqual(attr["source_details"][key]["launch_protocol"], protocol.lower())
                 self.assertEqual(attr["source_details"][key]["launchpad"], protocol)
 
+    def test_meteora_dbc_sub_launchpads_are_attributed_separately(self):
+        received_at_ms = 1_798_500_000_000
+        attr = build_live_candidate_attribution(
+            {
+                "event_source": "shrine", "launch_protocol": "METEORA_DBC",
+                "launchpad": "MOONSHOT",
+            },
+            mint="Mint111", signature="sig-create", creation_slot=123,
+            received_at_ms=received_at_ms,
+        )
+        self.assertEqual(attr["source_keys"], ["pre_launch:shrine:meteora_dbc:moonshot"])
+        self.assertEqual(
+            attr["source_details"]["pre_launch:shrine:meteora_dbc:moonshot"]["launchpad"],
+            "MOONSHOT",
+        )
+
     def test_pumpdata_create_source_is_attributed(self):
         received_at_ms = 1_798_500_000_000
         attr = build_live_candidate_attribution(
