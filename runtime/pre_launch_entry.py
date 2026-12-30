@@ -200,8 +200,17 @@ def build_live_candidate_attribution(base: Any, *, mint: str, signature: str,
         str(base.get("launch_protocol") or "").strip().lower()
         if isinstance(base, dict) else ""
     )
+    launchpad = (
+        str(base.get("launchpad") or "").strip().lower()
+        if isinstance(base, dict) else ""
+    )
+    launchpad_slug = "".join(
+        character for character in launchpad if character.isalnum() or character in "_-"
+    )[:32]
     if source == "shrine" and launch_protocol in {"bonk", "stonkfun", "meteora_dbc"}:
         source_key = f"pre_launch:shrine:{launch_protocol}"
+        if launch_protocol == "meteora_dbc" and launchpad_slug not in {"", "meteora", "meteora_dbc"}:
+            source_key += f":{launchpad_slug}"
     else:
         source_key = f"pre_launch:{source}" if source in known_sources else None
     observed_at = None
