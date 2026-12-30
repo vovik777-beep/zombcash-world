@@ -342,46 +342,47 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_slow_dex_lane_does_not_block_next_pump_sweep(self):
+    async def test_slow_dex_lane_does_not_block_shared_sweep_when_ordinary_pump_is_disabled(self):
         import asyncio
         from sniper_live_engine import live_entry_worker
-        pump_seen = asyncio.Event()
+        shared_sweep_seen = asyncio.Event()
         dex_started = asyncio.Event()
         dex_hold = asyncio.Event()
-        calls = 0
+        shared_calls = 0
         now = datetime.now(timezone.utc).isoformat()
         dex_row = {"execution_route":"jupiter", "telegram_id":1, "mint":MINT, "launch_at":now, "entry_at":now, "max_trade_sol":.002}
         pump_row = {"execution_route":"pump", "telegram_id":1, "mint":str(Keypair().pubkey()), "launch_at":now, "entry_at":now, "max_trade_sol":.002}
         async def process(_request, *, include_dex=False, prefetched_rows=None, limit=20, launch_enabled=None, live_state=None):
-            nonlocal calls
+            nonlocal shared_calls
             if include_dex:
                 self.assertEqual(limit, 1)
                 self.assertEqual(prefetched_rows, [dex_row])
                 dex_started.set()
                 await dex_hold.wait()
             else:
-                self.assertEqual(prefetched_rows, [pump_row])
-                calls += 1
-                if calls == 2:
-                    pump_seen.set()
+                self.assertEqual(prefetched_rows, [])
+                shared_calls += 1
+                if shared_calls >= 2:
+                    shared_sweep_seen.set()
             return {"checked":0,"confirmed":0,"failed":0,"errors":0}
         state = {}
-        with patch("sniper_live_engine.live_execution_ready", return_value=True), \
-             patch("sniper_live_engine.live_execution_enabled", return_value=True), \
-             patch("sniper_live_engine.live_buy_enabled", return_value=True), \
-             patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])), \
+        with patch("sniper_live_engine.live_execution_ready", return_value=True), \\
+             patch("sniper_live_engine.live_execution_enabled", return_value=True), \\
+             patch("sniper_live_engine.live_buy_enabled", return_value=True), \\
+             patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])), \\
              patch("sniper_live_engine._load_live_entry_candidate_rows", new=AsyncMock(return_value=[
-                 dex_row,pump_row])), \
-             patch("sniper_live_engine.LP_GUARD.check", return_value="locked"), \
+                 dex_row,pump_row])), \\
+             patch("sniper_live_engine.LP_GUARD.check", return_value="locked"), \\
              patch("sniper_live_engine.process_live_entry_candidates", side_effect=process):
             request = AsyncMock()
             request.db_available = lambda: True
             task = asyncio.create_task(live_entry_worker(request, state))
             try:
                 await asyncio.wait_for(dex_started.wait(), timeout=1)
-                await asyncio.wait_for(pump_seen.wait(), timeout=7)
+                await asyncio.wait_for(shared_sweep_seen.wait(), timeout=7)
                 self.assertFalse(dex_hold.is_set())
                 self.assertTrue(state["dexLiveEntryInFlight"])
+                self.assertGreaterEqual(state["ordinaryPumpCandidatesSuppressed"], 2)
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
