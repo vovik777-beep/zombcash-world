@@ -1004,7 +1004,7 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             candidate_detail = candidate_raw.decode("utf-8", "replace")
             candidate_detail = candidate_detail.replace(str(trade_request.get("publicKey") or ""), "[wallet]")
             candidate_detail = candidate_detail.replace(str(trade_request.get("mint") or ""), "[mint]")
-            candidate_detail = re.sub(r"https?://\\S+", "[url]", candidate_detail)
+            candidate_detail = re.sub(r"https?://\S+", "[url]", candidate_detail)
             candidate_detail = " ".join(candidate_detail.split())[:240] or "empty_error_body"
             log.warning(
                 "PumpPortal documented Raydium fallback rejected side=%s mint=%s http=%s content_type=%s provider_error=%s",
@@ -1018,7 +1018,7 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
         detail = raw.decode("utf-8", "replace")
         detail = detail.replace(str(trade_request.get("publicKey") or ""), "[wallet]")
         detail = detail.replace(str(trade_request.get("mint") or ""), "[mint]")
-        detail = re.sub(r"https?://\\S+", "[url]", detail)
+        detail = re.sub(r"https?://\S+", "[url]", detail)
         detail = " ".join(detail.split())[:240] or "empty_error_body"
         log.warning(
             "PumpPortal Local transaction build failed side=%s mint=%s http=%s content_type=%s provider_error=%s",
@@ -3465,7 +3465,7 @@ async def execute_pumpportal_local_trade(
                             retry_safe_logs = []
                             for line in retry_logs[-20:]:
                                 if isinstance(line, str):
-                                    line = re.sub(r"https?://\\S+", "[url]", line)
+                                    line = re.sub(r"https?://\S+", "[url]", line)
                                     retry_safe_logs.append(" ".join(line.split())[:240])
                             retry_failing_program = None
                             for line in reversed(retry_logs):
@@ -3508,7 +3508,7 @@ async def execute_pumpportal_local_trade(
                     safe_logs = []
                     for line in sim_logs[-20:]:
                         if isinstance(line, str):
-                            line = re.sub(r"https?://\\S+", "[url]", line)
+                            line = re.sub(r"https?://\S+", "[url]", line)
                             safe_logs.append(" ".join(line.split())[:240])
                     failing_program = None
                     for line in reversed(sim_logs):
