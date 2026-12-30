@@ -1667,7 +1667,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                 reconnect_delay = backoff
                 backoff = min(backoff * 2, 180)
         finally:
-            tasks = tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks) + tuple(lane_tasks) + tuple(launch_tasks)
+            tasks = tuple(expiry_tasks) + tuple(metadata_tasks) + tuple(retry_tasks) + tuple(lane_tasks) + tuple(launch_tasks) + tuple(observation_tasks)
             if dispatcher is not None:
                 tasks += (dispatcher,)
             for task in tasks:
