@@ -410,9 +410,11 @@ def normalize_shrine_new_token(payload, now_ms=None):
         return None
     is_launchpad_create = protocol in SHRINE_LAUNCHPAD_CREATE_PROTOCOLS
     valid_creator = MINT_RE.fullmatch(creator) is not None
+    launchpad = str(payload.get("launchpad") or protocol)[:32]
     observation = {
         "mint": mint, "pool": pool, "quote": quote, "supply": supply,
         "protocol": protocol,
+        "launchpad": launchpad,
         "observationKind": "launch" if is_launchpad_create else "pool",
         "creator": creator if valid_creator else None,
         "decimals": decimals,
@@ -431,7 +433,7 @@ def normalize_shrine_new_token(payload, now_ms=None):
             "pool": "pump" if protocol == "PUMPFUN" and supply == 1_000_000_000 else pool,
             "name": observation["name"], "symbol": observation["symbol"],
             "uri": observation["uri"], "eventType": "create", "eventAt": observed,
-            "launchProtocol": protocol,
+            "launchProtocol": protocol, "launchpad": launchpad,
             "isMayhem": any(payload.get(k) is True for k in ("isMayhem", "mayhem_mode", "mayhemMode")),
         }
     return {
@@ -1584,7 +1586,7 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                             on_new_token({
                                                 **launch, "signature": None, "eventType": "create",
                                                 "quoteMint": discovered["quote"],
-                                                "launchpad": protocol,
+                                                "launchpad": launch.get("launchpad") or protocol,
                                             })
                                         except Exception as callback_exc:
                                             feed_state["shrineCreateSignatureLookupQueueErrors"] = int(
