@@ -1741,7 +1741,7 @@ async def execute_jupiter_local_trade(
             _check_dex_reverse_quote(mint=mint, quoted_tokens_raw=int(str(order.get("outAmount") or "0")),
                                       buy_lamports=_dex_exact_sol_lamports(amount),
                                       max_slippage_bps=max_slippage_bps,
-                                      minimum_round_trip_ratio=(Decimal("0") if required_quote_mint else Decimal("0.97"))),
+                                      **({"minimum_round_trip_ratio": Decimal("0")} if required_quote_mint else {})),
         )
         if time.monotonic()-quoted_at>5:
             raise LiveExecutionError("jupiter_dex_buy_quote_expired")
@@ -1812,7 +1812,7 @@ async def execute_jupiter_local_trade(
                     mint=mint, quoted_tokens_raw=int(str(order.get("outAmount") or "0")),
                     buy_lamports=_dex_exact_sol_lamports(amount),
                     max_slippage_bps=max_slippage_bps,
-                    minimum_round_trip_ratio=(Decimal("0") if required_quote_mint else Decimal("0.97")),
+                    **({"minimum_round_trip_ratio": Decimal("0")} if required_quote_mint else {}),
                 ),
             )
             if time.monotonic() - quoted_at > 5:
