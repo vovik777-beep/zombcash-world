@@ -334,6 +334,7 @@ class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
              "_pre_launch_confirm_evidence"},
             {
                 "Any": object,
+                "SHRINE_LAUNCHPAD_CREATE_PROGRAMS": {},
                 "fetch_confirmed_transaction": AsyncMock(return_value=transaction),
                 "_get_pump_curve_state": AsyncMock(return_value=curve),
             },
