@@ -366,13 +366,13 @@ class DexAsyncTests(unittest.IsolatedAsyncioTestCase):
                     shared_sweep_seen.set()
             return {"checked":0,"confirmed":0,"failed":0,"errors":0}
         state = {}
-        with patch("sniper_live_engine.live_execution_ready", return_value=True), \\
-             patch("sniper_live_engine.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_engine.live_buy_enabled", return_value=True), \\
-             patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])), \\
+        with patch("sniper_live_engine.live_execution_ready", return_value=True), \
+             patch("sniper_live_engine.live_execution_enabled", return_value=True), \
+             patch("sniper_live_engine.live_buy_enabled", return_value=True), \
+             patch("sniper_live_engine._live_database_missing_checks", new=AsyncMock(return_value=[])), \
              patch("sniper_live_engine._load_live_entry_candidate_rows", new=AsyncMock(return_value=[
-                 dex_row,pump_row])), \\
-             patch("sniper_live_engine.LP_GUARD.check", return_value="locked"), \\
+                 dex_row,pump_row])), \
+             patch("sniper_live_engine.LP_GUARD.check", return_value="locked"), \
              patch("sniper_live_engine.process_live_entry_candidates", side_effect=process):
             request = AsyncMock()
             request.db_available = lambda: True
