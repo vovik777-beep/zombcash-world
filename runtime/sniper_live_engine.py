@@ -3186,8 +3186,15 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
     # Pre-Launch gets the staged profit-protection policy by default: its
     # historical failure mode is giving back large unrealized peaks. Other
     # strategies remain behind the existing explicit experiment switch.
-    if ((experimental_runner_enabled() or is_prelaunch) and staged and route in
-            {"jupiter", "pump", "pumpportal", "first_launch_pumpportal", "boost_listing"}
+    # The active-position RPC intentionally omits execution_route for ordinary
+    # positions (including Shrine Pre-Launch). An attributed Pre-Launch must
+    # not silently fall back to the legacy exit policy just because this
+    # optional transport field is absent. Do not infer a provider or change
+    # routing; only select the already-defined strategy policy.
+    runner_route_supported = route in {
+        "jupiter", "pump", "pumpportal", "first_launch_pumpportal", "boost_listing",
+    }
+    if (staged and (is_prelaunch or (experimental_runner_enabled() and runner_route_supported))
             and (route != "jupiter" or take_profit > 0)):
         hard_stop = (stop_loss if route == "jupiter" else
                      _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)) if stop_loss > 0 else 0.0
