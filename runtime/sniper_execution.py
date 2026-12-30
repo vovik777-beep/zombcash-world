@@ -34,6 +34,7 @@ PUMPPORTAL_LOCAL_URL = "https://pumpportal.fun/api/trade-local"
 JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
 SHRINE_SOL_API_URL = "https://sol.shrine.trade/api"
 SOL_MINT = "So11111111111111111111111111111111111111112"
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 
 # QuickNode can enforce endpoint-wide RPS, per-minute, and method limits.
 # After an HTTP 429, temporarily stop sending it more reads and let the
@@ -1342,10 +1343,46 @@ def _jupiter_safe_error_suffix(payload: object, provider_error: object) -> str:
     return "_provider_rejected"
 
 
+async def _validate_jupiter_pump_quote_route(order: dict, *, mint: str, quote_mint: str) -> None:
+    """Fail closed unless the unsigned Jupiter transaction includes the Pump V2 quote leg.
+
+    For a USDC-paired Pre-Launch coin, Jupiter must assemble the SOL-to-token
+    swap through the exact Pump bonding-curve program and USDC quote mint.
+    The whole route stays atomic: no intermediate USDC balance or second BUY
+    can be stranded if one leg fails.
+    """
+    encoded = order.get("transaction") if isinstance(order, dict) else None
+    if not isinstance(encoded, str) or not encoded:
+        raise LiveExecutionError("jupiter_order_transaction_unavailable")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        transaction = VersionedTransaction.from_bytes(raw)
+        message = transaction.message
+        if not isinstance(message, MessageV0):
+            raise LiveExecutionError("jupiter_pump_quote_transaction_version_unsupported")
+        resolved = await _resolve_message_v0_account_keys(message)
+        pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
+        base_mint = Pubkey.from_string(mint)
+        quote_key = Pubkey.from_string(quote_mint)
+        for instruction in message.instructions:
+            indexes = [int(index) for index in bytes(instruction.accounts)]
+            if any(index < 0 or index >= len(resolved) for index in indexes):
+                continue
+            account_keys = {resolved[index] for index in indexes}
+            if pump_program in account_keys and base_mint in account_keys and quote_key in account_keys:
+                return
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError("jupiter_pump_quote_route_unverified") from exc
+    raise LiveExecutionError("jupiter_pump_quote_route_missing")
+
+
 async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     side: str = "sell",
+    required_quote_mint: str | None = None,
 ) -> dict:
     """Get one fresh Jupiter v2 order; this function never signs or broadcasts."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -1433,6 +1470,10 @@ async def _jupiter_get_order(
         raise
     except Exception as exc:
         raise LiveExecutionError("jupiter_order_transaction_invalid") from exc
+    if required_quote_mint:
+        await _validate_jupiter_pump_quote_route(
+            payload, mint=mint, quote_mint=required_quote_mint,
+        )
     return payload
 
 
@@ -1648,6 +1689,7 @@ async def execute_jupiter_local_trade(
     pool: str = "jupiter",
     entry_reference_price_sol=None,
     require_reference_price: bool = True,
+    required_quote_mint: str | None = None,
     manual_min_out_lamports: int | None = None,
     before_broadcast=None,
 ) -> dict:
@@ -1670,7 +1712,7 @@ async def execute_jupiter_local_trade(
             _get_dex_mint_decimals(mint),
             _jupiter_get_order(public_key=public_key, mint=mint, amount=amount,
                                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-                               side="buy"),
+                               side="buy", required_quote_mint=required_quote_mint),
         )
         order, min_tokens, quoted_at = await _validate_dex_buy_quote_with_retry(
             order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
@@ -1740,7 +1782,7 @@ async def execute_jupiter_local_trade(
             order = await _jupiter_get_order(
                 public_key=public_key, mint=mint, amount=amount,
                 max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-                side="buy",
+                side="buy", required_quote_mint=required_quote_mint,
             )
             order, min_tokens, quoted_at = await _validate_dex_buy_quote_with_retry(
                 order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
@@ -2930,6 +2972,7 @@ async def execute_pumpportal_local_trade(
     pool: str = "auto",
     entry_reference_price_sol=None,
     require_reference_price: bool = True,
+    required_quote_mint: str | None = None,
     before_broadcast=None,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
@@ -2951,6 +2994,7 @@ async def execute_pumpportal_local_trade(
                 amount=amount, max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                 pool="jupiter", entry_reference_price_sol=entry_reference_price_sol,
                 require_reference_price=require_reference_price,
+                required_quote_mint=required_quote_mint,
                 before_broadcast=reserve_jupiter_buy if before_broadcast is not None else None,
             )
             if isinstance(jupiter_result, dict):
