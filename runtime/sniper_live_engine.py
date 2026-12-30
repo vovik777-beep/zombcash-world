@@ -36,6 +36,26 @@ log = logging.getLogger("zombcash.sniper.live_engine")
 
 PRE_LAUNCH_FRESHNESS_ONLY_MODE = True  # TEMPORARY: freshness-only Pre-Launch observation; restore market guards after review.
 
+
+def _safe_pre_launch_exception_message(exc: Exception) -> str:
+    """Keep useful exception context without persisting secrets, URLs or on-chain identifiers."""
+    try:
+        message = " ".join(str(exc).split())
+    except Exception:
+        return ""
+    message = re.sub(r"https?://\\S+", "[url]", message)
+    message = re.sub(
+        r"(?i)\\b(authorization|bearer)\\s*[:=]?\\s*[^,;\\s]+",
+        r"\\1=[redacted]", message,
+    )
+    message = re.sub(
+        r"(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret(?:_key)?|password)\\b\\s*[:=]\\s*[^,;\\s]+",
+        r"\\1=[redacted]", message,
+    )
+    message = re.sub(r"\\b[1-9A-HJ-NP-Za-km-z]{32,100}\\b", "[identifier]", message)
+    return message[:160]
+
+
 LIVE_ENTRY_DATABASE_CHECKS = (
     "fill_ledger", "wallet_bound_orders", "cost_basis", "movement_tracking",
     "order_prepare", "order_transition", "order_wallet_secret", "fill_accounting",
@@ -1629,6 +1649,9 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
             if (len(code) <= 120 and re.fullmatch(
                     r"(?:live|helius|pumpportal|pump_buy|pump_curve|mayhem|pre_launch|jupiter|wallet|sniper|execution)_[a-z0-9_]+", code)):
                 details["error_code"] = code
+            safe_message = _safe_pre_launch_exception_message(exc)
+            if safe_message:
+                details["error_message"] = safe_message
             if not handoff_started:
                 # No lifecycle call took place: release at most once while fresh.
                 at = (target.get("attribution") or {}).get("pre_launch_received_at_ms") if isinstance(target, dict) and isinstance(target.get("attribution"), dict) else None
@@ -1643,6 +1666,18 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     supabase_request, state, target, "preflight_error", code,
                     received_at_ms=received_ms, details=details,
                 )
+            elif isinstance(exc, LiveExecutionDisabled) and code in {
+                "pump_curve_non_sol_quote_unsupported",
+                "shrine_prelaunch_non_sol_quote_unsupported",
+                "pump_curve_already_completed",
+            }:
+                # These are definitive, pre-order safety rejections rather than
+                # execution outages. Complete the CREATE claim and report the
+                # exact reason instead of inflating handoff_error metrics.
+                await _pre_launch_claim_diagnostic(
+                    supabase_request, target, "guard_rejected", code,
+                    action="complete", details=details,
+                )
             else:
                 # A thrown exception does not prove whether prepare/broadcast happened.
                 # Never retry or release it here; the durable order reconciler owns it.
@@ -1650,8 +1685,11 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                     supabase_request, target, "handoff_error", "submit_live_order_exception",
                     details=details,
                 )
-            log.warning("[Sniper][PreLaunch] target failed error_type=%s error_code=%s",
-                        type(exc).__name__, details.get("error_code", "unclassified"))
+            log.warning(
+                "[Sniper][PreLaunch] target failed error_type=%s error_code=%s error_message=%s",
+                type(exc).__name__, details.get("error_code", "unclassified"),
+                details.get("error_message", "unavailable"),
+            )
         finally:
             state["preLaunchEntrySubmitted"] = submitted
             state["preLaunchEntryConfirmed"] = confirmed
