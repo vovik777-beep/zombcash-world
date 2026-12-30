@@ -1354,6 +1354,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["shrineCreateSignatureLookupQueued"] = int(
                 FEED_STATE.get("shrineCreateSignatureLookupQueued", 0)
             ) + 1
+            log.info(
+                "[Sniper][PreLaunch] Shrine CREATE signature lookup queued protocol=%s mint=%s",
+                str(launch.get("launchProtocol") or "")[:24], mint,
+            )
             return True
         except asyncio.QueueFull:
             return False
