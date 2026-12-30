@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlencode
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from supabase_priority import priority_context
 from helius_standard_ws import helius_trade_worker
 from publicnode_yellowstone_feed import publicnode_yellowstone_shadow_worker
 from pre_launch_shredstream import pre_launch_shredstream_worker, pre_launch_confirmation_worker
@@ -1163,7 +1164,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             if time.monotonic() < FEED_STATE.get("_preLaunchAdmissionUntil", 0):
                 return FEED_STATE.get("preLaunchAdmissionAvailable") is True
             try:
-                value = await supabase_request("POST", "rpc/sniper_pre_launch_admission", payload={})
+                async with priority_context("buy"):
+                    value = await supabase_request("POST", "rpc/sniper_pre_launch_admission", payload={})
                 allowed = value is True
             except asyncio.CancelledError:
                 raise
@@ -1218,19 +1220,21 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             "source_attribution": build_source_attribution(create, event_source=source),
         }
         attribution = envelope["source_attribution"]
-        result = await supabase_request(
-            "POST", "rpc/sniper_pre_launch_create_upsert",
-            payload={
-                "p_mint": create.mint,
-                "p_creation_signature": create.signature,
-                "p_creation_slot": create.creation_slot,
-                "p_bonding_curve": create.bonding_curve or None,
-                "p_creator": create.creator or None,
-                "p_event_source": str(attribution.get("event_source") or source),
-                "p_received_at_ms": envelope["received_at_ms"],
-                "p_attribution": attribution,
-            },
-        )
+        async with priority_context("buy"):
+            async with priority_context("buy"):
+                result = await supabase_request(
+                    "POST", "rpc/sniper_pre_launch_create_upsert",
+                    payload={
+                        "p_mint": create.mint,
+                    "p_creation_signature": create.signature,
+                    "p_creation_slot": create.creation_slot,
+                    "p_bonding_curve": create.bonding_curve or None,
+                    "p_creator": create.creator or None,
+                    "p_event_source": str(attribution.get("event_source") or source),
+                    "p_received_at_ms": envelope["received_at_ms"],
+                    "p_attribution": attribution,
+                },
+            )
         if isinstance(result, dict) and result.get("reason") == "stale_over_30s":
             FEED_STATE["preLaunchFreeFeedStaleDrops"] = int(FEED_STATE.get("preLaunchFreeFeedStaleDrops", 0)) + 1
             return False
@@ -2059,15 +2063,15 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 "POST", "rpc/sniper_pre_launch_create_upsert",
                 payload={
                     "p_mint": create.mint,
-                    "p_creation_signature": create.signature,
-                    "p_creation_slot": create.creation_slot,
-                    "p_bonding_curve": create.bonding_curve or None,
-                    "p_creator": create.creator or None,
-                    "p_event_source": str(attribution.get("event_source") or "shredstream"),
-                    "p_received_at_ms": envelope.get("received_at_ms"),
-                    "p_attribution": attribution,
-                },
-            )
+                        "p_creation_signature": create.signature,
+                        "p_creation_slot": create.creation_slot,
+                        "p_bonding_curve": create.bonding_curve or None,
+                        "p_creator": create.creator or None,
+                        "p_event_source": str(attribution.get("event_source") or "pumpdata"),
+                        "p_received_at_ms": envelope.get("received_at_ms"),
+                        "p_attribution": attribution,
+                    },
+                )
             if not isinstance(result, dict) or result.get("ok") is not True:
                 FEED_STATE["preLaunchShredPersistErrors"] = int(FEED_STATE.get("preLaunchShredPersistErrors", 0)) + 1
                 raise RuntimeError("pre_launch_create_persist_failed")
