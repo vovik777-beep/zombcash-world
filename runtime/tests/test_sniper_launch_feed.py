@@ -678,7 +678,7 @@ class PreLaunchQueueIsolationTests(unittest.IsolatedAsyncioTestCase):
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
 
-        self.assertEqual(len(processed), 2)
+        self.assertEqual(len(processed), 3)
         self.assertEqual(max_active, 2)
 
     async def test_queue_full_is_nonblocking_and_counted(self):
