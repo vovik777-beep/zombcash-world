@@ -402,7 +402,7 @@ class ConfirmationReasonTests(unittest.IsolatedAsyncioTestCase):
         transaction = {
             "slot": 7,
             "meta": {"err": None, "loadedAddresses": {}},
-            "transaction": {"message": {"accountKeys": [MINT, pool]}},
+            "transaction": {"message": {"accountKeys": [MINT, pool, "LaunchLabProgram"]}},
         }
         pool_check = AsyncMock(return_value={"address": pool, "owner": "LaunchLabProgram", "data_len": 256})
         ns = extract_helpers(
