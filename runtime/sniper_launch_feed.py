@@ -1330,9 +1330,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if (not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True
                 or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
                 or not getattr(supabase_request, "db_available", lambda: True)()
+                or not getattr(supabase_request, "market_storage_available", lambda: True)()
                 or not isinstance(launch, dict)
                 or not MINT_RE.fullmatch(str(launch.get("mint") or ""))):
             return False
+        mint = str(launch.get("mint") or "").strip()
         lookup_seen = FEED_STATE.setdefault("_shrineCreateSignatureLookupSeen", {})
         now_mono = time.monotonic()
         for old_mint, seen_at in list(lookup_seen.items()):
