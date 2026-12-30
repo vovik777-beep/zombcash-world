@@ -1691,10 +1691,7 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
         from pathlib import Path
         execution = Path("sniper_execution.py").read_text(encoding="utf-8")
         lifecycle = Path("sniper_live_lifecycle.py").read_text(encoding="utf-8")
-        worker = execution[
-            execution.index("async def execute_pumpportal_local_trade"):
-            execution.index("async def execute_jupiter_local_trade")
-        ]
+        worker = execution[execution.index("async def execute_pumpportal_local_trade"):]
         self.assertIn("pre_launch_entry: bool = False", worker)
         self.assertIn(
             'if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":',
