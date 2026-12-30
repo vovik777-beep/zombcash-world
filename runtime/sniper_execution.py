@@ -1252,7 +1252,8 @@ def _validate_dex_buy_economics(order: dict, *, mint: str, amount, decimals: int
 
 
 async def _check_dex_reverse_quote(*, mint: str, quoted_tokens_raw: int, buy_lamports: str,
-                                  max_slippage_bps: int) -> None:
+                                  max_slippage_bps: int,
+                                  minimum_round_trip_ratio: Decimal = Decimal("0.97")) -> None:
     # Use the BUY quote's expected output, not its slippage-reduced minimum.
     # Passing otherAmountThreshold here applies the BUY slippage haircut a second
     # time before evaluating the reverse SELL route.
@@ -1285,12 +1286,19 @@ async def _check_dex_reverse_quote(*, mint: str, quoted_tokens_raw: int, buy_lam
         raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
     output, _ = _validate_dex_exact_in_quote(quote, input_mint=mint, output_mint=SOL_MINT,
                                              amount_raw=str(quoted_tokens_raw), max_slippage_bps=max_slippage_bps)
-    round_trip_floor = Decimal(buy_lamports) * Decimal("0.97")
+    try:
+        minimum_round_trip_ratio = Decimal(str(minimum_round_trip_ratio))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable") from exc
+    if not minimum_round_trip_ratio.is_finite() or not Decimal("0") <= minimum_round_trip_ratio <= Decimal("1"):
+        raise LiveExecutionError("jupiter_dex_reverse_quote_unavailable")
+    round_trip_floor = Decimal(buy_lamports) * minimum_round_trip_ratio
     if Decimal(output) < round_trip_floor:
         ratio_pct = (Decimal(output) / Decimal(buy_lamports) * Decimal(100)) if Decimal(buy_lamports) > 0 else Decimal(0)
+        floor_pct = minimum_round_trip_ratio * Decimal(100)
         log.warning(
-            "Jupiter DEX reverse-route cost gate mint=%s reverse_out_lamports=%s buy_in_lamports=%s round_trip_pct=%s floor_pct=97",
-            mint, output, buy_lamports, str(ratio_pct.quantize(Decimal("0.01"))),
+            "Jupiter DEX reverse-route cost gate mint=%s reverse_out_lamports=%s buy_in_lamports=%s round_trip_pct=%s floor_pct=%s",
+            mint, output, buy_lamports, str(ratio_pct.quantize(Decimal("0.01"))), str(floor_pct.quantize(Decimal("0.01"))),
         )
         raise LiveExecutionError("jupiter_dex_round_trip_too_expensive")
 
@@ -1366,6 +1374,10 @@ async def _validate_jupiter_pump_quote_route(order: dict, *, mint: str, quote_mi
         quote_key = Pubkey.from_string(quote_mint)
         for instruction in message.instructions:
             indexes = [int(index) for index in bytes(instruction.accounts)]
+            program_index = int(instruction.program_id_index)
+            if program_index < 0 or program_index >= len(resolved):
+                continue
+            indexes.append(program_index)
             if any(index < 0 or index >= len(resolved) for index in indexes):
                 continue
             account_keys = {resolved[index] for index in indexes}
@@ -1728,7 +1740,8 @@ async def execute_jupiter_local_trade(
             _simulate_jupiter_order(order),
             _check_dex_reverse_quote(mint=mint, quoted_tokens_raw=int(str(order.get("outAmount") or "0")),
                                       buy_lamports=_dex_exact_sol_lamports(amount),
-                                      max_slippage_bps=max_slippage_bps),
+                                      max_slippage_bps=max_slippage_bps,
+                                      minimum_round_trip_ratio=(Decimal("0") if required_quote_mint else Decimal("0.97"))),
         )
         if time.monotonic()-quoted_at>5:
             raise LiveExecutionError("jupiter_dex_buy_quote_expired")
@@ -1799,6 +1812,7 @@ async def execute_jupiter_local_trade(
                     mint=mint, quoted_tokens_raw=int(str(order.get("outAmount") or "0")),
                     buy_lamports=_dex_exact_sol_lamports(amount),
                     max_slippage_bps=max_slippage_bps,
+                    minimum_round_trip_ratio=(Decimal("0") if required_quote_mint else Decimal("0.97")),
                 ),
             )
             if time.monotonic() - quoted_at > 5:
