@@ -99,6 +99,33 @@ def normalize_shrine_advanced_create_event(payload, now_ms=None):
     }
 
 
+def _shrine_create_transaction_matches_launchpad(
+    transaction, *, mint: str, pool: str, protocol: str, slot: int,
+) -> bool:
+    """Accept only the confirmed transaction that binds mint, pool and launchpad program."""
+    if not isinstance(transaction, dict) or transaction.get("slot") != slot:
+        return False
+    meta = transaction.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return False
+    expected_program = SHRINE_LAUNCHPAD_CREATE_PROGRAMS.get(str(protocol or "").upper())
+    if not expected_program or not mint or not pool:
+        return False
+    message = (transaction.get("transaction") or {}).get("message") or {}
+    account_keys = message.get("accountKeys") or []
+    normalized = [
+        item if isinstance(item, str) else item.get("pubkey")
+        for item in account_keys if isinstance(item, (str, dict))
+    ]
+    loaded = meta.get("loadedAddresses") or {}
+    if isinstance(loaded, dict):
+        normalized.extend(
+            item for group in ("writable", "readonly")
+            for item in (loaded.get(group) or []) if isinstance(item, str)
+        )
+    return mint in normalized and pool in normalized and expected_program in normalized
+
+
 def _enqueue_pre_launch_free_feed(queue, launch, source, state):
     """Nonblocking CREATE-only capture; retain original receive time."""
     mint = str((launch or {}).get("mint") or "").strip()
