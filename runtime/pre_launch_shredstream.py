@@ -284,6 +284,13 @@ async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
     launch_protocol = str(attribution.get("launch_protocol") or "").upper()
     if launch_protocol in SHRINE_LAUNCHPAD_CREATE_PROGRAMS:
         expected_pool = str(row.get("bonding_curve") or "")
+        expected_program = SHRINE_LAUNCHPAD_CREATE_PROGRAMS[launch_protocol]
+        if expected_program not in normalized:
+            return {
+                "kind": "rejected", "mint": mint, "signature": signature,
+                "creation_slot": creation_slot, "confirmation_slot": transaction.get("slot"),
+                "error": "confirmed_transaction_missing_launchpad_program",
+            }
         if not expected_pool or expected_pool not in normalized:
             return {
                 "kind": "rejected", "mint": mint, "signature": signature,
