@@ -103,7 +103,7 @@ async def cors_middleware(request, handler):
         response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["Vary"] = "Origin"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Wallet-Export-Grant"
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -2570,6 +2570,12 @@ async def zombie_share(request):
 TELEGRAM_LOGIN_MAX_AGE = 24 * 60 * 60
 SURVIVOR_SESSION_TTL = 7 * 24 * 60 * 60
 TELEGRAM_AUTH_CHALLENGES = {}
+# Short-lived, one-use grants exist only in process memory; never persist export
+# authorization or private-key material in browser or database storage.
+_WALLET_SECRET_EXPORT_GRANTS = {}
+_WALLET_SECRET_EXPORT_RATE_LIMIT = {}
+_WALLET_SECRET_EXPORT_WINDOW = 300
+_WALLET_SECRET_EXPORT_MAX = 3
 
 
 def _survivor_session_key():
@@ -4938,6 +4944,113 @@ async def sniper_wallet_info(request):
         return web.json_response({"error": "Could not load sniper wallet details."}, status=502)
 
 
+async def sniper_wallet_secret_export_challenge(request):
+    """Start a Telegram-confirmed, one-time authorization for private-key copy."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    now = time.time()
+    bucket = _WALLET_SECRET_EXPORT_RATE_LIMIT.setdefault(str(telegram_id), [])
+    bucket[:] = [stamp for stamp in bucket if now - stamp < _WALLET_SECRET_EXPORT_WINDOW]
+    if len(bucket) >= _WALLET_SECRET_EXPORT_MAX:
+        return web.json_response({"error": "Too many wallet export attempts. Try again later."}, status=429)
+    try:
+        wallet = await _supabase_request(
+            "POST", "rpc/sniper_wallet_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if (not isinstance(wallet, dict) or not wallet.get("publicKey")
+                or wallet.get("status") != "active"
+                or wallet.get("custodyMode") != "managed"):
+            return web.json_response({"error": "An active managed wallet is required."}, status=409)
+        for key, item in list(TELEGRAM_AUTH_CHALLENGES.items()):
+            if item.get("purpose") == "wallet_secret_export" and (
+                item.get("expected_telegram_id") == str(telegram_id)
+                and (item.get("expires", 0) < int(now) or item.get("used"))
+            ):
+                TELEGRAM_AUTH_CHALLENGES.pop(key, None)
+        nonce = secrets.token_urlsafe(32)
+        TELEGRAM_AUTH_CHALLENGES[nonce] = {
+            "expires": int(now) + 120,
+            "result": None,
+            "used": False,
+            "confirmed": False,
+            "purpose": "wallet_secret_export",
+            "expected_telegram_id": str(telegram_id),
+        }
+        bucket.append(now)
+        return web.json_response({
+            "ok": True,
+            "nonce": nonce,
+            "botUrl": "https://t.me/MemeCoinAIAgent_bot?start=auth_" + nonce,
+            "expiresIn": 120,
+        }, headers={"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"})
+    except Exception:
+        log.warning("Wallet secret export challenge could not be created")
+        return web.json_response({"error": "Could not start secure wallet export."}, status=502)
+
+
+async def sniper_wallet_secret_export(request):
+    """Return a managed wallet secret only against a fresh one-use Telegram grant."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    grant = request.headers.get("X-Wallet-Export-Grant", "").strip()
+    if not grant or len(grant) > 160:
+        return web.json_response({"error": "A fresh Telegram confirmation is required."}, status=403)
+    # Consume before any await: concurrent replays cannot retrieve the key twice.
+    grant_record = _WALLET_SECRET_EXPORT_GRANTS.pop(grant, None)
+    if (not isinstance(grant_record, dict)
+            or grant_record.get("telegram_id") != str(telegram_id)
+            or float(grant_record.get("expires", 0)) <= time.time()):
+        return web.json_response({"error": "Telegram confirmation expired. Start again."}, status=403)
+    secret_key = None
+    try:
+        wallet = await _supabase_request(
+            "POST", "rpc/sniper_wallet_get",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if (not isinstance(wallet, dict) or not wallet.get("publicKey")
+                or wallet.get("status") != "active"
+                or wallet.get("custodyMode") != "managed"):
+            return web.json_response({"error": "An active managed wallet is required."}, status=409)
+        secret_key = await _supabase_request(
+            "POST", "rpc/sniper_wallet_secret",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(secret_key, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", secret_key):
+            return web.json_response({"error": "Stored wallet key failed validation."}, status=502)
+        from solders.keypair import Keypair
+        try:
+            keypair = Keypair.from_base58_string(secret_key)
+        except Exception:
+            return web.json_response({"error": "Stored wallet key failed validation."}, status=502)
+        if str(keypair.pubkey()) != str(wallet.get("publicKey")):
+            return web.json_response({"error": "Stored wallet key does not match the wallet address."}, status=502)
+        log.info("Managed wallet secret copied after Telegram confirmation for survivor %s", telegram_id)
+        return web.json_response(
+            {"ok": True, "secretKey": secret_key},
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, private",
+                "Pragma": "no-cache",
+                "Expires": "0",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except Exception:
+        log.warning("Managed wallet secret export failed for survivor %s", telegram_id)
+        return web.json_response({"error": "Could not retrieve the wallet key. Start a new confirmation."}, status=502)
+    finally:
+        # Python strings cannot be reliably zeroized; do not retain them beyond
+        # response construction or include them in logs, caches, or exceptions.
+        secret_key = None
+
+
 async def sniper_wallet_provision(request):
     """Idempotently provision a Vault-backed wallet for the authenticated survivor."""
     if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
@@ -6099,7 +6212,11 @@ async def telegram_auth_validate(request):
     if not item or item.get("expires", 0) < now or item.get("used"):
         TELEGRAM_AUTH_CHALLENGES.pop(nonce, None)
         return web.json_response({"ok": False, "error": "Challenge expired or already used"}, status=410)
-    return web.json_response({"ok": True, "valid": True, "expiresIn": item.get("expires", 0) - now})
+    return web.json_response({
+        "ok": True, "valid": True,
+        "purpose": str(item.get("purpose") or "login"),
+        "expiresIn": item.get("expires", 0) - now,
+    })
 
 
 async def telegram_auth_status(request):
@@ -6110,6 +6227,28 @@ async def telegram_auth_status(request):
     if not item or item.get("expires", 0) < int(time.time()) or item.get("used"):
         TELEGRAM_AUTH_CHALLENGES.pop(nonce, None)
         return web.json_response({"error": "Login request expired. Please try again."}, status=410)
+    if item.get("purpose") == "wallet_secret_export":
+        telegram_id = _read_survivor_session(request)
+        expected_id = str(item.get("expected_telegram_id") or "")
+        if not telegram_id or not expected_id or telegram_id != expected_id:
+            return web.json_response({"error": "Wallet export confirmation belongs to another account."}, status=403)
+        if not item.get("result"):
+            return web.json_response({"ok": True, "status": "pending"})
+        item["used"] = True
+        TELEGRAM_AUTH_CHALLENGES.pop(nonce, None)
+        now = time.time()
+        for grant_key, grant in list(_WALLET_SECRET_EXPORT_GRANTS.items()):
+            if not isinstance(grant, dict) or float(grant.get("expires", 0)) <= now:
+                _WALLET_SECRET_EXPORT_GRANTS.pop(grant_key, None)
+        grant = secrets.token_urlsafe(32)
+        _WALLET_SECRET_EXPORT_GRANTS[grant] = {
+            "telegram_id": expected_id,
+            "expires": now + 60,
+        }
+        return web.json_response(
+            {"ok": True, "status": "complete", "exportGrant": grant, "expiresIn": 60},
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"},
+        )
     if not item.get("result"):
         return web.json_response({"ok": True, "status": "pending"})
     item["used"] = True
@@ -6135,6 +6274,12 @@ async def telegram_auth_complete(request):
         return web.json_response({"error": "Login not confirmed by user"}, status=400)
     if not isinstance(user_payload, dict):
         return web.json_response({"error": "Missing Telegram identity"}, status=400)
+    if item.get("purpose") == "wallet_secret_export":
+        expected_id = str(item.get("expected_telegram_id") or "")
+        if not expected_id or str(user_payload.get("id") or "") != expected_id:
+            item["used"] = True
+            TELEGRAM_AUTH_CHALLENGES.pop(nonce, None)
+            return web.json_response({"error": "Telegram account does not own this wallet."}, status=403)
 
     # Reuse the existing Telegram HMAC validation and Supabase profile save.
     class InternalTelegramLoginRequest:
@@ -6150,6 +6295,14 @@ async def telegram_auth_complete(request):
         body = {}
     if response.status != 200 or not body.get("ok"):
         return web.json_response({"error": body.get("error", "Telegram identity verification failed")}, status=response.status or 401)
+    if item.get("purpose") == "wallet_secret_export":
+        if str((body.get("profile") or {}).get("telegramId") or "") != str(item.get("expected_telegram_id") or ""):
+            item["used"] = True
+            TELEGRAM_AUTH_CHALLENGES.pop(nonce, None)
+            return web.json_response({"error": "Telegram account does not own this wallet."}, status=403)
+        # Do not issue or expose a normal website session token for this flow.
+        item["result"] = {"ok": True}
+        return web.json_response({"ok": True, "purpose": "wallet_secret_export"})
     item["result"] = {"token": body["token"], "profile": body["profile"]}
     return web.json_response({"ok": True})
 
@@ -7169,6 +7322,8 @@ app.router.add_get("/api/sniper/candidates", sniper_candidate_sources)
 app.router.add_get("/api/sniper/trades", sniper_trade_latest)
 app.router.add_post("/api/sniper/jupiter-cost-diagnostic", sniper_jupiter_cost_diagnostic)
 app.router.add_get("/api/sniper/wallet", sniper_wallet_info)
+app.router.add_post("/api/sniper/wallet/secret/challenge", sniper_wallet_secret_export_challenge)
+app.router.add_post("/api/sniper/wallet/secret", sniper_wallet_secret_export)
 app.router.add_get("/api/sniper/live-status", sniper_live_status)
 app.router.add_get("/api/sniper/live-dashboard", sniper_live_dashboard)
 app.router.add_get("/api/sniper/live-dashboard/history", sniper_live_dashboard_history)
