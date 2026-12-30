@@ -3,7 +3,7 @@ import queue
 import threading
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pre_launch_shredstream as shred
 
@@ -16,7 +16,7 @@ class ShrineLaunchpadPoolProofTests(unittest.IsolatedAsyncioTestCase):
             "owner": expected, "lamports": 1_000_000,
             "executable": False, "data": ["AAAAAAAAAAA=", "base64"],
         }}
-        with patch.object(shred, "_solana_rpc_call", new=__import__("unittest").mock.AsyncMock(return_value=response)):
+        with patch.object(shred, "_solana_rpc_call", new=AsyncMock(return_value=response)):
             state = await shred._get_shrine_launchpad_pool_state(pool, "BONK")
         self.assertEqual(state["address"], pool)
         self.assertEqual(state["owner"], expected)
