@@ -1689,8 +1689,9 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
 
     def test_only_prelaunch_buy_retries_http400_before_signing(self):
         from pathlib import Path
-        execution = Path("sniper_execution.py").read_text(encoding="utf-8")
-        lifecycle = Path("sniper_live_lifecycle.py").read_text(encoding="utf-8")
+        runtime_dir = Path(__file__).parents[1]
+        execution = (runtime_dir / "sniper_execution.py").read_text(encoding="utf-8")
+        lifecycle = (runtime_dir / "sniper_live_lifecycle.py").read_text(encoding="utf-8")
         worker = execution[execution.index("async def execute_pumpportal_local_trade"):]
         self.assertIn("pre_launch_entry: bool = False", worker)
         self.assertIn(
