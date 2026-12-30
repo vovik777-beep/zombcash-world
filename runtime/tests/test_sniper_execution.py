@@ -1678,6 +1678,13 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
             url, configured = _pumpportal_trade_local_url()
             self.assertTrue(configured)
             self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["existing"])
+        with patch.dict(os.environ, {
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://proxy.example/api/trade-local",
+            "PUMPPORTAL_API_KEY": "must-not-leak",
+        }, clear=True):
+            url, configured = _pumpportal_trade_local_url()
+            self.assertFalse(configured)
+            self.assertNotIn("api-key", parse_qs(urlsplit(url).query))
 
 
     def test_only_prelaunch_buy_retries_http400_before_signing(self):
