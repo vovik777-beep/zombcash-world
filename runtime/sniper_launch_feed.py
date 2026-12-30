@@ -1324,7 +1324,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         return _enqueue_pre_launch_free_feed(pre_launch_free_create_queue, launch, source, FEED_STATE)
 
     def _queue_shrine_create_signature_lookup(launch):
-        if not isinstance(launch, dict) or not MINT_RE.fullmatch(str(launch.get("mint") or "")):
+        settings = FEED_STATE.get("discoverySourceSettings")
+        branch_settings = settings.get("pre_launch_entry") if isinstance(settings, dict) else None
+        if (not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True
+                or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
+                or not getattr(supabase_request, "db_available", lambda: True)()
+                or not isinstance(launch, dict)
+                or not MINT_RE.fullmatch(str(launch.get("mint") or ""))):
             return False
         if shrine_create_signature_queue.full():
             FEED_STATE["shrineCreateSignatureLookupQueueDrops"] = int(
