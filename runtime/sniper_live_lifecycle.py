@@ -1336,7 +1336,7 @@ async def submit_live_order(
             raise LiveExecutionDisabled("live_lp_unlocked")
 
     # Pre-Launch accepts native-SOL curves and the official Pump USDC quote.
-    # USDC curves use one atomic Jupiter SOL -> USDC -> Pump V2 BUY route:
+    # USDC curves use one atomic Jupiter SOL -> USDC -> Pump V3 BUY route:
     # this avoids an untracked standalone conversion and leaves no intermediate
     # USDC balance if the token BUY fails. No token-quality gates are added.
     if side == "buy" and pre_launch_entry:
