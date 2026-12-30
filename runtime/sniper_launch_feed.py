@@ -439,10 +439,18 @@ async def _read_launch_monitoring_opt_in(supabase_request, *, quiet=False):
     return enabled if isinstance(enabled, bool) else None
 
 
-async def _restore_launch_monitoring_opt_in(supabase_request, launch_enabled: asyncio.Event) -> bool:
-    """Restore the persisted Auto Sniper opt-in (Paper or armed Live) after restart."""
-    enabled = await _read_launch_monitoring_opt_in(supabase_request)
-    if enabled:
+async def _restore_launch_monitoring_opt_in(
+    supabase_request, launch_enabled: asyncio.Event, *, sleep=asyncio.sleep,
+) -> bool:
+    """Restore persisted Auto Sniper opt-in; retry transient reads but fail closed."""
+    enabled = None
+    for attempt in range(3):
+        enabled = await _read_launch_monitoring_opt_in(supabase_request)
+        if enabled is not None:
+            break
+        if attempt < 2:
+            await sleep(0.35 * (attempt + 1))
+    if enabled is True:
         launch_enabled.set()
         FEED_STATE["paperEngineEnabled"] = True
         return True
