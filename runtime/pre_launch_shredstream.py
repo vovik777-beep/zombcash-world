@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+import base64
 import os
 import queue
 import re
@@ -25,6 +26,47 @@ DEDUP_TTL_SECONDS = 900
 PUMPDATA_CREATE_MAX_AGE_MS = 30_000
 PUMPDATA_CREATE_HANDLER_QUEUE_MAXSIZE = 128
 PUMPDATA_CREATE_HANDLER_WORKERS = 2
+
+SHRINE_LAUNCHPAD_CREATE_PROGRAMS = {
+    "PUMPFUN_MAYHEM": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+    "BONK": "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj",
+    "STONKFUN": "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj",
+    "METEORA_DBC": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN",
+}
+SHRINE_SOL_QUOTE_MINTS = {
+    "So11111111111111111111111111111111111111112",
+    "11111111111111111111111111111111",
+}
+
+
+async def _get_shrine_launchpad_pool_state(pool: str, protocol: str) -> dict | None:
+    """Verify a non-Pump launch curve/pool exists under the exact expected on-chain program."""
+    expected_owner = SHRINE_LAUNCHPAD_CREATE_PROGRAMS.get(str(protocol or "").upper())
+    if not expected_owner or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(pool or "")):
+        return None
+    try:
+        response = await _solana_rpc_call(
+            "getAccountInfo", [pool, {"encoding": "base64", "commitment": "confirmed"}],
+        )
+        value = response.get("value") if isinstance(response, dict) else None
+        if not isinstance(value, dict) or value.get("owner") != expected_owner:
+            return None
+        if value.get("executable") is True or int(value.get("lamports") or 0) <= 0:
+            return None
+        account_data = value.get("data")
+        if not isinstance(account_data, list) or len(account_data) < 2 or account_data[1] != "base64":
+            return None
+        raw = base64.b64decode(account_data[0], validate=True)
+        if len(raw) < 8:
+            return None
+        return {"address": pool, "owner": expected_owner, "data_len": len(raw)}
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.info("[Sniper][PreLaunch] Shrine launchpad pool verification inconclusive protocol=%s error=%s",
+                 protocol, type(exc).__name__)
+        return None
+
 
 def pump_curve_execution_ready(state: Any, expected_curve: str = "") -> bool:
     """Fail closed unless the confirmed mint has a live, incomplete Pump curve."""
@@ -237,6 +279,47 @@ async def _pre_launch_confirm_evidence(row: dict, status: Any) -> dict:
             "creation_slot": creation_slot,
             "confirmation_slot": transaction.get("slot"),
             "error": "confirmed_transaction_missing_mint_or_failed",
+        }
+    attribution = row.get("attribution") if isinstance(row.get("attribution"), dict) else {}
+    launch_protocol = str(attribution.get("launch_protocol") or "").upper()
+    if launch_protocol in SHRINE_LAUNCHPAD_CREATE_PROGRAMS:
+        expected_pool = str(row.get("bonding_curve") or "")
+        if not expected_pool or expected_pool not in normalized:
+            return {
+                "kind": "rejected", "mint": mint, "signature": signature,
+                "creation_slot": creation_slot, "confirmation_slot": transaction.get("slot"),
+                "error": "confirmed_transaction_missing_launchpad_pool",
+            }
+        quote_mint = str(attribution.get("quote_mint") or "")
+        if quote_mint not in SHRINE_SOL_QUOTE_MINTS:
+            return {
+                "kind": "rejected", "mint": mint, "signature": signature,
+                "creation_slot": creation_slot, "confirmation_slot": transaction.get("slot"),
+                "error": "launchpad_non_sol_quote_unsupported",
+            }
+        curve_started = time.monotonic()
+        try:
+            pool_state = await asyncio.wait_for(
+                _get_shrine_launchpad_pool_state(expected_pool, launch_protocol), timeout=2.0,
+            )
+        except asyncio.TimeoutError:
+            pool_state = None
+        curve_ms = round((time.monotonic()-curve_started)*1000.0,1)
+        if not isinstance(pool_state, dict):
+            return inconclusive(
+                "launchpad_pool_state_unverified",
+                stage_ms={"transaction": transaction_ms, "curve": curve_ms},
+            )
+        return {
+            "kind": "curve_ready", "mint": mint, "signature": signature,
+            "creation_slot": creation_slot, "confirmation_slot": transaction.get("slot"),
+            "launch_protocol": launch_protocol, "stage_ms": {"transaction": transaction_ms, "curve": curve_ms},
+        }
+    if launch_protocol and launch_protocol not in {"PUMPFUN", "PUMPFUN_MAYHEM"}:
+        return {
+            "kind": "rejected", "mint": mint, "signature": signature,
+            "creation_slot": creation_slot, "confirmation_slot": transaction.get("slot"),
+            "error": "unsupported_launch_protocol",
         }
     curve_started = time.monotonic()
     try:
