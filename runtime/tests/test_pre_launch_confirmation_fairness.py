@@ -18,7 +18,7 @@ class PreLaunchConfirmationFairnessTests(unittest.TestCase):
         self.assertIn("to service_role", sql)
         self.assertIn("revoke all on function public.sniper_pre_launch_create_defer_batch", sql)
 
-    def test_create_confirmation_rpc_uses_buy_priority(self):
+    def test_create_confirmation_rpc_uses_buy_top_priority(self):
         source = (ROOT / "runtime" / "pre_launch_shredstream.py").read_text(encoding="utf-8")
         self.assertIn("from supabase_priority import priority_context", source)
         for marker in (
@@ -27,7 +27,7 @@ class PreLaunchConfirmationFairnessTests(unittest.TestCase):
             '"rpc/sniper_pre_launch_create_defer_batch"',
         ):
             position = source.index(marker)
-            context_position = source.rfind('async with priority_context("buy")', 0, position)
+            context_position = source.rfind('async with priority_context("buy_top")', 0, position)
             self.assertGreater(context_position, 0, marker)
             self.assertLess(position - context_position, 500, marker)
 
