@@ -663,8 +663,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await message.reply_text("Could not verify this login link. Return to ZombieCash and try again.")
             return
 
-        # Store nonce and user info for confirmation callback
+        purpose = str(validate_result.get("purpose") or "login")
+        if purpose not in {"login", "wallet_secret_export"}:
+            await message.reply_text("This request type is not supported. Return to ZombieCash and try again.")
+            return
+
+        # Store nonce, purpose and Telegram identity for the explicit confirmation callback.
         context.user_data["auth_nonce"] = nonce
+        context.user_data["auth_purpose"] = purpose
         context.user_data["auth_user"] = {
             "id": user.id,
             "first_name": user.first_name or "Survivor",
@@ -672,18 +678,30 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "username": user.username,
         }
 
-        # Explicitly ask the user to confirm login
+        if purpose == "wallet_secret_export":
+            confirm_label = "Confirm wallet secret-key export"
+            prompt = (
+                "ZOMBIECASH WALLET EXPORT REQUEST\n\n"
+                "You requested to copy the private key of your managed Solana wallet.\n"
+                "Only confirm if you initiated this action on zombcash.github.io.\n\n"
+                "After confirmation, the website will allow one copy for 60 seconds. "
+                "ZombieCash will never ask you to send this key in Telegram or chat.\n"
+                "Anyone with this key can take all funds from the wallet.\n"
+                "This request expires in 2 minutes."
+            )
+        else:
+            confirm_label = "Confirm login to ZombieCash"
+            prompt = (
+                "ZombieCash login request\n\n"
+                "Do you want to log in to ZombieCash with this Telegram account?\n\n"
+                "This will link your Telegram identity to your Survivor profile.\n"
+                "The link expires in 2 minutes."
+            )
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Confirm login to ZombieCash", callback_data="auth_confirm:" + nonce)],
+            [InlineKeyboardButton(confirm_label, callback_data="auth_confirm:" + nonce)],
             [InlineKeyboardButton("Cancel", callback_data="auth_cancel:" + nonce)],
         ])
-        await message.reply_text(
-            "ZombieCash login request\n\n"
-            "Do you want to log in to ZombieCash with this Telegram account?\n\n"
-            "This will link your Telegram identity to your Survivor profile.\n"
-            "The link expires in 2 minutes.",
-            reply_markup=keyboard,
-        )
+        await message.reply_text(prompt, reply_markup=keyboard)
         return
 
     # Обработка переходов из закреплённого поста
@@ -4554,8 +4572,9 @@ async def auth_confirm_callback(update, context):
             return
         stored_nonce = context.user_data.get("auth_nonce")
         stored_user = context.user_data.get("auth_user")
-        if stored_nonce != nonce or not stored_user:
-            await query.edit_message_text("Login session mismatch. Return to ZombieCash and start a fresh login.")
+        purpose = str(context.user_data.get("auth_purpose") or "login")
+        if stored_nonce != nonce or not stored_user or purpose not in {"login", "wallet_secret_export"}:
+            await query.edit_message_text("Confirmation session mismatch. Return to ZombieCash and start a fresh request.")
             return
         api_url = os.getenv("ZOMBCASH_INTERNAL_API_URL", "http://127.0.0.1:8080").rstrip("/")
         auth_payload = {"id": stored_user["id"], "first_name": stored_user["first_name"] or "Survivor", "auth_date": int(time.time())}
@@ -4574,20 +4593,28 @@ async def auth_confirm_callback(update, context):
                     return json.loads(response.read().decode("utf-8"))
             result = await asyncio.to_thread(send_complete)
             if result.get("ok"):
-                await query.edit_message_text("ZombieCash login confirmed. Return to the website - your Survivor profile should open automatically.")
+                if purpose == "wallet_secret_export":
+                    await query.edit_message_text(
+                        "ZombieCash wallet export approved. Return to the website and press COPY NOW. "
+                        "The one-time copy authorization expires in 60 seconds. Never share the key."
+                    )
+                else:
+                    await query.edit_message_text("ZombieCash login confirmed. Return to the website - your Survivor profile should open automatically.")
             else:
-                await query.edit_message_text("Could not confirm this login. Return to ZombieCash and start a fresh login.")
+                await query.edit_message_text("Could not confirm this request. Return to ZombieCash and start again.")
         except urllib.error.HTTPError as exc:
             await query.edit_message_text("Could not confirm this login. Return to ZombieCash and start a fresh login.")
         except Exception:
             logging.exception("Website Telegram login confirmation failed")
             await query.edit_message_text("Could not confirm this login. Return to ZombieCash and start a fresh login.")
         context.user_data.pop("auth_nonce", None)
+        context.user_data.pop("auth_purpose", None)
         context.user_data.pop("auth_user", None)
     elif data.startswith("auth_cancel:"):
         context.user_data.pop("auth_nonce", None)
+        context.user_data.pop("auth_purpose", None)
         context.user_data.pop("auth_user", None)
-        await query.edit_message_text("Login cancelled. Return to ZombieCash if you want to try again.")
+        await query.edit_message_text("Request cancelled. Return to ZombieCash if you want to try again.")
 
 
 def main():
