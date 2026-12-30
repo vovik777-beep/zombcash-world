@@ -287,7 +287,7 @@ class PumpDataPrimarySourceTests(unittest.TestCase):
         source=(RUNTIME/"pre_launch_shredstream.py").read_text()
         start=source.index("async def pre_launch_shredstream_worker")
         worker=source[start:]
-        self.assertIn('await _pumpdata_create_feed(on_create, state, seen)',worker)
+        self.assertIn('await _pumpdata_create_feed(\n                        _enqueue_create if callable(on_create) else None, state, seen,\n                    )',worker)
         self.assertIn('state["preLaunchShredProvider"] = "pumpdata"',worker)
         self.assertNotIn('os.getenv("PUMP_SHREDSTREAM_ENDPOINT"',worker)
         self.assertNotIn('os.getenv("PUMP_SHREDSTREAM_TOKEN"',worker)
