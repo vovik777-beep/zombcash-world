@@ -4641,7 +4641,14 @@ async def live_entry_worker(supabase_request, state, launch_enabled=None) -> Non
                             # gets its additional DEX-lane priority and doubled lot.
                             dex_rows = _prioritize_gecko_gmgn_cto(dex_rows)
                             boost_rows = [r for r in rows if r.get("execution_route") == "boost_listing"]
-                            pump_rows = [r for r in rows if r.get("execution_route", "pump") not in {"jupiter", "boost_listing"}]
+                            # Ordinary legacy Pump discovery is temporarily disabled in the shared
+                            # LIVE entry sweep so experimental Pre-Launch keeps the execution
+                            # capacity. Dedicated Pre-Launch and First Launch workers submit
+                            # prefetched candidates directly and remain enabled; Boost stays here.
+                            pump_rows = [r for r in rows if r.get("execution_route") == "boost_listing"]
+                            state["ordinaryPumpCandidatesSuppressed"] = int(
+                                state.get("ordinaryPumpCandidatesSuppressed", 0)
+                            ) + sum(1 for r in rows if r.get("execution_route", "pump") == "pump")
                             # Scan Jupiter and Boost/Listing independently without
                             # waiting on their quotes or confirmations in the Pump lane.
                             # The DB serializes preparation per account and will
