@@ -2368,9 +2368,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         application["shrine_advanced_create_task"] = asyncio.create_task(
             shrine_advanced_create_worker(), name="sniper-shrine-advanced-create",
         )
-        application["shrine_create_signature_lookup_task"] = asyncio.create_task(
-            shrine_create_signature_lookup_worker(), name="sniper-shrine-create-signature-lookup",
-        )
+        application["shrine_create_signature_lookup_tasks"] = [
+            asyncio.create_task(
+                shrine_create_signature_lookup_worker(),
+                name=f"sniper-shrine-create-signature-lookup-{index}",
+            )
+            for index in range(2)
+        ]
         if _source_enabled("SNIPER_SOURCE_PUMPDEV", True):
             application["pumpdev_trade_feed_task"] = asyncio.create_task(pumpdev_trade_worker())
         else:
