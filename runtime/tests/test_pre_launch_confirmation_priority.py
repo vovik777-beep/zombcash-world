@@ -16,6 +16,26 @@ class PreLaunchConfirmationPriorityTests(unittest.TestCase):
         self.assertIn('"rpc/sniper_pre_launch_create_pending_with_attribution"', source)
         self.assertIn('if not _market_storage_available() and path.split("?", 1)[0] in _MARKET_CANDIDATE_RPCS:', source)
 
+    def test_handoff_exception_message_is_sanitized_before_persistence(self):
+        from sniper_live_engine import _safe_pre_launch_exception_message
+        message = _safe_pre_launch_exception_message(RuntimeError(
+            "request failed https://rpc.example/path api_key=super-secret "
+            "wallet=5HaD3UwJu14DQpQZWMn7CnqBQNAySuZwnaC9srifgWjy"
+        ))
+        self.assertIn("[url]", message)
+        self.assertIn("api_key=[redacted]", message)
+        self.assertIn("[identifier]", message)
+        self.assertNotIn("super-secret", message)
+        self.assertNotIn("5HaD3UwJu14DQpQZWMn7CnqBQNAySuZwnaC9srifgWjy", message)
+
+    def test_unsupported_quote_is_a_completed_guard_rejection_not_handoff_error(self):
+        source = (ROOT / "runtime" / "sniper_live_engine.py").read_text(encoding="utf-8")
+        self.assertIn('"pump_curve_non_sol_quote_unsupported"', source)
+        self.assertIn('"shrine_prelaunch_non_sol_quote_unsupported"', source)
+        self.assertIn('"guard_rejected", code', source)
+        self.assertIn('action="complete", details=details', source)
+
+
     def test_queue_saturation_is_reported_as_stable_error_code(self):
         source = (ROOT / "runtime" / "pre_launch_shredstream.py").read_text(encoding="utf-8")
         self.assertIn('"supabase request queue saturated": "supabase_request_queue_saturated"', source)
