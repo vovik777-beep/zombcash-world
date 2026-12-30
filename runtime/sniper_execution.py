@@ -1720,6 +1720,7 @@ async def execute_jupiter_local_trade(
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
             entry_reference_price_sol=entry_reference_price_sol,
             require_reference_price=require_reference_price,
+            required_quote_mint=required_quote_mint,
         )
 
         # Retain reverse-route sellability preflight and unsigned simulation.
@@ -1790,6 +1791,7 @@ async def execute_jupiter_local_trade(
                 max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                 entry_reference_price_sol=entry_reference_price_sol,
                 require_reference_price=require_reference_price,
+                required_quote_mint=required_quote_mint,
             )
             simulation, _ = await asyncio.gather(
                 _simulate_jupiter_order(order),
