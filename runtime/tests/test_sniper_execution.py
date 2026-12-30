@@ -1659,6 +1659,27 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
+    def test_optional_pumpportal_api_key_is_added_without_duplicate(self):
+        import os
+        from urllib.parse import parse_qs, urlsplit
+        from unittest.mock import patch
+        from sniper_execution import _pumpportal_trade_local_url
+        with patch.dict(os.environ, {
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://pumpportal.fun/api/trade-local",
+            "PUMPPORTAL_API_KEY": "test-key-value",
+        }, clear=True):
+            url, configured = _pumpportal_trade_local_url()
+            self.assertTrue(configured)
+            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["test-key-value"])
+        with patch.dict(os.environ, {
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://pumpportal.fun/api/trade-local?api-key=existing",
+            "PUMPPORTAL_API_KEY": "second-key",
+        }, clear=True):
+            url, configured = _pumpportal_trade_local_url()
+            self.assertTrue(configured)
+            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["existing"])
+
+
     def test_only_prelaunch_buy_retries_http400_before_signing(self):
         from pathlib import Path
         execution = Path("sniper_execution.py").read_text(encoding="utf-8")
