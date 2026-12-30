@@ -375,6 +375,12 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("last_sweep_log_at = 0.0", source)
         self.assertIn("submitted=%s confirmed=%s", source)
 
+    def test_shared_live_sweep_suppresses_ordinary_pump_but_keeps_boost(self):
+        source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
+        self.assertIn('pump_rows = [r for r in rows if r.get("execution_route") == "boost_listing"]', source)
+        self.assertIn("Dedicated Pre-Launch and First Launch workers submit", source)
+        self.assertIn('prefetched_rows=[row]', source)
+
     def test_live_health_failure_cache_is_short_and_workers_back_off(self):
         source = Path("sniper_live_engine.py").read_text(encoding="utf-8")
         self.assertEqual(_LIVE_DB_HEALTH_FAILURE_TTL_SECONDS, 5.0)
