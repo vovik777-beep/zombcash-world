@@ -1449,24 +1449,30 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 for attempt in range(3):
                     if int(time.time() * 1000) - event_at >= PRE_LAUNCH_FRESHNESS_MS:
                         break
-                    candidate_rows = []
-                    # The mint's earliest transaction may only initialize the
-                    # token. Search both mint and pool histories, then require
-                    # the same transaction to contain mint, pool and program.
-                    for address in dict.fromkeys((mint, expected_pool)):
+                    async def _read_signature_history(address):
                         try:
-                            rows = await asyncio.wait_for(
+                            return await asyncio.wait_for(
                                 _solana_rpc_call(
                                     "getSignaturesForAddress",
                                     [address, {"limit": 10, "commitment": "confirmed"}],
                                 ),
-                                timeout=2.0,
+                                timeout=1.5,
                             )
                         except asyncio.CancelledError:
                             raise
                         except Exception:
-                            rows = None
+                            return None
+
+                    addresses = tuple(dict.fromkeys((mint, expected_pool)))
+                    histories = await asyncio.gather(
+                        *(_read_signature_history(address) for address in addresses),
+                        return_exceptions=True,
+                    )
+                    candidate_rows = []
+                    for rows in histories:
                         if not isinstance(rows, list):
+                            if isinstance(rows, asyncio.CancelledError):
+                                raise rows
                             continue
                         for row_index, row in enumerate(rows):
                             if not isinstance(row, dict) or row.get("err") is not None:
@@ -1490,17 +1496,27 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     candidates = sorted(
                         candidates_by_signature.values(),
                         key=lambda item: (item[0], item[1], item[2]),
-                    )
-                    for _delta_ms, slot, _row_index, signature in candidates[:4]:
+                    )[:4]
+
+                    async def _read_candidate_transaction(signature):
                         try:
-                            transaction = await asyncio.wait_for(
+                            return await asyncio.wait_for(
                                 fetch_confirmed_transaction(signature, attempts=1),
-                                timeout=2.0,
+                                timeout=1.5,
                             )
                         except asyncio.CancelledError:
                             raise
                         except Exception:
-                            transaction = None
+                            return None
+
+                    transactions = await asyncio.gather(
+                        *(_read_candidate_transaction(candidate[3]) for candidate in candidates),
+                        return_exceptions=True,
+                    )
+                    for candidate, transaction in zip(candidates, transactions):
+                        if isinstance(transaction, asyncio.CancelledError):
+                            raise transaction
+                        _delta_ms, slot, _row_index, signature = candidate
                         if _shrine_create_transaction_matches_launchpad(
                             transaction, mint=mint, pool=expected_pool,
                             protocol=launch_protocol, slot=slot,
