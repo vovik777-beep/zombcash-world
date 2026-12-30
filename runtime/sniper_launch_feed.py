@@ -1468,7 +1468,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         except Exception:
                             return None
 
-                    addresses = tuple(dict.fromkeys((mint, expected_pool)))
+                    addresses = (
+                        tuple(dict.fromkeys((mint, expected_pool)))
+                        if require_launchpad_proof else (mint,)
+                    )
                     histories = await asyncio.gather(
                         *(_read_signature_history(address) for address in addresses),
                         return_exceptions=True,
