@@ -44,9 +44,11 @@ class PreLaunchCurveLowAdaptiveExitTests(unittest.TestCase):
 
     def test_prelaunch_uses_staged_profit_protection_without_changing_other_lanes(self):
         self.assertIn('str(row.get("history_entry_strategy") or "") == "pre_launch_entry"', ENGINE)
-        self.assertIn('(experimental_runner_enabled() or is_prelaunch)', ENGINE)
         self.assertIn('runner_price_exit_reason(', ENGINE)
-        self.assertIn('(experimental_runner_enabled() or is_prelaunch) and staged and route in', ENGINE)
+        # A Pre-Launch snapshot can omit the optional execution route.
+        # Other lanes still require their explicit opt-in and supported route;
+        # test_prelaunch_runner_strategy_identity exercises this behavior.
+        self.assertIn('staged and (is_prelaunch or (experimental_runner_enabled() and runner_route_supported))', ENGINE)
         self.assertIn('fresh_row["history_entry_strategy"] = row["history_entry_strategy"]', ENGINE)
 
 
