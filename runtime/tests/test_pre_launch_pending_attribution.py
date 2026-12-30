@@ -8,7 +8,7 @@ ROOT = pathlib.Path(__file__).parents[2]
 class PreLaunchPendingAttributionTests(unittest.TestCase):
     def test_pending_rpc_returns_attribution_without_changing_original_rpc(self):
         migration = (
-            ROOT / "supabase" / "migrations"
+            ROOT / "runtime" / "supabase" / "migrations"
             / "20261230040000_pre_launch_pending_with_attribution.sql"
         ).read_text(encoding="utf-8").lower()
         self.assertIn("sniper_pre_launch_create_pending_with_attribution", migration)
