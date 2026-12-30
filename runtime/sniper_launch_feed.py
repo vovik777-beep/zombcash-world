@@ -1221,11 +1221,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         }
         attribution = envelope["source_attribution"]
         async with priority_context("buy"):
-            async with priority_context("buy"):
-                result = await supabase_request(
-                    "POST", "rpc/sniper_pre_launch_create_upsert",
-                    payload={
-                        "p_mint": create.mint,
+            result = await supabase_request(
+                "POST", "rpc/sniper_pre_launch_create_upsert",
+                payload={
+                    "p_mint": create.mint,
                     "p_creation_signature": create.signature,
                     "p_creation_slot": create.creation_slot,
                     "p_bonding_curve": create.bonding_curve or None,
@@ -2059,10 +2058,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 return
             enqueue_fresh_launch_mint(shrine_mint_queues[shrine_socket_shard_index(create.mint, len(shrine_mint_queues))],
                                       create.mint, int(time.time()*1000), FEED_STATE)
-            result = await supabase_request(
-                "POST", "rpc/sniper_pre_launch_create_upsert",
-                payload={
-                    "p_mint": create.mint,
+            async with priority_context("buy"):
+                result = await supabase_request(
+                    "POST", "rpc/sniper_pre_launch_create_upsert",
+                    payload={
+                        "p_mint": create.mint,
                         "p_creation_signature": create.signature,
                         "p_creation_slot": create.creation_slot,
                         "p_bonding_curve": create.bonding_curve or None,
