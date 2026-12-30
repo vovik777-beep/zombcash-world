@@ -2490,6 +2490,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         pre_launch_entry_task = application.get("pre_launch_entry_task")
         pre_launch_free_feed_task = application.get("pre_launch_free_feed_task")
         pre_launch_free_feed_task_2 = application.get("pre_launch_free_feed_task_2")
+        shrine_advanced_create_task = application.get("shrine_advanced_create_task")
+        shrine_create_signature_lookup_tasks = application.get("shrine_create_signature_lookup_tasks", [])
         first_buy_task = application.get("sniper_first_buy_capture_task")
         first_launch_entry_task = application.get("sniper_first_launch_entry_task")
         position_subscription_task = application.get("sniper_live_position_subscription_task")
@@ -2519,7 +2521,8 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             retention_task, source_settings_task, live_trade_mark_task, monitoring_sync_task,
             first_buy_task, first_launch_entry_task, pre_launch_shred_task,
             pre_launch_confirmation_task, pre_launch_entry_task, pre_launch_free_feed_task,
-            pre_launch_free_feed_task_2,
+            pre_launch_free_feed_task_2, shrine_advanced_create_task,
+            *shrine_create_signature_lookup_tasks,
             position_subscription_task, trade_batch_task, launch_batch_task,
             task, trade_task, dex_task, discovery_task, discovery_paper_task,
             shrine_paper_task, shrine_aggregate_task, *shrine_tasks, helius_task, corto_task,
