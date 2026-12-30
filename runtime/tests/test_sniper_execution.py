@@ -1698,8 +1698,10 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
             'if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":',
             worker,
         )
-        self.assertIn("await asyncio.sleep(0.25)", worker)
-        self.assertIn("retrying unsigned build once", worker)
+        self.assertIn("enumerate((0.25, 0.5), start=1)", worker)
+        self.assertIn("await asyncio.sleep(delay_seconds)", worker)
+        self.assertIn("retrying unsigned build", worker)
+        self.assertIn('retry_code != "pumpportal_http_400"', worker)
         self.assertIn('"buy_prebroadcast_" + retry_code + "_retry_exhausted"', worker)
         self.assertIn('"pre_launch_entry": pre_launch_pumpportal_buy', lifecycle)
         self.assertIn('source_attribution.get("strategy") == "pre_launch_entry"', lifecycle)
