@@ -84,6 +84,23 @@ class PreLaunchEntryTests(unittest.TestCase):
         self.assertEqual(attr["source_details"]["pre_launch:pumpdev"]["event_source"], "pumpdev")
         self.assertEqual(attr["source_details"]["pre_launch:pumpdev"]["creation_slot"], 123)
 
+    def test_shrine_launchpad_attribution_keeps_each_protocol_separate(self):
+        received_at_ms = 1_798_500_000_000
+        for protocol in ("BONK", "STONKFUN", "METEORA_DBC"):
+            with self.subTest(protocol=protocol):
+                key = f"pre_launch:shrine:{protocol.lower()}"
+                attr = build_live_candidate_attribution(
+                    {
+                        "event_source": "shrine", "launch_protocol": protocol,
+                        "launchpad": protocol, "quote_mint": "So11111111111111111111111111111111111111112",
+                    },
+                    mint="Mint111", signature="sig-create", creation_slot=123,
+                    received_at_ms=received_at_ms,
+                )
+                self.assertEqual(attr["source_keys"], [key])
+                self.assertEqual(attr["source_details"][key]["launch_protocol"], protocol.lower())
+                self.assertEqual(attr["source_details"][key]["launchpad"], protocol)
+
     def test_pumpdata_create_source_is_attributed(self):
         received_at_ms = 1_798_500_000_000
         attr = build_live_candidate_attribution(
