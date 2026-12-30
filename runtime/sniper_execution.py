@@ -3428,6 +3428,34 @@ async def execute_pumpportal_local_trade(
                             "Pre-Launch PumpPortal PumpSwap fallback failed error_code=%s mint=%s",
                             retry_code[:80], str(mint)[:48],
                         )
+                        # The CREATE feed can contain a valid launch that is
+                        # not indexed under the expected Pump route yet. As a
+                        # final unsigned-only fallback, let PumpPortal choose
+                        # among its documented pools; this runs only after the
+                        # explicit Pump and PumpSwap attempts have failed.
+                        if retry_code == "pumpportal_http_400":
+                            auto_request = {**trade_request, "pool": "auto"}
+                            log.warning(
+                                "Pre-Launch PumpPortal BUY trying documented auto-pool fallback mint=%s",
+                                str(mint)[:48],
+                            )
+                            try:
+                                signed_bytes = await _build_signed_pumpportal_transaction(
+                                    session, auto_request, keypair,
+                                )
+                            except LiveExecutionError as auto_exc:
+                                retry_code = str(auto_exc)
+                                log.warning(
+                                    "Pre-Launch PumpPortal auto-pool fallback failed error_code=%s mint=%s",
+                                    retry_code[:80], str(mint)[:48],
+                                )
+                            else:
+                                trade_request = auto_request
+                                recovered = True
+                                log.info(
+                                    "Pre-Launch PumpPortal BUY recovered via auto-pool fallback mint=%s",
+                                    str(mint)[:48],
+                                )
                     else:
                         trade_request = fallback_request
                         recovered = True

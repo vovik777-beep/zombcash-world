@@ -763,7 +763,9 @@ class SniperExecutionTests(unittest.TestCase):
         execution = source[source.index("async def execute_pumpportal_local_trade"):]
         self.assertIn('pre_launch_entry and side == "buy"', execution)
         self.assertIn('"pool": "pump-amm"', execution)
+        self.assertIn('"pool": "auto"', execution)
         self.assertIn("only after the normal pump route has failed", execution)
+        self.assertIn("documented auto-pool fallback", execution)
         self.assertNotIn('"raydium-cpmm"', builder)
 
     def test_pumpportal_http_status_is_preserved_in_prebroadcast_buy_error(self):
@@ -1816,7 +1818,7 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(events, [("reserve", signature, "pumpportal"), ("relay", signature)])
 
-    async def test_prelaunch_http400_tries_pumpswap_after_pump_retries(self):
+    async def test_prelaunch_http400_tries_pumpswap_then_auto_after_pump_retries(self):
         from sniper_execution import execute_pumpportal_local_trade
         events = []
         signature = str(self.tx.signatures[0])
@@ -1829,6 +1831,7 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
             return 200, {"result": sig}, "test"
 
         build = AsyncMock(side_effect=[
+            LiveExecutionError("pumpportal_http_400"),
             LiveExecutionError("pumpportal_http_400"),
             LiveExecutionError("pumpportal_http_400"),
             LiveExecutionError("pumpportal_http_400"),
@@ -1847,13 +1850,16 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(build.await_count, 4)
+        self.assertEqual(build.await_count, 5)
+        self.assertEqual(build.await_args_list[3].args[1]["pool"], "pump-amm")
+        self.assertEqual(build.await_args_list[4].args[1]["pool"], "auto")
         self.assertEqual(events, [("reserve", signature, "pumpportal"), ("relay", signature)])
 
 
     async def test_prelaunch_http400_retry_exhaustion_never_signs_or_broadcasts(self):
         from sniper_execution import execute_pumpportal_local_trade
         build = AsyncMock(side_effect=[
+            LiveExecutionError("pumpportal_http_400"),
             LiveExecutionError("pumpportal_http_400"),
             LiveExecutionError("pumpportal_http_400"),
             LiveExecutionError("pumpportal_http_400"),
@@ -1875,7 +1881,7 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
                 await execute_pumpportal_local_trade(
                     **self.kwargs, before_broadcast=reserve, pre_launch_entry=True,
                 )
-        self.assertEqual(build.await_count, 4)
+        self.assertEqual(build.await_count, 5)
         reserve.assert_not_awaited()
         relay.assert_not_awaited()
 
