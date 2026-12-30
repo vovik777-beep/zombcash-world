@@ -1319,7 +1319,7 @@ class JupiterPumpQuoteRouteTests(unittest.TestCase):
         base_mint = Pubkey.from_string(MINT)
         quote_mint = Pubkey.from_string(USDC_MINT if include_usdc else "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB")
         keys = [payer.pubkey(), router, pump_program, base_mint, quote_mint]
-        instruction = CompiledInstruction(1, b"\\x01", bytes([2, 3, 4]))
+        instruction = CompiledInstruction(1, bytes([1]), bytes([2, 3, 4]))
         message = MessageV0(
             MessageHeader(1, 0, 4), keys, Hash.default(), [instruction], [],
         )
