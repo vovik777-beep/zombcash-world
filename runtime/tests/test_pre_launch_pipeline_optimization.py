@@ -282,6 +282,18 @@ class FastHandoffRegressionTests(unittest.TestCase):
         self.assertLess(secret,broadcast)
 
 
+class ShrineExecutionRouteMigrationTests(unittest.TestCase):
+    def test_shrine_route_is_limited_to_external_prelaunch_sources(self):
+        migration = (
+            ROOT / "supabase/migrations/20261230130000_allow_shrine_prelaunch_execution_route.sql"
+        ).read_text()
+        self.assertIn("'shrine'", migration)
+        self.assertIn("source_attribution->>'strategy' = 'pre_launch_entry'", migration)
+        self.assertIn("IN ('BONK','STONKFUN','METEORA_DBC')", migration)
+        self.assertIn("status = 'broadcasting'", migration)
+        self.assertIn("GRANT EXECUTE", migration)
+
+
 class PumpDataPrimarySourceTests(unittest.TestCase):
     def test_pumpdata_is_primary_and_shredstream_credentials_cannot_override_it(self):
         source=(RUNTIME/"pre_launch_shredstream.py").read_text()
