@@ -1333,6 +1333,13 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                 or not isinstance(launch, dict)
                 or not MINT_RE.fullmatch(str(launch.get("mint") or ""))):
             return False
+        lookup_seen = FEED_STATE.setdefault("_shrineCreateSignatureLookupSeen", {})
+        now_mono = time.monotonic()
+        for old_mint, seen_at in list(lookup_seen.items()):
+            if now_mono - seen_at > 30.0:
+                lookup_seen.pop(old_mint, None)
+        if mint in lookup_seen:
+            return False
         if shrine_create_signature_queue.full():
             FEED_STATE["shrineCreateSignatureLookupQueueDrops"] = int(
                 FEED_STATE.get("shrineCreateSignatureLookupQueueDrops", 0)
@@ -1340,6 +1347,9 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             return False
         try:
             shrine_create_signature_queue.put_nowait((dict(launch), int(time.time() * 1000)))
+            lookup_seen[mint] = now_mono
+            while len(lookup_seen) > 2048:
+                lookup_seen.pop(next(iter(lookup_seen)))
             FEED_STATE["shrineCreateSignatureLookupQueued"] = int(
                 FEED_STATE.get("shrineCreateSignatureLookupQueued", 0)
             ) + 1
