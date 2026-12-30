@@ -1025,7 +1025,7 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             trade_request.get("action"), str(trade_request.get("mint") or "")[:48],
             status, content_type, detail,
         )
-        raise LiveExecutionError("pumpportal_transaction_build_failed")
+        raise LiveExecutionError(f"pumpportal_http_{int(status)}")
     if not raw or len(raw) > 1_000_000:
         raise LiveExecutionError("pumpportal_transaction_payload_invalid")
     try:
@@ -3328,7 +3328,10 @@ async def execute_pumpportal_local_trade(
         except LiveExecutionError as exc:
             # This is the initial builder, before any sendTransaction call.
             # Never use this marker in the post-send/rebuild branch.
-            if side == "buy" and str(exc) == "pumpportal_transaction_build_failed":
+            error_code = str(exc)
+            if side == "buy" and error_code.startswith("pumpportal_http_"):
+                raise LiveExecutionError("buy_prebroadcast_" + error_code) from exc
+            if side == "buy" and error_code == "pumpportal_transaction_build_failed":
                 raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
             raise
         if side == "buy":
