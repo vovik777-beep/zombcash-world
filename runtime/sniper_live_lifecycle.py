@@ -1776,6 +1776,17 @@ async def submit_live_order(
         if side == "buy" and requested_execution_pool == "shrine" and executor is execute_pumpportal_local_trade
         else executor
     )
+    # Derive the Pre-Launch retry scope from durable strategy attribution too.
+    # This prevents a caller flag omission from disabling the unsigned-only
+    # PumpPortal HTTP 400 rebuild for a genuine Pre-Launch BUY.
+    pre_launch_pumpportal_buy = bool(
+        pre_launch_entry
+        or (
+            side == "buy"
+            and isinstance(source_attribution, dict)
+            and source_attribution.get("strategy") == "pre_launch_entry"
+        )
+    )
     try:
         result = await selected_executor(
             public_key=str(wallet["publicKey"]),
@@ -1789,6 +1800,8 @@ async def submit_live_order(
             **({"entry_reference_price_sol": entry_reference_price_sol} if dex_buy else {}),
             **({"require_reference_price": False} if (boost_listing_buy or zombcash_direct_buy or pre_launch_usdc_quote) else {}),
             **({"required_quote_mint": USDC_MINT} if pre_launch_usdc_quote else {}),
+            **({"pre_launch_entry": pre_launch_pumpportal_buy}
+               if selected_executor is execute_pumpportal_local_trade else {}),
             **({"before_broadcast": reserve_buy_signature}
                if side == "buy" and selected_executor in {execute_pumpportal_local_trade, execute_shrine_local_trade} else {}),
         )

@@ -15,6 +15,7 @@ import os
 import re
 import time
 import threading
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
@@ -31,6 +32,27 @@ from solders.address_lookup_table_account import AddressLookupTable, ID as ADDRE
 log = logging.getLogger("zombcash.sniper.execution")
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PUMPPORTAL_LOCAL_URL = "https://pumpportal.fun/api/trade-local"
+
+def _pumpportal_trade_local_url() -> tuple[str, bool]:
+    """Build the Local API URL with an optional API key, without exposing it in logs."""
+    url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
+    api_key = os.getenv("PUMPPORTAL_API_KEY", "").strip()
+    parsed = urlsplit(url)
+    query = parse_qsl(parsed.query, keep_blank_values=True)
+    configured = any(
+        key.lower() in {"api-key", "api_key"} and bool(value)
+        for key, value in query
+    )
+    if (api_key and not configured
+            and (parsed.hostname or "").lower() in {"pumpportal.fun", "www.pumpportal.fun"}):
+        query.append(("api-key", api_key))
+        configured = True
+        url = urlunsplit((
+            parsed.scheme, parsed.netloc, parsed.path,
+            urlencode(query), parsed.fragment,
+        ))
+    return url, configured
+
 JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
 SHRINE_SOL_API_URL = "https://sol.shrine.trade/api"
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -971,7 +993,7 @@ async def _pumpportal_post_unsigned(session, trade_url: str, *, json_payload=Non
 
 async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: Pubkey):
     """Fetch and safely amend an unsigned PumpPortal message; never signs or broadcasts."""
-    trade_url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
+    trade_url, api_key_configured = _pumpportal_trade_local_url()
     if not trade_url.startswith("https://"):
         raise LiveExecutionError("pumpportal_trade_local_url_invalid")
     raw, status, content_type = await _pumpportal_post_unsigned(
@@ -1013,6 +1035,11 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
             )
 
     if status != 200:
+        if status == 400:
+            log.warning(
+                "PumpPortal HTTP 400 configuration diagnostic api_key_configured=%s pool=%s",
+                api_key_configured, str(trade_request.get("pool") or "default")[:24],
+            )
         # Capture only a short, redacted provider diagnostic; never log wallet
         # material, full request data, transaction bytes, or endpoint headers.
         detail = raw.decode("utf-8", "replace")
@@ -3194,6 +3221,7 @@ async def execute_pumpportal_local_trade(
     require_reference_price: bool = True,
     required_quote_mint: str | None = None,
     before_broadcast=None,
+    pre_launch_entry: bool = False,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
     jupiter_requested = side == "buy" and pool in {"jupiter", "zombcash_direct"}
@@ -3326,14 +3354,46 @@ async def execute_pumpportal_local_trade(
         try:
             signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
         except LiveExecutionError as exc:
-            # This is the initial builder, before any sendTransaction call.
-            # Never use this marker in the post-send/rebuild branch.
+            # PumpPortal can briefly lag a just-created curve. A single delayed
+            # rebuild is safe only here: the response was HTTP 400 and no
+            # transaction has been signed or broadcast yet.
             error_code = str(exc)
-            if side == "buy" and error_code.startswith("pumpportal_http_"):
-                raise LiveExecutionError("buy_prebroadcast_" + error_code) from exc
-            if side == "buy" and error_code == "pumpportal_transaction_build_failed":
-                raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
-            raise
+            if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":
+                log.warning(
+                    "Pre-Launch PumpPortal BUY builder returned HTTP 400; retrying unsigned build once "
+                    "after 250ms mint=%s pool=%s",
+                    str(mint)[:48], str(pool)[:24],
+                )
+                await asyncio.sleep(0.25)
+                try:
+                    signed_bytes = await _build_signed_pumpportal_transaction(
+                        session, trade_request, keypair,
+                    )
+                except LiveExecutionError as retry_exc:
+                    log.warning(
+                        "Pre-Launch PumpPortal BUY builder retry failed error_code=%s mint=%s",
+                        str(retry_exc)[:80], str(mint)[:48],
+                    )
+                    retry_code = str(retry_exc)
+                    if side == "buy" and retry_code.startswith("pumpportal_http_"):
+                        raise LiveExecutionError("buy_prebroadcast_" + retry_code + "_retry_exhausted") from retry_exc
+                    if side == "buy" and retry_code.startswith("pumpportal_"):
+                        raise LiveExecutionError("buy_prebroadcast_build_failed") from retry_exc
+                    raise
+                else:
+                    log.info(
+                        "Pre-Launch PumpPortal BUY builder recovered after HTTP 400 retry mint=%s",
+                        str(mint)[:48],
+                    )
+                    error_code = ""
+            if error_code:
+                # This is the initial builder, before any sendTransaction call.
+                # Never use this marker in the post-send/rebuild branch.
+                if side == "buy" and error_code.startswith("pumpportal_http_"):
+                    raise LiveExecutionError("buy_prebroadcast_" + error_code) from exc
+                if side == "buy" and error_code.startswith("pumpportal_"):
+                    raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
+                raise
         if side == "buy":
             try:
                 await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,

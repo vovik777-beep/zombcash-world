@@ -1658,6 +1658,55 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 await execution._solana_rpc_call("getTransaction", ["sig", {"commitment": "confirmed"}])
 
 
+class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
+    def test_optional_pumpportal_api_key_is_added_without_duplicate(self):
+        import os
+        from urllib.parse import parse_qs, urlsplit
+        from unittest.mock import patch
+        from sniper_execution import _pumpportal_trade_local_url
+        with patch.dict(os.environ, {
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://pumpportal.fun/api/trade-local",
+            "PUMPPORTAL_API_KEY": "test-key-value",
+        }, clear=True):
+            url, configured = _pumpportal_trade_local_url()
+            self.assertTrue(configured)
+            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["test-key-value"])
+        with patch.dict(os.environ, {
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://pumpportal.fun/api/trade-local?api-key=existing",
+            "PUMPPORTAL_API_KEY": "second-key",
+        }, clear=True):
+            url, configured = _pumpportal_trade_local_url()
+            self.assertTrue(configured)
+            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["existing"])
+        with patch.dict(os.environ, {
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://proxy.example/api/trade-local",
+            "PUMPPORTAL_API_KEY": "must-not-leak",
+        }, clear=True):
+            url, configured = _pumpportal_trade_local_url()
+            self.assertFalse(configured)
+            self.assertNotIn("api-key", parse_qs(urlsplit(url).query))
+
+
+    def test_only_prelaunch_buy_retries_http400_before_signing(self):
+        from pathlib import Path
+        runtime_dir = Path(__file__).parents[1]
+        execution = (runtime_dir / "sniper_execution.py").read_text(encoding="utf-8")
+        lifecycle = (runtime_dir / "sniper_live_lifecycle.py").read_text(encoding="utf-8")
+        worker = execution[execution.index("async def execute_pumpportal_local_trade"):]
+        self.assertIn("pre_launch_entry: bool = False", worker)
+        self.assertIn(
+            'if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":',
+            worker,
+        )
+        self.assertIn("await asyncio.sleep(0.25)", worker)
+        self.assertIn("retrying unsigned build once", worker)
+        self.assertIn('"buy_prebroadcast_" + retry_code + "_retry_exhausted"', worker)
+        self.assertIn('"pre_launch_entry": pre_launch_pumpportal_buy', lifecycle)
+        self.assertIn('source_attribution.get("strategy") == "pre_launch_entry"', lifecycle)
+        self.assertIn("selected_executor is execute_pumpportal_local_trade", lifecycle)
+        self.assertLess(worker.index("retrying unsigned build once"), worker.index("prepare_signed_ms"))
+
+
 class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.wallet = Keypair()
@@ -1687,6 +1736,54 @@ class BuyRelaySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(simulation.message, self.tx.message)
         self.assertTrue(all(sig == Signature.default() for sig in simulation.signatures))
         self.assertFalse(params[1]["sigVerify"])
+
+    async def test_prelaunch_http400_rebuilds_once_before_any_signature_or_broadcast(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        events = []
+        signature = str(self.tx.signatures[0])
+
+        async def reserve(sig, height, route):
+            events.append(("reserve", sig, route))
+
+        async def relay(session, payload, sig):
+            events.append(("relay", sig))
+            return 200, {"result": sig}, "test"
+
+        build = AsyncMock(side_effect=[
+            LiveExecutionError("pumpportal_http_400"),
+            bytes(self.tx),
+        ])
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}),
+            patch("sniper_execution._build_signed_pumpportal_transaction", new=build),
+            patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()),
+            patch("sniper_execution._send_signed_rpc", side_effect=relay),
+            patch("sniper_execution.fetch_signature_status", new=AsyncMock(return_value={"confirmationStatus": "confirmed", "slot": 123, "err": None})),
+            patch("sniper_execution.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            result = await execute_pumpportal_local_trade(
+                **self.kwargs, before_broadcast=reserve, pre_launch_entry=True,
+            )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(build.await_count, 2)
+        sleep.assert_awaited_once_with(0.25)
+        self.assertEqual(events, [("reserve", signature, "pumpportal"), ("relay", signature)])
+
+    async def test_non_prelaunch_http400_does_not_retry_builder(self):
+        from sniper_execution import execute_pumpportal_local_trade
+        build = AsyncMock(side_effect=LiveExecutionError("pumpportal_http_400"))
+        with (
+            patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "true", "HELIUS_RPC_URL": "https://rpc.invalid"}),
+            patch("sniper_execution._build_signed_pumpportal_transaction", new=build),
+            patch("sniper_execution._guard_pump_buy_cost", new=AsyncMock()),
+            patch("sniper_execution._send_signed_rpc", new=AsyncMock()) as relay,
+        ):
+            with self.assertRaisesRegex(LiveExecutionError, "buy_prebroadcast_pumpportal_http_400"):
+                await execute_pumpportal_local_trade(**self.kwargs, pre_launch_entry=False)
+        self.assertEqual(build.await_count, 1)
+        relay.assert_not_awaited()
+
 
     async def test_relay_rejection_never_rebuilds_buy_and_preserves_reserved_signature(self):
         from sniper_execution import execute_pumpportal_local_trade
