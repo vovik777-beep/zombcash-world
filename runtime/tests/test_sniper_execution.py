@@ -408,6 +408,64 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(broadcast.await_args.kwargs["side"], "sell")
         self.assertEqual(broadcast.await_args.kwargs["mint"], MINT)
 
+    async def test_shrine_executor_supports_prelaunch_buy_with_simulation_and_signature_reservation(self):
+        keypair = Keypair()
+        message = MessageV0.try_compile(keypair.pubkey(), [], [], Hash.default())
+        unsigned = VersionedTransaction.populate(message, [Signature.default()])
+        order = {"tx": base64.b64encode(bytes(unsigned)).decode("ascii"), "expectedOut": "12345"}
+        simulation = {
+            "ok": True,
+            "preBalances": [10_000_000_000],
+            "postBalances": [7_997_000_000],
+            "preTokenBalances": [],
+            "postTokenBalances": [{
+                "mint": MINT, "owner": str(keypair.pubkey()),
+                "uiTokenAmount": {"amount": "1000"},
+            }],
+        }
+        reserve = AsyncMock()
+        with patch("sniper_execution.live_execution_enabled", return_value=True), \
+             patch("sniper_execution._shrine_get_buy_order", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value=simulation)), \
+             patch("sniper_execution._broadcast_signed_transaction_via_rpc", new=AsyncMock(return_value={
+                 "signature": "5" * 88, "status": "confirmed", "side": "buy", "mint": MINT,
+             })) as broadcast:
+            result = await execute_shrine_local_trade(
+                public_key=str(keypair.pubkey()),
+                secret_key_base58=base58.b58encode(bytes(keypair)).decode("ascii"),
+                mint=MINT, side="buy", amount=0.002, max_slippage_bps=300,
+                priority_fee_sol=0.000001, before_broadcast=reserve,
+            )
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(result["executionRoute"], "shrine")
+        reserve.assert_awaited_once()
+        self.assertEqual(reserve.await_args.args[2], "shrine")
+        broadcast.assert_awaited_once()
+        self.assertEqual(broadcast.await_args.kwargs["side"], "buy")
+
+    async def test_shrine_executor_rejects_buy_simulation_without_token_output(self):
+        keypair = Keypair()
+        message = MessageV0.try_compile(keypair.pubkey(), [], [], Hash.default())
+        unsigned = VersionedTransaction.populate(message, [Signature.default()])
+        order = {"tx": base64.b64encode(bytes(unsigned)).decode("ascii")}
+        simulation = {
+            "ok": True, "preBalances": [10_000_000_000],
+            "postBalances": [9_998_000_000], "preTokenBalances": [],
+            "postTokenBalances": [],
+        }
+        with patch("sniper_execution.live_execution_enabled", return_value=True), \
+             patch("sniper_execution._shrine_get_buy_order", new=AsyncMock(return_value=order)), \
+             patch("sniper_execution._simulate_shrine_order", new=AsyncMock(return_value=simulation)), \
+             patch("sniper_execution._broadcast_signed_transaction_via_rpc", new=AsyncMock()) as broadcast:
+            with self.assertRaises(LiveExecutionError):
+                await execute_shrine_local_trade(
+                    public_key=str(keypair.pubkey()),
+                    secret_key_base58=base58.b58encode(bytes(keypair)).decode("ascii"),
+                    mint=MINT, side="buy", amount=0.002, max_slippage_bps=300,
+                    priority_fee_sol=0.000001,
+                )
+        broadcast.assert_not_awaited()
+
     async def test_shrine_executor_stays_disabled_when_global_live_switch_is_off(self):
         with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "false"}):
             with self.assertRaises(LiveExecutionDisabled):
