@@ -49,13 +49,13 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         ns = extract_helpers("sniper_launch_feed.py", {"_pre_launch_curve_address"})
         self.assertEqual(
             ns["_pre_launch_curve_address"]({
-                "mint": MINT, "pool": "Pool111", "launchProtocol": "METEORA_DBC",
+                "mint": MINT, "pool": "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy", "launchProtocol": "METEORA_DBC",
             }),
-            "Pool111",
+            "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy",
         )
         self.assertEqual(
-            ns["_pre_launch_curve_address"]({"bondingCurve": "Curve111", "pool": "Pool222"}),
-            "Curve111",
+            ns["_pre_launch_curve_address"]({"bondingCurve": MINT, "pool": "Pool222"}),
+            MINT,
         )
         self.assertEqual(ns["_pre_launch_curve_address"](None), "")
 
