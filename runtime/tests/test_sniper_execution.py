@@ -416,7 +416,7 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
         simulation = {
             "ok": True,
             "preBalances": [10_000_000_000],
-            "postBalances": [7_997_000_000],
+            "postBalances": [9_997_000_000],
             "preTokenBalances": [],
             "postTokenBalances": [{
                 "mint": MINT, "owner": str(keypair.pubkey()),
