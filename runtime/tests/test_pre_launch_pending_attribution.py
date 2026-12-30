@@ -29,6 +29,14 @@ class PreLaunchPendingAttributionTests(unittest.TestCase):
         self.assertIn('attribution.get("quote_mint")', source)
         self.assertIn('_get_shrine_launchpad_pool_state(expected_pool, launch_protocol)', source)
 
+    def test_pumpportal_400_diagnostics_capture_safe_request_metadata(self):
+        source = (ROOT / "runtime" / "sniper_execution.py").read_text(encoding="utf-8")
+        self.assertIn("PumpPortal HTTP 400 build diagnostics", source)
+        for field in ("pool=%s", "amount=%s", "denominated_in_sol=%s",
+                      "slippage_pct=%s", "priority_fee_sol=%s",
+                      "response_bytes=%s", "provider_request_id=%s"):
+            self.assertIn(field, source)
+
     def test_pool_verification_emits_exact_fail_closed_reason(self):
         source = (ROOT / "runtime" / "pre_launch_shredstream.py").read_text(encoding="utf-8")
         for reason in (
