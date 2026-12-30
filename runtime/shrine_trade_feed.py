@@ -1580,7 +1580,10 @@ async def shrine_trade_worker(launch_enabled, mint_queue, supabase_request, feed
                                         ) + 1
                                     if launch_capture_allowed and mint not in active and mint not in registered_launches:
                                         enqueue_fresh_launch_mint(mint_queue, mint, int(time.time() * 1000), feed_state)
-                                    if (launch_capture_allowed and protocol in {"BONK", "STONKFUN", "METEORA_DBC"}
+                                    # Pre-Launch CREATE intake is independent from First Launch's
+                                    # first-buy claim. A first trade can arrive before this metadata
+                                    # event; that must not suppress the CREATE proof/Pre-Launch lane.
+                                    if (protocol in {"BONK", "STONKFUN", "METEORA_DBC"}
                                             and callable(on_new_token)):
                                         try:
                                             on_new_token({

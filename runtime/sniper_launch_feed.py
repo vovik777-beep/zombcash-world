@@ -1330,7 +1330,6 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
         if (not isinstance(branch_settings, dict) or branch_settings.get("enabled") is not True
                 or not live_execution_enabled() or not live_buy_enabled() or not live_execution_ready()
                 or not getattr(supabase_request, "db_available", lambda: True)()
-                or not getattr(supabase_request, "market_storage_available", lambda: True)()
                 or not isinstance(launch, dict)
                 or not MINT_RE.fullmatch(str(launch.get("mint") or ""))):
             return False
@@ -1355,6 +1354,10 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
             FEED_STATE["shrineCreateSignatureLookupQueued"] = int(
                 FEED_STATE.get("shrineCreateSignatureLookupQueued", 0)
             ) + 1
+            log.info(
+                "[Sniper][PreLaunch] Shrine CREATE signature lookup queued protocol=%s mint=%s",
+                str(launch.get("launchProtocol") or "")[:24], mint,
+            )
             return True
         except asyncio.QueueFull:
             return False
@@ -1436,6 +1439,11 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                     FEED_STATE["shrineCreateSignatureLookupResolved"] = int(
                         FEED_STATE.get("shrineCreateSignatureLookupResolved", 0)
                     ) + 1
+                    log.info(
+                        "[Sniper][PreLaunch] Shrine CREATE signature resolved protocol=%s mint=%s age_ms=%s",
+                        str(launch.get("launchProtocol") or "")[:24], mint,
+                        max(0, int(time.time() * 1000) - event_at),
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

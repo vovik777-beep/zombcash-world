@@ -57,6 +57,17 @@ class SignalCaptureTests(unittest.TestCase):
         self.now += 4001
         self.assertFalse(self.policy.claim_first_window_buy(self.trade(signature="fourth")))
 
+    def test_prelaunch_create_capture_survives_existing_first_buy_claim(self):
+        self.state["discoverySourceSettings"] = {
+            "new_launches": {"enabled": True, "sources": {}},
+            "pre_launch_entry": {"enabled": True, "sources": {}},
+        }
+        launch = self.launch()
+        self.assertTrue(self.policy.register_launch(launch))
+        self.policy.first[MINT] = {"signature": "first-buy-already-captured"}
+        self.assertFalse(self.policy.register_launch(launch))
+        self.assertTrue(self.policy.register_pre_launch(launch))
+
     def test_creation_and_creator_buy_not_independent_buy(self):
         self.assertTrue(self.policy.register_launch(self.launch()))
         self.assertIsNone(self.policy.first_buy(self.trade(trader=CREATOR)))
