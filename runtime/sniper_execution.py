@@ -1566,6 +1566,7 @@ async def _validate_dex_buy_quote_with_retry(
     order: dict, *, public_key: str, mint: str, amount: float, decimals: int,
     max_slippage_bps: int, priority_fee_sol: float | None, entry_reference_price_sol,
     require_reference_price: bool = True,
+    required_quote_mint: str | None = None,
 ) -> tuple[dict, int, float]:
     """Validate a DEX buy quote; refresh exactly once for quote-quality rejection only."""
     quoted_at = time.monotonic()
@@ -1582,7 +1583,7 @@ async def _validate_dex_buy_quote_with_retry(
         order = await _jupiter_get_order(
             public_key=public_key, mint=mint, amount=amount,
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-            side="buy",
+            side="buy", required_quote_mint=required_quote_mint,
         )
         quoted_at = time.monotonic()
         minimum = _validate_dex_buy_economics(
