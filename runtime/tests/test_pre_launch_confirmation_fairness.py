@@ -22,7 +22,7 @@ class PreLaunchConfirmationFairnessTests(unittest.TestCase):
         source = (ROOT / "runtime" / "pre_launch_shredstream.py").read_text(encoding="utf-8")
         self.assertIn("from supabase_priority import priority_context", source)
         for marker in (
-            '"rpc/sniper_pre_launch_create_pending"',
+            '"rpc/sniper_pre_launch_create_pending_with_attribution"',
             '"rpc/sniper_pre_launch_create_confirm"',
             '"rpc/sniper_pre_launch_create_defer_batch"',
         ):
