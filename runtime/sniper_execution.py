@@ -1351,50 +1351,100 @@ def _jupiter_safe_error_suffix(payload: object, provider_error: object) -> str:
     return "_provider_rejected"
 
 
-async def _validate_jupiter_pump_quote_route(order: dict, *, mint: str, quote_mint: str) -> None:
-    """Fail closed unless the unsigned Jupiter transaction includes the Pump V2 quote leg.
+def _decode_base58_instruction_data(value: str) -> bytes:
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    number = 0
+    for char in value:
+        number = number * 58 + alphabet.index(char)
+    decoded = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+    return b"\\x00" * (len(value) - len(value.lstrip("1"))) + decoded
 
-    For a USDC-paired Pre-Launch coin, Jupiter must assemble the SOL-to-token
-    swap through the exact Pump bonding-curve program and USDC quote mint.
-    The whole route stays atomic: no intermediate USDC balance or second BUY
-    can be stranded if one leg fails.
-    """
+
+async def _validate_jupiter_pump_v3_quote_simulation(
+    order: dict, simulation: dict, *, mint: str, quote_mint: str,
+) -> None:
+    """Require a simulated Pump bonding-curve V3 BUY with the exact quote mint."""
     encoded = order.get("transaction") if isinstance(order, dict) else None
     if not isinstance(encoded, str) or not encoded:
         raise LiveExecutionError("jupiter_order_transaction_unavailable")
+    if not isinstance(simulation, dict) or simulation.get("ok") is not True:
+        raise LiveExecutionError("jupiter_pump_v3_simulation_unverified")
     try:
-        raw = base64.b64decode(encoded, validate=True)
-        transaction = VersionedTransaction.from_bytes(raw)
+        transaction = VersionedTransaction.from_bytes(base64.b64decode(encoded, validate=True))
         message = transaction.message
-        if not isinstance(message, MessageV0):
-            raise LiveExecutionError("jupiter_pump_quote_transaction_version_unsupported")
-        resolved = await _resolve_message_v0_account_keys(message)
+        resolved = (
+            await _resolve_message_v0_account_keys(message)
+            if isinstance(message, MessageV0) else list(message.account_keys)
+        )
         pump_program = Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P")
         base_mint = Pubkey.from_string(mint)
         quote_key = Pubkey.from_string(quote_mint)
+        allowed_discriminators = {
+            bytes([7, 5, 29, 196, 245, 23, 101, 80]),       # buy_v3
+            bytes([225, 247, 80, 30, 213, 179, 132, 136]),  # buy_exact_quote_in_v3
+        }
+
+        def matches(program_index, accounts, data):
+            if (not isinstance(program_index, int) or isinstance(program_index, bool)
+                    or not 0 <= program_index < len(resolved)
+                    or resolved[program_index] != pump_program
+                    or not isinstance(accounts, (list, tuple))
+                    or len(accounts) != 17):
+                return False
+            if any(not isinstance(index, int) or isinstance(index, bool)
+                   or not 0 <= index < len(resolved) for index in accounts):
+                return False
+            account_keys = [resolved[index] for index in accounts]
+            return (
+                account_keys[1] == base_mint
+                and account_keys[2] == quote_key
+                and isinstance(data, bytes)
+                and data[:8] in allowed_discriminators
+            )
+
         for instruction in message.instructions:
-            indexes = [int(index) for index in bytes(instruction.accounts)]
-            program_index = int(instruction.program_id_index)
-            if program_index < 0 or program_index >= len(resolved):
-                continue
-            indexes.append(program_index)
-            if any(index < 0 or index >= len(resolved) for index in indexes):
-                continue
-            account_keys = {resolved[index] for index in indexes}
-            if pump_program in account_keys and base_mint in account_keys and quote_key in account_keys:
+            if matches(
+                int(instruction.program_id_index),
+                [int(index) for index in bytes(instruction.accounts)],
+                bytes(instruction.data),
+            ):
                 return
+
+        groups = simulation.get("innerInstructions")
+        if isinstance(groups, list):
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                instructions = group.get("instructions")
+                if not isinstance(instructions, list):
+                    continue
+                for instruction in instructions:
+                    if not isinstance(instruction, dict):
+                        continue
+                    data = instruction.get("data")
+                    if not isinstance(data, str):
+                        continue
+                    try:
+                        decoded = _decode_base58_instruction_data(data)
+                    except (ValueError, KeyError):
+                        continue
+                    if matches(
+                        instruction.get("programIdIndex"),
+                        instruction.get("accounts"),
+                        decoded,
+                    ):
+                        return
     except LiveExecutionError:
         raise
     except Exception as exc:
-        raise LiveExecutionError("jupiter_pump_quote_route_unverified") from exc
-    raise LiveExecutionError("jupiter_pump_quote_route_missing")
+        raise LiveExecutionError("jupiter_pump_v3_route_unverified") from exc
+    raise LiveExecutionError("jupiter_pump_v3_usdc_route_missing")
 
 
 async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     side: str = "sell",
-    required_quote_mint: str | None = None,
 ) -> dict:
     """Get one fresh Jupiter v2 order; this function never signs or broadcasts."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -1482,10 +1532,6 @@ async def _jupiter_get_order(
         raise
     except Exception as exc:
         raise LiveExecutionError("jupiter_order_transaction_invalid") from exc
-    if required_quote_mint:
-        await _validate_jupiter_pump_quote_route(
-            payload, mint=mint, quote_mint=required_quote_mint,
-        )
     return payload
 
 
@@ -1519,6 +1565,7 @@ async def _simulate_jupiter_order(order: dict) -> dict:
         "ok": value.get("err") is None,
         "error": value.get("err"),
         "logs": [str(line)[:500] for line in logs[:120]],
+        "innerInstructions": value.get("innerInstructions") if isinstance(value.get("innerInstructions"), list) else [],
         "unitsConsumed": value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
         "outAmount": str(order.get("outAmount") or ""),
         "minAmountOut": str(order.get("otherAmountThreshold") or ""),
@@ -1578,7 +1625,6 @@ async def _validate_dex_buy_quote_with_retry(
     order: dict, *, public_key: str, mint: str, amount: float, decimals: int,
     max_slippage_bps: int, priority_fee_sol: float | None, entry_reference_price_sol,
     require_reference_price: bool = True,
-    required_quote_mint: str | None = None,
 ) -> tuple[dict, int, float]:
     """Validate a DEX buy quote; refresh exactly once for quote-quality rejection only."""
     quoted_at = time.monotonic()
@@ -1595,7 +1641,7 @@ async def _validate_dex_buy_quote_with_retry(
         order = await _jupiter_get_order(
             public_key=public_key, mint=mint, amount=amount,
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-            side="buy", required_quote_mint=required_quote_mint,
+            side="buy",
         )
         quoted_at = time.monotonic()
         minimum = _validate_dex_buy_economics(
@@ -1725,14 +1771,13 @@ async def execute_jupiter_local_trade(
             _get_dex_mint_decimals(mint),
             _jupiter_get_order(public_key=public_key, mint=mint, amount=amount,
                                max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-                               side="buy", required_quote_mint=required_quote_mint),
+                               side="buy"),
         )
         order, min_tokens, quoted_at = await _validate_dex_buy_quote_with_retry(
             order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
             entry_reference_price_sol=entry_reference_price_sol,
             require_reference_price=require_reference_price,
-            required_quote_mint=required_quote_mint,
         )
 
         # Retain reverse-route sellability preflight and unsigned simulation.
@@ -1747,6 +1792,10 @@ async def execute_jupiter_local_trade(
             raise LiveExecutionError("jupiter_dex_buy_quote_expired")
         if simulation.get("ok") is not True:
             raise LiveExecutionError("jupiter_dex_buy_preflight_failed")
+        if required_quote_mint:
+            await _validate_jupiter_pump_v3_quote_simulation(
+                order, simulation, mint=mint, quote_mint=required_quote_mint,
+            )
     else:
         try:
             order = await _jupiter_get_order(
@@ -1797,14 +1846,13 @@ async def execute_jupiter_local_trade(
             order = await _jupiter_get_order(
                 public_key=public_key, mint=mint, amount=amount,
                 max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
-                side="buy", required_quote_mint=required_quote_mint,
+                side="buy",
             )
             order, min_tokens, quoted_at = await _validate_dex_buy_quote_with_retry(
                 order, public_key=public_key, mint=mint, amount=amount, decimals=decimals,
                 max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
                 entry_reference_price_sol=entry_reference_price_sol,
                 require_reference_price=require_reference_price,
-                required_quote_mint=required_quote_mint,
             )
             simulation, _ = await asyncio.gather(
                 _simulate_jupiter_order(order),
@@ -1819,6 +1867,10 @@ async def execute_jupiter_local_trade(
                 raise LiveExecutionError("jupiter_dex_buy_quote_expired")
             if simulation.get("ok") is not True:
                 raise LiveExecutionError("jupiter_dex_buy_preflight_failed")
+            if required_quote_mint:
+                await _validate_jupiter_pump_v3_quote_simulation(
+                    order, simulation, mint=mint, quote_mint=required_quote_mint,
+                )
             signed_bytes = _sign_jupiter_transaction(str(order["transaction"]), keypair)
             await _guard_jupiter_buy_cost(
                 signed_bytes, public_key=public_key, mint=mint, amount=amount,
