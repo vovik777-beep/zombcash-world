@@ -1387,7 +1387,7 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                         rows = None
                     candidates = []
                     if isinstance(rows, list):
-                        for row in rows:
+                        for row_index, row in enumerate(rows):
                             if not isinstance(row, dict) or row.get("err") is not None:
                                 continue
                             signature = str(row.get("signature") or "")
@@ -1399,9 +1399,14 @@ def register_sniper_launch_feed(app: web.Application, supabase_request, allowed_
                                 continue
                             delta_ms = abs(block_time * 1000 - event_at)
                             if delta_ms <= 10_000:
-                                candidates.append((delta_ms, slot, signature))
+                                # getSignaturesForAddress is newest-first; for a same-slot
+                                # launch and immediate dev-buy, prefer the oldest matching
+                                # signature because the mint's CREATE is the first transaction.
+                                candidates.append((delta_ms, slot, -row_index, signature))
                     if candidates:
-                        _delta, _slot, signature = min(candidates, key=lambda item: (item[0], item[1]))
+                        _delta, _slot, _order, signature = min(
+                            candidates, key=lambda item: (item[0], item[1], item[2])
+                        )
                         signature_row = signature
                         break
                     if attempt < 2:
