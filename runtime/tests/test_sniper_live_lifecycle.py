@@ -1381,8 +1381,8 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(kwargs["require_reference_price"], False)
             return {"status": "failed", "errorCode": "test_executor_stop"}
 
-        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \\
-             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \\
+        with patch("sniper_live_lifecycle.live_execution_enabled", return_value=True), \
+             patch("sniper_live_lifecycle.live_buy_enabled", return_value=True), \
              patch("sniper_live_lifecycle._get_pump_curve_state", new=usdc_curve):
             result = await submit_live_order(
                 telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="buy",
