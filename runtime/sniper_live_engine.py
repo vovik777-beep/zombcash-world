@@ -4415,6 +4415,7 @@ async def first_launch_event_worker(supabase_request, state, event_queue, launch
                             "signature": signature,
                             "launch_source": launch_source or source,
                             "trade_source": source,
+                            "launch_protocol": str(event.get("launchProtocol") or "")[:32] or None,
                         }
                     }
                     candidates.append((candidate, queued_at_ms))
