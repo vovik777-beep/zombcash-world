@@ -1600,7 +1600,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 "shrine" if launch_protocol in {"BONK", "STONKFUN", "METEORA_DBC"}
                 else "pump"
             )
-            async with priority_context("buy"):
+            async with priority_context("buy_top"):
                 result = await submit_live_order(
                     telegram_id=telegram_id, client_order_id=client_order_id,
                     mint=mint, side="buy", amount=amount,
@@ -1742,7 +1742,7 @@ async def pre_launch_entry_worker(supabase_request, state: dict, settings_loader
                 _schedule_live_profitability_refresh(supabase_request)
                 limit = pipeline_limit - len(active)
                 started = time.monotonic()
-                async with priority_context("buy"):
+                async with priority_context("buy_top"):
                     targets = await supabase_request(
                         "POST", "rpc/sniper_pre_launch_ready_targets", payload={"p_limit": limit},
                     )
