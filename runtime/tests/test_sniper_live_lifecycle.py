@@ -269,7 +269,7 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             calls.append((path, payload or {}))
             if path == "rpc/sniper_user_settings_get":
                 return settings or {"enabled": True, "mode": "live", "live_armed": True, "exclude_mayhem": False, "max_slippage_bps": 300}
-            if path in {"rpc/sniper_live_order_prepare", "rpc/sniper_live_boost_listing_order_prepare_v2"}:
+            if path in {"rpc/sniper_live_order_prepare", "rpc/sniper_live_boost_listing_order_prepare_v2", "rpc/sniper_live_pre_launch_order_prepare"}:
                 return {"orderId": "22222222-2222-4222-8222-222222222222", "walletId": "33333333-3333-4333-8333-333333333333", "status": prepared_status}
             if path == "rpc/sniper_live_order_set_source_attribution":
                 return True
