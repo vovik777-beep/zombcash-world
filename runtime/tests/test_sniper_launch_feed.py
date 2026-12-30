@@ -35,6 +35,19 @@ MINT = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
 
 
 class ShrineLaunchpadTransactionProofTests(unittest.TestCase):
+    def test_free_signature_lookup_is_bounded_and_checks_pool_history(self):
+        from pathlib import Path
+        source = Path("sniper_launch_feed.py").read_text(encoding="utf-8")
+        worker = source[
+            source.index("async def shrine_create_signature_lookup_worker"):
+            source.index("async def shrine_advanced_create_worker")
+        ]
+        self.assertIn("dict.fromkeys((mint, expected_pool))", worker)
+        self.assertIn("asyncio.gather(", worker)
+        self.assertIn("candidates[:4]", worker)
+        self.assertIn("timeout=1.5", worker)
+        self.assertIn("_shrine_create_transaction_matches_launchpad(", worker)
+
     def test_requires_matching_mint_pool_program_and_slot(self):
         mint = "5qErNMKHiYvixh69V1aw8Dazzg6bvUN41ojcozUppump"
         pool = "9EHowJR1dph68EGpHNA8SZbpbVYqD3kx5NLcYVWrCFUy"
