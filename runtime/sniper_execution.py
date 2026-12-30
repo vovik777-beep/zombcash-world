@@ -3194,6 +3194,7 @@ async def execute_pumpportal_local_trade(
     require_reference_price: bool = True,
     required_quote_mint: str | None = None,
     before_broadcast=None,
+    pre_launch_entry: bool = False,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
     jupiter_requested = side == "buy" and pool in {"jupiter", "zombcash_direct"}
@@ -3326,14 +3327,41 @@ async def execute_pumpportal_local_trade(
         try:
             signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
         except LiveExecutionError as exc:
-            # This is the initial builder, before any sendTransaction call.
-            # Never use this marker in the post-send/rebuild branch.
+            # PumpPortal can briefly lag a just-created curve. A single delayed
+            # rebuild is safe only here: the response was HTTP 400 and no
+            # transaction has been signed or broadcast yet.
             error_code = str(exc)
-            if side == "buy" and error_code.startswith("pumpportal_http_"):
-                raise LiveExecutionError("buy_prebroadcast_" + error_code) from exc
-            if side == "buy" and error_code == "pumpportal_transaction_build_failed":
-                raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
-            raise
+            if pre_launch_entry and side == "buy" and error_code == "pumpportal_http_400":
+                log.warning(
+                    "Pre-Launch PumpPortal BUY builder returned HTTP 400; retrying unsigned build once "
+                    "after 250ms mint=%s pool=%s",
+                    str(mint)[:48], str(pool)[:24],
+                )
+                await asyncio.sleep(0.25)
+                try:
+                    signed_bytes = await _build_signed_pumpportal_transaction(
+                        session, trade_request, keypair,
+                    )
+                except LiveExecutionError as retry_exc:
+                    log.warning(
+                        "Pre-Launch PumpPortal BUY builder retry failed error_code=%s mint=%s",
+                        str(retry_exc)[:80], str(mint)[:48],
+                    )
+                    error_code = str(retry_exc)
+                else:
+                    log.info(
+                        "Pre-Launch PumpPortal BUY builder recovered after HTTP 400 retry mint=%s",
+                        str(mint)[:48],
+                    )
+                    error_code = ""
+            if error_code:
+                # This is the initial builder, before any sendTransaction call.
+                # Never use this marker in the post-send/rebuild branch.
+                if side == "buy" and error_code.startswith("pumpportal_http_"):
+                    raise LiveExecutionError("buy_prebroadcast_" + error_code) from exc
+                if side == "buy" and error_code == "pumpportal_transaction_build_failed":
+                    raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
+                raise
         if side == "buy":
             try:
                 await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
