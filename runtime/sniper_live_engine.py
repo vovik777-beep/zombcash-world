@@ -23,6 +23,7 @@ from sniper_execution import (
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_experimental_policy import (
     experimental_entry_enabled, experimental_runner_enabled, runner_price_exit_reason,
+    relative_runner_retraced,
 )
 from pre_launch_entry import (
     build_live_candidate_attribution, pre_launch_claim_retry_once,
@@ -3223,14 +3224,20 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
     # Pre-Launch gets the staged profit-protection policy by default: its
     # historical failure mode is giving back large unrealized peaks. Other
     # strategies remain behind the existing explicit experiment switch.
-    if ((experimental_runner_enabled() or is_prelaunch) and staged and route in
-            {"jupiter", "pump", "pumpportal", "first_launch_pumpportal", "boost_listing"}
+    # The active snapshot may omit the transport field; strategy identity,
+    # not the transport, enables the already-defined Pre-Launch policy.
+    runner_route_supported = route in {
+        "jupiter", "pump", "pumpportal", "first_launch_pumpportal", "boost_listing",
+    }
+    if (staged and (is_prelaunch or (experimental_runner_enabled() and runner_route_supported))
             and (route != "jupiter" or take_profit > 0)):
         hard_stop = (stop_loss if route == "jupiter" else
                      _effective_stop_loss_trigger_pct(stop_loss, max_slippage_bps)) if stop_loss > 0 else 0.0
         return runner_price_exit_reason(
             net_pct=net_pct, peak=peak, take_profit=take_profit,
             hard_stop=hard_stop, trailing=trailing, route=route, stage=stage,
+            mark_price=row.get("last_mark_price"), peak_mark_price=row.get("peak_mark_price"),
+            entry_price=row.get("entry_price"),
         )
     if row.get("execution_route") == "jupiter":
         if stop_loss > 0 and net_pct <= -stop_loss:
@@ -3261,10 +3268,17 @@ def _live_price_exit_reason(row: dict, *, stage: int, staged: bool) -> str | Non
         if net_pct <= max(0.0, first_target - 5.0, peak - retrace):
             return "profit_lock"
     if staged and stage >= 2 and peak >= second_target:
-        # Preserve a runner after the partial fills; allow more pullback only
-        # when a large positive peak is established, never below stage-1 target.
-        distance = max(8.0, min(10.0, trailing or 9.0), min(40.0, 0.20 * peak))
-        if net_pct <= max(first_target, peak - distance):
+        # The legacy staged exit needs the same price-based correction.
+        # Keep the net profit floor and fallback for an older database.
+        base_distance = max(8.0, min(10.0, trailing or 9.0))
+        retraced = relative_runner_retraced(
+            mark_price=row.get("last_mark_price"), peak_mark_price=row.get("peak_mark_price"),
+            entry_price=row.get("entry_price"), base_distance=base_distance,
+        )
+        if retraced is None:
+            distance = max(base_distance, min(40.0, 0.20 * peak))
+            retraced = net_pct <= peak - distance
+        if net_pct <= first_target or retraced:
             return "trailing_profit_exit"
     if not staged and take_profit > 0:
         if net_pct >= take_profit:
