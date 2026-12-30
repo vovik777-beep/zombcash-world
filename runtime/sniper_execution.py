@@ -43,7 +43,8 @@ def _pumpportal_trade_local_url() -> tuple[str, bool]:
         key.lower() in {"api-key", "api_key"} and bool(value)
         for key, value in query
     )
-    if api_key and not configured:
+    if (api_key and not configured
+            and (parsed.hostname or "").lower() in {"pumpportal.fun", "www.pumpportal.fun"}):
         query.append(("api-key", api_key))
         configured = True
         url = urlunsplit((
