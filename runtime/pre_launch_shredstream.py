@@ -38,6 +38,18 @@ SHRINE_SOL_QUOTE_MINTS = {
     "11111111111111111111111111111111",
 }
 
+def _pre_launch_error_code(exc: Exception) -> str:
+    """Expose only stable, non-sensitive failure categories in Pre-Launch logs."""
+    message = str(exc).strip().lower()
+    known = {
+        "supabase request queue saturated": "supabase_request_queue_saturated",
+        "supabase market storage pressure active": "supabase_market_storage_pressure",
+        "supabase timeout backoff active": "supabase_timeout_backoff",
+        "supabase transport failure": "supabase_transport_failure",
+        "pre_launch_pending_rpc_invalid": "pre_launch_pending_rpc_invalid",
+    }
+    return known.get(message, type(exc).__name__)
+
 
 async def _get_shrine_launchpad_pool_state(pool: str, protocol: str) -> dict | None:
     """Verify a non-Pump launch curve/pool exists under the exact expected on-chain program."""
@@ -410,7 +422,7 @@ async def _defer_pre_launch_confirmation_batch(supabase_request, items: list[dic
     if not items:
         return 0
     from supabase_priority import priority_context
-    async with priority_context("buy"):
+    async with priority_context("buy_top"):
         result = await supabase_request(
             "POST", "rpc/sniper_pre_launch_create_defer_batch",
             payload={"p_items": items, "p_retry_seconds": 1.5},
@@ -439,7 +451,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
 
     while True:
         try:
-            async with priority_context("buy"):
+            async with priority_context("buy_top"):
                 settings = await settings_loader() if callable(settings_loader) else {}
             enabled = (
                 isinstance(settings, dict)
@@ -452,7 +464,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 continue
             admitted = True
             if callable(admission):
-                async with priority_context("buy"):
+                async with priority_context("buy_top"):
                     admitted = await admission()
             if (not getattr(supabase_request, "db_available", lambda: True)()
                     or not getattr(supabase_request, "market_storage_available", lambda: True)()
@@ -462,7 +474,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 continue
             confirm_cycle_started = time.monotonic()
             pending_query_started = time.monotonic()
-            async with priority_context("buy"):
+            async with priority_context("buy_top"):
                 rows = await supabase_request(
                     "POST", "rpc/sniper_pre_launch_create_pending_with_attribution",
                     payload={"p_limit": 8},
@@ -557,7 +569,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                 confirmation_slot = item.get("confirmation_slot")
                 if item.get("kind") == "rejected":
                     write_started = time.monotonic()
-                    async with priority_context("buy"):
+                    async with priority_context("buy_top"):
                         result = await supabase_request(
                             "POST", "rpc/sniper_pre_launch_create_confirm",
                             payload={
@@ -588,7 +600,7 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
                     continue
                 mayhem_mode = item.get("mayhem_mode")
                 write_started = time.monotonic()
-                async with priority_context("buy"):
+                async with priority_context("buy_top"):
                     result = await supabase_request(
                         "POST", "rpc/sniper_pre_launch_create_confirm",
                         payload={
@@ -665,8 +677,9 @@ async def pre_launch_confirmation_worker(supabase_request, state: dict,
             raise
         except Exception as exc:
             state["preLaunchConfirmStatus"] = "error"
-            state["preLaunchConfirmLastError"] = type(exc).__name__
-            log.warning("[Sniper] Pre-Launch confirmation worker failed (%s)", type(exc).__name__)
+            error_code = _pre_launch_error_code(exc)
+            state["preLaunchConfirmLastError"] = error_code
+            log.warning("[Sniper] Pre-Launch confirmation worker failed error_code=%s", error_code)
             await sleep(5)
 
 
@@ -796,8 +809,8 @@ async def pre_launch_shredstream_worker(settings_loader, state: dict,
                     state.get("preLaunchPumpDataHandlerErrors", 0)
                 ) + 1
                 log.warning(
-                    "[Sniper][PreLaunch] PumpData CREATE handler failed (%s)",
-                    type(exc).__name__,
+                    "[Sniper][PreLaunch] PumpData CREATE handler failed error_code=%s",
+                    _pre_launch_error_code(exc),
                 )
             finally:
                 handler_queue.task_done()
