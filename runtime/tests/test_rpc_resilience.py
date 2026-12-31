@@ -11,10 +11,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
-from aiohttp import web
+from aiohttp import web, ClientConnectorSSLError, ClientConnectorCertificateError
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = {"_rpc_providers", "_rpc_outage", "_cooldown_provider", "_rpc_response_once",
+NAMES = {"_rpc_providers", "_rpc_outage", "_cooldown_provider", "_cooldown_rpc_transport_exception", "_rpc_response_once",
          "_send_signed_rpc", "_simulate_signed_rpc", "probe_read_rpc_providers", "LiveExecutionError"}
 
 
@@ -31,6 +31,7 @@ def load_functions():
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in NAMES]
     ns = dict(os=os, time=time, asyncio=asyncio, base64=base64,
               log=logging.getLogger(__name__), VersionedTransaction=SyntheticTx,
+              ClientConnectorSSLError=ClientConnectorSSLError, ClientConnectorCertificateError=ClientConnectorCertificateError,
               ClientSession=None, ClientTimeout=lambda **kwargs: kwargs,
               _QUICKNODE_COOLDOWN_UNTIL=0., _PROVIDER_COOLDOWN_UNTIL={}, _PROVIDER_TRANSPORT_COOLDOWN_UNTIL={},
               _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT={}, _EXECUTION_READ_EMERGENCY_LOCK=threading.Lock(),
@@ -93,7 +94,7 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"getAccountInfo"', execution_read)
         self.assertIn('"getTokenAccountsByOwner"', execution_read)
         self.assertIn('"getTokenSupply"', execution_read)
-        self.assertIn('_cooldown_provider(provider_name, scope="method:" + method)', source)
+        self.assertIn('_cooldown_rpc_transport_exception(provider_name, exc, scope="method:" + method)', source)
 
     async def test_exhausted_helius_and_quicknode_use_publicnode_with_same_bytes(self):
         ns = self.ns
