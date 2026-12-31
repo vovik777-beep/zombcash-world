@@ -54,6 +54,38 @@ def _pumpportal_trade_local_url() -> tuple[str, bool]:
     return url, configured
 
 JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
+# All /order requests share one organisation-wide Jupiter rate-limit bucket.
+# Serialize order acquisition and honor the provider's sliding-window reset
+# after HTTP 429 so concurrent position exits do not stampede the same API key.
+_JUPITER_ORDER_LOCK = asyncio.Lock()
+_JUPITER_ORDER_COOLDOWN_UNTIL = 0.0
+_JUPITER_ORDER_NEXT_REQUEST_AT = 0.0
+# Keep below Jupiter's documented Free-tier 1 RPS limit unless a future
+# account-aware limiter is introduced. This is routing/API pacing, not a trade threshold.
+_JUPITER_ORDER_MIN_INTERVAL_SECONDS = 1.05
+_JUPITER_ORDER_DEFAULT_COOLDOWN_SECONDS = 1.1
+
+
+def _jupiter_rate_limit_delay(headers) -> float:
+    """Return a bounded wait derived from Jupiter's documented rate-limit headers."""
+    delays = []
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    if retry_after is not None:
+        try:
+            delays.append(float(retry_after))
+        except (TypeError, ValueError):
+            pass
+    reset = headers.get("x-ratelimit-reset") if headers is not None else None
+    if reset is not None:
+        try:
+            delays.append(float(reset) - time.time() + 0.25)
+        except (TypeError, ValueError):
+            pass
+    positive = [max(0.25, delay) for delay in delays if math.isfinite(delay)]
+    delay = max(positive) if positive else _JUPITER_ORDER_DEFAULT_COOLDOWN_SECONDS
+    return min(delay, 3600.0)
+
+
 SHRINE_SOL_API_URL = "https://sol.shrine.trade/api"
 SOL_MINT = "So11111111111111111111111111111111111111112"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -657,9 +689,13 @@ def build_pumpportal_trade_request(
         raise ValueError("invalid_token_mint")
     if side not in {"buy", "sell"}:
         raise ValueError("invalid_trade_side")
-    # Keep explicit pool names aligned with PumpPortal Local's supported routes.
-    # "auto" remains an internal instruction to omit pool and use provider default.
-    allowed_pools = {"pump", "pump-amm", "raydium", "auto"}
+    # Keep pool names aligned with the current PumpPortal Local API.
+    # "auto" is a documented route selector, not the same as omitting pool
+    # (which defaults to "pump"). Preserve that distinction for route probing.
+    allowed_pools = {
+        "pump", "pump-amm", "raydium", "raydium-cpmm",
+        "launchlab", "bonk", "auto",
+    }
     if pool not in allowed_pools:
         raise ValueError("invalid_trade_pool")
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -679,7 +715,10 @@ def build_pumpportal_trade_request(
         "slippage": max_slippage_bps / 100,
         "priorityFee": priority_fee_sol,
     }
-    if pool != "auto":
+    # For SELL route discovery, "auto" is an explicit documented selector;
+    # omitting pool means the provider's default "pump" route. Preserve the
+    # established BUY payload (no pool field) to avoid changing entry behavior.
+    if pool != "auto" or side == "sell":
         payload["pool"] = pool
     return payload
 
@@ -1037,8 +1076,9 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
     if status != 200:
         if status == 400:
             log.warning(
-                "PumpPortal HTTP 400 configuration diagnostic api_key_configured=%s pool=%s",
-                api_key_configured, str(trade_request.get("pool") or "default")[:24],
+                "PumpPortal HTTP 400 configuration diagnostic auth_mode=%s pool=%s",
+                "keyed" if api_key_configured else "keyless",
+                str(trade_request.get("pool") or "default")[:24],
             )
         # Capture only a short, redacted provider diagnostic; never log wallet
         # material, full request data, transaction bytes, or endpoint headers.
@@ -1520,31 +1560,67 @@ async def _jupiter_get_order(
         input_mint=input_mint, output_mint=output_mint, amount_raw=amount_raw,
         taker=public_key, slippage_bps=max_slippage_bps, fee_lamports=fee_lamports,
     )
+    global _JUPITER_ORDER_COOLDOWN_UNTIL, _JUPITER_ORDER_NEXT_REQUEST_AT
     timeout = ClientTimeout(total=18, connect=5)
     async with ClientSession(timeout=timeout) as session:
-        async with session.get(
-            JUPITER_SWAP_V2_URL + "/order",
-            params=params,
-            headers={"x-api-key": api_key},
-        ) as response:
-            payload = await response.json(content_type=None)
-            if response.status != 200:
-                # Log only provider error fields (never headers, API keys, or transaction data).
-                if isinstance(payload, dict):
-                    provider_error = payload.get("error") or payload.get("message") or payload.get("code")
-                    if isinstance(provider_error, (dict, list)):
-                        provider_error = json.dumps(provider_error, ensure_ascii=True, separators=(",", ":"))
-                    provider_error = str(provider_error or "unspecified")[:320]
-                else:
-                    provider_error = "non_json_error_response"
-                # Preserve only a compact provider error identifier. The
-                # message may contain request metadata and is never surfaced.
-                safe_code = _jupiter_safe_error_suffix(payload, provider_error)
-                log.warning(
-                    "Jupiter v2 order rejected http=%s provider_error=%s provider_code=%s",
-                    response.status, provider_error, safe_code.lstrip("_") or "unavailable",
-                )
-                raise LiveExecutionError("jupiter_order_http_" + str(response.status) + safe_code)
+        # A single in-process gate prevents simultaneous positions from
+        # exhausting the organisation-wide /order rate limit together.
+        async with _JUPITER_ORDER_LOCK:
+            cooldown_remaining = _JUPITER_ORDER_COOLDOWN_UNTIL - time.time()
+            if cooldown_remaining > 0:
+                raise LiveExecutionError("jupiter_order_rate_limited_cooldown")
+            spacing_remaining = _JUPITER_ORDER_NEXT_REQUEST_AT - time.monotonic()
+            if spacing_remaining > 0:
+                await asyncio.sleep(spacing_remaining)
+            # Recheck after waiting: a preceding request may have established
+            # a provider cooldown while this caller was queued.
+            cooldown_remaining = _JUPITER_ORDER_COOLDOWN_UNTIL - time.time()
+            if cooldown_remaining > 0:
+                raise LiveExecutionError("jupiter_order_rate_limited_cooldown")
+            _JUPITER_ORDER_NEXT_REQUEST_AT = time.monotonic() + _JUPITER_ORDER_MIN_INTERVAL_SECONDS
+            async with session.get(
+                JUPITER_SWAP_V2_URL + "/order",
+                params=params,
+                headers={"x-api-key": api_key},
+            ) as response:
+                response_headers = response.headers
+                response_body = await response.read()
+                try:
+                    payload = json.loads(response_body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    payload = None
+                if response.status == 429:
+                    delay = _jupiter_rate_limit_delay(response_headers)
+                    _JUPITER_ORDER_COOLDOWN_UNTIL = max(
+                        _JUPITER_ORDER_COOLDOWN_UNTIL, time.time() + delay
+                    )
+                    remaining = response_headers.get("x-ratelimit-remaining", "unavailable")
+                    reset = response_headers.get("x-ratelimit-reset", "unavailable")
+                    request_id = (
+                        response_headers.get("x-api-gateway-request-id")
+                        or response_headers.get("x-request-id")
+                        or "unavailable"
+                    )
+                    log.warning(
+                        "Jupiter v2 order rate limit; shared cooldown_s=%.1f remaining=%s reset=%s request_id=%s",
+                        delay, str(remaining)[:24], str(reset)[:24],
+                        re.sub(r"[^A-Za-z0-9_.:-]+", "_", str(request_id))[:80],
+                    )
+                if response.status != 200:
+                    # Log only provider error fields (never headers, API keys, or transaction data).
+                    if isinstance(payload, dict):
+                        provider_error = payload.get("error") or payload.get("message") or payload.get("code")
+                        if isinstance(provider_error, (dict, list)):
+                            provider_error = json.dumps(provider_error, ensure_ascii=True, separators=(",", ":"))
+                        provider_error = str(provider_error or "unspecified")[:320]
+                    else:
+                        provider_error = "non_json_error_response"
+                    safe_code = _jupiter_safe_error_suffix(payload, provider_error)
+                    log.warning(
+                        "Jupiter v2 order rejected http=%s provider_error=%s provider_code=%s",
+                        response.status, provider_error, safe_code.lstrip("_") or "unavailable",
+                    )
+                    raise LiveExecutionError("jupiter_order_http_" + str(response.status) + safe_code)
     if not isinstance(payload, dict):
         raise LiveExecutionError("jupiter_order_response_invalid")
     transaction = payload.get("transaction")
