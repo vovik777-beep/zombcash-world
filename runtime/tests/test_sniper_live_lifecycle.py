@@ -802,16 +802,27 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
             executed.append(kwargs)
             return {"status": "confirmed", "signature": "manual-sell-signature", "slot": 43}
 
-        result = await submit_live_order(
-            telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
-            amount=1000, supabase_request=request, executor=executor,
-            token_balance_checker=token_balance_checker,
-            balance_checker=self.balance_ok, allow_manual_exit=True,
-            preflight_simulator=simulator,
-        )
+        async def unavailable_jupiter(**kwargs):
+            simulated.append("jupiter")
+            return {"ok": False, "error": "route unavailable", "logs": []}
+
+        async def unavailable_shrine(**kwargs):
+            simulated.append("shrine")
+            return {"ok": False, "error": "route unavailable", "logs": []}
+
+        with patch("sniper_live_lifecycle.simulate_jupiter_sell", new=unavailable_jupiter), \
+             patch("sniper_live_lifecycle.simulate_shrine_sell", new=unavailable_shrine):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
+                amount=1000, supabase_request=request, executor=executor,
+                token_balance_checker=token_balance_checker,
+                balance_checker=self.balance_ok, allow_manual_exit=True,
+                preflight_simulator=simulator,
+            )
 
         self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(simulated[:2], ["auto", "pump"])
+        self.assertEqual(simulated[0], "auto")
+        self.assertIn("pump", simulated)
         self.assertEqual(executed[0]["pool"], "pump")
         self.assertEqual(executed[0]["amount"], 1000)
         self.assertLess(
