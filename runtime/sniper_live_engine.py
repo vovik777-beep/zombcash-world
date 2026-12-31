@@ -2787,6 +2787,8 @@ async def manual_close_live_position(
                 retry_verified = await _verified_retryable_exit_balance(
                     supabase_request, previous_exit, mint,
                     retry_gate_authorized=True,
+                    position_id=normalized_position_id,
+                    expected_quantity=quantity,
                 )
                 if not retry_verified:
                     confirmed_balance = await _verified_confirmed_sell_wallet_balance(
