@@ -59,6 +59,10 @@ JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
 # after HTTP 429 so concurrent position exits do not stampede the same API key.
 _JUPITER_ORDER_LOCK = asyncio.Lock()
 _JUPITER_ORDER_COOLDOWN_UNTIL = 0.0
+_JUPITER_ORDER_NEXT_REQUEST_AT = 0.0
+# Keep below Jupiter's documented Free-tier 1 RPS limit unless a future
+# account-aware limiter is introduced. This is routing/API pacing, not a trade threshold.
+_JUPITER_ORDER_MIN_INTERVAL_SECONDS = 1.05
 _JUPITER_ORDER_DEFAULT_COOLDOWN_SECONDS = 30.0
 
 
@@ -1072,8 +1076,9 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
     if status != 200:
         if status == 400:
             log.warning(
-                "PumpPortal HTTP 400 configuration diagnostic api_key_configured=%s pool=%s",
-                api_key_configured, str(trade_request.get("pool") or "default")[:24],
+                "PumpPortal HTTP 400 configuration diagnostic auth_mode=%s pool=%s",
+                "keyed" if api_key_configured else "keyless",
+                str(trade_request.get("pool") or "default")[:24],
             )
         # Capture only a short, redacted provider diagnostic; never log wallet
         # material, full request data, transaction bytes, or endpoint headers.
@@ -1555,7 +1560,7 @@ async def _jupiter_get_order(
         input_mint=input_mint, output_mint=output_mint, amount_raw=amount_raw,
         taker=public_key, slippage_bps=max_slippage_bps, fee_lamports=fee_lamports,
     )
-    global _JUPITER_ORDER_COOLDOWN_UNTIL
+    global _JUPITER_ORDER_COOLDOWN_UNTIL, _JUPITER_ORDER_NEXT_REQUEST_AT
     timeout = ClientTimeout(total=18, connect=5)
     async with ClientSession(timeout=timeout) as session:
         # A single in-process gate prevents simultaneous positions from
@@ -1564,6 +1569,15 @@ async def _jupiter_get_order(
             cooldown_remaining = _JUPITER_ORDER_COOLDOWN_UNTIL - time.time()
             if cooldown_remaining > 0:
                 raise LiveExecutionError("jupiter_order_rate_limited_cooldown")
+            spacing_remaining = _JUPITER_ORDER_NEXT_REQUEST_AT - time.monotonic()
+            if spacing_remaining > 0:
+                await asyncio.sleep(spacing_remaining)
+            # Recheck after waiting: a preceding request may have established
+            # a provider cooldown while this caller was queued.
+            cooldown_remaining = _JUPITER_ORDER_COOLDOWN_UNTIL - time.time()
+            if cooldown_remaining > 0:
+                raise LiveExecutionError("jupiter_order_rate_limited_cooldown")
+            _JUPITER_ORDER_NEXT_REQUEST_AT = time.monotonic() + _JUPITER_ORDER_MIN_INTERVAL_SECONDS
             async with session.get(
                 JUPITER_SWAP_V2_URL + "/order",
                 params=params,
