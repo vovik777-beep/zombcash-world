@@ -455,7 +455,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
             base64.b64encode(_simulation_only_bytes(base64.b64decode(params[0], validate=True))).decode("ascii"),
             {**params[1], "sigVerify": False},
         ]
-    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getProgramAccounts", "getMultipleAccounts", "getTokenSupply", "getBalance"}
+    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getAccountInfo", "getProgramAccounts", "getMultipleAccounts", "getTokenSupply", "getBalance"}
     providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
     # Some gateways reject specific indexed read methods (e.g. token account
     # enumeration) while their other methods and sendTransaction remain healthy.
