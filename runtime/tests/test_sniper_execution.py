@@ -649,8 +649,30 @@ class JupiterSellTests(unittest.IsolatedAsyncioTestCase):
             public_key=WALLET, mint=MINT, amount=123.456789,
             max_slippage_bps=300,
             priority_fee_sol=None,
+            verified_token_decimals=None,
         )
         simulate.assert_awaited_once_with(order)
+
+    async def test_jupiter_sell_uses_verified_token_decimals_without_rpc_supply_lookup(self):
+        order = {
+            "inputMint": MINT, "outputMint": WRAPPED_SOL_MINT,
+            "inAmount": "123456789", "outAmount": "1000000",
+            "otherAmountThreshold": "970000", "requestId": "request-verified-decimals",
+            "router": "metis",
+        }
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(side_effect=AssertionError("RPC should not be called"))), \
+             patch("sniper_execution._jupiter_get_order", new=AsyncMock(return_value=order)) as get_order, \
+             patch("sniper_execution._simulate_jupiter_order", new=AsyncMock(return_value={"ok": True})):
+            result = await simulate_jupiter_sell(
+                public_key=WALLET, mint=MINT, amount=123.456789,
+                max_slippage_bps=300, verified_token_decimals=6,
+            )
+        self.assertTrue(result["ok"])
+        get_order.assert_awaited_once_with(
+            public_key=WALLET, mint=MINT, amount=123.456789,
+            max_slippage_bps=300, priority_fee_sol=None,
+            verified_token_decimals=6,
+        )
 
     async def test_jupiter_executor_stays_disabled_when_global_live_switch_is_off(self):
         with patch.dict(os.environ, {"SNIPER_LIVE_TRADING_ENABLED": "false"}):
