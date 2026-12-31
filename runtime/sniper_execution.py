@@ -2102,6 +2102,7 @@ async def execute_jupiter_local_trade(
     required_quote_mint: str | None = None,
     manual_min_out_lamports: int | None = None,
     before_broadcast=None,
+    verified_token_decimals: int | None = None,
 ) -> dict:
     """Freshly quote, simulate, locally sign and execute one Jupiter v2 swap."""
     if not live_execution_enabled():
@@ -2152,6 +2153,7 @@ async def execute_jupiter_local_trade(
             order = await _jupiter_get_order(
                 public_key=public_key, mint=mint, amount=amount,
                 max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+                verified_token_decimals=verified_token_decimals,
             )
         except LiveExecutionError as exc:
             # /order is strictly unsigned, never /execute. A definite quote
@@ -3594,6 +3596,7 @@ async def execute_pumpportal_local_trade(
     before_broadcast=None,
     pre_launch_entry: bool = False,
     pre_launch_deadline: float | None = None,
+    verified_token_decimals: int | None = None,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
     jupiter_requested = side == "buy" and pool in {"jupiter", "zombcash_direct"}
@@ -3689,6 +3692,7 @@ async def execute_pumpportal_local_trade(
             max_slippage_bps=max_slippage_bps,
             priority_fee_sol=priority_fee_sol,
             pool=pool,
+            verified_token_decimals=verified_token_decimals,
         )
 
 
