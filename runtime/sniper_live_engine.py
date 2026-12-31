@@ -16,7 +16,8 @@ from typing import Any, Awaitable, Callable
 
 
 from sniper_execution import (
-    _get_pump_curve_mayhem_status, _solana_rpc_call, classify_signature_status, fetch_signature_status,
+    _get_pump_curve_mayhem_status, _get_pump_curve_state, _solana_rpc_call,
+    classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
     get_wallet_token_balance, get_positive_canonical_sell_balance, LiveExecutionError,
     simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
@@ -2351,6 +2352,32 @@ async def _prepare_safe_live_sell_chunk(
     raise RuntimeError("live_sell_no_safe_chunk")
 
 
+_MAYHEM_CURVE_PARK_REASON = "mayhem_curve_below_fee; alternate_routes_unverified; balance_preserved"
+_MAYHEM_CURVE_PARK_VERIFICATION = "mayhem_curve_below_fee_alternate_routes_unverified"
+
+
+async def _mayhem_curve_reserve_below_fee(mint: str) -> bool:
+    """Fresh on-chain proof for non-destructive parking, not for burning."""
+    try:
+        curve = await _get_pump_curve_state(mint, force_refresh=True)
+    except Exception:
+        return False
+    if (not isinstance(curve, dict) or curve.get("is_mayhem_mode") is not True
+            or curve.get("complete") is not False
+            or curve.get("quote_mint") not in {
+                "11111111111111111111111111111111",
+                "So11111111111111111111111111111111111111112",
+            }):
+        return False
+    reserve = curve.get("real_quote_reserves")
+    if not isinstance(reserve, int) or isinstance(reserve, bool) or reserve < 0:
+        return False
+    if Decimal(reserve) >= _sell_min_fee_lamports():
+        return False
+    log.info("[Sniper] Verified Mayhem curve below SELL fee mint=%s reserve_lamports=%s", mint, reserve)
+    return True
+
+
 async def _verified_live_park_preflight(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -2359,8 +2386,13 @@ async def _verified_live_park_preflight(
     quantity: Decimal,
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     expected_exit_sol: Decimal | None = None,
+    allow_mayhem_curve_park: bool = False,
 ) -> tuple[bool, str, Decimal | None]:
-    """Prove exact wallet balance and exhaustively probe SELL venues before parking."""
+    """Prove exact wallet balance and probe SELL venues before parking.
+
+    Mayhem exception is for non-destructive slot release only. It is never
+    evidence of universal illiquidity and must not authorize a burn.
+    """
     settings, wallet = await asyncio.gather(
         supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
         supabase_request("POST", "rpc/sniper_wallet_get", payload={"p_telegram_id": telegram_id}),
@@ -2394,6 +2426,7 @@ async def _verified_live_park_preflight(
     if balance is None:
         return False, "wallet_balance_missing_or_mismatched", None
 
+    mayhem_unverified_alternatives = False
     try:
         await _prepare_safe_live_sell_chunk(
             supabase_request,
@@ -2411,11 +2444,21 @@ async def _verified_live_park_preflight(
     except RuntimeError as exc:
         detail = str(exc).strip()
         if detail not in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
-            return False, detail[:120] or "sell_route_check_inconclusive", None
+            if not (allow_mayhem_curve_park and detail.startswith("live_sell_route_check_inconclusive")):
+                return False, detail[:120] or "sell_route_check_inconclusive", None
+            # We tried the independent routes, but a provider rejected or
+            # failed to answer. This is NOT proof they have no liquidity.
+            # Only a fresh, non-migrated SOL Mayhem curve below the fee floor
+            # can justify parking (not selling, not burning) despite that.
+            mayhem_unverified_alternatives = True
 
     final_balance = await exact_positive_balance()
     if final_balance is None:
         return False, "wallet_balance_changed_after_route_probe", None
+    if mayhem_unverified_alternatives:
+        if not await _mayhem_curve_reserve_below_fee(mint):
+            return False, "mayhem_curve_proof_missing_or_changed", None
+        return True, _MAYHEM_CURVE_PARK_VERIFICATION, final_balance[0]
     return True, "all_sell_routes_checked_no_safe_chunk", final_balance[0]
 
 
@@ -4193,7 +4236,17 @@ async def process_live_exit_positions(
                 _record_live_sell_preflight_failure(
                     telegram_id, mint, cooldown_seconds=LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS,
                 )
+            # Keep the existing definitive-failure parking branch and add
+            # only a separate verified Mayhem exception for inconclusive routes.
+            mayhem_curve_park = False
+            check_park = False
             if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
+                check_park = True
+                mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
+            elif detail.startswith("live_sell_route_check_inconclusive"):
+                mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
+                check_park = mayhem_curve_park
+            if check_park:
                 # Start a persistent-unavailability timer. Price/slippage and
                 # liquidity failures must persist for five minutes before parking.
                 # The database RPC refuses to start/reset this timer on pending,
@@ -4210,6 +4263,7 @@ async def process_live_exit_positions(
                             if _live_mark_is_fresh(fresh_row, (now or datetime.now(timezone.utc)).astimezone(timezone.utc))
                             else None
                         ),
+                        **({"allow_mayhem_curve_park": True} if mayhem_curve_park else {}),
                     )
                     log.info(
                         "[Sniper] Verified park preflight mint=%s eligible=%s reason=%s balance=%s",
@@ -4222,7 +4276,8 @@ async def process_live_exit_positions(
                             "POST", "rpc/sniper_live_position_note_exit_unavailable",
                             payload={
                                 "p_position_id": str(row.get("position_id") or ""),
-                                "p_reason": detail,
+                                "p_reason": (_MAYHEM_CURVE_PARK_VERIFICATION
+                                             if verification_reason == _MAYHEM_CURVE_PARK_VERIFICATION else detail),
                             },
                         )
                     if noted is True:
@@ -4231,7 +4286,9 @@ async def process_live_exit_positions(
                             payload={
                                 "p_position_id": str(row.get("position_id") or ""),
                                 "p_verified_quantity": str(verified_quantity),
-                                "p_reason": "verified_wallet_balance_and_all_sell_routes_unavailable; token balance and cost basis preserved",
+                                "p_reason": (_MAYHEM_CURVE_PARK_REASON
+                                             if verification_reason == _MAYHEM_CURVE_PARK_VERIFICATION
+                                             else "verified_wallet_balance_and_all_sell_routes_unavailable; token balance and cost basis preserved"),
                                 "p_min_age_seconds": 300,
                             },
                         )
@@ -4243,8 +4300,12 @@ async def process_live_exit_positions(
                             return
                 except Exception as park_exc:
                     log.warning("[Sniper] Timed park guard unavailable (%s)", type(park_exc).__name__)
+                finally:
+                    # The second verification can itself take longer than the
+                    # original cooldown. Refresh it after the entire probe.
+                    _record_live_sell_preflight_failure(telegram_id, mint)
             # Provider/RPC/network failures do not start the timer and never
-            # release an active slot. Unresolved SELL outcomes remain locked.
+            # release an active slot on their own. Unresolved SELLs remain locked by SQL.
             errors += 1
             safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
             log.warning(
