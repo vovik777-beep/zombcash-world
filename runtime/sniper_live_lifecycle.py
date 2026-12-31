@@ -664,6 +664,14 @@ async def _close_external_zero_balance_position(
     decimals = balance.get("decimals") if isinstance(balance, dict) else None
     if raw_amount != "0" or not isinstance(decimals, int) or isinstance(decimals, bool):
         return False
+    second = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    if (
+        not isinstance(second, dict) or str(second.get("rawAmount", "")) != "0"
+        or second.get("decimals") != decimals
+        or second.get("balanceScope") == "canonical_positive_lower_bound"
+        or balance.get("balanceScope") == "canonical_positive_lower_bound"
+    ):
+        return False
     result = await supabase_request(
         "POST", "rpc/sniper_live_position_close_external_zero_balance",
         payload={
@@ -1027,11 +1035,12 @@ async def reconcile_external_partial_sell_fills(
                 or not isinstance(balance.get("decimals"), int)
                 or isinstance(balance.get("decimals"), bool)
                 or not 0 <= balance["decimals"] <= 18
+                or balance.get("balanceScope") == "canonical_positive_lower_bound"
             ):
                 pending += 1
                 continue
             raw_balance = Decimal(str(balance.get("rawAmount")))
-            if not raw_balance.is_finite() or raw_balance < 0:
+            if not raw_balance.is_finite() or raw_balance < 0 or raw_balance != raw_balance.to_integral_value():
                 pending += 1
                 continue
             wallet_balance = raw_balance.scaleb(-balance["decimals"])
@@ -1041,6 +1050,30 @@ async def reconcile_external_partial_sell_fills(
             delta = expected - wallet_balance
             if delta <= 0:
                 continue
+
+            # A second authoritative whole-wallet read can prove an empty holding,
+            # not a realized sale. Free the trading slot via quarantine while
+            # retaining cost/quantity until confirmed transaction evidence arrives.
+            if wallet_balance == 0:
+                zero_check = await get_wallet_token_balance(public_key, mint)
+                if (
+                    not isinstance(zero_check, dict)
+                    or zero_check.get("balanceScope") == "canonical_positive_lower_bound"
+                    or str(zero_check.get("rawAmount")) != "0"
+                    or zero_check.get("decimals") != balance.get("decimals")
+                    or balance.get("balanceScope") == "canonical_positive_lower_bound"
+                ):
+                    pending += 1
+                    continue
+                try:
+                    await supabase_request(
+                        "POST", "rpc/sniper_live_position_quarantine_external_zero",
+                        payload={"p_position_id": position_id,
+                                 "p_expected_quantity": str(expected),
+                                 "p_observed_decimals": balance["decimals"]},
+                    )
+                except Exception as exc:
+                    log.info("[Sniper] External zero quarantine unavailable (%s)", type(exc).__name__)
 
             known_signatures = {
                 str(value).strip()
@@ -1192,6 +1225,7 @@ async def reconcile_external_partial_sell_fills(
             if (
                 not isinstance(confirmed_balance, dict)
                 or confirmed_balance.get("decimals") != balance.get("decimals")
+                or confirmed_balance.get("balanceScope") == "canonical_positive_lower_bound"
             ):
                 pending += 1
                 continue
@@ -1228,6 +1262,15 @@ async def reconcile_external_partial_sell_fills(
                 "[Sniper] External partial-SELL reconciliation deferred position=%s mint=%s (%s)",
                 position_id, mint, type(exc).__name__,
             )
+        finally:
+            if position_id:
+                try:
+                    await supabase_request(
+                        "POST", "rpc/sniper_live_external_balance_check_touch",
+                        payload={"p_position_id": position_id},
+                    )
+                except Exception:
+                    pass
     return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
 
 
@@ -1422,54 +1465,86 @@ async def reconcile_failed_unsigned_sell_orders(
     return {"checked": checked, "closed": closed, "pending": pending, "errors": errors}
 
 
-async def live_fill_reconciliation_worker(supabase_request, state):
-    while True:
+async def _external_wallet_reconciliation_sweep(supabase_request):
+    # Bound a slow provider/history lookup without delaying primary order settlement.
+    result = {"checked": 0, "applied": 0, "pending": 0, "errors": 0}
+    for reconcile, limit, timeout in (
+        (reconcile_external_partial_sell_fills, 4, 45),
+        (reconcile_external_failed_sell_fills, 3, 30),
+    ):
         try:
-            if not getattr(supabase_request, "db_available", lambda: True)():
-                state["liveFillReconcilerStatus"] = "paused_database_unavailable"
-                await asyncio.sleep(5)
-                continue
-            external_partial_sells = await reconcile_external_partial_sell_fills(supabase_request, limit=3)
-            external_failed_sells = await reconcile_external_failed_sell_fills(supabase_request, limit=3)
-            unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
-            failed_sells = await reconcile_failed_signed_sell_orders(supabase_request, limit=2)
-            failed_unsigned_sells = await reconcile_failed_unsigned_sell_orders(supabase_request, limit=2)
-            confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
-            result = {
-                'externalSellChecked': external_partial_sells['checked'] + external_failed_sells['checked'],
-                'externalSellApplied': external_partial_sells['applied'] + external_failed_sells['applied'],
-                'externalSellPending': external_partial_sells['pending'] + external_failed_sells['pending'],
-                'unknownChecked': unknown['checked'], 'unknownConfirmed': unknown['confirmed'],
-                'unknownFailed': unknown['failed'], 'unknownPending': unknown['pending'],
-                'errors': external_partial_sells['errors'] + external_failed_sells['errors'] + unknown['errors'] + failed_sells['errors'] + failed_unsigned_sells['errors'] + confirmed_result['errors'],
-                'failedSellChecked': failed_sells['checked'], 'failedSellConfirmed': failed_sells['confirmed'],
-                'failedSellFillsApplied': failed_sells['applied'], 'failedSellClosed': failed_sells['closed'],
-                'failedSellPending': failed_sells['pending'],
-                'failedUnsignedSellChecked': failed_unsigned_sells['checked'],
-                'failedUnsignedSellClosed': failed_unsigned_sells['closed'],
-                'failedUnsignedSellPending': failed_unsigned_sells['pending'],
-                'confirmedChecked': confirmed_result['checked'], 'fillsApplied': confirmed_result['applied'],
-                'fillPending': confirmed_result['pending'],
-            }
-            checked = (result['externalSellChecked'] + result['unknownChecked'] + result['failedSellChecked']
-                       + result['failedUnsignedSellChecked'] + result['confirmedChecked'])
-            state['liveFillReconcilerStatus'] = 'active' if checked else 'idle'
-            state['liveFillReconcilerLastAt'] = int(time.time() * 1000)
-            state['liveFillReconcilerLastSweep'] = result
-            state['liveFillReconcilerLastError'] = None
-            if checked:
-                log.info('[Sniper] Live reconciliation external_sell=%s/%s unknown=%s failed_sell=%s/%s external_zero_closed=%s unsigned_zero_closed=%s confirmed=%s fills=%s pending=%s errors=%s', result['externalSellApplied'], result['externalSellChecked'], result['unknownChecked'], result['failedSellConfirmed'], result['failedSellChecked'], result['failedSellClosed'], result['failedUnsignedSellClosed'], result['confirmedChecked'], result['fillsApplied'] + result['failedSellFillsApplied'], result['externalSellPending'] + result['unknownPending'] + result['failedSellPending'] + result['failedUnsignedSellPending'] + result['fillPending'], result['errors'])
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            state['liveFillReconcilerStatus'] = 'error'
-            state['liveFillReconcilerLastError'] = type(exc).__name__
-            paused = any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable"))
-            if paused:
-                log.debug('[Sniper] Live fill reconciliation paused by shared Supabase circuit breaker')
-            else:
-                log.warning('[Sniper] Live fill reconciler failed (%s)', type(exc).__name__)
-        await asyncio.sleep(30)
+            sweep = await asyncio.wait_for(reconcile(supabase_request, limit=limit), timeout=timeout)
+            for key in result:
+                result[key] += sweep[key]
+        except asyncio.TimeoutError:
+            result["errors"] += 1
+            log.info("[Sniper] External wallet audit timed out (%s)", reconcile.__name__)
+    return result
+
+
+async def live_fill_reconciliation_worker(supabase_request, state):
+    external_task = None
+    try:
+        while True:
+            try:
+                if not getattr(supabase_request, "db_available", lambda: True)():
+                    state["liveFillReconcilerStatus"] = "paused_database_unavailable"
+                    await asyncio.sleep(5)
+                    continue
+                external_result = {"checked": 0, "applied": 0, "pending": 0, "errors": 0}
+                if external_task is not None and external_task.done():
+                    try:
+                        external_result = external_task.result()
+                    except Exception as exc:
+                        external_result["errors"] = 1
+                        log.warning("[Sniper] External wallet audit deferred (%s)", type(exc).__name__)
+                    external_task = None
+                if external_task is None:
+                    external_task = asyncio.create_task(_external_wallet_reconciliation_sweep(supabase_request))
+                unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
+                confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
+                failed_sells = await reconcile_failed_signed_sell_orders(supabase_request, limit=2)
+                failed_unsigned_sells = await reconcile_failed_unsigned_sell_orders(supabase_request, limit=2)
+                result = {
+                    'externalSellChecked': external_result['checked'],
+                    'externalSellApplied': external_result['applied'],
+                    'externalSellPending': external_result['pending'],
+                    'unknownChecked': unknown['checked'], 'unknownConfirmed': unknown['confirmed'],
+                    'unknownFailed': unknown['failed'], 'unknownPending': unknown['pending'],
+                    'errors': external_result['errors'] + unknown['errors'] + failed_sells['errors'] + failed_unsigned_sells['errors'] + confirmed_result['errors'],
+                    'failedSellChecked': failed_sells['checked'], 'failedSellConfirmed': failed_sells['confirmed'],
+                    'failedSellFillsApplied': failed_sells['applied'], 'failedSellClosed': failed_sells['closed'],
+                    'failedSellPending': failed_sells['pending'],
+                    'failedUnsignedSellChecked': failed_unsigned_sells['checked'],
+                    'failedUnsignedSellClosed': failed_unsigned_sells['closed'],
+                    'failedUnsignedSellPending': failed_unsigned_sells['pending'],
+                    'confirmedChecked': confirmed_result['checked'], 'fillsApplied': confirmed_result['applied'],
+                    'fillPending': confirmed_result['pending'],
+                }
+                checked = (result['externalSellChecked'] + result['unknownChecked'] + result['failedSellChecked']
+                           + result['failedUnsignedSellChecked'] + result['confirmedChecked'])
+                state['liveFillReconcilerStatus'] = 'active' if checked else 'idle'
+                state['liveFillReconcilerLastAt'] = int(time.time() * 1000)
+                state['liveFillReconcilerLastSweep'] = result
+                state['liveFillReconcilerLastError'] = None
+                if checked:
+                    log.info('[Sniper] Live reconciliation external_sell=%s/%s unknown=%s failed_sell=%s/%s external_zero_closed=%s unsigned_zero_closed=%s confirmed=%s fills=%s pending=%s errors=%s', result['externalSellApplied'], result['externalSellChecked'], result['unknownChecked'], result['failedSellConfirmed'], result['failedSellChecked'], result['failedSellClosed'], result['failedUnsignedSellClosed'], result['confirmedChecked'], result['fillsApplied'] + result['failedSellFillsApplied'], result['externalSellPending'] + result['unknownPending'] + result['failedSellPending'] + result['failedUnsignedSellPending'] + result['fillPending'], result['errors'])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                state['liveFillReconcilerStatus'] = 'error'
+                state['liveFillReconcilerLastError'] = type(exc).__name__
+                paused = any(marker in str(exc).lower() for marker in ("supabase network backoff active", "supabase timeout backoff active", "supabase temporarily unavailable"))
+                if paused:
+                    log.debug('[Sniper] Live fill reconciliation paused by shared Supabase circuit breaker')
+                else:
+                    log.warning('[Sniper] Live fill reconciler failed (%s)', type(exc).__name__)
+            await asyncio.sleep(30)
+    finally:
+        if external_task is not None:
+            external_task.cancel()
+            await asyncio.gather(external_task, return_exceptions=True)
+
 
 async def _fail_prepared_order_result(supabase_request, order_id: str, error_code: str) -> dict:
     """Fail only an unclaimed prepared order; never overwrite another worker's broadcast."""
@@ -2292,4 +2367,5 @@ async def submit_live_order(
         "fillPending": final_status == "confirmed" and not fill_applied,
         "reused": False,
     }
+
 

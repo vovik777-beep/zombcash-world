@@ -2968,6 +2968,15 @@ async def _reconcile_failed_sell_external_zero_balance(
                 return False
             chain_failure_verified = True
 
+        # Re-check the full owner balance, never a missing canonical ATA alone.
+        second_balance = await get_wallet_token_balance(public_key, mint)
+        if (
+            not isinstance(second_balance, dict)
+            or str(second_balance.get("rawAmount", "")) != "0"
+            or second_balance.get("decimals") != decimals
+            or second_balance.get("balanceScope") == "canonical_positive_lower_bound"
+        ):
+            return False
         result = await supabase_request(
             "POST", "rpc/sniper_live_position_close_external_zero_balance",
             payload={
@@ -4305,6 +4314,18 @@ async def process_live_exit_positions(
                     mint, reason, result.get("status") if isinstance(result, dict) else "invalid",
                     (time.monotonic() - detected_at) * 1000,
                 )
+                # A terminal SELL failure is often returned as a result rather than raised.
+                # Run the same non-destructive Mayhem parking proof instead of endlessly
+                # retrying a dead curve. Unknown/confirmed-but-unapplied never enter it.
+                if (
+                    isinstance(result, dict) and result.get("status") == "failed"
+                    and result.get("errorCode") in {
+                        "confirmed_sell_chain_failure", "wallet_token_balance_check_failed",
+                        "shrine_sell_preflight_failed", "jupiter_order_transaction_unavailable",
+                        "invalid_preflight_route",
+                    }
+                ):
+                    raise RuntimeError("live_sell_route_check_inconclusive:terminal_sell_failure")
                 if isinstance(result, dict) and result.get("status") in {"confirmed", "partial"}:
                     try:
                         await supabase_request(
