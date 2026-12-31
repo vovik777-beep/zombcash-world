@@ -2510,7 +2510,7 @@ class LiveExitPositionRetentionTests(unittest.TestCase):
         engine = (
             Path(__file__).resolve().parents[1] / "sniper_live_engine.py"
         ).read_text(encoding="utf-8")
-        self.assertIn("rpc/sniper_live_position_park_after_exit_failure", engine)
+        self.assertIn("rpc/sniper_live_position_park_after_verified_exit_failure", engine)
         self.assertIn('if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:', engine)
         self.assertIn("Provider/RPC/network failures do not start the timer and never", engine)
 
