@@ -75,6 +75,8 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         source = (ROOT / "sniper_execution.py").read_text()
         execution_read = source.split("execution_read = method in ", 1)[1].split("\n", 1)[0]
         self.assertIn('"getMultipleAccounts"', execution_read)
+        self.assertIn('"getAccountInfo"', execution_read)
+        self.assertIn('"getTokenAccountsByOwner"', execution_read)
         self.assertIn('"getTokenSupply"', execution_read)
         self.assertIn('_cooldown_provider(provider_name, scope="method:" + method)', source)
 
