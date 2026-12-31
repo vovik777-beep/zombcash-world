@@ -805,7 +805,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "raydium")
-        self.assertEqual(simulated, ["auto"] * 8 + ["pump", "pump-amm", "raydium"])
+        self.assertEqual(simulated, ["auto"] * 8 + ["pump"] + ["pump-amm"] * 4 + ["raydium"])
 
     async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
         requests = []
