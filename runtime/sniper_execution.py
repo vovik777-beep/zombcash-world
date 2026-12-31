@@ -23,7 +23,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
-from solders.message import MessageV0, MessageHeader, to_bytes_versioned
+from solders.message import Message, MessageV0, MessageHeader, to_bytes_versioned
+from solders.hash import Hash
 from solders.instruction import CompiledInstruction
 from solders.transaction import VersionedTransaction
 from solders.signature import Signature
@@ -1881,6 +1882,58 @@ def _sign_versioned_transaction(encoded_transaction: str, keypair: Keypair, prov
         raise LiveExecutionError(prefix + "_transaction_signing_failed") from exc
 
 
+def _replace_unsigned_transaction_blockhash(raw: bytes, blockhash: str, keypair: Keypair) -> bytes:
+    """Replace a recent blockhash only when no other signer has signed the message."""
+    try:
+        transaction = VersionedTransaction.from_bytes(raw)
+        message = transaction.message
+        required = int(message.header.num_required_signatures)
+        signer_keys = list(message.account_keys[:required])
+        if keypair.pubkey() not in signer_keys:
+            raise LiveExecutionError("pump_blockhash_wallet_not_required_signer")
+        wallet_index = signer_keys.index(keypair.pubkey())
+        signatures = list(transaction.signatures)
+        if len(signatures) != required:
+            raise LiveExecutionError("pump_blockhash_signature_slots_invalid")
+        if any(sig != Signature.default() for index, sig in enumerate(signatures) if index != wallet_index):
+            raise LiveExecutionError("pump_blockhash_external_signature_present")
+        recent_blockhash = Hash.from_string(blockhash)
+        if isinstance(message, MessageV0):
+            refreshed_message = MessageV0(
+                message.header, message.account_keys, recent_blockhash,
+                message.instructions, message.address_table_lookups,
+            )
+        else:
+            refreshed_message = Message(
+                message.header, message.account_keys, recent_blockhash, message.instructions,
+            )
+        unsigned = VersionedTransaction.populate(
+            refreshed_message, [Signature.default()] * required,
+        )
+        encoded = base64.b64encode(bytes(unsigned)).decode("ascii")
+        return _sign_versioned_transaction(encoded, keypair, "pumpportal")
+    except LiveExecutionError:
+        raise
+    except Exception as exc:
+        raise LiveExecutionError("pump_blockhash_refresh_failed") from exc
+
+
+async def _refresh_pump_buy_blockhash(signed_bytes: bytes, keypair: Keypair) -> bytes:
+    """Get one fresh confirmed blockhash and re-sign the still-unbroadcast BUY."""
+    result = await _solana_rpc_call("getLatestBlockhash", [{"commitment": "confirmed"}])
+    value = result.get("value") if isinstance(result, dict) else None
+    blockhash = value.get("blockhash") if isinstance(value, dict) else None
+    last_valid_height = value.get("lastValidBlockHeight") if isinstance(value, dict) else None
+    if not isinstance(blockhash, str) or not blockhash or not isinstance(last_valid_height, int):
+        raise LiveExecutionError("pump_blockhash_refresh_unavailable")
+    refreshed = _replace_unsigned_transaction_blockhash(signed_bytes, blockhash, keypair)
+    log.info(
+        "Pump BUY recent blockhash refreshed before broadcast last_valid_block_height=%s",
+        last_valid_height,
+    )
+    return refreshed
+
+
 def _sign_jupiter_transaction(encoded_transaction: str, keypair: Keypair) -> bytes:
     """Partially sign a Jupiter v2 transaction while preserving other signers."""
     return _sign_versioned_transaction(encoded_transaction, keypair, "jupiter")
@@ -3106,7 +3159,27 @@ async def execute_shrine_local_trade(
             simulation, order, public_key=public_key, mint=mint,
             amount=amount, priority_fee_sol=priority_fee_sol,
         ):
-            log.warning("Shrine BUY unsigned simulation rejected mint=%s", mint)
+            # Keep actionable simulation diagnostics while excluding transaction
+            # bytes, API credentials, wallet secrets and provider URLs.
+            safe_error = simulation.get("error") if isinstance(simulation, dict) else None
+            try:
+                safe_error = json.dumps(safe_error, sort_keys=True, separators=(",", ":"))[:400]
+            except Exception:
+                safe_error = type(safe_error).__name__
+            raw_logs = simulation.get("logs") if isinstance(simulation, dict) else []
+            safe_logs = [
+                re.sub(r"https?://\\S+", "[url]", re.sub(r"\\s+", " ", str(line)))[:280]
+                for line in (raw_logs[:12] if isinstance(raw_logs, list) else [])
+                if line is not None
+            ]
+            log.warning(
+                "Shrine BUY unsigned simulation rejected mint=%s error=%s logs=%s units_consumed=%s "
+                "expected_out=%s min_out=%s",
+                mint, safe_error, safe_logs,
+                simulation.get("unitsConsumed") if isinstance(simulation, dict) else None,
+                str(order.get("expectedOut") or order.get("amountOut") or "")[:40],
+                str(order.get("minAmountOut") or "")[:40],
+            )
             raise LiveExecutionError("shrine_buy_preflight_failed")
     else:
         pool_address = pool.split(":", 1)[1] if pool.startswith("shrine:") else None
@@ -3396,6 +3469,16 @@ async def _guard_pump_buy_cost(session, rpc_url: str, signed_bytes: bytes, *,
                 mint, sim_error, safe_logs,
                 value.get("unitsConsumed") if isinstance(value.get("unitsConsumed"), int) else None,
             )
+            try:
+                sim_error_text = json.dumps(value["err"], sort_keys=True, separators=(",", ":"))
+            except Exception:
+                sim_error_text = str(value["err"])
+            blockhash_not_found = (
+                "BlockhashNotFound" in sim_error_text
+                or any(isinstance(line, str) and "BlockhashNotFound" in line for line in sim_logs)
+            )
+            if blockhash_not_found:
+                raise LiveExecutionError("pump_buy_blockhash_not_found")
             too_much_sol_required = any(
                 isinstance(line, str) and (
                     "Error Number: 6002" in line
@@ -3750,21 +3833,31 @@ async def execute_pumpportal_local_trade(
                 await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
                                            mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
             except LiveExecutionError as exc:
-                if str(exc) != "pump_buy_cost_simulation_rejected_6002":
+                if str(exc) == "pump_buy_blockhash_not_found":
+                    # Still before before_broadcast/signature reservation and sendTransaction:
+                    # refresh exactly once, re-sign, then rerun the full cost simulation.
+                    log.warning("Pump BUY simulation found BlockhashNotFound; refreshing once before signature reservation mint=%s", mint)
+                    signed_bytes = await _refresh_pump_buy_blockhash(signed_bytes, keypair)
+                    await _guard_pump_buy_cost(
+                        session, rpc_url, signed_bytes, public_key=public_key,
+                        mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                    )
+                elif str(exc) == "pump_buy_cost_simulation_rejected_6002":
+                    # A definitive Pump TooMuchSolRequired result from the local
+                    # simulation means the unsigned quote is stale. Rebuild once
+                    # from PumpPortal at the same configured slippage, then run the
+                    # mandatory cost simulation again before any broadcast.
+                    log.warning(
+                        "Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage mint=%s",
+                        mint,
+                    )
+                    signed_bytes = await build_transaction(trade_request)
+                    await _guard_pump_buy_cost(
+                        session, rpc_url, signed_bytes, public_key=public_key,
+                        mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                    )
+                else:
                     raise
-                # A definitive Pump TooMuchSolRequired result from the local
-                # simulation means the unsigned quote is stale. Rebuild once
-                # from PumpPortal at the same configured slippage, then run the
-                # mandatory cost simulation again before any broadcast.
-                log.warning(
-                    "Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage mint=%s",
-                    mint,
-                )
-                signed_bytes = await build_transaction(trade_request)
-                await _guard_pump_buy_cost(
-                    session, rpc_url, signed_bytes, public_key=public_key,
-                    mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
-                )
         prepare_signed_ms = (time.perf_counter() - execution_started) * 1000
         log.info(
             "Live execution phase=prepare_signed side=%s mint=%s elapsed_ms=%.1f",

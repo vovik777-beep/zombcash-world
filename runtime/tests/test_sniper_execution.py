@@ -38,6 +38,8 @@ from sniper_execution import (
     _guard_jupiter_buy_cost,
     diagnose_jupiter_buy_cost,
     _guard_pump_buy_cost,
+    _replace_unsigned_transaction_blockhash,
+    _refresh_pump_buy_blockhash,
     _validate_dex_buy_economics,
     _validate_jupiter_pump_v3_quote_simulation,
     USDC_MINT,
@@ -128,6 +130,56 @@ class DexBuyEconomicsTests(unittest.TestCase):
                 max_slippage_bps=300, entry_reference_price_sol=None,
                 public_key=WALLET, require_reference_price=False,
             )
+
+
+class PumpBlockhashRefreshTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.wallet = Keypair()
+        self.old_hash = Hash.default()
+        self.new_hash = Hash.from_string("11111111111111111111111111111111")
+        self.message = MessageV0.try_compile(self.wallet.pubkey(), [], [], self.old_hash)
+        self.tx = VersionedTransaction(self.message, [self.wallet])
+
+    def test_refresh_replaces_blockhash_and_resigns_wallet_slot(self):
+        refreshed = _replace_unsigned_transaction_blockhash(
+            bytes(self.tx), str(self.new_hash), self.wallet,
+        )
+        parsed = VersionedTransaction.from_bytes(refreshed)
+        self.assertEqual(parsed.message.recent_blockhash, self.new_hash)
+        self.assertNotEqual(parsed.signatures[0], Signature.default())
+        self.assertEqual(parsed.signatures[0], self.wallet.sign_message(
+            __import__("solders.message", fromlist=["to_bytes_versioned"]).to_bytes_versioned(parsed.message)
+        ))
+
+    def test_refresh_refuses_other_existing_signatures(self):
+        other = Keypair()
+        message = MessageV0.try_compile(
+            self.wallet.pubkey(), [], [], self.old_hash,
+        )
+        # Construct a two-signer message to ensure a non-wallet signature is never reused.
+        from solders.instruction import Instruction, AccountMeta
+        program = Pubkey.new_unique()
+        ix = Instruction(program, b"", [
+            AccountMeta(self.wallet.pubkey(), True, True),
+            AccountMeta(other.pubkey(), True, False),
+        ])
+        message = MessageV0.try_compile(self.wallet.pubkey(), [ix], [], self.old_hash)
+        signed = VersionedTransaction(message, [self.wallet, other])
+        with self.assertRaisesRegex(LiveExecutionError, "pump_blockhash_external_signature_present"):
+            _replace_unsigned_transaction_blockhash(bytes(signed), str(self.new_hash), self.wallet)
+
+    async def test_latest_blockhash_rpc_is_used_and_validated(self):
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={
+            "value": {"blockhash": str(self.new_hash), "lastValidBlockHeight": 12345}
+        })) as rpc:
+            refreshed = await _refresh_pump_buy_blockhash(bytes(self.tx), self.wallet)
+        rpc.assert_awaited_once_with("getLatestBlockhash", [{"commitment": "confirmed"}])
+        self.assertEqual(VersionedTransaction.from_bytes(refreshed).message.recent_blockhash, self.new_hash)
+
+    async def test_missing_latest_blockhash_fails_closed(self):
+        with patch("sniper_execution._solana_rpc_call", new=AsyncMock(return_value={"value": {}})):
+            with self.assertRaisesRegex(LiveExecutionError, "pump_blockhash_refresh_unavailable"):
+                await _refresh_pump_buy_blockhash(bytes(self.tx), self.wallet)
 
 
 class IdenticalRelayTests(unittest.IsolatedAsyncioTestCase):
