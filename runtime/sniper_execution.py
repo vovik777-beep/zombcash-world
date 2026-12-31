@@ -99,9 +99,12 @@ _QUICKNODE_COOLDOWN_SECONDS = 60.0
 # transaction relay. Foundation public RPC remains read-only.
 _PUBLICNODE_RPC = "https://solana-rpc.publicnode.com"
 _PROVIDER_COOLDOWN_UNTIL = {}
+# Transport timeouts on one RPC capability must not suppress the other.
+# Authentication/quota/HTTP rate limits still apply to the entire provider.
+_PROVIDER_TRANSPORT_COOLDOWN_UNTIL = {}
 
 
-def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None):
+def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None, execution_read=False, transport_scope=None):
     helius = explicit_primary or os.getenv("HELIUS_RPC_URL", "").strip()
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
@@ -136,6 +139,10 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
             candidates = [candidates[5], candidates[4], candidates[0],
                           candidates[1], candidates[2], candidates[3]]
     if not broadcast:
+        # Helius is reserved for wallet/order resolution, never market discovery.
+        # A real pending signature must have access to the configured execution RPC.
+        if execution_read:
+            candidates.append((helius, {}, "helius"))
         candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
     result = []
     seen = set()
@@ -144,6 +151,8 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
         if not url.startswith("https://") or url in seen:
             continue
         if now < _PROVIDER_COOLDOWN_UNTIL.get(name, 0):
+            continue
+        if now < _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((name, transport_scope or ("broadcast" if broadcast else "read")), 0):
             continue
         if name == "quicknode" and now < _QUICKNODE_COOLDOWN_UNTIL:
             continue
@@ -165,8 +174,16 @@ def _rpc_outage(status, body):
     ))
 
 
-def _cooldown_provider(name, status=None, body=None, retry_after=None):
+def _cooldown_provider(name, status=None, body=None, retry_after=None, *, scope=None):
     global _QUICKNODE_COOLDOWN_UNTIL
+    if status is None and scope in {"read", "broadcast", "simulation"}:
+        now = time.monotonic()
+        key = (name, scope)
+        previous = _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get(key, 0)
+        _PROVIDER_TRANSPORT_COOLDOWN_UNTIL[key] = max(previous, now + 60.0)
+        if previous <= now:
+            log.warning("Solana RPC transport cooling down provider=%s scope=%s seconds=60", name, scope)
+        return
     err = body.get("error") if isinstance(body, dict) else None
     message = str(err.get("message", "")) if isinstance(err, dict) else ""
     lower = message.lower()
@@ -279,7 +296,7 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
                 "Solana broadcast attempt provider=%s attempt=%d outcome=ambiguous reason=%s error_type=%s elapsed_ms=%d",
                 name, attempted, reason, type(exc).__name__, elapsed_ms,
             )
-            _cooldown_provider(name)
+            _cooldown_provider(name, scope="broadcast")
             ambiguous = True
             continue
 
@@ -346,12 +363,12 @@ def _simulation_only_bytes(raw: bytes) -> bytes:
 
 async def _simulate_signed_rpc(session, payload, rpc_url):
     """Maintain the mandatory BUY cost check on the best available execution RPC."""
-    for url, headers, name in _rpc_providers(broadcast=True, explicit_primary=rpc_url):
+    for url, headers, name in _rpc_providers(broadcast=True, explicit_primary=rpc_url, transport_scope="simulation"):
         try:
             status, body, retry_after = await _rpc_response_once(
                 session, url, headers, payload, deadline=1.7)
         except Exception:
-            _cooldown_provider(name)
+            _cooldown_provider(name, scope="simulation")
             continue
         if _rpc_outage(status, body):
             _cooldown_provider(name, status, body, retry_after)
@@ -426,7 +443,8 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
             base64.b64encode(_simulation_only_bytes(base64.b64decode(params[0], validate=True))).decode("ascii"),
             {**params[1], "sigVerify": False},
         ]
-    providers = _rpc_providers(reserve_first=True)
+    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getBalance"}
+    providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
@@ -459,8 +477,23 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                         provider_name, method, reason, http_status, rpc_code, elapsed_ms,
                     )
                     continue
+                result = data.get("result")
+                if method == "getSignatureStatuses" and (
+                    not isinstance(result, dict)
+                    or not isinstance(result.get("value"), list)
+                    or len(result["value"]) != len(params[0])
+                    or any(item is not None and not isinstance(item, dict) for item in result["value"])
+                ):
+                    log.warning("Solana RPC malformed signature status provider=%s", provider_name)
+                    continue
+                if method == "getTransaction" and result is not None and (
+                    not isinstance(result, dict) or not isinstance(result.get("meta"), dict)
+                    or "err" not in result["meta"]
+                ):
+                    log.warning("Solana RPC malformed transaction response provider=%s", provider_name)
+                    continue
                 successful_response = True
-                last_result = data.get("result")
+                last_result = result
                 empty_history = (
                     method == "getSignatureStatuses"
                     and isinstance(last_result, dict)
@@ -488,7 +521,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     "Solana RPC attempt provider=%s method=%s outcome=exception reason=%s error_type=%s elapsed_ms=%d",
                     provider_name, method, reason, error_type, elapsed_ms,
                 )
-                _cooldown_provider(provider_name)
+                _cooldown_provider(provider_name, scope="read")
     log.warning(
         "Solana RPC failover exhausted method=%s attempted=%d successful_response=%s",
         method, attempted, successful_response,
@@ -640,10 +673,11 @@ async def fetch_wallet_signatures_since(public_key: str, since_timestamp: int, *
     )
     return result["signatures"]
 
-async def fetch_confirmed_transaction(signature: str, attempts: int = 3) -> dict | None:
+async def fetch_confirmed_transaction(signature: str, attempts: int = 3, *, require_definitive_absence: bool = False) -> dict | None:
     if not isinstance(signature, str) or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{80,100}", signature):
         return None
     attempts = max(1, min(int(attempts), 6))
+    absence_verified = False
     for attempt in range(attempts):
         try:
             result = await _solana_rpc_call(
@@ -656,10 +690,14 @@ async def fetch_confirmed_transaction(signature: str, attempts: int = 3) -> dict
             )
             if isinstance(result, dict) and isinstance(result.get("meta"), dict):
                 return result
+            if result is None:
+                absence_verified = True
         except Exception as exc:
             log.warning("Confirmed transaction lookup inconclusive (%s)", type(exc).__name__)
         if attempt < attempts - 1:
             await asyncio.sleep(0.5)
+    if require_definitive_absence and not absence_verified:
+        raise LiveExecutionError("transaction_absence_unverified")
     return None
 
 
