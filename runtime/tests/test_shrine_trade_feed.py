@@ -32,6 +32,8 @@ from shrine_trade_feed import (
     trusted_shrine_event_quote,
     normalize_shrine_new_token,
     SHRINE_NEW_TOKEN_PROTOCOLS,
+    SHRINE_LAUNCHPAD_CREATE_PROTOCOLS,
+    SHRINE_POOL_CREATE_PROTOCOLS,
     parse_shrine_subscription_ack,
     select_shrine_quiet_preemption,
     remember_shrine_value,
