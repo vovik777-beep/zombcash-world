@@ -154,7 +154,25 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
         # Helius is reserved for wallet/order resolution, never market discovery.
         # A real pending signature must have access to the configured execution RPC.
         if execution_read:
+            # Wallet, mint-decimal and account-state reads are execution-critical.
+            # Keep Helius eligible for these methods even when discovery RPCs
+            # are rate-limited; method-specific restrictions remain isolated.
             candidates.append((helius, {}, "helius"))
+        # Allow all configured dedicated read endpoints to participate without
+        # requiring a code change for each provider. URLs are never logged.
+        configured_read_urls = []
+        for env_name in ("SNIPER_SOLANA_READ_RPC_URLS", "SOLANA_READ_RPC_URLS", "SOLANA_RPC_URLS"):
+            raw_urls = os.getenv(env_name, "")
+            configured_read_urls.extend(
+                item.strip() for item in raw_urls.replace("\\n", ";").replace(",", ";").split(";")
+                if item.strip()
+            )
+        for index in range(1, 11):
+            value = os.getenv(f"SNIPER_SOLANA_RPC_URL_{index}", "").strip()
+            if value:
+                configured_read_urls.append(value)
+        for index, url in enumerate(configured_read_urls, start=1):
+            candidates.append((url, {}, f"extra_read_{index}"))
         candidates.append(("https://api.mainnet-beta.solana.com", {}, "solana_public"))
     result = []
     seen = set()

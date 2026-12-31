@@ -140,6 +140,28 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("solanatracker", [x[2] for x in send])
         self.assertNotIn("onfinality", [x[2] for x in send])
 
+    def test_execution_reads_include_helius_for_multiple_accounts_and_token_supply(self):
+        providers = self.ns["_rpc_providers"](reserve_first=True, execution_read=True)
+        names = [item[2] for item in providers]
+        self.assertIn("helius", names)
+        self.assertLess(names.index("helius"), names.index("solana_public"))
+
+    def test_all_configured_extra_read_rpc_urls_are_included_and_deduplicated(self):
+        with patch.dict(os.environ, {
+            "SNIPER_SOLANA_READ_RPC_URLS": "https://rpc-a.invalid;https://rpc-b.invalid",
+            "SOLANA_READ_RPC_URLS": "https://rpc-c.invalid,https://rpc-a.invalid",
+            "SNIPER_SOLANA_RPC_URL_1": "https://rpc-d.invalid",
+            "SNIPER_SOLANA_RPC_URL_2": "https://rpc-e.invalid",
+        }):
+            providers = self.ns["_rpc_providers"](execution_read=True)
+        urls = [item[0] for item in providers]
+        names = [item[2] for item in providers]
+        self.assertEqual(urls.count("https://rpc-a.invalid"), 1)
+        for url in ("https://rpc-a.invalid", "https://rpc-b.invalid",
+                    "https://rpc-c.invalid", "https://rpc-d.invalid", "https://rpc-e.invalid"):
+            self.assertIn(url, urls)
+        self.assertTrue(any(name.startswith("extra_read_") for name in names))
+
     def test_paid_read_providers_are_never_broadcast(self):
         send = self.ns["_rpc_providers"](broadcast=True)
         read = self.ns["_rpc_providers"]()
