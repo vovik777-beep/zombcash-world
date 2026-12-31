@@ -460,31 +460,27 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
             {**params[1], "sigVerify": False},
         ]
     execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getAccountInfo", "getProgramAccounts", "getMultipleAccounts", "getTokenSupply", "getBalance"}
-    providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
+    provider_candidates = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
     # Some gateways reject specific indexed read methods (e.g. token account
     # enumeration) while their other methods and sendTransaction remain healthy.
     providers = [
-        item for item in providers
+        item for item in provider_candidates
         if time.monotonic() >= _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((item[2], "method:" + method), 0)
     ]
-    if not providers and execution_read:
-        # A previous timeout/rate-limit can temporarily cool every endpoint.
-        # Do not let that bookkeeping turn wallet/exit reads into a permanent
-        # outage: make one throttled, read-only recovery probe through the
-        # configured read providers. Broadcast paths never use this fallback.
+    if not providers and execution_read and provider_candidates:
+        # Bypass only this method-specific transport cooldown, and only for
+        # providers that passed the normal provider-wide/read cooldown filters.
+        # Never probe providers cooling down for auth, quota, HTTP 429 or credits.
         now_mono = time.monotonic()
         with _EXECUTION_READ_EMERGENCY_LOCK:
             last_attempt = _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT.get(method, 0.0)
             if now_mono - last_attempt >= 2.0:
                 _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT[method] = now_mono
-                providers = _rpc_providers(
-                    reserve_first=True, execution_read=True, bypass_cooldown=True,
+                providers = provider_candidates
+                log.warning(
+                    "Solana RPC execution-read method-cooldown fallback method=%s providers=%s",
+                    method, ",".join(item[2] for item in providers),
                 )
-                if providers:
-                    log.warning(
-                        "Solana RPC execution-read emergency cooldown bypass method=%s providers=%s",
-                        method, ",".join(item[2] for item in providers),
-                    )
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
