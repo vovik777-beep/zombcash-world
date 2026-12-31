@@ -1,5 +1,6 @@
 """Positive canonical ATA fallback does not establish total wallet balance."""
 import unittest
+import base64
 from unittest.mock import AsyncMock, patch
 from decimal import Decimal
 from solders.pubkey import Pubkey
@@ -48,6 +49,88 @@ class PositiveCanonicalSellBalanceTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(execution, "_solana_rpc_call", new=AsyncMock(return_value=response)):
                 with self.assertRaisesRegex(execution.LiveExecutionError, "canonical_sell_balance_unverified"):
                     await execution.get_positive_canonical_sell_balance(self.owner, self.mint)
+
+    async def test_exact_program_accounts_fallback_sums_all_owner_mint_accounts(self):
+        for program in (execution.SPL_TOKEN_PROGRAM_ID, execution.TOKEN_2022_PROGRAM_ID):
+            mint_account = {"owner": program, "executable": False, "data": {"parsed": {
+                "type": "mint", "info": {"decimals": 6}}}}
+            def account(raw_amount):
+                data = bytearray(109)
+                data[0:32] = bytes(Pubkey.from_string(self.mint))
+                data[32:64] = bytes(Pubkey.from_string(self.owner))
+                data[64:72] = int(raw_amount).to_bytes(8, "little")
+                data[108] = 1
+                return {"account": {"owner": program, "data": [
+                    base64.b64encode(data).decode("ascii"), "base64"]}}
+            async def rpc(method, params):
+                if method == "getTokenAccountsByOwner":
+                    raise execution.LiveExecutionError("solana_rpc_request_inconclusive")
+                if method == "getMultipleAccounts":
+                    return {"value": [mint_account]}
+                if method == "getProgramAccounts":
+                    self.assertEqual(params[0], program)
+                    self.assertEqual(params[1]["filters"], [
+                        {"memcmp": {"offset": 0, "bytes": self.mint}},
+                        {"memcmp": {"offset": 32, "bytes": self.owner}},
+                    ])
+                    self.assertEqual(params[1]["dataSlice"], {"offset": 0, "length": 109})
+                    return [account(1_234_567), account(765_433)]
+                raise AssertionError(method)
+            with patch.object(execution, "_solana_rpc_call", side_effect=rpc):
+                result = await execution.get_wallet_token_balance(self.owner, self.mint)
+            self.assertEqual(result["rawAmount"], "2000000")
+            self.assertEqual(Decimal(result["amount"]), Decimal("2"))
+            self.assertEqual(result["decimals"], 6)
+            self.assertEqual(result["balanceScope"], "program_accounts_exact")
+
+    async def test_exact_program_accounts_fallback_can_prove_zero_only_after_successful_query(self):
+        program = execution.SPL_TOKEN_PROGRAM_ID
+        mint_account = {"owner": program, "executable": False, "data": {"parsed": {
+            "type": "mint", "info": {"decimals": 9}}}}
+        async def rpc(method, params):
+            if method == "getTokenAccountsByOwner":
+                raise execution.LiveExecutionError("solana_rpc_request_inconclusive")
+            if method == "getMultipleAccounts":
+                return {"value": [mint_account]}
+            if method == "getProgramAccounts":
+                return []
+            raise AssertionError(method)
+        with patch.object(execution, "_solana_rpc_call", side_effect=rpc):
+            result = await execution.get_wallet_token_balance(self.owner, self.mint)
+        self.assertEqual(result["rawAmount"], "0")
+        self.assertEqual(result["amount"], "0E-9")
+        self.assertEqual(result["balanceScope"], "program_accounts_exact")
+
+    async def test_exact_program_accounts_fallback_rejects_mismatched_account_identity(self):
+        program = execution.SPL_TOKEN_PROGRAM_ID
+        mint_account = {"owner": program, "executable": False, "data": {"parsed": {
+            "type": "mint", "info": {"decimals": 6}}}}
+        data = bytearray(109)
+        data[0:32] = bytes(Pubkey.new_unique())
+        data[32:64] = bytes(Pubkey.from_string(self.owner))
+        data[64:72] = (100).to_bytes(8, "little")
+        data[108] = 1
+        async def rpc(method, params):
+            if method == "getTokenAccountsByOwner":
+                raise execution.LiveExecutionError("solana_rpc_request_inconclusive")
+            if method == "getMultipleAccounts":
+                return {"value": [mint_account]}
+            if method == "getProgramAccounts":
+                return [{"account": {"owner": program, "data": [
+                    base64.b64encode(data).decode("ascii"), "base64"]}}]
+            raise AssertionError(method)
+        with patch.object(execution, "_solana_rpc_call", side_effect=rpc):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "identity_mismatch"):
+                await execution.get_wallet_token_balance(self.owner, self.mint)
+
+    async def test_exact_program_accounts_fallback_does_not_mask_non_inconclusive_errors(self):
+        for code in ("solana_token_balance_parse_failed", "solana_token_balance_response_invalid"):
+            fallback = AsyncMock()
+            with patch.object(execution, "_solana_rpc_call", new=AsyncMock(
+                    side_effect=execution.LiveExecutionError(code))):
+                with self.assertRaisesRegex(execution.LiveExecutionError, code):
+                    await execution.get_wallet_token_balance(self.owner, self.mint)
+            fallback.assert_not_awaited()
 
     async def test_frozen_and_wrong_owner_mint_program_rejected(self):
         program = execution.SPL_TOKEN_PROGRAM_ID

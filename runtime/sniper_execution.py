@@ -455,7 +455,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
             base64.b64encode(_simulation_only_bytes(base64.b64decode(params[0], validate=True))).decode("ascii"),
             {**params[1], "sigVerify": False},
         ]
-    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getBalance"}
+    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getProgramAccounts", "getBalance"}
     providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
     # Some gateways reject specific indexed read methods (e.g. token account
     # enumeration) while their other methods and sendTransaction remain healthy.
@@ -635,14 +635,96 @@ async def get_wallet_sol_balance_lamports(public_key: str) -> int:
     return value
 
 
+async def _get_wallet_token_balance_via_program_accounts(public_key: str, mint: str) -> dict:
+    """Exact owner+mint balance fallback when RPC providers restrict getTokenAccountsByOwner.
+
+    This queries only the selected mint and wallet-owner memcmp filters on the
+    mint's token program. It is not a wallet-wide scan and returns a total only
+    after every returned account has passed binary owner/mint/program checks.
+    """
+    # Fetch the mint first to select exactly one token program.
+    mint_result = await _solana_rpc_call(
+        "getMultipleAccounts",
+        [[mint], {"encoding": "jsonParsed", "commitment": "confirmed"}],
+    )
+    mint_values = mint_result.get("value") if isinstance(mint_result, dict) else None
+    mint_account = mint_values[0] if isinstance(mint_values, list) and len(mint_values) == 1 else None
+    programs = (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID)
+    if not isinstance(mint_account, dict) or mint_account.get("owner") not in programs:
+        raise LiveExecutionError("solana_token_mint_program_unverified")
+    parsed_mint = mint_account.get("data", {}).get("parsed", {}) if isinstance(mint_account.get("data"), dict) else {}
+    mint_info = parsed_mint.get("info", {}) if isinstance(parsed_mint, dict) else {}
+    decimals = mint_info.get("decimals") if isinstance(mint_info, dict) else None
+    if (not isinstance(parsed_mint, dict) or parsed_mint.get("type") != "mint"
+            or not isinstance(decimals, int) or isinstance(decimals, bool)
+            or not 0 <= decimals <= 18):
+        raise LiveExecutionError("solana_token_mint_decimals_unverified")
+    program = mint_account["owner"]
+    accounts_result = await _solana_rpc_call(
+        "getProgramAccounts",
+        [
+            program,
+            {
+                "encoding": "base64",
+                "commitment": "confirmed",
+                "filters": [
+                    {"memcmp": {"offset": 0, "bytes": mint}},
+                    {"memcmp": {"offset": 32, "bytes": public_key}},
+                ],
+                "dataSlice": {"offset": 0, "length": 109},
+            },
+        ],
+    )
+    if not isinstance(accounts_result, list):
+        raise LiveExecutionError("solana_token_program_accounts_response_invalid")
+    owner_bytes = bytes(Pubkey.from_string(public_key))
+    mint_bytes = bytes(Pubkey.from_string(mint))
+    total_raw = 0
+    for item in accounts_result:
+        account = item.get("account") if isinstance(item, dict) else None
+        data = account.get("data") if isinstance(account, dict) else None
+        if (not isinstance(account, dict) or account.get("owner") != program
+                or not isinstance(data, list) or len(data) < 2
+                or data[1] != "base64" or not isinstance(data[0], str)):
+            raise LiveExecutionError("solana_token_program_account_invalid")
+        try:
+            raw = base64.b64decode(data[0], validate=True)
+        except Exception as exc:
+            raise LiveExecutionError("solana_token_program_account_data_invalid") from exc
+        if len(raw) < 109 or raw[:32] != mint_bytes or raw[32:64] != owner_bytes:
+            raise LiveExecutionError("solana_token_program_account_identity_mismatch")
+        if raw[108] not in {1, 2}:
+            raise LiveExecutionError("solana_token_program_account_state_invalid")
+        total_raw += int.from_bytes(raw[64:72], "little", signed=False)
+    log.warning(
+        "Solana token balance used exact filtered getProgramAccounts fallback mint=%s accounts=%s",
+        mint, len(accounts_result),
+    )
+    return {
+        "amount": str(Decimal(total_raw).scaleb(-decimals)),
+        "rawAmount": str(total_raw),
+        "decimals": decimals,
+        "balanceScope": "program_accounts_exact",
+    }
+
+
 async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
     """Return parsed wallet token balance for SPL Token and Token-2022 mints."""
     if not MINT_RE.fullmatch(str(public_key or "")) or not MINT_RE.fullmatch(str(mint or "")):
         raise ValueError("invalid_wallet_or_mint")
-    result = await _solana_rpc_call(
-        "getTokenAccountsByOwner",
-        [public_key, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
-    )
+    try:
+        result = await _solana_rpc_call(
+            "getTokenAccountsByOwner",
+            [public_key, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
+        )
+    except LiveExecutionError as exc:
+        if str(exc) != "solana_rpc_request_inconclusive":
+            raise
+        log.warning(
+            "Solana getTokenAccountsByOwner unavailable; using exact mint+owner program-account fallback mint=%s",
+            mint,
+        )
+        return await _get_wallet_token_balance_via_program_accounts(public_key, mint)
     values = result.get("value") if isinstance(result, dict) else None
     if not isinstance(values, list):
         raise LiveExecutionError("solana_token_balance_response_invalid")
