@@ -4304,8 +4304,8 @@ async def process_live_exit_positions(
                     # The second verification can itself take longer than the
                     # original cooldown. Refresh it after the entire probe.
                     _record_live_sell_preflight_failure(telegram_id, mint)
-            # Provider/RPC/network failures alone do not start the timer or
-            # release a slot. Unresolved SELL outcomes remain locked by SQL.
+            # Provider/RPC/network failures do not start the timer and never
+            # release an active slot on their own. Unresolved SELLs remain locked by SQL.
             errors += 1
             safe_code = detail[:120] if detail and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", detail) else "unclassified"
             log.warning(
