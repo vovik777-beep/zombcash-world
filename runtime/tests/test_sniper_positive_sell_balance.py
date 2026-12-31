@@ -113,8 +113,8 @@ class PositiveCanonicalSellBalanceTests(unittest.IsolatedAsyncioTestCase):
         async def rpc(method, params):
             if method == "getTokenAccountsByOwner":
                 raise execution.LiveExecutionError("solana_rpc_request_inconclusive")
-            if method == "getMultipleAccounts":
-                return {"value": [mint_account]}
+            if method == "getAccountInfo":
+                return {"value": mint_account}
             if method == "getProgramAccounts":
                 return [{"account": {"owner": program, "data": [
                     base64.b64encode(data).decode("ascii"), "base64"]}}]
