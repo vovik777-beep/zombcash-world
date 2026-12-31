@@ -73,17 +73,17 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
             cooldowns.clear()
             cooldowns.update(previous)
 
-    def test_emergency_read_fallback_can_bypass_expired_provider_cooldowns(self):
+    def test_emergency_read_fallback_respects_provider_wide_cooldowns(self):
         ns = self.ns
         now = time.monotonic()
         for name in ("publicnode", "quicknode", "chainstack", "alchemy", "solanatracker", "onfinality", "helius", "solana_public"):
             ns["_PROVIDER_COOLDOWN_UNTIL"][name] = now + 300
+        # Provider-wide cooldowns (auth, quota, HTTP 429, exhausted credits)
+        # must remain authoritative; emergency reads may bypass only a
+        # method-specific transport cooldown on otherwise eligible providers.
         normal = ns["_rpc_providers"](reserve_first=True, execution_read=True)
         self.assertEqual(normal, [])
-        emergency = ns["_rpc_providers"](reserve_first=True, execution_read=True, bypass_cooldown=True)
-        self.assertTrue(emergency)
-        self.assertIn("publicnode", [item[2] for item in emergency])
-        self.assertIn("helius", [item[2] for item in emergency])
+        self.assertNotIn("bypass_cooldown", ns["_rpc_providers"].__code__.co_varnames)
         self.assertNotIn("solana_public", [item[2] for item in ns["_rpc_providers"](broadcast=True)])
 
     def test_execution_read_provider_group_includes_token_supply_and_multi_account_reads(self):
