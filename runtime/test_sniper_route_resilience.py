@@ -28,10 +28,23 @@ def _request(pool: str = "auto") -> dict:
     )
 
 
-def test_auto_is_an_explicit_pumpportal_route_not_default_pump() -> None:
+def test_sell_auto_is_an_explicit_route_not_default_pump() -> None:
     request = _request("auto")
     assert request["pool"] == "auto"
     assert request["denominatedInSol"] == "false"
+
+
+def test_buy_keeps_the_existing_default_pool_payload() -> None:
+    request = build_pumpportal_trade_request(
+        public_key=PUBLIC_KEY,
+        mint=MINT,
+        side="buy",
+        amount=0.01,
+        max_slippage_bps=300,
+        priority_fee_sol=0.000001,
+    )
+    assert "pool" not in request
+    assert request["denominatedInSol"] == "true"
 
 
 def test_documented_pumpportal_pools_are_accepted() -> None:
