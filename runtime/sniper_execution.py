@@ -121,6 +121,12 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
     alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
+    if not alchemy:
+        # Official Alchemy Agent Skills convention: ALCHEMY_API_KEY.
+        # Keep the explicit endpoint override preferred for existing deployments.
+        alchemy_key = os.getenv("ALCHEMY_API_KEY", "").strip()
+        if alchemy_key:
+            alchemy = f"https://solana-mainnet.g.alchemy.com/v2/{alchemy_key}"
     publicnode = os.getenv("PUBLICNODE_SOLANA_RPC_URL", _PUBLICNODE_RPC).strip()
     if broadcast:
         # Alchemy's Solana endpoint documents standard sendTransaction support.
@@ -133,7 +139,6 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
         ]
     else:
         chainstack = os.getenv("CHAINSTACK_SOLANA_RPC_URL", "").strip()
-        alchemy = os.getenv("ALCHEMY_SOLANA_RPC_URL", "").strip()
         solanatracker = os.getenv("SOLANATRACKER_SOLANA_RPC_URL", "").strip()
         onfinality = os.getenv("ONFINALITY_SOLANA_RPC_URL", "").strip()
         # Chainstack, SolanaTracker and OnFinality remain read-only candidates;

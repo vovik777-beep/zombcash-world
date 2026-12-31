@@ -54,6 +54,13 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
                                   {"encoding":"base64","preflightCommitment":"confirmed"}]}
         self.signature = "synthetic-signature"
 
+    def test_alchemy_api_key_builds_mainnet_endpoint_when_explicit_url_missing(self):
+        with patch.dict(os.environ, {"ALCHEMY_API_KEY": "test-key",
+                                     "ALCHEMY_SOLANA_RPC_URL": ""}, clear=False):
+            providers = self.ns["_rpc_providers"](execution_read=True)
+        alchemy = next(item for item in providers if item[2] == "alchemy")
+        self.assertEqual(alchemy[0], "https://solana-mainnet.g.alchemy.com/v2/test-key")
+
     def test_method_transport_timeout_does_not_disable_other_read_methods(self):
         ns = self.ns
         cooldowns = ns["_PROVIDER_TRANSPORT_COOLDOWN_UNTIL"]
