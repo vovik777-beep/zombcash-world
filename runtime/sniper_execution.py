@@ -3052,6 +3052,23 @@ def _shrine_buy_simulation_safe(
         return False
 
 
+async def _within_pre_launch_deadline(operation, deadline):
+    """Bound only pre-relay work; never cancel an in-flight broadcast."""
+    if deadline is None:
+        return await operation()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LiveExecutionError("pre_launch_build_deadline_expired")
+    try:
+        return await asyncio.wait_for(operation(), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        raise LiveExecutionError("pre_launch_build_deadline_expired") from exc
+    except (ClientError, ValueError) as exc:
+        # The operation is explicitly pre-relay. A network/JSON rejection
+        # cannot be an unknown chain outcome and must not occupy a slot.
+        raise LiveExecutionError("pre_launch_builder_unavailable") from exc
+
+
 async def execute_shrine_local_trade(
     *,
     public_key: str,
@@ -3063,6 +3080,7 @@ async def execute_shrine_local_trade(
     priority_fee_sol: float | None = None,
     pool: str = "shrine",
     before_broadcast=None,
+    pump_fallback_deadline: float | None = None,
 ) -> dict:
     """Build, simulate, locally sign and broadcast a Shrine BUY or SELL."""
     if not live_execution_enabled():
@@ -3077,11 +3095,13 @@ async def execute_shrine_local_trade(
         raise LiveExecutionError("wallet_key_mismatch")
 
     if side == "buy":
-        order = await _shrine_get_buy_order(
+        order = await _within_pre_launch_deadline(lambda: _shrine_get_buy_order(
             public_key=public_key, mint=mint, amount=amount,
             max_slippage_bps=max_slippage_bps, priority_fee_sol=priority_fee_sol,
+        ), pump_fallback_deadline)
+        simulation = await _within_pre_launch_deadline(
+            lambda: _simulate_shrine_order(order), pump_fallback_deadline
         )
-        simulation = await _simulate_shrine_order(order)
         if not _shrine_buy_simulation_safe(
             simulation, order, public_key=public_key, mint=mint,
             amount=amount, priority_fee_sol=priority_fee_sol,
@@ -3113,6 +3133,23 @@ async def execute_shrine_local_trade(
 
     if signer_index != 0 or any(item == Signature.default() for item in signed_transaction.signatures):
         raise LiveExecutionError("shrine_transaction_required_signatures_incomplete")
+    if side == "buy" and pump_fallback_deadline is not None:
+        # A Pump fallback must satisfy BOTH the existing Shrine simulation
+        # and the original mandatory Pump net-cost guard, before reserving.
+        if not callable(before_broadcast):
+            raise LiveExecutionError("pre_launch_fallback_reservation_required")
+        rpc_url = os.getenv("HELIUS_RPC_URL", "").strip()
+        if not rpc_url.startswith("https://"):
+            raise LiveExecutionDisabled("helius_execution_rpc_not_configured")
+        async with ClientSession(timeout=ClientTimeout(total=6, connect=3)) as session:
+            await _within_pre_launch_deadline(
+                lambda: _guard_pump_buy_cost(
+                    session, rpc_url, signed_bytes, public_key=public_key,
+                    mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                ), pump_fallback_deadline,
+            )
+        if time.monotonic() >= pump_fallback_deadline:
+            raise LiveExecutionError("pre_launch_build_deadline_expired")
     if side == "buy" and callable(before_broadcast):
         await before_broadcast(signature, order.get("lastValidBlockHeight"), "shrine")
     result = await _broadcast_signed_transaction_via_rpc(
@@ -3440,6 +3477,7 @@ async def execute_pumpportal_local_trade(
     required_quote_mint: str | None = None,
     before_broadcast=None,
     pre_launch_entry: bool = False,
+    pre_launch_deadline: float | None = None,
 ) -> dict:
     """Build, locally sign and broadcast one trade, then confirm it."""
     jupiter_requested = side == "buy" and pool in {"jupiter", "zombcash_direct"}
@@ -3468,7 +3506,7 @@ async def execute_pumpportal_local_trade(
             return jupiter_result
         except LiveExecutionError as exc:
             code = str(exc)
-            if not _jupiter_buy_error_allows_pumpportal_fallback(code):
+            if required_quote_mint is not None or not _jupiter_buy_error_allows_pumpportal_fallback(code):
                 raise
             log.warning(
                 "Jupiter BUY has no route; using PumpPortal fallback mint=%s reason=%s",
@@ -3569,8 +3607,14 @@ async def execute_pumpportal_local_trade(
 
     timeout = ClientTimeout(total=12, connect=4)
     async with ClientSession(timeout=timeout) as session:
+        async def build_transaction(request):
+            return await _within_pre_launch_deadline(
+                lambda: _build_signed_pumpportal_transaction(session, request, keypair),
+                pre_launch_deadline if pre_launch_entry and side == "buy" else None,
+            )
+
         try:
-            signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+            signed_bytes = await build_transaction(trade_request)
         except LiveExecutionError as exc:
             # A just-created Pump curve may not be indexed by PumpPortal yet.
             # Retry only while the request is still unsigned and only for
@@ -3589,9 +3633,7 @@ async def execute_pumpportal_local_trade(
                     )
                     await asyncio.sleep(delay_seconds)
                     try:
-                        signed_bytes = await _build_signed_pumpportal_transaction(
-                            session, trade_request, keypair,
-                        )
+                        signed_bytes = await build_transaction(trade_request)
                     except LiveExecutionError as retry_exc:
                         retry_code = str(retry_exc)
                         log.warning(
@@ -3602,6 +3644,29 @@ async def execute_pumpportal_local_trade(
                         # more requests on an unsupported/invalid build.
                         if retry_code != "pumpportal_http_400":
                             break
+                        # Live native-SOL Pre-Launch supplies a verified
+                        # candidate deadline and durable reservation callback.
+                        # After one repeat 400, try the independent existing
+                        # Shrine builder instead of hammering the same edge.
+                        # No fallback is possible after reserving/broadcasting.
+                        if (retry_number == 1 and pre_launch_deadline is not None
+                                and callable(before_broadcast) and not jupiter_requested
+                                and trade_request.get("pool") == "pump"
+                                and required_quote_mint is None):
+                            fallback_deadline = min(pre_launch_deadline, time.monotonic() + 6.0)
+                            if fallback_deadline <= time.monotonic():
+                                raise LiveExecutionError("pre_launch_build_deadline_expired")
+                            log.warning(
+                                "Pre-Launch PumpPortal repeated HTTP 400; trying bounded Shrine BUY mint=%s",
+                                str(mint)[:48],
+                            )
+                            return await execute_shrine_local_trade(
+                                public_key=public_key, secret_key_base58=secret_key_base58,
+                                mint=mint, side=side, amount=amount,
+                                max_slippage_bps=max_slippage_bps, priority_fee_sol=fee,
+                                pool="shrine", before_broadcast=before_broadcast,
+                                pump_fallback_deadline=fallback_deadline,
+                            )
                     else:
                         recovered = True
                         log.info(
@@ -3622,9 +3687,7 @@ async def execute_pumpportal_local_trade(
                         str(mint)[:48],
                     )
                     try:
-                        signed_bytes = await _build_signed_pumpportal_transaction(
-                            session, fallback_request, keypair,
-                        )
+                        signed_bytes = await build_transaction(fallback_request)
                     except LiveExecutionError as fallback_exc:
                         retry_code = str(fallback_exc)
                         log.warning(
@@ -3643,9 +3706,7 @@ async def execute_pumpportal_local_trade(
                                 str(mint)[:48],
                             )
                             try:
-                                signed_bytes = await _build_signed_pumpportal_transaction(
-                                    session, auto_request, keypair,
-                                )
+                                signed_bytes = await build_transaction(auto_request)
                             except LiveExecutionError as auto_exc:
                                 retry_code = str(auto_exc)
                                 log.warning(
@@ -3699,7 +3760,7 @@ async def execute_pumpportal_local_trade(
                     "Pump BUY cost simulation rejected stale quote (6002); rebuilding once at unchanged slippage mint=%s",
                     mint,
                 )
-                signed_bytes = await _build_signed_pumpportal_transaction(session, trade_request, keypair)
+                signed_bytes = await build_transaction(trade_request)
                 await _guard_pump_buy_cost(
                     session, rpc_url, signed_bytes, public_key=public_key,
                     mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
