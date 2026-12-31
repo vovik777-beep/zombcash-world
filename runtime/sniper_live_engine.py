@@ -1842,8 +1842,8 @@ LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
 
 
 def _sell_provider_key(pool: str) -> str:
-    # auto/pump/raydium are venues of the same PumpPortal API.
-    return "pumpportal" if pool in {"auto", "pump", "raydium"} else pool
+    # Pump, PumpSwap (pump-amm), Raydium and auto are PumpPortal venues.
+    return "pumpportal" if pool in {"auto", "pump", "pump-amm", "raydium"} else pool
 
 
 def _sell_probe_transient_failure(exc: Exception) -> bool:
@@ -1894,7 +1894,7 @@ _LIVE_SELL_ROUTE_FAILURES: dict[tuple[int, str, str], float] = {}
 
 
 def _sell_route_family(pool: str) -> str:
-    if pool in {"auto", "pump", "raydium", "jupiter", "shrine"}:
+    if pool in {"auto", "pump", "pump-amm", "raydium", "jupiter", "shrine"}:
         return pool
     return "shrine"
 
@@ -2051,10 +2051,11 @@ async def _prepare_safe_live_sell_chunk(
     route_check_inconclusive = False
     route_check_inconclusive_reasons: list[str] = []
     route_attempts = [("auto", 8)]
-    # If PumpPortal's automatic route cannot be built or simulated, probe
-    # explicit venues and independent providers. A non-6024 build error must
-    # not suppress the other SELL routes.
-    for pool in ("pump", "raydium"):
+    # Pump tokens may have migrated from the bonding curve to PumpSwap.
+    # PumpPortal exposes that venue as "pump-amm"; probing only "pump" and
+    # "raydium" misses a distinct executable pool for migrated tokens.
+    # Keep each probe unsigned until a route passes the canonical preflight.
+    for pool in ("pump", "pump-amm", "raydium"):
         route_attempts.append((pool, 4))
     # Jupiter may reject a large order while a smaller lot is routable. Keep
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
