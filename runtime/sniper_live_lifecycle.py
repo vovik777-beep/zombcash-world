@@ -1614,13 +1614,16 @@ async def submit_live_order(
             try:
                 token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
             except LiveExecutionError as balance_error:
-                # Owner-wide token-account enumeration may be method-restricted
-                # on every currently eligible RPC even while direct account reads
-                # remain healthy. For SELL only, use the canonical ATA as a
-                # positive lower bound; it can safely cap a SELL but must never
-                # be used to prove zero balance or reconcile/close a position.
-                if str(balance_error) != "solana_rpc_request_inconclusive":
-                    raise
+                # Any failed owner-wide enumeration/parse response is inconclusive,
+                # not proof of zero holdings. Try the independently verified
+                # canonical ATA read. It provides only a positive lower bound:
+                # safe for capping this SELL, never for zero-balance reconciliation,
+                # parking, burning, or closing a position.
+                log.warning(
+                    "Live SELL indexed token balance unavailable; trying canonical ATA lower bound "
+                    "mint=%s reason=%s",
+                    mint, str(balance_error)[:100],
+                )
                 token_balance = await get_positive_canonical_sell_balance(
                     str(wallet["publicKey"]), mint
                 )
@@ -1637,8 +1640,17 @@ async def submit_live_order(
                 log.warning("Live sell amount capped to wallet token balance mint=%s", mint)
             numeric_amount = float(sell_amount)
         except Exception as exc:
-            log.warning("Live sell token balance check failed (%s)", type(exc).__name__)
-            return await _fail_prepared_order_result(supabase_request, order_id, "wallet_token_balance_check_failed")
+            # Keep the actual, non-secret reason in logs so RPC outages,
+            # malformed responses and a verified empty balance are distinguishable.
+            reason = str(exc)[:120] if isinstance(exc, LiveExecutionError) else type(exc).__name__
+            log.warning(
+                "Live SELL balance proof failed order=%s mint=%s reason=%s error_type=%s",
+                order_id, mint, reason, type(exc).__name__,
+            )
+            return await _fail_prepared_order_result(
+                supabase_request, order_id,
+                "wallet_token_balance_check_failed",
+            )
 
     execution_fee = priority_fee_sol
     if execution_fee is None:
