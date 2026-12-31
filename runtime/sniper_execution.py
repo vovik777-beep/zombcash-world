@@ -63,7 +63,7 @@ _JUPITER_ORDER_NEXT_REQUEST_AT = 0.0
 # Keep below Jupiter's documented Free-tier 1 RPS limit unless a future
 # account-aware limiter is introduced. This is routing/API pacing, not a trade threshold.
 _JUPITER_ORDER_MIN_INTERVAL_SECONDS = 1.05
-_JUPITER_ORDER_DEFAULT_COOLDOWN_SECONDS = 30.0
+_JUPITER_ORDER_DEFAULT_COOLDOWN_SECONDS = 1.1
 
 
 def _jupiter_rate_limit_delay(headers) -> float:
