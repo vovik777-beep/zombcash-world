@@ -28,4 +28,4 @@ def test_duplicate_mint_guard_does_not_block_other_account_candidates():
 def test_preflighted_sell_accepts_only_concrete_shrine_pool_address():
     lifecycle = (ROOT / "sniper_live_lifecycle.py").read_text()
     assert 're.fullmatch(r"shrine:[1-9A-HJ-NP-Za-km-z]{32,44}", pool)' in lifecycle
-    assert 'pool not in {"auto", "pump", "raydium", "shrine", "jupiter"} and not shrine_pool_route' in lifecycle
+    assert 'pool not in {"auto", "pump", "pump-amm", "raydium", "shrine", "jupiter"} and not shrine_pool_route' in lifecycle
