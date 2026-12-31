@@ -3771,6 +3771,29 @@ async def sniper_live_manual_close(request):
         return web.json_response({"error": "Could not submit the manual Live close."}, status=502)
 
 
+async def sniper_live_park_all_active(request):
+    """Move safe active Live positions to Parked without touching token accounts."""
+    if request.headers.get("Origin", "") != ALLOWED_ORIGIN:
+        return web.json_response({"error": "Invalid website origin"}, status=403)
+    telegram_id = _read_survivor_session(request)
+    if not telegram_id:
+        return web.json_response({"error": "Please log in with Telegram again."}, status=401)
+    try:
+        from sniper_execution import live_execution_ready
+        if not live_execution_ready():
+            return web.json_response({"error": "Live wallet service is not configured."}, status=503)
+        result = await _supabase_request(
+            "POST", "rpc/sniper_live_park_all_active_positions",
+            payload={"p_telegram_id": int(telegram_id)},
+        )
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            return web.json_response({"error": "Bulk parking did not complete."}, status=502)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        log.warning("Manual bulk position parking failed (%s)", type(exc).__name__)
+        return web.json_response({"error": "Could not park active positions."}, status=502)
+
+
 async def _sniper_realtime_dashboard_socket(telegram_id):
     """Open a server-side, user-filtered Supabase Realtime subscription."""
     base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
@@ -7330,6 +7353,7 @@ app.router.add_get("/api/sniper/live-dashboard/history", sniper_live_dashboard_h
 app.router.add_get("/api/sniper/live-dashboard/events", sniper_live_dashboard_stream)
 app.router.add_get("/api/sniper/wallet/parked-balances", sniper_parked_wallet_balances)
 app.router.add_post("/api/sniper/live-position/close", sniper_live_manual_close)
+app.router.add_post("/api/sniper/live-position/park-all", sniper_live_park_all_active)
 app.router.add_post("/api/sniper/pumpportal-sell-diagnostic", sniper_pumpportal_sell_diagnostic)
 app.router.add_get("/api/sniper/wallet/balance", sniper_wallet_balance)
 app.router.add_get("/api/sniper/wallet/rent-preview", sniper_wallet_rent_preview)
