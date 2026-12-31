@@ -4236,15 +4236,17 @@ async def process_live_exit_positions(
                 _record_live_sell_preflight_failure(
                     telegram_id, mint, cooldown_seconds=LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS,
                 )
-            no_safe_chunk = detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}
-            inconclusive_routes = detail.startswith("live_sell_route_check_inconclusive")
-            # The first full SELL preflight has already failed. Do not
-            # classify ordinary HTTP/RPC errors as illiquidity. The narrow
-            # Mayhem path requires a separate fresh chain reserve proof.
+            # Keep the existing definitive-failure parking branch and add
+            # only a separate verified Mayhem exception for inconclusive routes.
             mayhem_curve_park = False
-            if no_safe_chunk or inconclusive_routes:
+            check_park = False
+            if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
+                check_park = True
                 mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
-            if no_safe_chunk or mayhem_curve_park:
+            elif detail.startswith("live_sell_route_check_inconclusive"):
+                mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
+                check_park = mayhem_curve_park
+            if check_park:
                 # Start a persistent-unavailability timer. Price/slippage and
                 # liquidity failures must persist for five minutes before parking.
                 # The database RPC refuses to start/reset this timer on pending,
