@@ -977,7 +977,7 @@ async def reconcile_external_failed_sell_fills(
 
 async def _reconcile_full_external_sell_without_owner_index(
     supabase_request, candidate, *, expected, opened_at,
-    signature_status_fetcher, transaction_fetcher,
+    signature_status_fetcher, transaction_fetcher, historical_closed_at=None,
 ):
     """Prove a full position SELL through the actual canonical token account.
 
@@ -1032,7 +1032,8 @@ async def _reconcile_full_external_sell_without_owner_index(
         slot, block_time = tx.get("slot"), tx.get("blockTime")
         if (not isinstance(slot, int) or isinstance(slot, bool) or slot<=0
                 or not isinstance(block_time, int) or isinstance(block_time, bool)
-                or block_time < opened_at.timestamp()):
+                or block_time < opened_at.timestamp()
+                or (historical_closed_at is not None and block_time > historical_closed_at.timestamp())):
             continue
         message = (tx.get("transaction") or {}).get("message")
         if not isinstance(message, dict):
@@ -1086,7 +1087,8 @@ async def _reconcile_full_external_sell_without_owner_index(
     if len(matches)!=1:
         return False
     result=await supabase_request(
-        "POST","rpc/sniper_live_position_apply_external_full_sale_evidence",
+        "POST", ("rpc/sniper_live_position_apply_historical_external_sale" if historical_closed_at is not None
+                 else "rpc/sniper_live_position_apply_external_full_sale_evidence"),
         payload={"p_position_id":position_id,"p_expected_quantity":str(expected),"p_fills":matches},
     )
     if isinstance(result,dict) and result.get("applied") is True:
@@ -1604,12 +1606,57 @@ async def reconcile_failed_unsigned_sell_orders(
     return {"checked": checked, "closed": closed, "pending": pending, "errors": errors}
 
 
+async def reconcile_historical_external_zero_sales(supabase_request, *, limit=1):
+    """Repair one prior zero-balance closure per sweep, never reopen a slot."""
+    result={"checked":0,"applied":0,"pending":0,"errors":0}
+    try:
+        rows=await supabase_request("POST","rpc/sniper_live_historical_external_sale_candidates",payload={})
+        if not isinstance(rows,list):
+            result["errors"]+=1
+            return result
+        for candidate in rows[:1]:
+            if not isinstance(candidate,dict):
+                continue
+            position_id=str(candidate.get("position_id") or "")
+            result["checked"]+=1
+            try:
+                expected=Decimal(str(candidate["expected_quantity"]))
+                opened_at=datetime.fromisoformat(candidate["opened_at"].replace("Z","+00:00"))
+                closed_at=datetime.fromisoformat(candidate["closed_at"].replace("Z","+00:00"))
+                if not position_id or not expected.is_finite() or expected<=0 or closed_at<opened_at:
+                    result["pending"]+=1
+                    continue
+                if await _reconcile_full_external_sell_without_owner_index(
+                    supabase_request,candidate,expected=expected,opened_at=opened_at,
+                    historical_closed_at=closed_at,signature_status_fetcher=fetch_signature_status,
+                    transaction_fetcher=fetch_confirmed_transaction,
+                ):
+                    result["applied"]+=1
+                else:
+                    result["pending"]+=1
+            except Exception as exc:
+                result["errors"]+=1
+                log.info("[Sniper] Historical external sale deferred (%s)",type(exc).__name__)
+            finally:
+                if position_id:
+                    try:
+                        await supabase_request("POST","rpc/sniper_live_historical_external_sale_touch",
+                                              payload={"p_position_id":position_id})
+                    except Exception:
+                        pass
+    except Exception as exc:
+        result["errors"]+=1
+        log.info("[Sniper] Historical external sale audit unavailable (%s)",type(exc).__name__)
+    return result
+
+
 async def _external_wallet_reconciliation_sweep(supabase_request):
     # Bound a slow provider/history lookup without delaying primary order settlement.
     result = {"checked": 0, "applied": 0, "pending": 0, "errors": 0}
     for reconcile, limit, timeout in (
         (reconcile_external_partial_sell_fills, 4, 45),
         (reconcile_external_failed_sell_fills, 3, 30),
+        (reconcile_historical_external_zero_sales, 1, 12),
     ):
         try:
             sweep = await asyncio.wait_for(reconcile(supabase_request, limit=limit), timeout=timeout)
