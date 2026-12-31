@@ -62,8 +62,7 @@ class SniperLiveExitRetryMigrationTests(unittest.TestCase):
 
         self.assertIn('"p_cooldown_seconds": 30', engine)
         self.assertNotIn('"p_cooldown_seconds": 300', engine)
-        self.assertIn("v_status = 'unknown'", migration)
-        self.assertIn("interval '180 seconds'", migration)
+        self.assertIn("Unknown and in-flight outcomes are never retried automatically", migration)
         self.assertIn("_signed_sell_chain_status_allows_retry", engine)
         self.assertIn("_positive_live_sell_balance", engine)
 
