@@ -490,7 +490,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "raydium")
-        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("raydium", 60000.0)])
+        self.assertEqual(simulated, [("auto", 60000.0), ("auto", 30000.0), ("auto", 15000.0), ("auto", 7500.0), ("auto", 3750.0), ("auto", 1875.0), ("auto", 937.5), ("auto", 468.75), ("pump", 60000.0), ("pump", 30000.0), ("pump", 15000.0), ("pump", 7500.0), ("pump-amm", 60000.0), ("pump-amm", 30000.0), ("pump-amm", 15000.0), ("pump-amm", 7500.0), ("raydium", 60000.0)])
 
 
 
@@ -615,7 +615,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                     request, telegram_id=16, mint=MINT, remaining=Decimal("10000"), simulator=simulator)
             self.assertEqual(pool, "jupiter")
             self.assertEqual(chunk, Decimal("10000"))
-            self.assertEqual(simulated, ["auto", "pump", "raydium", "shrine", "jupiter"])
+            self.assertEqual(simulated, ["auto", "pump", "pump-amm", "raydium", "shrine", "jupiter"])
 
     async def test_sell_preflight_bisects_between_pump_overflow_and_slippage_floor(self):
         simulated = []
@@ -805,7 +805,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunk, Decimal("60000.000000"))
         self.assertEqual(unit, Decimal("0.000001"))
         self.assertEqual(pool, "raydium")
-        self.assertEqual(simulated, ["auto"] * 8 + ["pump", "raydium"])
+        self.assertEqual(simulated, ["auto"] * 8 + ["pump"] + ["pump-amm"] * 4 + ["raydium"])
 
     async def test_sell_preflight_halves_amount_after_amount_sensitive_simulation_error(self):
         requests = []
