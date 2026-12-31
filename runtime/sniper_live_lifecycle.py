@@ -1740,6 +1740,7 @@ async def submit_live_order(
                             public_key=str(wallet["publicKey"]), mint=mint,
                             amount=numeric_amount, max_slippage_bps=max_slippage_bps,
                             priority_fee_sol=float(execution_fee), pool=candidate_pool,
+                            verified_token_decimals=(token_balance.get("decimals") if isinstance(token_balance, dict) else None),
                         )
                     elif candidate_pool == "shrine":
                         simulation = await simulate_shrine_sell(
@@ -1886,6 +1887,9 @@ async def submit_live_order(
                if selected_executor is execute_pumpportal_local_trade else {}),
             **({"pre_launch_deadline": pre_launch_deadline}
                if selected_executor is execute_pumpportal_local_trade and pre_launch_deadline is not None else {}),
+            **({"verified_token_decimals": token_balance.get("decimals")}
+               if side == "sell" and selected_executor is execute_pumpportal_local_trade
+               and isinstance(token_balance, dict) else {}),
             **({"before_broadcast": reserve_buy_signature}
                if side == "buy" and selected_executor in {execute_pumpportal_local_trade, execute_shrine_local_trade} else {}),
         )
