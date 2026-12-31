@@ -1720,7 +1720,7 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
-    def test_optional_pumpportal_api_key_is_added_without_duplicate(self):
+    def test_local_api_never_receives_lightning_api_key(self):
         import os
         from urllib.parse import parse_qs, urlsplit
         from unittest.mock import patch
@@ -1730,22 +1730,22 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
             "PUMPPORTAL_API_KEY": "test-key-value",
         }, clear=True):
             url, configured = _pumpportal_trade_local_url()
-            self.assertTrue(configured)
-            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["test-key-value"])
+            self.assertFalse(configured)
+            self.assertNotIn("api-key", parse_qs(urlsplit(url).query))
         with patch.dict(os.environ, {
             "PUMPPORTAL_TRADE_LOCAL_URL": "https://pumpportal.fun/api/trade-local?api-key=existing",
             "PUMPPORTAL_API_KEY": "second-key",
         }, clear=True):
             url, configured = _pumpportal_trade_local_url()
-            self.assertTrue(configured)
-            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["existing"])
+            self.assertFalse(configured)
+            self.assertNotIn("api-key", parse_qs(urlsplit(url).query))
         with patch.dict(os.environ, {
-            "PUMPPORTAL_TRADE_LOCAL_URL": "https://proxy.example/api/trade-local",
+            "PUMPPORTAL_TRADE_LOCAL_URL": "https://proxy.example/api/trade-local?api-key=proxy",
             "PUMPPORTAL_API_KEY": "must-not-leak",
         }, clear=True):
             url, configured = _pumpportal_trade_local_url()
-            self.assertFalse(configured)
-            self.assertNotIn("api-key", parse_qs(urlsplit(url).query))
+            self.assertTrue(configured)
+            self.assertEqual(parse_qs(urlsplit(url).query).get("api-key"), ["proxy"])
 
 
     def test_local_api_keyless_retry_strips_only_official_pumpportal_query_key(self):
