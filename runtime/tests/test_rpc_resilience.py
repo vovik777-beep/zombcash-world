@@ -56,13 +56,20 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_method_transport_timeout_does_not_disable_other_read_methods(self):
         ns = self.ns
-        ns["_cooldown_provider"]("chainstack", scope="method:getTokenSupply")
-        now = time.monotonic()
-        self.assertGreater(ns["_PROVIDER_TRANSPORT_COOLDOWN_UNTIL"][("chainstack", "method:getTokenSupply")], now)
-        providers = ns["_rpc_providers"](reserve_first=True, execution_read=True)
-        chainstack = next(item for item in providers if item[2] == "chainstack")
-        self.assertEqual(chainstack[2], "chainstack")
-        self.assertNotIn(("chainstack", "read"), ns["_PROVIDER_TRANSPORT_COOLDOWN_UNTIL"])
+        cooldowns = ns["_PROVIDER_TRANSPORT_COOLDOWN_UNTIL"]
+        previous = dict(cooldowns)
+        try:
+            cooldowns.clear()
+            ns["_cooldown_provider"]("chainstack", scope="method:getTokenSupply")
+            now = time.monotonic()
+            self.assertGreater(cooldowns[("chainstack", "method:getTokenSupply")], now)
+            providers = ns["_rpc_providers"](reserve_first=True, execution_read=True)
+            chainstack = next(item for item in providers if item[2] == "chainstack")
+            self.assertEqual(chainstack[2], "chainstack")
+            self.assertNotIn(("chainstack", "read"), cooldowns)
+        finally:
+            cooldowns.clear()
+            cooldowns.update(previous)
 
     def test_execution_read_provider_group_includes_token_supply_and_multi_account_reads(self):
         source = (ROOT / "sniper_execution.py").read_text()
