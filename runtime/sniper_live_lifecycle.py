@@ -967,6 +967,254 @@ async def reconcile_external_failed_sell_fills(
             )
     return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
 
+async def reconcile_external_partial_sell_fills(
+    supabase_request, *, signature_status_fetcher=fetch_signature_status,
+    transaction_fetcher=fetch_confirmed_transaction, limit=3,
+) -> dict:
+    """Apply unlinked partial SELLs only when confirmed chain deltas exactly explain wallet balance."""
+    try:
+        rows = await supabase_request(
+            "POST", "rpc/sniper_live_external_sell_balance_mismatch_candidates", payload={}
+        )
+    except Exception as exc:
+        log.info(
+            "[Sniper] External partial-SELL reconciliation unavailable (%s)",
+            type(exc).__name__,
+        )
+        return {"checked": 0, "applied": 0, "pending": 0, "errors": 1}
+    if not isinstance(rows, list):
+        return {"checked": 0, "applied": 0, "pending": 0, "errors": 1}
+
+    checked = applied = pending = errors = 0
+
+    async def fetch_once(signature):
+        if transaction_fetcher is fetch_confirmed_transaction:
+            return await fetch_confirmed_transaction(signature, attempts=1)
+        return await transaction_fetcher(signature)
+
+    def parse_time(value):
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    for candidate in rows[:max(1, min(int(limit), 10))]:
+        if not isinstance(candidate, dict):
+            continue
+        checked += 1
+        position_id = str(candidate.get("position_id") or "")
+        wallet_id = str(candidate.get("wallet_id") or "")
+        mint = str(candidate.get("mint") or "")
+        public_key = str(candidate.get("public_key") or "")
+        opened_at = parse_time(candidate.get("opened_at"))
+        try:
+            expected = Decimal(str(candidate.get("expected_quantity")))
+            if (
+                not all((position_id, wallet_id, mint, public_key))
+                or opened_at is None or not expected.is_finite() or expected <= 0
+            ):
+                pending += 1
+                continue
+
+            balance = await get_wallet_token_balance(public_key, mint)
+            if (
+                not isinstance(balance, dict)
+                or not isinstance(balance.get("decimals"), int)
+                or isinstance(balance.get("decimals"), bool)
+                or not 0 <= balance["decimals"] <= 18
+            ):
+                pending += 1
+                continue
+            raw_balance = Decimal(str(balance.get("rawAmount")))
+            if not raw_balance.is_finite() or raw_balance < 0:
+                pending += 1
+                continue
+            wallet_balance = raw_balance.scaleb(-balance["decimals"])
+            if wallet_balance >= expected:
+                # A higher wallet balance is not a SELL accounting discrepancy.
+                continue
+            delta = expected - wallet_balance
+            if delta <= 0:
+                continue
+
+            known_signatures = {
+                str(value).strip()
+                for value in (candidate.get("known_order_signatures") or [])
+                if str(value).strip()
+            }
+            reconciled_signatures = {
+                str(value).strip()
+                for value in (candidate.get("reconciled_signatures") or [])
+                if str(value).strip()
+            }
+            events = candidate.get("events") or []
+            if isinstance(events, str):
+                try:
+                    events = json.loads(events)
+                except (TypeError, ValueError):
+                    events = []
+            if not isinstance(events, list):
+                events = []
+
+            feed_events = []
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                signature = str(event.get("signature") or "").strip()
+                event_at = parse_time(event.get("event_at"))
+                try:
+                    token_amount = Decimal(str(event.get("token_amount")))
+                except (InvalidOperation, TypeError, ValueError):
+                    continue
+                if (
+                    not signature or signature in known_signatures
+                    or signature in reconciled_signatures
+                    or event_at is None or event_at < opened_at
+                    or not token_amount.is_finite() or token_amount <= 0
+                ):
+                    continue
+                feed_events.append({
+                    "signature": signature,
+                    "token_amount": token_amount,
+                    "event_at": event_at,
+                })
+
+            verified_fills = []
+
+            async def verify_transaction(signature, *, expected_tokens=None, expected_event_at=None):
+                status = await signature_status_fetcher(signature)
+                if classify_signature_status(status) != "confirmed":
+                    return None
+                transaction = await fetch_once(signature)
+                meta = transaction.get("meta") if isinstance(transaction, dict) else None
+                slot = transaction.get("slot") if isinstance(transaction, dict) else None
+                block_time = transaction.get("blockTime") if isinstance(transaction, dict) else None
+                if (
+                    not isinstance(meta, dict) or "err" not in meta or meta.get("err") is not None
+                    or not isinstance(slot, int) or isinstance(slot, bool) or slot <= 0
+                    or not isinstance(block_time, int) or isinstance(block_time, bool) or block_time <= 0
+                    or block_time < int(opened_at.timestamp()) - 5
+                ):
+                    return None
+                if (
+                    expected_event_at is not None
+                    and abs(block_time - int(expected_event_at.timestamp())) > 10
+                ):
+                    return None
+                fill = extract_live_fill(
+                    transaction, wallet_public_key=public_key, mint=mint, side="sell",
+                )
+                if not isinstance(fill, dict) or fill.get("quoteMint") is not None:
+                    return None
+                try:
+                    token_amount = Decimal(str(fill.get("tokenAmount")))
+                    sol_amount = Decimal(str(fill.get("solAmount")))
+                    fee_sol = Decimal(str(fill.get("feeSol")))
+                except (InvalidOperation, TypeError, ValueError):
+                    return None
+                if (
+                    not token_amount.is_finite() or token_amount <= 0
+                    or (expected_tokens is not None and token_amount != expected_tokens)
+                    or not sol_amount.is_finite() or sol_amount <= 0
+                    or not fee_sol.is_finite() or fee_sol < 0
+                ):
+                    return None
+                chain_event_at = datetime.fromtimestamp(block_time, tz=timezone.utc)
+                return {
+                    "signature": signature,
+                    "token_amount": str(token_amount),
+                    "sol_amount": str(sol_amount),
+                    "fee_sol": str(fee_sol),
+                    "chain_slot": slot,
+                    "block_time": chain_event_at.isoformat(),
+                    "event_at": chain_event_at.isoformat(),
+                }
+
+            feed_total = sum((event["token_amount"] for event in feed_events), Decimal("0"))
+            if feed_events and feed_total == delta:
+                # The feed is only a candidate index; every transaction is independently verified.
+                for event in feed_events:
+                    fill = await verify_transaction(
+                        event["signature"],
+                        expected_tokens=event["token_amount"],
+                        expected_event_at=event["event_at"],
+                    )
+                    if fill is None:
+                        verified_fills = []
+                        break
+                    verified_fills.append(fill)
+            else:
+                # The short-lived trade feed may have pruned older partial SELLs.
+                # Require a complete wallet-history scan before accepting a reconstructed set.
+                history_scan = await fetch_wallet_signatures_since_with_status(
+                    public_key, max(1, int(opened_at.timestamp()) - 5), max_pages=10,
+                )
+                history = history_scan.get("signatures", []) if isinstance(history_scan, dict) else []
+                if (
+                    not isinstance(history, list)
+                    or not isinstance(history_scan, dict)
+                    or history_scan.get("complete") is not True
+                ):
+                    pending += 1
+                    continue
+                for item in history:
+                    if not isinstance(item, dict):
+                        continue
+                    signature = str(item.get("signature") or "").strip()
+                    history_block_time = item.get("blockTime")
+                    if (
+                        not signature or signature in known_signatures
+                        or signature in reconciled_signatures
+                        or item.get("err") is not None
+                        or not isinstance(history_block_time, int)
+                        or isinstance(history_block_time, bool)
+                        or history_block_time < int(opened_at.timestamp()) - 5
+                    ):
+                        continue
+                    fill = await verify_transaction(signature)
+                    if fill is not None:
+                        verified_fills.append(fill)
+
+            verified_total = sum(
+                (Decimal(item["token_amount"]) for item in verified_fills), Decimal("0")
+            )
+            if not verified_fills or verified_total != delta:
+                pending += 1
+                continue
+
+            result = await supabase_request(
+                "POST", "rpc/sniper_live_position_apply_external_partial_sell_fills",
+                payload={
+                    "p_position_id": position_id,
+                    "p_expected_quantity": str(expected),
+                    "p_verified_wallet_balance": str(wallet_balance),
+                    "p_fills": verified_fills,
+                },
+            )
+            if isinstance(result, dict) and result.get("applied") is True:
+                applied += 1
+                log.warning(
+                    "[Sniper] External partial SELL fills reconciled position=%s mint=%s fills=%s tokens=%s remaining=%s signatures=%s",
+                    position_id, mint, len(verified_fills), str(verified_total),
+                    str(wallet_balance),
+                    ",".join(item["signature"] for item in verified_fills),
+                )
+            else:
+                pending += 1
+        except Exception as exc:
+            errors += 1
+            log.warning(
+                "[Sniper] External partial-SELL reconciliation deferred position=%s mint=%s (%s)",
+                position_id, mint, type(exc).__name__,
+            )
+    return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
+
+
 async def reconcile_failed_signed_sell_orders(
     supabase_request, *, signature_status_fetcher=fetch_signature_status,
     transaction_fetcher=fetch_confirmed_transaction, limit=5,
