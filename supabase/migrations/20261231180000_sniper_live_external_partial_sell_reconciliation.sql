@@ -131,6 +131,24 @@ AS $function$
     ) done ON true
    WHERE p.status = 'open'
      AND p.quantity > 0
+     AND (
+       ev.events IS NOT NULL
+       OR EXISTS (
+         SELECT 1
+           FROM sniper.live_orders failed
+          WHERE failed.telegram_id = p.telegram_id
+            AND failed.wallet_id = p.wallet_id
+            AND failed.mint = p.mint
+            AND failed.side = 'sell'
+            AND failed.status = 'failed'
+            AND failed.error_code = 'confirmed_sell_chain_failure'
+            AND failed.signature IS NOT NULL
+            AND failed.signature <> ''
+            AND NOT EXISTS (
+              SELECT 1 FROM sniper.live_order_fills f WHERE f.order_id = failed.id
+            )
+       )
+     )
      AND NOT EXISTS (
        SELECT 1
          FROM sniper.live_orders pending
