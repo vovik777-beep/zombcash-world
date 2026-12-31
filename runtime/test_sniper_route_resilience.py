@@ -76,4 +76,4 @@ def test_jupiter_rate_limit_reset_header_is_honored() -> None:
 
 
 def test_jupiter_uses_safe_default_backoff_without_headers() -> None:
-    assert _jupiter_rate_limit_delay({}) == 30.0
+    assert _jupiter_rate_limit_delay({}) == 1.1
