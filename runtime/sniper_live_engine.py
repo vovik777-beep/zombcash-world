@@ -18,7 +18,8 @@ from typing import Any, Awaitable, Callable
 from sniper_execution import (
     _get_pump_curve_mayhem_status, _solana_rpc_call, classify_signature_status, fetch_signature_status,
     live_buy_enabled, live_execution_enabled, live_execution_ready,
-    get_wallet_token_balance, simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
+    get_wallet_token_balance, get_positive_canonical_sell_balance, LiveExecutionError,
+    simulate_pumpportal_sell, simulate_jupiter_sell, simulate_shrine_sell,
 )
 from sniper_live_lifecycle import submit_live_order, reconcile_unknown_live_orders
 from sniper_experimental_policy import (
@@ -1979,6 +1980,16 @@ def _sell_min_fee_lamports() -> Decimal:
     return Decimal("5000") + priority * Decimal("1000000000")
 
 
+async def _positive_live_sell_balance(public_key: str, mint: str) -> dict:
+    """Use a positive canonical lower bound only to size/authorize a SELL."""
+    try:
+        return await get_wallet_token_balance(public_key, mint)
+    except LiveExecutionError as exc:
+        if str(exc) != "solana_rpc_request_inconclusive":
+            raise
+    return await get_positive_canonical_sell_balance(public_key, mint)
+
+
 async def _prepare_safe_live_sell_chunk(
     supabase_request: Callable[..., Awaitable[Any]],
     *,
@@ -2010,7 +2021,9 @@ async def _prepare_safe_live_sell_chunk(
     ):
         raise RuntimeError("active_managed_wallet_required")
 
-    balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    balance_reader = (get_wallet_token_balance if require_conclusive_routes or manual_probe
+                      else _positive_live_sell_balance)
+    balance = await balance_reader(str(wallet["publicKey"]), mint)
     if not isinstance(balance, dict):
         raise RuntimeError("wallet_token_balance_unavailable")
     try:
@@ -2733,7 +2746,7 @@ async def manual_close_live_position(
                 )
                 if not retry_verified:
                     confirmed_balance = await _verified_confirmed_sell_wallet_balance(
-                        supabase_request, previous_exit, mint
+                        supabase_request, previous_exit, mint, allow_positive_ata_fallback=True
                     )
                     retry_verified = confirmed_balance is not None and confirmed_balance > 0
                 if not retry_verified:
@@ -2893,7 +2906,7 @@ async def _verified_retryable_exit_balance(
             return False
         if order_status == "confirmed" and not signature:
             return False
-        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        balance = await _positive_live_sell_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "NaN"))) if isinstance(balance, dict) else Decimal("NaN")
         if not amount.is_finite() or amount < 0:
             log.warning(
@@ -2924,8 +2937,9 @@ async def _verified_confirmed_sell_wallet_balance(
     supabase_request: Callable[..., Awaitable[Any]],
     order_id: str,
     mint: str,
+    *, allow_positive_ata_fallback: bool = False,
 ) -> Decimal | None:
-    """Return exact post-SELL wallet balance only after confirmed chain evidence."""
+    """Verify the signed fill; only retry callers may use a positive lower bound."""
     try:
         wallet = await supabase_request(
             "POST", "rpc/sniper_live_order_wallet_get",
@@ -2968,7 +2982,8 @@ async def _verified_confirmed_sell_wallet_balance(
                 order_id, mint,
             )
             return None
-        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        reader = _positive_live_sell_balance if allow_positive_ata_fallback else get_wallet_token_balance
+        balance = await reader(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "NaN"))) if isinstance(balance, dict) else Decimal("NaN")
         if not amount.is_finite() or amount < 0:
             log.warning(
@@ -4037,7 +4052,7 @@ async def process_live_exit_positions(
                             )
                         if not retry_verified:
                             confirmed_balance = await _verified_confirmed_sell_wallet_balance(
-                                supabase_request, fresh_previous_exit, mint
+                                supabase_request, fresh_previous_exit, mint, allow_positive_ata_fallback=True
                             )
                             retry_verified = confirmed_balance is not None and confirmed_balance > 0
                     else:
@@ -4047,7 +4062,7 @@ async def process_live_exit_positions(
                         # independently prove its signature, fill row and exact
                         # post-SELL wallet balance before allowing continuation.
                         confirmed_balance = await _verified_confirmed_sell_wallet_balance(
-                            supabase_request, fresh_previous_exit, mint
+                            supabase_request, fresh_previous_exit, mint, allow_positive_ata_fallback=True
                         )
                         retry_verified = confirmed_balance is not None and confirmed_balance > 0
                         if not retry_verified:
@@ -4174,6 +4189,10 @@ async def process_live_exit_positions(
                     str(row.get("mint") or ""),
                 )
                 return
+            if detail in {"solana_rpc_request_inconclusive", "canonical_sell_balance_unverified"}:
+                _record_live_sell_preflight_failure(
+                    telegram_id, mint, cooldown_seconds=LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS,
+                )
             if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
                 # Start a persistent-unavailability timer. Price/slippage and
                 # liquidity failures must persist for five minutes before parking.
