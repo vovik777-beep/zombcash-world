@@ -642,27 +642,6 @@ async def _get_wallet_token_balance_via_program_accounts(public_key: str, mint: 
     mint's token program. It is not a wallet-wide scan and returns a total only
     after every returned account has passed binary owner/mint/program checks.
     """
-    mint_result, accounts_result = await asyncio.gather(
-        _solana_rpc_call(
-            "getMultipleAccounts",
-            [[mint], {"encoding": "jsonParsed", "commitment": "confirmed"}],
-        ),
-        _solana_rpc_call(
-            "getProgramAccounts",
-            [
-                None,  # replaced below after the mint's token program is known
-                {
-                    "encoding": "base64",
-                    "commitment": "confirmed",
-                    "filters": [
-                        {"memcmp": {"offset": 0, "bytes": mint}},
-                        {"memcmp": {"offset": 32, "bytes": public_key}},
-                    ],
-                    "dataSlice": {"offset": 0, "length": 109},
-                },
-            ],
-        ),
-    ) if False else (None, None)
     # Fetch the mint first to select exactly one token program.
     mint_result = await _solana_rpc_call(
         "getMultipleAccounts",
