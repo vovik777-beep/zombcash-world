@@ -119,7 +119,7 @@ _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT = {}
 _EXECUTION_READ_EMERGENCY_LOCK = threading.Lock()
 
 
-def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None, execution_read=False, transport_scope=None, bypass_cooldown=False):
+def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None, execution_read=False, transport_scope=None):
     helius = explicit_primary or os.getenv("HELIUS_RPC_URL", "").strip()
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
@@ -165,13 +165,12 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
     for url, headers, name in candidates:
         if not url.startswith("https://") or url in seen:
             continue
-        if not bypass_cooldown:
-            if now < _PROVIDER_COOLDOWN_UNTIL.get(name, 0):
-                continue
-            if now < _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((name, transport_scope or ("broadcast" if broadcast else "read")), 0):
-                continue
-            if name == "quicknode" and now < _QUICKNODE_COOLDOWN_UNTIL:
-                continue
+        if now < _PROVIDER_COOLDOWN_UNTIL.get(name, 0):
+            continue
+        if now < _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((name, transport_scope or ("broadcast" if broadcast else "read")), 0):
+            continue
+        if name == "quicknode" and now < _QUICKNODE_COOLDOWN_UNTIL:
+            continue
         seen.add(url)
         result.append((url, headers, name))
     return result
