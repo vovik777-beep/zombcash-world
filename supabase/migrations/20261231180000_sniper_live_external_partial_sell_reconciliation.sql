@@ -148,7 +148,23 @@ AS $function$
             )
           )
      )
-   ORDER BY p.updated_at ASC, p.opened_at ASC
+   ORDER BY
+     CASE
+       WHEN ev.events IS NOT NULL THEN 0
+       WHEN EXISTS (
+         SELECT 1
+           FROM sniper.live_orders failed
+          WHERE failed.telegram_id = p.telegram_id
+            AND failed.wallet_id = p.wallet_id
+            AND failed.mint = p.mint
+            AND failed.side = 'sell'
+            AND failed.status = 'failed'
+            AND failed.error_code = 'confirmed_sell_chain_failure'
+            AND failed.signature IS NOT NULL
+       ) THEN 1
+       ELSE 2
+     END,
+     p.opened_at ASC
    LIMIT 20;
 $function$;
 
