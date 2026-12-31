@@ -1584,7 +1584,11 @@ async def _jupiter_get_order(
                 headers={"x-api-key": api_key},
             ) as response:
                 response_headers = response.headers
-                payload = await response.json(content_type=None)
+                response_body = await response.read()
+                try:
+                    payload = json.loads(response_body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    payload = None
                 if response.status == 429:
                     delay = _jupiter_rate_limit_delay(response_headers)
                     _JUPITER_ORDER_COOLDOWN_UNTIL = max(
