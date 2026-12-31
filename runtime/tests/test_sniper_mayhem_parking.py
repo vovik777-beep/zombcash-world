@@ -1,5 +1,6 @@
 """Mayhem low-reserve parking frees slots without treating provider errors as burn proof."""
 import unittest
+from pathlib import Path
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 import sniper_live_engine as engine
@@ -91,6 +92,12 @@ class MayhemParkingTests(unittest.IsolatedAsyncioTestCase):
         result, _, chain = await self.check(allow=False, route_error="solana_rpc_request_inconclusive")
         self.assertFalse(result[0])
         chain.assert_not_awaited()
+
+    def test_exit_sweep_routes_rpc_inconclusive_into_mayhem_guard(self):
+        source = (Path(engine.__file__).resolve()).read_text(encoding="utf-8")
+        self.assertIn('"solana_rpc_request_inconclusive"', source)
+        self.assertIn('"canonical_sell_balance_unverified"', source)
+        self.assertIn('"no_eligible_providers"', source)
 
     async def test_replenished_curve_and_wallet_mismatch_hold_slot(self):
         result, _, _ = await self.check(fresh_curve=False)

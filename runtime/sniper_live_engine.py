@@ -4349,7 +4349,18 @@ async def process_live_exit_positions(
             if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
                 check_park = True
                 mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
-            elif detail.startswith("live_sell_route_check_inconclusive"):
+            elif (
+                detail.startswith("live_sell_route_check_inconclusive")
+                or detail in {
+                    "solana_rpc_request_inconclusive",
+                    "canonical_sell_balance_unverified",
+                    "no_eligible_providers",
+                    "live_sell_route_unavailable",
+                }
+                or "rpc" in detail.lower()
+                or "provider" in detail.lower()
+                or "route_unavailable" in detail.lower()
+            ):
                 mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
                 check_park = mayhem_curve_park
             if check_park:
