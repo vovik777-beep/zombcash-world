@@ -1339,9 +1339,11 @@ def _jupiter_api_key() -> str:
     return key
 
 
-async def _get_mint_decimals(mint: str) -> int:
+async def _get_mint_decimals(mint: str, verified_decimals: int | None = None) -> int:
     if not MINT_RE.fullmatch(str(mint or "")):
         raise LiveExecutionError("invalid_token_mint")
+    if isinstance(verified_decimals, int) and not isinstance(verified_decimals, bool) and 0 <= verified_decimals <= 18:
+        return verified_decimals
     result = await _solana_rpc_call(
         "getTokenSupply", [mint, {"commitment": "confirmed"}]
     )
