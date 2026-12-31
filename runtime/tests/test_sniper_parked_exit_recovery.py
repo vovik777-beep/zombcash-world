@@ -16,6 +16,7 @@ class ParkedExitRecoverySafetyTests(unittest.TestCase):
         self.assertNotIn("rpc/sniper_live_parked_recovery_candidates", worker)
 
     def test_multi_account_reads_use_execution_rpc_failover(self):
+        runtime = Path(__file__).resolve().parents[1]
         source = (runtime / "sniper_execution.py").read_text(encoding="utf-8")
         start = source.index("execution_read = method in")
         end = source.index("\n", start)
