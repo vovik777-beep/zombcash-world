@@ -1413,18 +1413,19 @@ async def live_fill_reconciliation_worker(supabase_request, state):
                 state["liveFillReconcilerStatus"] = "paused_database_unavailable"
                 await asyncio.sleep(5)
                 continue
+            external_partial_sells = await reconcile_external_partial_sell_fills(supabase_request, limit=3)
             external_failed_sells = await reconcile_external_failed_sell_fills(supabase_request, limit=3)
             unknown = await reconcile_unknown_live_orders(supabase_request, limit=2)
             failed_sells = await reconcile_failed_signed_sell_orders(supabase_request, limit=2)
             failed_unsigned_sells = await reconcile_failed_unsigned_sell_orders(supabase_request, limit=2)
             confirmed_result = await reconcile_confirmed_live_orders(supabase_request, limit=2)
             result = {
-                'externalSellChecked': external_failed_sells['checked'],
-                'externalSellApplied': external_failed_sells['applied'],
-                'externalSellPending': external_failed_sells['pending'],
+                'externalSellChecked': external_partial_sells['checked'] + external_failed_sells['checked'],
+                'externalSellApplied': external_partial_sells['applied'] + external_failed_sells['applied'],
+                'externalSellPending': external_partial_sells['pending'] + external_failed_sells['pending'],
                 'unknownChecked': unknown['checked'], 'unknownConfirmed': unknown['confirmed'],
                 'unknownFailed': unknown['failed'], 'unknownPending': unknown['pending'],
-                'errors': external_failed_sells['errors'] + unknown['errors'] + failed_sells['errors'] + failed_unsigned_sells['errors'] + confirmed_result['errors'],
+                'errors': external_partial_sells['errors'] + external_failed_sells['errors'] + unknown['errors'] + failed_sells['errors'] + failed_unsigned_sells['errors'] + confirmed_result['errors'],
                 'failedSellChecked': failed_sells['checked'], 'failedSellConfirmed': failed_sells['confirmed'],
                 'failedSellFillsApplied': failed_sells['applied'], 'failedSellClosed': failed_sells['closed'],
                 'failedSellPending': failed_sells['pending'],
