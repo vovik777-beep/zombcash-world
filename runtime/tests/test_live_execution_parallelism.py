@@ -251,7 +251,7 @@ class LiveExecutionParallelismTests(unittest.IsolatedAsyncioTestCase):
                           new=AsyncMock(return_value={"amount": "1000", "decimals": 6})):
             result = await engine.process_live_exit_positions(
                 request, submit_order=submit, simulate_sell=simulator, now=self.now)
-        self.assertEqual(attempts, ["auto", "pump", "pump-amm", "raydium", "shrine", "jupiter"])
+        self.assertEqual(attempts, ["auto", "jupiter", "shrine", "pump", "pump-amm", "raydium"])
         self.assertEqual(result["errors"], 1)
         submit.assert_not_awaited()
         self.assertNotIn("rpc/sniper_live_position_note_exit_unavailable", calls)

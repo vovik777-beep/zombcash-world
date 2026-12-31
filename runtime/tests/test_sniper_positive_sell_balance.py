@@ -182,3 +182,40 @@ class PositiveCanonicalSellBalanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await engine._verified_confirmed_sell_wallet_balance(
                 request, "order", self.mint, allow_positive_ata_fallback=True), Decimal("2"))
         fallback.assert_awaited_once_with(self.owner, self.mint)
+
+    async def test_hot_sell_uses_confirmed_positive_ata_without_owner_enumeration(self):
+        positive = {"amount": "2", "rawAmount": "200", "decimals": 2,
+                    "balanceScope": "canonical_positive_lower_bound"}
+        with patch.object(engine, "get_positive_canonical_sell_balance", new=AsyncMock(
+                return_value=positive)) as canonical, patch.object(
+                engine, "get_wallet_token_balance", new=AsyncMock()) as exact:
+            result = await engine._positive_live_sell_balance(self.owner, self.mint, prefer_canonical=True)
+        self.assertEqual(result, positive)
+        canonical.assert_awaited_once_with(self.owner, self.mint)
+        exact.assert_not_awaited()
+
+    async def test_missing_hot_ata_requires_exact_balance_proof(self):
+        for exact_balance in ({"amount": "0"}, {"amount": "12", "decimals": 2}):
+            with patch.object(engine, "get_positive_canonical_sell_balance", new=AsyncMock(
+                    side_effect=execution.LiveExecutionError("canonical_sell_balance_unverified"))), patch.object(
+                    engine, "get_wallet_token_balance", new=AsyncMock(return_value=exact_balance)) as exact:
+                result = await engine._positive_live_sell_balance(self.owner, self.mint, prefer_canonical=True)
+            self.assertEqual(result, exact_balance)
+            exact.assert_awaited_once_with(self.owner, self.mint)
+        with patch.object(engine, "get_positive_canonical_sell_balance", new=AsyncMock(
+                side_effect=execution.LiveExecutionError("canonical_sell_balance_unverified"))), patch.object(
+                engine, "get_wallet_token_balance", new=AsyncMock(
+                    side_effect=execution.LiveExecutionError("solana_rpc_request_inconclusive"))):
+            with self.assertRaisesRegex(execution.LiveExecutionError, "solana_rpc_request_inconclusive"):
+                await engine._positive_live_sell_balance(self.owner, self.mint, prefer_canonical=True)
+
+    def test_tls_failure_quarantines_endpoint_not_only_method(self):
+        class FakeTLSFailure(Exception):
+            pass
+        with patch.object(execution, "ClientConnectorSSLError", FakeTLSFailure), patch.object(
+                execution, "_cooldown_provider") as cooldown:
+            execution._cooldown_rpc_transport_exception("quicknode", FakeTLSFailure(), scope="method:getAccountInfo")
+            cooldown.assert_called_once_with("quicknode")
+            cooldown.reset_mock()
+            execution._cooldown_rpc_transport_exception("publicnode", TimeoutError(), scope="method:getAccountInfo")
+            cooldown.assert_called_once_with("publicnode", scope="method:getAccountInfo")

@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientSession, ClientTimeout, ClientConnectorSSLError, ClientConnectorCertificateError
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
@@ -222,6 +222,16 @@ def _cooldown_provider(name, status=None, body=None, retry_after=None, *, scope=
         log.warning("Solana RPC cooling down provider=%s http=%s seconds=%.0f", name, status, delay)
 
 
+def _cooldown_rpc_transport_exception(name, exc, *, scope):
+    # TLS verification failures are endpoint-wide, not method-specific.
+    # Do not disable certificate verification or retry it on every RPC method.
+    if isinstance(exc, (ClientConnectorSSLError, ClientConnectorCertificateError)):
+        _cooldown_provider(name)
+        log.warning("Solana RPC TLS verification failed; provider temporarily unavailable provider=%s", name)
+    else:
+        _cooldown_provider(name, scope=scope)
+
+
 async def _rpc_response_once(session, url, headers, payload, *, deadline):
     async def call():
         kwargs = {"json": payload}
@@ -311,7 +321,7 @@ async def _send_signed_rpc(session, payload, signature, *, exclude=()):
                 "Solana broadcast attempt provider=%s attempt=%d outcome=ambiguous reason=%s error_type=%s elapsed_ms=%d",
                 name, attempted, reason, type(exc).__name__, elapsed_ms,
             )
-            _cooldown_provider(name, scope="broadcast")
+            _cooldown_rpc_transport_exception(name, exc, scope="broadcast")
             ambiguous = True
             continue
 
@@ -382,8 +392,8 @@ async def _simulate_signed_rpc(session, payload, rpc_url):
         try:
             status, body, retry_after = await _rpc_response_once(
                 session, url, headers, payload, deadline=1.7)
-        except Exception:
-            _cooldown_provider(name, scope="simulation")
+        except Exception as exc:
+            _cooldown_rpc_transport_exception(name, exc, scope="simulation")
             continue
         if _rpc_outage(status, body):
             _cooldown_provider(name, status, body, retry_after)
@@ -491,6 +501,8 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
         log.warning("Solana RPC failover exhausted method=%s attempted=0 reason=no_eligible_providers", method)
     async with ClientSession(timeout=timeout) as session:
         for rpc_url, headers, provider_name in providers:
+            if time.monotonic() < _PROVIDER_COOLDOWN_UNTIL.get(provider_name, 0):
+                continue
             attempted += 1
             started = time.monotonic()
             try:
@@ -579,7 +591,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     "Solana RPC attempt provider=%s method=%s outcome=exception reason=%s error_type=%s elapsed_ms=%d",
                     provider_name, method, reason, error_type, elapsed_ms,
                 )
-                _cooldown_provider(provider_name, scope="method:" + method)
+                _cooldown_rpc_transport_exception(provider_name, exc, scope="method:" + method)
     log.warning(
         "Solana RPC failover exhausted method=%s attempted=%d successful_response=%s",
         method, attempted, successful_response,
@@ -830,7 +842,7 @@ async def get_positive_canonical_sell_balance(public_key: str, mint: str) -> dic
             raise ValueError("no_positive_balance")
     except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
         raise LiveExecutionError("canonical_sell_balance_unverified") from exc
-    log.info("Live SELL positive canonical account verified; indexed wallet balance unavailable")
+    log.info("Live SELL positive canonical account verified (lower bound only)")
     return {"amount": str(Decimal(raw).scaleb(-decimals)), "rawAmount": str(raw),
             "decimals": decimals, "balanceScope": "canonical_positive_lower_bound"}
 
@@ -1976,7 +1988,7 @@ async def _simulate_jupiter_order(order: dict) -> dict:
         }],
     )
     value = result.get("value") if isinstance(result, dict) else None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or "err" not in value:
         raise LiveExecutionError("jupiter_simulation_response_invalid")
     logs = value.get("logs") if isinstance(value.get("logs"), list) else []
     return {
@@ -2854,7 +2866,7 @@ async def _simulate_shrine_order(order: dict) -> dict:
         }],
     )
     value = result.get("value") if isinstance(result, dict) else None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or "err" not in value:
         raise LiveExecutionError("shrine_simulation_response_invalid")
     logs = value.get("logs") if isinstance(value.get("logs"), list) else []
     return {
@@ -3423,7 +3435,7 @@ async def simulate_pumpportal_sell(
         }],
     )
     value = result.get("value") if isinstance(result, dict) else None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or "err" not in value:
         raise LiveExecutionError("pumpportal_simulation_response_invalid")
     logs = value.get("logs") if isinstance(value.get("logs"), list) else []
     return {
@@ -3990,19 +4002,23 @@ async def execute_pumpportal_local_trade(
                     raise LiveExecutionError("buy_prebroadcast_build_failed") from exc
                 raise
         if side == "buy":
+            async def verify_buy_cost(transaction_bytes):
+                await _within_pre_launch_deadline(
+                    lambda: _guard_pump_buy_cost(
+                        session, rpc_url, transaction_bytes, public_key=public_key,
+                        mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
+                    ),
+                    pre_launch_deadline if pre_launch_entry else None,
+                )
             try:
-                await _guard_pump_buy_cost(session, rpc_url, signed_bytes, public_key=public_key,
-                                           mint=mint, amount=amount, max_slippage_bps=max_slippage_bps)
+                await verify_buy_cost(signed_bytes)
             except LiveExecutionError as exc:
                 if str(exc) == "pump_buy_blockhash_not_found":
                     # Still before before_broadcast/signature reservation and sendTransaction:
                     # refresh exactly once, re-sign, then rerun the full cost simulation.
                     log.warning("Pump BUY simulation found BlockhashNotFound; refreshing once before signature reservation mint=%s", mint)
                     signed_bytes = await _refresh_pump_buy_blockhash(signed_bytes, keypair)
-                    await _guard_pump_buy_cost(
-                        session, rpc_url, signed_bytes, public_key=public_key,
-                        mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
-                    )
+                    await verify_buy_cost(signed_bytes)
                 elif str(exc) == "pump_buy_cost_simulation_rejected_6002":
                     # A definitive Pump TooMuchSolRequired result from the local
                     # simulation means the unsigned quote is stale. Rebuild once
@@ -4013,10 +4029,7 @@ async def execute_pumpportal_local_trade(
                         mint,
                     )
                     signed_bytes = await build_transaction(trade_request)
-                    await _guard_pump_buy_cost(
-                        session, rpc_url, signed_bytes, public_key=public_key,
-                        mint=mint, amount=amount, max_slippage_bps=max_slippage_bps,
-                    )
+                    await verify_buy_cost(signed_bytes)
                 else:
                     raise
         prepare_signed_ms = (time.perf_counter() - execution_started) * 1000

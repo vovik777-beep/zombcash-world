@@ -1905,13 +1905,17 @@ def _remember_live_sell_route_failure(telegram_id: int, mint: str, pool: str, re
     error = str(result.get("errorCode") or "").lower()
     if not any(x in error for x in ("chain_failure", "chain_failed", "transaction_failed", "preflight_failed", "provider_rejected")):
         return
+    _deprioritize_sell_route(telegram_id, mint, pool, seconds=20.0)
+
+
+def _deprioritize_sell_route(telegram_id: int, mint: str, pool: str, *, seconds: float) -> None:
     now = time.monotonic()
     for key, until in list(_LIVE_SELL_ROUTE_FAILURES.items()):
         if until <= now:
             _LIVE_SELL_ROUTE_FAILURES.pop(key, None)
     if len(_LIVE_SELL_ROUTE_FAILURES) >= 2048:
         _LIVE_SELL_ROUTE_FAILURES.pop(next(iter(_LIVE_SELL_ROUTE_FAILURES)), None)
-    _LIVE_SELL_ROUTE_FAILURES[(telegram_id, mint, _sell_route_family(pool))] = now + 20.0
+    _LIVE_SELL_ROUTE_FAILURES[(telegram_id, mint, _sell_route_family(pool))] = now + seconds
 
 
 def _prefer_unfailed_sell_routes(routes, telegram_id, mint):
@@ -1981,8 +1985,17 @@ def _sell_min_fee_lamports() -> Decimal:
     return Decimal("5000") + priority * Decimal("1000000000")
 
 
-async def _positive_live_sell_balance(public_key: str, mint: str) -> dict:
-    """Use a positive canonical lower bound only to size/authorize a SELL."""
+async def _positive_live_sell_balance(public_key: str, mint: str, *, prefer_canonical=False) -> dict:
+    """Use a fresh canonical positive lower bound for executable SELLs only.
+
+    An empty/missing ATA, timeout or error is never evidence of zero balance.
+    Fall back to the exact owner-wide enumeration in those cases.
+    """
+    if prefer_canonical:
+        try:
+            return await get_positive_canonical_sell_balance(public_key, mint)
+        except LiveExecutionError:
+            return await get_wallet_token_balance(public_key, mint)
     try:
         return await get_wallet_token_balance(public_key, mint)
     except LiveExecutionError as exc:
@@ -2005,6 +2018,7 @@ async def _prepare_safe_live_sell_chunk(
     preview_details: dict | None = None,
     manual_probe: bool = False,
     parking_probe: bool = False,
+    urgent_exit: bool = False,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -2022,9 +2036,11 @@ async def _prepare_safe_live_sell_chunk(
     ):
         raise RuntimeError("active_managed_wallet_required")
 
-    balance_reader = (get_wallet_token_balance if require_conclusive_routes or manual_probe
-                      else _positive_live_sell_balance)
-    balance = await balance_reader(str(wallet["publicKey"]), mint)
+    # Preview, parking and burn keep authoritative full-wallet enumeration.
+    if require_conclusive_routes or manual_probe:
+        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    else:
+        balance = await _positive_live_sell_balance(str(wallet["publicKey"]), mint, prefer_canonical=simulator is simulate_pumpportal_sell)
     if not isinstance(balance, dict):
         raise RuntimeError("wallet_token_balance_unavailable")
     try:
@@ -2061,8 +2077,15 @@ async def _prepare_safe_live_sell_chunk(
     # obtaining a fresh quote for each smaller candidate; never sign in preflight.
     route_attempts.append(("shrine", 12))
     route_attempts.append(("jupiter", 5))
+    # Urgent execution gets a bounded unsigned probe window. On subsequent
+    # sweeps, unsuccessful routes are deprioritized, not marked illiquid.
+    urgent_exit = urgent_exit and not manual_probe and not require_conclusive_routes
+    urgent_deadline = time.monotonic() + 10.0 if urgent_exit else None
+    if urgent_exit:
+        route_attempts = [("auto", 2), ("jupiter", 2), ("shrine", 2),
+                          ("pump", 2), ("pump-amm", 2), ("raydium", 2)]
     if prefer_jupiter:
-        route_attempts.insert(0, route_attempts.pop())
+        route_attempts.sort(key=lambda route: route[0] != "jupiter")
     if not manual_probe and not require_conclusive_routes:
         route_attempts = _prefer_unfailed_sell_routes(route_attempts, telegram_id, mint)
     if manual_probe:
@@ -2072,12 +2095,20 @@ async def _prepare_safe_live_sell_chunk(
     proven_absent_routes: set[str] = set()
     conclusively_checked_routes: set[str] = set()
     for pool, attempts in route_attempts:
+        if urgent_deadline is not None and time.monotonic() >= urgent_deadline:
+            route_check_inconclusive = True
+            route_check_inconclusive_reasons.append("urgent:probe_budget_exhausted")
+            break
         candidate = initial_candidate
         shrine_pool_address: str | None = None
         overflow_upper_bound: Decimal | None = None
         slippage_lower_bound: Decimal | None = None
         for _ in range(attempts):
             if candidate < unit:
+                break
+            if urgent_deadline is not None and time.monotonic() >= urgent_deadline:
+                route_check_inconclusive = True
+                route_check_inconclusive_reasons.append("urgent:probe_budget_exhausted")
                 break
             try:
                 provider_key = _sell_provider_key(pool)
@@ -2097,13 +2128,18 @@ async def _prepare_safe_live_sell_chunk(
                     amount=float(candidate),
                     max_slippage_bps=slippage_bps,
                     pool=shrine_pool_address or pool,
+                    **({"verified_token_decimals": decimals}
+                       if pool == "jupiter" and simulator is simulate_pumpportal_sell else {}),
                 )
                 if manual_probe:
                     simulation = await asyncio.wait_for(call, timeout=4)
                 elif not require_conclusive_routes:
                     # Read-only build/simulation only; never time out a signed
                     # submission or its reconciliation.
-                    simulation = await asyncio.wait_for(call, timeout=LIVE_SELL_AUTO_PROBE_TIMEOUT_SECONDS)
+                    probe_timeout = LIVE_SELL_AUTO_PROBE_TIMEOUT_SECONDS
+                    if urgent_deadline is not None:
+                        probe_timeout = max(0.05, min(3.5, urgent_deadline-time.monotonic()))
+                    simulation = await asyncio.wait_for(call, timeout=probe_timeout)
                 else:
                     simulation = await call
             except Exception as exc:
@@ -2315,7 +2351,13 @@ async def _prepare_safe_live_sell_chunk(
             if next_candidate <= 0 or next_candidate == candidate:
                 break
             candidate = next_candidate
+        if urgent_exit:
+            _deprioritize_sell_route(telegram_id, mint, pool, seconds=12.0)
 
+    # A deadline or provider failure is inconclusive (flagged above). If all
+    # bounded attempts returned definitive rejections, report no safe chunk;
+    # the caller must still run independent exact-balance/strict-route parking
+    # verification before releasing the slot. Never park from this probe alone.
     if manual_probe and require_conclusive_routes and any(pool not in conclusively_checked_routes for pool, _ in route_attempts):
         # Every venue must return a definitive route absence or a well-formed
         # unsigned simulation. Provider errors/cooldowns never prove illiquidity.
@@ -2552,6 +2594,7 @@ async def _submit_live_sell_in_chunks(
             simulator=simulator,
             expected_exit_sol=bounded_expected_sol,
             **({"prefer_jupiter": True} if prefer_jupiter else {}),
+            **({"urgent_exit": True} if exit_reason in {"flash_dump", "vertical_reversal", "stop", "profit_lock", "trailing_profit_exit"} else {}),
         )
         probe_ms = round((time.monotonic() - probe_started_at) * 1000, 1)
         # A fresh quote + successful unsigned simulation proves that a safe
@@ -3667,7 +3710,7 @@ def _live_exit_priority(row, current, flash_dump_mints, exit_stages, staged, sta
             )
         except (TypeError, ValueError, OverflowError):
             reason = None
-        if reason == "stop":
+        if reason in {"stop", "profit_lock", "trailing_profit_exit"}:
             return (1, 0.0)
         if _duplicate_name_stagnant_priority(row, current, duplicate_name_counts or {}):
             return (2, -1.0)
@@ -4297,7 +4340,7 @@ async def process_live_exit_positions(
                 )
                 result = await _run_priority_live_sell(
                     supabase_request,
-                    emergency=(reason in {"flash_dump", "vertical_reversal"}),
+                    emergency=(reason in {"flash_dump", "vertical_reversal", "stop", "profit_lock", "trailing_profit_exit"}),
                     telegram_id=telegram_id,
                     position_id=position_id,
                     mint=mint,

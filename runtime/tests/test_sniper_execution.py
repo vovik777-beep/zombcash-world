@@ -1653,7 +1653,9 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             TimeoutError("do not log endpoint or secret"),
             (200, {"jsonrpc": "2.0", "result": 12345}, None),
         ])
-        with patch("sniper_execution._rpc_providers", return_value=providers), \
+        with patch.dict(execution._PROVIDER_COOLDOWN_UNTIL, {}, clear=True), \
+             patch.dict(execution._PROVIDER_TRANSPORT_COOLDOWN_UNTIL, {}, clear=True), \
+             patch("sniper_execution._rpc_providers", return_value=providers), \
              patch("sniper_execution._rpc_response_once", response), \
              patch("sniper_execution.ClientSession") as factory, \
              self.assertLogs("zombcash.sniper.execution", level="INFO") as captured:

@@ -14,7 +14,7 @@ import re
 import uuid
 import time
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
@@ -2068,6 +2068,7 @@ async def submit_live_order(
             "source_keys": source_keys,
             "source_details": {},
             "execution_route": str(source_attribution.get("execution_route") or pool)[:32],
+            "requested_pool": str(pool)[:32],
             "source_status": str(source_attribution.get("source_status") or "unattributed")[:48],
             "candidate_feed": str(source_attribution.get("candidate_feed") or "unknown")[:64],
         }
@@ -2160,29 +2161,44 @@ async def submit_live_order(
         # Never ask PumpPortal to sell more than the wallet currently owns.
         # This read uses Helius first and QuickNode as a read-only fallback.
         try:
-            try:
-                token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
-            except LiveExecutionError as balance_error:
-                # Any failed owner-wide enumeration/parse response is inconclusive,
-                # not proof of zero holdings. Try the independently verified
-                # canonical ATA read. It provides only a positive lower bound:
-                # safe for capping this SELL, never for zero-balance reconciliation,
-                # parking, burning, or closing a position.
-                log.warning(
-                    "Live SELL indexed token balance unavailable; trying canonical ATA lower bound "
-                    "mint=%s reason=%s",
-                    mint, str(balance_error)[:100],
-                )
-                token_balance = await get_positive_canonical_sell_balance(
-                    str(wallet["publicKey"]), mint
-                )
+            if token_balance_checker is get_wallet_token_balance and executor is execute_pumpportal_local_trade:
+                # Fresh positive canonical ATA proof avoids the slow indexed
+                # owner query in the hot path. Missing ATA is NOT zero proof.
+                try:
+                    token_balance = await get_positive_canonical_sell_balance(str(wallet["publicKey"]), mint)
+                except LiveExecutionError:
+                    token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
+            else:
+                # Preserve caller-injected checkers and their verification policy.
+                try:
+                    token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
+                except LiveExecutionError as balance_error:
+                    # Any failed owner-wide enumeration/parse response is inconclusive,
+                    # not proof of zero holdings. Try the independently verified
+                    # canonical ATA read. It provides only a positive lower bound:
+                    # safe for capping this SELL, never for zero-balance reconciliation,
+                    # parking, burning, or closing a position.
+                    log.warning(
+                        "Live SELL indexed token balance unavailable; trying canonical ATA lower bound "
+                        "mint=%s reason=%s",
+                        mint, str(balance_error)[:100],
+                    )
+                    token_balance = await get_positive_canonical_sell_balance(
+                        str(wallet["publicKey"]), mint
+                    )
             available = Decimal(str(token_balance.get("amount", "0"))) if isinstance(token_balance, dict) else Decimal("0")
             decimals = int(token_balance.get("decimals", 0)) if isinstance(token_balance, dict) else -1
             if not available.is_finite() or available <= 0 or not 0 <= decimals <= 18:
                 raise LiveExecutionError("wallet_token_balance_empty_or_invalid")
             unit = Decimal(1).scaleb(-decimals)
             requested = Decimal(str(numeric_amount))
-            sell_amount = min(requested, available).quantize(unit)
+            requested_units = requested.quantize(unit, rounding=ROUND_DOWN)
+            sell_amount = min(requested_units, available).quantize(unit, rounding=ROUND_DOWN)
+            if preflight_verified and sell_amount < requested_units:
+                # The exact preflight amount no longer fits the balance. Do not
+                # send a differently sized transaction under the old simulation.
+                return await _fail_prepared_order_result(
+                    supabase_request, order_id, "sell_balance_changed_after_preflight")
             if sell_amount <= 0:
                 raise LiveExecutionError("wallet_token_balance_below_trade_precision")
             if sell_amount < requested:
@@ -2246,7 +2262,7 @@ async def submit_live_order(
             isinstance(pool, str)
             and re.fullmatch(r"shrine:[1-9A-HJ-NP-Za-km-z]{32,44}", pool) is not None
         )
-        if pool not in {"auto", "pump", "raydium", "shrine", "jupiter"} and not shrine_pool_route:
+        if pool not in {"auto", "pump", "pump-amm", "raydium", "shrine", "jupiter"} and not shrine_pool_route:
             return await _fail_prepared_order_result(supabase_request, order_id, "invalid_preflight_route")
     elif side == "sell":
         simulator = preflight_simulator
@@ -2257,7 +2273,7 @@ async def submit_live_order(
             # After the preferred route, try independent aggregators before
             # repeatedly probing PumpPortal pool variants. Each candidate must
             # still pass its own unsigned simulation before it can be selected.
-            for candidate_pool in (pool, "jupiter", "shrine", "auto", "pump", "raydium"):
+            for candidate_pool in (pool, "jupiter", "shrine", "auto", "pump", "pump-amm", "raydium"):
                 if candidate_pool not in route_candidates:
                     route_candidates.append(candidate_pool)
             selected_pool = None
