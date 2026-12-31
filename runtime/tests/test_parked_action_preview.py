@@ -83,52 +83,23 @@ def test_transfer_claim_and_confirmation_are_atomic_and_private():
     assert "from public,anon,authenticated" in migration
     assert "to service_role" in migration
 
-def test_burn_market_unknown_requires_explicit_acknowledgement_and_never_sends_preview():
-    source=(ROOT/"sniper_wallet_burn.py").read_text()
-    node=next(n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef) and n.name=="handle_parked_burn_preflight")
-    class BurnError(RuntimeError):
-        def __init__(self,code): self.code=code; super().__init__(code)
-    mint="3"*32
-    pid=str(uuid.uuid4())
-    state={"reason":"sell_route_check_inconclusive:jupiter:timeout"}
-    calls=[]
-    async def db(method,path,payload):
-        calls.append(path)
-        return {"rpc/sniper_wallet_get":{"status":"active","custodyMode":"managed","publicKey":"2"*32,"walletId":"w"},
-                "rpc/sniper_live_parked_positions":[{"position_id":pid,"telegram_id":1,"wallet_id":"w","position_status":"parked","quantity":"1","mint":mint}],
-                "rpc/sniper_wallet_secret":"mock"}[path]
-    async def rpc(method,params):
-        assert method=="getTokenAccountsByOwner"
-        return {}
-    async def check(*args):
-        if state["reason"]:
-            raise BurnError(state["reason"])
-    async def build(*args, **kwargs):
-        assert args[1] is None
-        calls.append("simulated")
-        return b"mock","sig",1000000,6,5000,({"rentReclaimSupported":True,"rentQuoteId":"quote","rentLamports":2039280,"closeAccounts":1,"netRentLamports":2034280} if kwargs.get("reclaim_rent") else {}),[]
-    ns={"uuid":uuid,"Decimal":Decimal,"InvalidOperation":InvalidOperation,
-        "BurnError":BurnError,"WithdrawalError":WithdrawalError,"PUBKEY_RE":re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$"),
-        "_rpc":rpc,"_token_accounts_result":lambda *a:([{}],1000000,6,"spl"),
-        "_preflight_no_safe_sell":check,"_build_signed_burn":build,
-        "_token_amount":lambda raw,decimals:str(Decimal(raw)/(10**decimals))}
-    exec(compile(ast.Module(body=[node],type_ignores=[]),"<burn>","exec"),ns)
-    preview=ns["handle_parked_burn_preflight"]
-    normal=asyncio.run(preview(1,{"positionId":pid},db))
-    assert normal["status"]=="check_inconclusive" and "simulated" not in calls
-    reviewed=asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))
-    assert reviewed["status"]=="check_inconclusive" and "simulated" not in calls
-    combined=asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True,"reclaimRent":True},db))
-    assert combined["status"]=="check_inconclusive" and "simulated" not in calls
-    state["reason"]=None
-    verified=asyncio.run(preview(1,{"positionId":pid,"reclaimRent":True},db))
-    assert verified["status"]=="burn_ready" and verified["routeUnverified"] is False
-    assert verified["rentReclaimSupported"] is True and verified["rentLamports"]==2039280
-    assert verified["feeLamports"]==5000 and verified["broadcasted"] is False
-    state["reason"]="safe_sell_route_available"
-    assert asyncio.run(preview(1,{"positionId":pid,"allowUnverifiedRoute":True},db))["status"]=="sell_available"
-    assert all("claim" not in c and "send" not in c and "wallet_secret" not in c for c in calls)
 
+def test_burn_preview_is_disabled_before_any_route_or_wallet_check():
+    source=(ROOT/"sniper_wallet_burn.py").read_text()
+    node=next(n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef)
+              and n.name=="handle_parked_burn_preflight")
+    class BurnError(RuntimeError):
+        def __init__(self,code): self.code=code
+    ns={"BurnError":BurnError}
+    exec(compile(ast.Module(body=[node],type_ignores=[]),"<burn>","exec"),ns)
+    async def db(*args,**kwargs):
+        raise AssertionError("BURN preview must stop before route checks")
+    try:
+        asyncio.run(ns["handle_parked_burn_preflight"](1,{"positionId":str(uuid.uuid4())},db))
+    except BurnError as exc:
+        assert exc.code=="nonzero_token_burn_disabled_asset_preservation_policy"
+    else:
+        raise AssertionError("BURN preview was accepted")
 
 def test_stale_burn_expiry_requires_two_independent_history_checks():
     burn=(ROOT/"sniper_wallet_burn.py").read_text()
