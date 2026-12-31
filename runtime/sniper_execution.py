@@ -640,6 +640,66 @@ async def get_wallet_token_balance(public_key: str, mint: str) -> dict:
 
 
 
+async def get_positive_canonical_sell_balance(public_key: str, mint: str) -> dict:
+    """Prove a sellable positive lower bound, never a whole-wallet balance.
+
+    Non-indexed account reads are useful when RPC owner enumeration is blocked.
+    A missing/empty ATA cannot prove zero holdings, and this function must never
+    be used to reconcile, park, burn, close, or account for wallet inventory.
+    """
+    if not MINT_RE.fullmatch(str(public_key or "")) or not MINT_RE.fullmatch(str(mint or "")):
+        raise ValueError("invalid_wallet_or_mint")
+    owner = Pubkey.from_string(public_key)
+    mint_key = Pubkey.from_string(mint)
+    associated_program = Pubkey.from_string("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+    programs = (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID)
+    addresses = [
+        str(Pubkey.find_program_address(
+            [bytes(owner), bytes(Pubkey.from_string(program)), bytes(mint_key)],
+            associated_program,
+        )[0]) for program in programs
+    ]
+    # Read the mint too: the account must match the actual token program.
+    result = await _solana_rpc_call(
+        "getMultipleAccounts",
+        [[mint, *addresses], {"encoding": "jsonParsed", "commitment": "confirmed"}],
+    )
+    values = result.get("value") if isinstance(result, dict) else None
+    if not isinstance(values, list) or len(values) != 3:
+        raise LiveExecutionError("canonical_sell_balance_unverified")
+    mint_value = values[0]
+    if (not isinstance(mint_value, dict) or mint_value.get("owner") not in programs
+            or mint_value.get("executable") is not False):
+        raise LiveExecutionError("canonical_sell_balance_unverified")
+    program = mint_value["owner"]
+    value = values[1 + programs.index(program)]
+    try:
+        if not isinstance(value, dict) or value.get("owner") != program or value.get("executable") is not False:
+            raise ValueError("invalid_account_program")
+        mint_parsed = mint_value["data"]["parsed"]
+        parsed = value["data"]["parsed"]
+        info = parsed["info"]
+        token_amount = info["tokenAmount"]
+        decimals = token_amount["decimals"]
+        raw_text = token_amount["amount"]
+        if (mint_parsed.get("type") != "mint" or parsed.get("type") != "account"
+                or info.get("owner") != public_key or info.get("mint") != mint
+                or info.get("state") != "initialized"
+                or not isinstance(decimals, int) or isinstance(decimals, bool)
+                or not 0 <= decimals <= 18
+                or mint_parsed["info"]["decimals"] != decimals
+                or not isinstance(raw_text, str) or not re.fullmatch(r"[0-9]{1,20}", raw_text)):
+            raise ValueError("invalid_account_data")
+        raw = int(raw_text)
+        if not 0 < raw <= 2**64 - 1:
+            raise ValueError("no_positive_balance")
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise LiveExecutionError("canonical_sell_balance_unverified") from exc
+    log.info("Live SELL positive canonical account verified; indexed wallet balance unavailable")
+    return {"amount": str(Decimal(raw).scaleb(-decimals)), "rawAmount": str(raw),
+            "decimals": decimals, "balanceScope": "canonical_positive_lower_bound"}
+
+
 async def fetch_wallet_signatures_since_with_status(public_key: str, since_timestamp: int, *, max_pages: int = 5) -> dict:
     """Return recent wallet signatures and whether history was scanned through the time boundary."""
     if not MINT_RE.fullmatch(str(public_key or "")):
