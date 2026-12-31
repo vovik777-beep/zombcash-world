@@ -54,6 +54,22 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
                                   {"encoding":"base64","preflightCommitment":"confirmed"}]}
         self.signature = "synthetic-signature"
 
+    def test_method_transport_timeout_does_not_disable_other_read_methods(self):
+        ns = self.ns
+        ns["_cooldown_provider"]("chainstack", scope="method:getTokenSupply")
+        now = time.monotonic()
+        self.assertGreater(ns["_PROVIDER_TRANSPORT_COOLDOWN_UNTIL"][("chainstack", "method:getTokenSupply")], now)
+        providers = ns["_rpc_providers"](reserve_first=True, execution_read=True)
+        chainstack = next(item for item in providers if item[2] == "chainstack")
+        self.assertEqual(chainstack[2], "chainstack")
+        self.assertNotIn(("chainstack", "read"), ns["_PROVIDER_TRANSPORT_COOLDOWN_UNTIL"])
+
+    def test_execution_read_provider_group_includes_balance_and_signature_methods(self):
+        source = (ROOT / "sniper_execution.py").read_text()
+        self.assertIn('"getMultipleAccounts"', source.split("execution_read = method in ", 1)[1].split("\n", 1)[0])
+        self.assertIn('"getTokenSupply"', source.split("execution_read = method in ", 1)[1].split("\n", 1)[0])
+        self.assertIn('_cooldown_provider(provider_name, scope="method:" + method)', source)
+
     async def test_exhausted_helius_and_quicknode_use_publicnode_with_same_bytes(self):
         ns = self.ns
         calls = []
