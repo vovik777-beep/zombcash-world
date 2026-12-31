@@ -52,10 +52,10 @@ SHRINE_LAUNCH_SUBSCRIPTION_RESERVE = 1
 SHRINE_LAUNCH_PREEMPT_MIN_AGE_SECONDS = 30
 SHRINE_LAUNCH_PREEMPT_QUIET_SECONDS = 5
 SHRINE_MARKET_STALE_SECONDS = 60
-# Shrine's documented free new-token stream covers every launchpad and AMM venue.
-SHRINE_NEW_TOKEN_PROTOCOLS = ("PUMPFUN", "PUMPSWAP", "METEORA", "RAYDIUM", "ORCA", "BONK", "STONKFUN")
-SHRINE_LAUNCHPAD_CREATE_PROTOCOLS = frozenset({"PUMPFUN", "METEORA_DBC", "BONK", "STONKFUN"})
-SHRINE_POOL_CREATE_PROTOCOLS = frozenset({"PUMPSWAP", "METEORA", "RAYDIUM", "ORCA"})
+# Meteora launchpad and AMM discovery are intentionally disabled; other Shrine protocols remain active.
+SHRINE_NEW_TOKEN_PROTOCOLS = ("PUMPFUN", "PUMPSWAP", "RAYDIUM", "ORCA", "BONK", "STONKFUN")
+SHRINE_LAUNCHPAD_CREATE_PROTOCOLS = frozenset({"PUMPFUN", "BONK", "STONKFUN"})
+SHRINE_POOL_CREATE_PROTOCOLS = frozenset({"PUMPSWAP", "RAYDIUM", "ORCA"})
 
 
 def shrine_market_stream_stale(now, last_fresh_trade, active_count, subscriptions_since_fresh):
