@@ -56,7 +56,7 @@ def test_balance_handler():
     request=types.SimpleNamespace(headers={'Origin':'site'},query={'burn_requests':burn_id})
     with patch.dict(sys.modules,{'sniper_wallet_burn': types.SimpleNamespace(reconcile_burn_status=burn_status)}):
         code,result=asyncio.run(ns['sniper_wallet_balance'](request))
-        assert code==200 and result['burnAvailable'] and result['burnReceipts'][0]['status']=='failed'
+        assert code==200 and not result['burnAvailable'] and result['burnReceipts'][0]['status']=='failed'
         assert [x['mint'] for x in result['tokens']]==['parked','untracked']
         assert result['tokens'][0]['rawAmount']=='600000' and result['tokens'][0]['amount']=='0.6' and result['tokens'][0]['accounts']==2
         assert len(result['parkedPositions'])==1
@@ -74,39 +74,22 @@ def test_balance_handler():
         state['position_error']=False
         assert asyncio.run(ns['sniper_wallet_balance'](types.SimpleNamespace(headers={'Origin':'site'},query={'burn_requests':'not-uuid'})))[0]==400
 
+
 def test_burn_identity_guards():
-    import uuid
-    from decimal import Decimal, InvalidOperation
     tree=ast.parse((ROOT/'sniper_wallet_burn.py').read_text())
-    funcs=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name in ('handle_parked_burn','handle_parked_burn_preflight')]
+    funcs=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef)
+           and n.name in ('handle_parked_burn','handle_parked_burn_preflight')]
     class BurnError(RuntimeError):
         def __init__(self,code): self.code=code
-    ns=locals().copy()
+    ns={"BurnError":BurnError}
     exec(compile(ast.Module(body=funcs,type_ignores=[]),'burn_handlers','exec'),ns)
-    pos_id=str(uuid.uuid4())
-    mint='mintA'
-    pos={'position_id':pos_id,'wallet_id':'wallet','telegram_id':7,'position_status':'parked','mint':mint,'quantity':'1'}
-    state={'positions':[pos]}
-    async def db(method,path,payload=None):
-        if path.endswith('wallet_get'):return {'walletId':'wallet','publicKey':'owner','status':'active','custodyMode':'managed'}
-        if path.endswith('parked_positions'):return state['positions']
-        raise AssertionError('Guard must stop before key lookup or execution')
-    async def denied(handler,body,code):
-        try:await handler(7,body,db)
-        except BurnError as e:assert e.code==code,(e.code,code)
-        else:raise AssertionError('Expected rejection')
+    async def db(*args,**kwargs):
+        raise AssertionError('BURN must be blocked before any wallet or ledger lookup')
     for name in ('handle_parked_burn','handle_parked_burn_preflight'):
-        handler=ns[name]
-        body={'confirmation':'BURN PARKED TOKEN','requestId':str(uuid.uuid4()),'positionId':pos_id,'mint':'wrong'}
-        asyncio.run(denied(handler,body,'parked_burn_mint_mismatch'))
-        body['mint']=mint
-        state['positions']=[dict(pos,wallet_id='other')]
-        asyncio.run(denied(handler,body,'current_parked_position_not_found'))
-        state['positions']=[pos,dict(pos,position_id=str(uuid.uuid4()),position_status='open')]
-        asyncio.run(denied(handler,body,'multiple_live_positions_for_mint'))
-        state['positions']=[pos]
+        try:
+            asyncio.run(ns[name](7,{},db))
+        except BurnError as exc:
+            assert exc.code=='nonzero_token_burn_disabled_asset_preservation_policy'
+        else:
+            raise AssertionError('BURN was accepted')
 
-if __name__=='__main__':
-    test_balance_handler()
-    test_burn_identity_guards()
-    print('Mocked wallet API regression tests passed.')

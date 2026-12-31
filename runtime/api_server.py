@@ -5261,6 +5261,11 @@ async def sniper_wallet_balance(request):
         else:
             burn_rows, burn_available, burn_unavailable_reason = burn_state
 
+        # Keep receipt reconciliation read-only, but never expose BURN as an
+        # available wallet action: positive token balances are preserved/parked.
+        burn_available = False
+        burn_unavailable_reason = "nonzero_token_burn_disabled_asset_preservation_policy"
+
         lamports = balance_result.get("value") if isinstance(balance_result, dict) else None
         if isinstance(lamports, bool) or not isinstance(lamports, int) or lamports < 0:
             raise RuntimeError("Solana RPC returned an invalid balance")
