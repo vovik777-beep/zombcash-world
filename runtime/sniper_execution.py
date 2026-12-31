@@ -35,23 +35,22 @@ MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PUMPPORTAL_LOCAL_URL = "https://pumpportal.fun/api/trade-local"
 
 def _pumpportal_trade_local_url() -> tuple[str, bool]:
-    """Build the Local API URL with an optional API key, without exposing it in logs."""
+    """Build the official Local API URL; Lightning API keys do not belong here."""
     url = os.getenv("PUMPPORTAL_TRADE_LOCAL_URL", PUMPPORTAL_LOCAL_URL).strip()
-    api_key = os.getenv("PUMPPORTAL_API_KEY", "").strip()
     parsed = urlsplit(url)
-    query = parse_qsl(parsed.query, keep_blank_values=True)
+    if (parsed.hostname or "").lower() in {"pumpportal.fun", "www.pumpportal.fun"}:
+        # /api/trade-local returns an unsigned transaction and is documented
+        # without an API-key query. PUMPPORTAL_API_KEY belongs to /api/trade
+        # (Lightning), not this Local endpoint. Strip stale keys inherited
+        # from older deployment configuration instead of retrying a bad URL.
+        url = _pumpportal_local_url_without_api_key(url)
+        return url, False
+    # Preserve explicitly configured credentials for non-official compatible
+    # gateways; never rewrite a private proxy URL based on PumpPortal semantics.
     configured = any(
         key.lower() in {"api-key", "api_key"} and bool(value)
-        for key, value in query
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
     )
-    if (api_key and not configured
-            and (parsed.hostname or "").lower() in {"pumpportal.fun", "www.pumpportal.fun"}):
-        query.append(("api-key", api_key))
-        configured = True
-        url = urlunsplit((
-            parsed.scheme, parsed.netloc, parsed.path,
-            urlencode(query), parsed.fragment,
-        ))
     return url, configured
 
 def _pumpportal_local_url_without_api_key(url: str) -> str:
