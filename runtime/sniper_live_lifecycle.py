@@ -648,7 +648,18 @@ async def _close_external_zero_balance_position(
     wallet: dict, expected_quantity: Any, chain_failure_verified: bool,
 ) -> bool:
     """Close only after an exact on-chain zero balance and no pending order."""
-    balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    try:
+        balance = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+    except Exception as exc:
+        # A failed balance read is not proof of zero holdings. Keep the position
+        # and slot protected; the reconciliation worker may retry later.
+        log.warning(
+            "[Sniper] External zero-balance reconciliation deferred order=%s mint=%s reason=%s",
+            order_id,
+            mint,
+            str(exc)[:120] if isinstance(exc, LiveExecutionError) else type(exc).__name__,
+        )
+        return False
     raw_amount = str(balance.get("rawAmount", "")) if isinstance(balance, dict) else ""
     decimals = balance.get("decimals") if isinstance(balance, dict) else None
     if raw_amount != "0" or not isinstance(decimals, int) or isinstance(decimals, bool):
@@ -1056,11 +1067,23 @@ async def reconcile_failed_signed_sell_orders(
             else:
                 pending += 1
         except Exception as exc:
-            errors += 1
-            log.warning(
-                "[Sniper] Failed signed SELL reconciliation failed order=%s (%s)",
-                order_id, type(exc).__name__,
-            )
+            reason = str(exc)[:120] if isinstance(exc, LiveExecutionError) else type(exc).__name__
+            if isinstance(exc, LiveExecutionError) and (
+                "inconclusive" in str(exc).lower()
+                or "unavailable" in str(exc).lower()
+                or "timeout" in str(exc).lower()
+            ):
+                pending += 1
+                log.warning(
+                    "[Sniper] Failed signed SELL reconciliation deferred order=%s mint=%s reason=%s",
+                    order_id, mint, reason,
+                )
+            else:
+                errors += 1
+                log.warning(
+                    "[Sniper] Failed signed SELL reconciliation failed order=%s mint=%s reason=%s",
+                    order_id, mint, reason,
+                )
         finally:
             if order_id:
                 try:
