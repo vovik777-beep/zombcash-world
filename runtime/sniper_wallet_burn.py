@@ -38,11 +38,6 @@ from sniper_wallet_withdrawal import (
 PUBKEY_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 ACTIVE_STATUSES = {"prepared", "broadcasting", "submitted", "unknown"}
 
-# Asset-preservation policy: positive token balances must remain parked.
-# Irreversible BURN is disabled until an explicit, audited recovery policy is approved.
-BURN_ENABLED = False
-BURN_DISABLED_CODE = "nonzero_token_burn_disabled_asset_preservation_policy"
-
 
 async def _rpc(method: str, params: list, *, timeout_seconds: int = 12) -> Any:
     """Use the shared resilient Solana RPC pool for BURN reads and exact-byte relay.
@@ -510,8 +505,7 @@ async def _external_burn_target(telegram_id, body, supabase_request, wallet, *, 
 
 
 async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
-    if not BURN_ENABLED:
-        raise BurnError(BURN_DISABLED_CODE)
+    raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")
     if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN EXTERNAL TOKEN"}:
         raise BurnError("explicit_parked_burn_confirmation_required")
     external = body.get("confirmation") == "BURN EXTERNAL TOKEN"
@@ -749,8 +743,7 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
 
 async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_request) -> dict:
     """Read-only readiness check. Never claims a burn row or broadcasts a transaction."""
-    if not BURN_ENABLED:
-        raise BurnError(BURN_DISABLED_CODE)
+    raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")
     if not isinstance(body, dict):
         raise BurnError("parked_burn_preflight_request_invalid")
     external = body.get("assetOrigin") == "external_transfer"
