@@ -2445,12 +2445,24 @@ async def _verified_live_park_preflight(
     except RuntimeError as exc:
         detail = str(exc).strip()
         if detail not in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
-            if not (allow_mayhem_curve_park and detail.startswith("live_sell_route_check_inconclusive")):
+            inconclusive_route_probe = (
+                detail.startswith("live_sell_route_check_inconclusive")
+                or detail in {
+                    "solana_rpc_request_inconclusive",
+                    "canonical_sell_balance_unverified",
+                    "live_sell_route_unavailable",
+                    "no_eligible_providers",
+                }
+                or "rpc" in detail.lower()
+                or "provider" in detail.lower()
+                or "route_unavailable" in detail.lower()
+            )
+            if not (allow_mayhem_curve_park and inconclusive_route_probe):
                 return False, detail[:120] or "sell_route_check_inconclusive", None
-            # We tried the independent routes, but a provider rejected or
-            # failed to answer. This is NOT proof they have no liquidity.
-            # Only a fresh, non-migrated SOL Mayhem curve below the fee floor
-            # can justify parking (not selling, not burning) despite that.
+            # Route/RPC failure is not proof of illiquidity. For Mayhem only,
+            # permit non-destructive parking when an exact positive wallet
+            # balance is independently verified twice AND a fresh on-chain
+            # non-migrated SOL curve is below the fee floor. No SELL/BURN.
             mayhem_unverified_alternatives = True
 
     final_balance = await exact_positive_balance()
