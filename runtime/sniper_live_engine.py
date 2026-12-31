@@ -2354,9 +2354,10 @@ async def _prepare_safe_live_sell_chunk(
         if urgent_exit:
             _deprioritize_sell_route(telegram_id, mint, pool, seconds=12.0)
 
-    if urgent_exit:
-        route_check_inconclusive = True
-        route_check_inconclusive_reasons.append("urgent:bounded_probe_no_safe_route")
+    # A deadline or provider failure is inconclusive (flagged above). If all
+    # bounded attempts returned definitive rejections, report no safe chunk;
+    # the caller must still run independent exact-balance/strict-route parking
+    # verification before releasing the slot. Never park from this probe alone.
     if manual_probe and require_conclusive_routes and any(pool not in conclusively_checked_routes for pool, _ in route_attempts):
         # Every venue must return a definitive route absence or a well-formed
         # unsigned simulation. Provider errors/cooldowns never prove illiquidity.
