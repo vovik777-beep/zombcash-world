@@ -1728,7 +1728,10 @@ async def submit_live_order(
             simulator = simulate_pumpportal_sell
         if simulator is not None:
             route_candidates = []
-            for candidate_pool in (pool, "auto", "pump", "raydium", "shrine", "jupiter"):
+            # After the preferred route, try independent aggregators before
+            # repeatedly probing PumpPortal pool variants. Each candidate must
+            # still pass its own unsigned simulation before it can be selected.
+            for candidate_pool in (pool, "jupiter", "shrine", "auto", "pump", "raydium"):
                 if candidate_pool not in route_candidates:
                     route_candidates.append(candidate_pool)
             selected_pool = None
