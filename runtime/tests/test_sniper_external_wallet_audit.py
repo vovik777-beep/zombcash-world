@@ -21,6 +21,8 @@ class ExternalWalletAuditTests(unittest.IsolatedAsyncioTestCase):
         self.calls.append((path, payload))
         if path.endswith("balance_mismatch_candidates"):
             return [self.candidate]
+        if path.endswith("historical_external_sale_candidates"):
+            return []
         if path.endswith("quarantine_external_zero"):
             return True
         if path.endswith("apply_external_partial_sell_fills"):
@@ -135,3 +137,19 @@ class ExternalWalletAuditTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result)
         self.assertEqual(len(self.calls),1)
         self.assertTrue(self.calls[0][0].endswith("external_full_sale_evidence"))
+
+    async def test_historical_repair_is_bounded_and_never_reopens_position(self):
+        rows=[dict(self.candidate,closed_at="2026-12-31T10:02:00+00:00"),
+              dict(self.candidate,position_id="other",closed_at="2026-12-31T10:03:00+00:00")]
+        async def request(method,path,*,payload):
+            self.calls.append((path,payload))
+            if path.endswith("historical_external_sale_candidates"):
+                return rows
+        proof=AsyncMock(return_value=True)
+        with patch.object(lifecycle,"_reconcile_full_external_sell_without_owner_index",proof):
+            result=await lifecycle.reconcile_historical_external_zero_sales(request)
+        self.assertEqual(result["checked"],1)
+        self.assertEqual(result["applied"],1)
+        self.assertEqual(proof.call_args.kwargs["historical_closed_at"].minute,2)
+        self.assertTrue(any(path.endswith("historical_external_sale_touch") for path,_ in self.calls))
+        self.assertFalse(any(path.endswith("quarantine_external_zero") for path,_ in self.calls))
