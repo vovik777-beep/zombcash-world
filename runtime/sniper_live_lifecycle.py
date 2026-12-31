@@ -1187,6 +1187,22 @@ async def reconcile_external_partial_sell_fills(
                 pending += 1
                 continue
 
+            # Re-read immediately before the accounting RPC to narrow the chain/DB race window.
+            confirmed_balance = await get_wallet_token_balance(public_key, mint)
+            if (
+                not isinstance(confirmed_balance, dict)
+                or confirmed_balance.get("decimals") != balance.get("decimals")
+            ):
+                pending += 1
+                continue
+            confirmed_raw_balance = Decimal(str(confirmed_balance.get("rawAmount")))
+            if (
+                not confirmed_raw_balance.is_finite()
+                or confirmed_raw_balance != raw_balance
+            ):
+                pending += 1
+                continue
+
             result = await supabase_request(
                 "POST", "rpc/sniper_live_position_apply_external_partial_sell_fills",
                 payload={
