@@ -3159,7 +3159,27 @@ async def execute_shrine_local_trade(
             simulation, order, public_key=public_key, mint=mint,
             amount=amount, priority_fee_sol=priority_fee_sol,
         ):
-            log.warning("Shrine BUY unsigned simulation rejected mint=%s", mint)
+            # Keep actionable simulation diagnostics while excluding transaction
+            # bytes, API credentials, wallet secrets and provider URLs.
+            safe_error = simulation.get("error") if isinstance(simulation, dict) else None
+            try:
+                safe_error = json.dumps(safe_error, sort_keys=True, separators=(",", ":"))[:400]
+            except Exception:
+                safe_error = type(safe_error).__name__
+            raw_logs = simulation.get("logs") if isinstance(simulation, dict) else []
+            safe_logs = [
+                re.sub(r"https?://\\S+", "[url]", re.sub(r"\\s+", " ", str(line)))[:280]
+                for line in (raw_logs[:12] if isinstance(raw_logs, list) else [])
+                if line is not None
+            ]
+            log.warning(
+                "Shrine BUY unsigned simulation rejected mint=%s error=%s logs=%s units_consumed=%s "
+                "expected_out=%s min_out=%s",
+                mint, safe_error, safe_logs,
+                simulation.get("unitsConsumed") if isinstance(simulation, dict) else None,
+                str(order.get("expectedOut") or order.get("amountOut") or "")[:40],
+                str(order.get("minAmountOut") or "")[:40],
+            )
             raise LiveExecutionError("shrine_buy_preflight_failed")
     else:
         pool_address = pool.split(":", 1)[1] if pool.startswith("shrine:") else None
