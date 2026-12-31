@@ -2053,7 +2053,7 @@ async def _prepare_safe_live_sell_chunk(
     if manual_probe:
         # Manual preview/execution must visit all venues before the HTTP
         # deadline. A smaller probe is not proof that a venue is illiquid.
-        route_attempts = [(pool, min(attempts, 1 if parking_probe else 2)) for pool, attempts in route_attempts]
+        route_attempts = [(pool, min(attempts, 4 if parking_probe else 2)) for pool, attempts in route_attempts]
     proven_absent_routes: set[str] = set()
     conclusively_checked_routes: set[str] = set()
     for pool, attempts in route_attempts:
@@ -2180,9 +2180,6 @@ async def _prepare_safe_live_sell_chunk(
                 log.warning("Live SELL preflight returned an inconclusive response mint=%s pool=%s",
                             mint, pool)
                 break
-            # A well-formed unsigned simulation proves this venue was checked,
-            # even if it is rejected or the resulting swap is uneconomic.
-            conclusively_checked_routes.add(pool)
             if (simulation.get("ok") is False
                     and simulation.get("error") is None
                     and not simulation.get("logs")):
@@ -2195,6 +2192,7 @@ async def _prepare_safe_live_sell_chunk(
             too_little_sol = isinstance(simulation, dict) and _sell_too_little_sol_6003(simulation)
             saw_overflow_6024 = saw_overflow_6024 or overflow_6024
             if isinstance(simulation, dict) and simulation.get("ok") is True:
+                conclusively_checked_routes.add(pool)
                 estimated_out = _sell_expected_out_lamports(
                     simulation, expected_exit_sol=expected_exit_sol,
                     candidate=candidate, remaining=remaining,
@@ -2231,6 +2229,18 @@ async def _prepare_safe_live_sell_chunk(
                 mint, pool, str(candidate), overflow_6024, too_little_sol,
                 str(simulation_error)[:500], [str(line)[:300] for line in simulation_logs[-12:]],
             )
+            if not overflow_6024 and not too_little_sol:
+                simulation_detail = (str(simulation_error or "") + " " + " ".join(
+                    str(line) for line in simulation_logs if line is not None
+                )).lower()
+                if any(marker in simulation_detail for marker in (
+                    "pool_not_found", "market_not_found", "token_not_tradable",
+                    "no_route", "no route", "no swap route",
+                )):
+                    conclusively_checked_routes.add(pool)
+                else:
+                    route_check_inconclusive = True
+                    route_check_inconclusive_reasons.append(f"{pool}:simulation_rejected")
             if overflow_6024:
                 overflow_upper_bound = (
                     candidate if overflow_upper_bound is None
@@ -2244,6 +2254,7 @@ async def _prepare_safe_live_sell_chunk(
                     try:
                         reserve = Decimal(str(reserve_bound["real_quote_reserves_lamports"]))
                         if reserve.is_finite() and 0 <= reserve < _sell_min_fee_lamports():
+                            conclusively_checked_routes.add(pool)
                             log.warning("Live SELL reserve below fee floor; skipping venue mint=%s pool=%s reserve=%s",
                                         mint, pool, reserve)
                             break
