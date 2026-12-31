@@ -1535,6 +1535,14 @@ async def submit_live_order(
                 value = source_attribution.get(key)
                 if value is None or isinstance(value, (str, int, float, bool)):
                     attribution[key] = value
+        # Only the production executor guarantees signature reservation before
+        # any relay. Persist this contract before claiming broadcasting; an
+        # unsigned abandoned order can then expire safely without RPC history.
+        if pre_launch_entry and executor is execute_pumpportal_local_trade:
+            attribution["buy_reservation_required_v1"] = True
+            # The lifecycle just verified this quote, unlike optional feed metadata.
+            if not external_prelaunch_buy:
+                attribution["quote_mint"] = quote_mint
         # Persist the selector's bounded, non-secret pre-BUY inputs. The SQL
         # setter performs the authoritative per-lane exposure check before signing.
         for key in ("entry_risk_budget", "candidate_snapshot"):
