@@ -190,17 +190,15 @@ def test_burn_preflight_endpoint_is_separate_and_authenticated():
     assert 'app.router.add_post("/api/sniper/wallet/parked-burn-preflight", sniper_wallet_parked_burn_preflight)' in api
 
 
+
 def test_nonzero_token_burn_is_disabled_by_asset_preservation_policy():
     module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
-    assert "BURN_ENABLED = False" in module
-    assert "BURN_DISABLED_CODE = \"nonzero_token_burn_disabled_asset_preservation_policy\"" in module
+    assert 'raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")' in module
     for name in ("handle_parked_burn", "handle_parked_burn_preflight"):
         body = module.split(f"async def {name}(", 1)[1]
-        guard = body.index("if not BURN_ENABLED:")
-        blocked = body.index("raise BurnError(BURN_DISABLED_CODE)")
+        blocked = body.index('raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")')
         first_validation = body.index("if not isinstance(body, dict)")
-        assert guard < blocked < first_validation
-
+        assert blocked < first_validation
 
 def test_wallet_balance_never_advertises_burn_as_available():
     api = (ROOT / "api_server.py").read_text(encoding="utf-8")
