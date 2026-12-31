@@ -3091,7 +3091,7 @@ async def _verified_retryable_exit_balance(
             return False
         if order_status == "confirmed" and not signature:
             return False
-        balance = await _positive_live_sell_balance(str(wallet["publicKey"]), mint, prefer_canonical=True)
+        balance = await _positive_live_sell_balance(str(wallet["publicKey"]), mint)
         amount = Decimal(str(balance.get("amount", "NaN"))) if isinstance(balance, dict) else Decimal("NaN")
         if not amount.is_finite() or amount < 0:
             log.warning(
