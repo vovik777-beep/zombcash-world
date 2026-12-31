@@ -505,7 +505,6 @@ async def _external_burn_target(telegram_id, body, supabase_request, wallet, *, 
 
 
 async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> dict:
-    raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")
     if not isinstance(body, dict) or body.get("confirmation") not in {"BURN PARKED TOKEN","BURN EXTERNAL TOKEN"}:
         raise BurnError("explicit_parked_burn_confirmation_required")
     external = body.get("confirmation") == "BURN EXTERNAL TOKEN"
@@ -743,7 +742,6 @@ async def handle_parked_burn(telegram_id: int, body: dict, supabase_request) -> 
 
 async def handle_parked_burn_preflight(telegram_id: int, body: dict, supabase_request) -> dict:
     """Read-only readiness check. Never claims a burn row or broadcasts a transaction."""
-    raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")
     if not isinstance(body, dict):
         raise BurnError("parked_burn_preflight_request_invalid")
     external = body.get("assetOrigin") == "external_transfer"
