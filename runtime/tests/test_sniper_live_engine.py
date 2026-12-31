@@ -1405,7 +1405,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
                 submit_order=submit_order,
             )
         retry_call = next(item for item in calls if item[0] == "rpc/sniper_live_exit_retry_allowed")
-        self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
+        self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 30})
 
     async def test_manual_close_allows_explicit_unsigned_6024_retry_after_database_approval(self):
         calls = []
@@ -1982,7 +1982,7 @@ class LiveEngineTests(unittest.IsolatedAsyncioTestCase):
         result = await process_live_exit_positions(request, submit_order=submit_order, now=NOW)
         self.assertEqual(result["triggered"], 0)
         retry_call = next(item for item in calls if isinstance(item, tuple) and item[0] == "rpc/sniper_live_exit_retry_allowed")
-        self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 300})
+        self.assertEqual(retry_call[1], {"p_order_id": "22222222-2222-4222-8222-222222222222", "p_cooldown_seconds": 30})
 
     async def test_exit_worker_sells_immediately_when_net_take_profit_is_reached(self):
         calls = []

@@ -51,6 +51,21 @@ class SniperLiveExitRetryMigrationTests(unittest.TestCase):
         self.assertIn("rpc/sniper_live_manual_exit_retry_allowed", engine)
         self.assertIn("allow_manual_exit=True", engine)
 
+    def test_automatic_sell_retry_uses_short_bounded_cooldown_without_relaxing_chain_guards(self):
+        engine = (Path(__file__).resolve().parents[1] / "sniper_live_engine.py").read_text(encoding="utf-8")
+        migration = (
+            Path(__file__).resolve().parents[1]
+            / "supabase"
+            / "migrations"
+            / "20261128233200_sniper_live_exit_retry_cooldown.sql"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('"p_cooldown_seconds": 30', engine)
+        self.assertNotIn('"p_cooldown_seconds": 300', engine)
+        self.assertIn("Unknown and in-flight outcomes are never retried automatically", migration)
+        self.assertIn("_signed_sell_chain_status_allows_retry", engine)
+        self.assertIn("_positive_live_sell_balance", engine)
+
     def test_live_health_requires_retry_support_before_arming(self):
         migration = (
             Path(__file__).resolve().parents[1]
