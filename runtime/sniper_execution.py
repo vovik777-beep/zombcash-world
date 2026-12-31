@@ -114,9 +114,12 @@ _PROVIDER_COOLDOWN_UNTIL = {}
 # Transport timeouts on one RPC capability must not suppress the other.
 # Authentication/quota/HTTP rate limits still apply to the entire provider.
 _PROVIDER_TRANSPORT_COOLDOWN_UNTIL = {}
+# Throttle emergency read-only probes when normal provider cooldowns exclude every endpoint.
+_EXECUTION_READ_EMERGENCY_LAST_ATTEMPT = {}
+_EXECUTION_READ_EMERGENCY_LOCK = threading.Lock()
 
 
-def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None, execution_read=False, transport_scope=None):
+def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=None, execution_read=False, transport_scope=None, bypass_cooldown=False):
     helius = explicit_primary or os.getenv("HELIUS_RPC_URL", "").strip()
     quicknode = os.getenv("QUICKNODE_RPC_URL", "").strip()
     quicknode_token = os.getenv("QUICKNODE_AUTH_TOKEN", "").strip()
@@ -162,12 +165,13 @@ def _rpc_providers(*, broadcast=False, reserve_first=False, explicit_primary=Non
     for url, headers, name in candidates:
         if not url.startswith("https://") or url in seen:
             continue
-        if now < _PROVIDER_COOLDOWN_UNTIL.get(name, 0):
-            continue
-        if now < _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((name, transport_scope or ("broadcast" if broadcast else "read")), 0):
-            continue
-        if name == "quicknode" and now < _QUICKNODE_COOLDOWN_UNTIL:
-            continue
+        if not bypass_cooldown:
+            if now < _PROVIDER_COOLDOWN_UNTIL.get(name, 0):
+                continue
+            if now < _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((name, transport_scope or ("broadcast" if broadcast else "read")), 0):
+                continue
+            if name == "quicknode" and now < _QUICKNODE_COOLDOWN_UNTIL:
+                continue
         seen.add(url)
         result.append((url, headers, name))
     return result
@@ -463,6 +467,24 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
         item for item in providers
         if time.monotonic() >= _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((item[2], "method:" + method), 0)
     ]
+    if not providers and execution_read:
+        # A previous timeout/rate-limit can temporarily cool every endpoint.
+        # Do not let that bookkeeping turn wallet/exit reads into a permanent
+        # outage: make one throttled, read-only recovery probe through the
+        # configured read providers. Broadcast paths never use this fallback.
+        now_mono = time.monotonic()
+        with _EXECUTION_READ_EMERGENCY_LOCK:
+            last_attempt = _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT.get(method, 0.0)
+            if now_mono - last_attempt >= 2.0:
+                _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT[method] = now_mono
+                providers = _rpc_providers(
+                    reserve_first=True, execution_read=True, bypass_cooldown=True,
+                )
+                if providers:
+                    log.warning(
+                        "Solana RPC execution-read emergency cooldown bypass method=%s providers=%s",
+                        method, ",".join(item[2] for item in providers),
+                    )
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
