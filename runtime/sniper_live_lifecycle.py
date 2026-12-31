@@ -39,6 +39,7 @@ from sniper_execution import (
     USDC_MINT,
 )
 from sniper_live_transaction import extract_live_fill
+from sniper_signal_capture import PRE_LAUNCH_WINDOW_MS
 from sniper_lp_guard import LP_GUARD, LOCKED as LP_LOCKED, UNLOCKED as LP_UNLOCKED, is_pumpfun_mint
 
 log = logging.getLogger("zombcash.sniper.live_lifecycle")
@@ -1753,11 +1754,31 @@ async def submit_live_order(
     requested_execution_pool = "jupiter" if (boost_listing_buy or pre_launch_usdc_quote) else ("zombcash_direct" if zombcash_direct_buy else pool)
     reserved_buy_signature = None
     buy_reservation_attempted = False
+    # The engine supplies the CREATE receipt time, not order creation time.
+    # Use a monotonic deadline after computing the remaining event lifetime.
+    pre_launch_deadline = None
+    if side == "buy" and pre_launch_entry and isinstance(source_attribution, dict):
+        received_ms = source_attribution.get("pre_launch_received_at_ms")
+        if received_ms is None:
+            snapshot = source_attribution.get("candidate_snapshot")
+            if isinstance(snapshot, dict):
+                try:
+                    event_at = datetime.fromisoformat(str(snapshot.get("entry_at")).replace("Z", "+00:00"))
+                    if event_at.tzinfo is not None:
+                        received_ms = event_at.timestamp() * 1000
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        if isinstance(received_ms, (int, float)) and not isinstance(received_ms, bool) and math.isfinite(received_ms):
+            age_ms = int(time.time() * 1000) - received_ms
+            if age_ms >= -5000:
+                pre_launch_deadline = time.monotonic() + (PRE_LAUNCH_WINDOW_MS - max(0, age_ms)) / 1000.0
 
     async def reserve_buy_signature(signature, _last_valid_block_height, route):
         nonlocal reserved_buy_signature, buy_reservation_attempted
         if buy_reservation_attempted:
             raise LiveExecutionError("buy_signature_already_reserved")
+        if pre_launch_deadline is not None and time.monotonic() >= pre_launch_deadline:
+            raise LiveExecutionError("pre_launch_build_deadline_expired")
         buy_reservation_attempted = True
         reserved_buy_signature = signature
         if not getattr(supabase_request, "db_available", lambda: True)():
@@ -1807,6 +1828,8 @@ async def submit_live_order(
             **({"required_quote_mint": USDC_MINT} if pre_launch_usdc_quote else {}),
             **({"pre_launch_entry": pre_launch_pumpportal_buy}
                if selected_executor is execute_pumpportal_local_trade else {}),
+            **({"pre_launch_deadline": pre_launch_deadline}
+               if selected_executor is execute_pumpportal_local_trade and pre_launch_deadline is not None else {}),
             **({"before_broadcast": reserve_buy_signature}
                if side == "buy" and selected_executor in {execute_pumpportal_local_trade, execute_shrine_local_trade} else {}),
         )
