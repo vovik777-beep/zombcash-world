@@ -481,6 +481,68 @@ def _account_inventory(results, eligible_mints, tracked_mints, safe_items=None, 
             "hasUnknown": unknown}
 
 
+async def _wallet_token_program_snapshot(program):
+    """Complete read-only owner inventory for one SPL token program.
+
+    The indexed owner lookup is preferred. The fallback must enumerate all
+    initialized/frozen token accounts, including noncanonical and funded
+    siblings. Never substitute a list of known mints or an empty result for a
+    failed scan: that would defeat the per-mint close-only safety policy.
+    """
+    if program not in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM):
+        raise ReclaimRejected("rent_token_program_invalid")
+    try:
+        result = await _rent_rpc("getTokenAccountsByOwner", [
+            WALLET, {"programId": program},
+            {"encoding": "jsonParsed", "commitment": "confirmed"},
+        ])
+        if isinstance(result, dict) and isinstance(result.get("value"), list):
+            return result
+        raise ReclaimRejected("token_account_snapshot_unavailable")
+    except ReclaimRejected:
+        log.warning("Rent wallet inventory owner lookup unavailable; trying filtered program accounts program=%s",
+                    program)
+
+    # The token owner is at offset 32. Token-2022 uses variable account sizes:
+    # a 165-byte filter would silently omit extension-bearing sibling accounts.
+    # tokenAccountState also identifies initialized/frozen accounts for RPC
+    # owner indexes without limiting the account's size.
+    filters = [{"memcmp": {"offset": 32, "bytes": WALLET}},
+               {"dataSize": 165} if program == TOKEN_PROGRAM else "tokenAccountState"]
+    accounts = await _rent_rpc("getProgramAccounts", [
+        program, {"encoding": "jsonParsed", "commitment": "confirmed", "filters": filters},
+    ])
+    if not isinstance(accounts, list):
+        raise ReclaimRejected("rent_program_account_snapshot_unavailable")
+    seen = set()
+    for row in accounts:
+        try:
+            account = row["account"]
+            parsed = account["data"]["parsed"]
+            info = parsed["info"]
+            address = row["pubkey"]
+            mint = info["mint"]
+            amount = info["tokenAmount"]["amount"]
+            decimals = info["tokenAmount"]["decimals"]
+            if (not isinstance(address, str) or str(Pubkey.from_string(address)) != address
+                    or address in seen or not isinstance(mint, str)
+                    or str(Pubkey.from_string(mint)) != mint
+                    or account["owner"] != program or account.get("executable") is not False
+                    or parsed["type"] != "account" or info["owner"] != WALLET
+                    or info.get("state") not in ("initialized", "frozen")
+                    or not isinstance(amount, str) or not amount.isascii() or not amount.isdigit()
+                    or len(amount) > 20 or int(amount) >= 2**64
+                    or type(decimals) is not int or not 0 <= decimals <= 18
+                    or type(account["lamports"]) is not int or account["lamports"] < 0):
+                raise ValueError("invalid_program_account_snapshot_record")
+            seen.add(address)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ReclaimRejected("rent_program_account_snapshot_incomplete") from exc
+    log.info("Rent wallet inventory filtered program accounts succeeded program=%s accounts=%d",
+             program, len(accounts))
+    return {"value": accounts}
+
+
 async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     db = await _control(req, telegram_id, "scan")
     if db.get("ok") is not True or db.get("public_key") != WALLET:
@@ -492,9 +554,10 @@ async def _build_close_preview(telegram_id, req, *, include_bulk=False):
     eligible = db.get("eligible_mints")
     if not isinstance(eligible, list):
         raise ReclaimRejected("rent_ledger_unavailable")
+    # Both token programs must succeed before inventory persistence or approval.
+    # A partial/failed scan must never look like an empty wallet.
     results = await asyncio.gather(*[
-        _rent_rpc("getTokenAccountsByOwner", [WALLET, {"programId": program},
-             {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        _wallet_token_program_snapshot(program)
         for program in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM)
     ])
     # Compare chain inventory against every mint recorded in the wallet ledger,
