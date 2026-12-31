@@ -693,9 +693,9 @@ async def _get_wallet_token_balance_via_program_accounts(public_key: str, mint: 
             raise LiveExecutionError("solana_token_program_account_data_invalid") from exc
         if len(raw) < 109 or raw[:32] != mint_bytes or raw[32:64] != owner_bytes:
             raise LiveExecutionError("solana_token_program_account_identity_mismatch")
+        if raw[108] not in {1, 2}:
+            raise LiveExecutionError("solana_token_program_account_state_invalid")
         total_raw += int.from_bytes(raw[64:72], "little", signed=False)
-        if total_raw > 2**64 - 1:
-            raise LiveExecutionError("solana_token_balance_overflow")
     log.warning(
         "Solana token balance used exact filtered getProgramAccounts fallback mint=%s accounts=%s",
         mint, len(accounts_result),
