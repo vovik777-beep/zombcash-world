@@ -1692,6 +1692,7 @@ async def _jupiter_get_order(
     *, public_key: str, mint: str, amount: float, max_slippage_bps: int,
     priority_fee_sol: float | None = None,
     side: str = "sell",
+    verified_token_decimals: int | None = None,
 ) -> dict:
     """Get one fresh Jupiter v2 order; this function never signs or broadcasts."""
     if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", str(public_key or "")):
@@ -1705,7 +1706,7 @@ async def _jupiter_get_order(
         amount_raw = _dex_exact_sol_lamports(amount)
         input_mint, output_mint = SOL_MINT, mint
     elif side == "sell":
-        decimals = await _get_mint_decimals(mint)
+        decimals = await _get_mint_decimals(mint, verified_token_decimals)
         amount_raw = _token_amount_to_base_units(amount, decimals)
         input_mint, output_mint = mint, SOL_MINT
     else:
@@ -1873,6 +1874,7 @@ async def _simulate_jupiter_order(order: dict) -> dict:
 async def simulate_jupiter_sell(
     *, public_key: str, mint: str, amount: float,
     max_slippage_bps: int, priority_fee_sol: float | None = None, pool: str = "jupiter",
+    verified_token_decimals: int | None = None,
 ) -> dict:
     """Obtain and simulate an unsigned Jupiter v2 SELL; never accesses wallet secrets."""
     order = await _jupiter_get_order(
@@ -1881,6 +1883,7 @@ async def simulate_jupiter_sell(
         amount=amount,
         max_slippage_bps=max_slippage_bps,
         priority_fee_sol=priority_fee_sol,
+        verified_token_decimals=verified_token_decimals,
     )
     return await _simulate_jupiter_order(order)
 
