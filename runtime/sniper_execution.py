@@ -3671,6 +3671,7 @@ async def execute_pumpportal_local_trade(
                     max_slippage_bps=max_slippage_bps,
                     priority_fee_sol=priority_fee_sol,
                     pool="jupiter",
+                    verified_token_decimals=verified_token_decimals,
                 )
             except LiveExecutionError as exc:
                 if str(exc) != "jupiter_sell_preflight_failed":
