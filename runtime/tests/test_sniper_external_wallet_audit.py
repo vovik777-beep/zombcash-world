@@ -79,3 +79,59 @@ class ExternalWalletAuditTests(unittest.IsolatedAsyncioTestCase):
             result = await lifecycle._external_wallet_reconciliation_sweep(self.request)
         self.assertEqual(result["errors"], 1)
         linked.assert_awaited_once()
+
+    async def test_owner_index_failure_uses_confirmed_transaction_fallback(self):
+        fail=AsyncMock(side_effect=lifecycle.LiveExecutionError("solana_rpc_request_inconclusive"))
+        reconcile=AsyncMock(return_value=True)
+        with patch.object(lifecycle,"get_wallet_token_balance",fail), \
+             patch.object(lifecycle,"_reconcile_full_external_sell_without_owner_index",reconcile):
+            result=await lifecycle.reconcile_external_partial_sell_fills(self.request)
+        self.assertEqual(result["applied"],1)
+        reconcile.assert_awaited_once()
+        self.assertFalse(any(p.endswith("quarantine_external_zero") for p,_ in self.calls))
+
+    async def test_no_confirmed_evidence_keeps_position(self):
+        fail=AsyncMock(side_effect=lifecycle.LiveExecutionError("solana_rpc_request_inconclusive"))
+        with patch.object(lifecycle,"get_wallet_token_balance",fail), \
+             patch.object(lifecycle,"_reconcile_full_external_sell_without_owner_index",AsyncMock(return_value=False)):
+            result=await lifecycle.reconcile_external_partial_sell_fills(self.request)
+        self.assertEqual(result["pending"],1)
+        self.assertFalse(any(p.endswith("quarantine_external_zero") for p,_ in self.calls))
+
+    async def test_confirmed_ata_full_sale_requires_exact_token_delta_and_cash(self):
+        from solders.pubkey import Pubkey
+        import sniper_execution as execution
+        owner,mint=str(Pubkey.new_unique()),str(Pubkey.new_unique())
+        program=execution.SPL_TOKEN_PROGRAM_ID
+        ata=str(Pubkey.find_program_address(
+            [bytes(Pubkey.from_string(owner)),bytes(Pubkey.from_string(program)),bytes(Pubkey.from_string(mint))],
+            Pubkey.from_string("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"))[0])
+        candidate=dict(self.candidate,public_key=owner,mint=mint)
+        opened=datetime(2026,12,31,10,0,tzinfo=timezone.utc)
+        ts=int(datetime(2026,12,31,10,1,tzinfo=timezone.utc).timestamp())
+        def token(raw):
+            return {"owner":owner,"mint":mint,"accountIndex":1,"uiTokenAmount":{"amount":raw,"decimals":6}}
+        tx={"slot":12,"blockTime":ts,"transaction":{"message":{
+            "accountKeys":[owner,ata],"header":{"numRequiredSignatures":1}}},
+            "meta":{"err":None,"preTokenBalances":[token("10000000")],
+                    "postTokenBalances":[token("0")],"postBalances":[1,0]}}
+        async def request(method,path,*,payload):
+            self.calls.append((path,payload))
+            return {"applied":True}
+        with patch.object(execution,"_solana_rpc_call",AsyncMock(return_value={"value":{"owner":program}})), \
+             patch.object(lifecycle,"fetch_wallet_signatures_since_with_status",AsyncMock(return_value={
+                 "complete":True,"signatures":[{"signature":"tx","blockTime":ts,"err":None}]})), \
+             patch.object(lifecycle,"classify_signature_status",return_value="confirmed"), \
+             patch.object(lifecycle,"extract_live_fill",return_value={"tokenAmount":"10","solAmount":"0.001","feeSol":"0.000005"}):
+            from decimal import Decimal
+            result=await lifecycle._reconcile_full_external_sell_without_owner_index(
+                request,candidate,expected=Decimal("10"),opened_at=opened,
+                signature_status_fetcher=AsyncMock(return_value={}),transaction_fetcher=AsyncMock(return_value=tx))
+            self.assertTrue(result)
+            tx["meta"]["postTokenBalances"]=[token("1")]
+            result=await lifecycle._reconcile_full_external_sell_without_owner_index(
+                request,candidate,expected=Decimal("10"),opened_at=opened,
+                signature_status_fetcher=AsyncMock(return_value={}),transaction_fetcher=AsyncMock(return_value=tx))
+            self.assertFalse(result)
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue(self.calls[0][0].endswith("external_full_sale_evidence"))

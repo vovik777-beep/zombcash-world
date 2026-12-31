@@ -975,6 +975,127 @@ async def reconcile_external_failed_sell_fills(
             )
     return {"checked": checked, "applied": applied, "pending": pending, "errors": errors}
 
+async def _reconcile_full_external_sell_without_owner_index(
+    supabase_request, candidate, *, expected, opened_at,
+    signature_status_fetcher, transaction_fetcher,
+):
+    """Prove a full position SELL through the actual canonical token account.
+
+    No empty wallet/ATA inference. Only a confirmed transaction consuming the
+    exact outstanding ledger quantity and crediting SOL can close this position.
+    """
+    from solders.pubkey import Pubkey
+    from sniper_execution import _solana_rpc_call, SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID
+
+    public_key = str(candidate["public_key"])
+    mint = str(candidate["mint"])
+    position_id = str(candidate["position_id"])
+    mint_info = await _solana_rpc_call(
+        "getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}]
+    )
+    mint_value = mint_info.get("value") if isinstance(mint_info, dict) else None
+    token_program = mint_value.get("owner") if isinstance(mint_value, dict) else None
+    if token_program not in (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID):
+        return False
+    ata = str(Pubkey.find_program_address(
+        [bytes(Pubkey.from_string(public_key)), bytes(Pubkey.from_string(token_program)),
+         bytes(Pubkey.from_string(mint))],
+        Pubkey.from_string("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
+    )[0])
+    scan = await fetch_wallet_signatures_since_with_status(
+        ata, max(1, int(opened_at.timestamp()) - 5), max_pages=1,
+    )
+    if not isinstance(scan, dict) or scan.get("complete") is not True:
+        return False
+    history = scan.get("signatures")
+    if not isinstance(history, list) or len(history) > 50:
+        return False
+    known = set(candidate.get("known_order_signatures") or []) | set(candidate.get("reconciled_signatures") or [])
+    matches = []
+    for item in history:
+        if not isinstance(item, dict) or item.get("err") is not None:
+            continue
+        signature = item.get("signature")
+        if not isinstance(signature, str) or not signature or signature in known:
+            continue
+        when = item.get("blockTime")
+        if not isinstance(when, int) or isinstance(when, bool) or when < int(opened_at.timestamp()):
+            continue
+        status = await signature_status_fetcher(signature)
+        if classify_signature_status(status) != "confirmed":
+            continue
+        tx = (await fetch_confirmed_transaction(signature, attempts=1)
+              if transaction_fetcher is fetch_confirmed_transaction else await transaction_fetcher(signature))
+        meta = tx.get("meta") if isinstance(tx, dict) else None
+        if not isinstance(meta, dict) or "err" not in meta or meta["err"] is not None:
+            continue
+        slot, block_time = tx.get("slot"), tx.get("blockTime")
+        if (not isinstance(slot, int) or isinstance(slot, bool) or slot<=0
+                or not isinstance(block_time, int) or isinstance(block_time, bool)
+                or block_time < opened_at.timestamp()):
+            continue
+        message = (tx.get("transaction") or {}).get("message")
+        if not isinstance(message, dict):
+            continue
+        raw_keys = message.get("accountKeys") or []
+        keys = [key.get("pubkey") if isinstance(key, dict) else key for key in raw_keys]
+        header = message.get("header") or {}
+        signers = header.get("numRequiredSignatures")
+        if not isinstance(signers, int) or public_key not in keys[:signers]:
+            continue
+        loaded = meta.get("loadedAddresses") or {}
+        keys += list(loaded.get("writable") or []) + list(loaded.get("readonly") or [])
+        if ata not in keys:
+            continue
+        ata_index = keys.index(ata)
+        def amount_at(entries):
+            if not isinstance(entries, list):
+                return None
+            found = [entry for entry in entries if isinstance(entry, dict) and entry.get("accountIndex")==ata_index]
+            if len(found)!=1 or found[0].get("owner")!=public_key or found[0].get("mint")!=mint:
+                return None
+            ui = found[0].get("uiTokenAmount") or {}
+            raw, decimals = ui.get("amount"), ui.get("decimals")
+            if (not isinstance(raw,str) or not raw.isdigit() or not isinstance(decimals,int)
+                    or isinstance(decimals,bool) or not 0<=decimals<=18):
+                return None
+            return Decimal(raw).scaleb(-decimals)
+        before = amount_at(meta.get("preTokenBalances"))
+        after = amount_at(meta.get("postTokenBalances"))
+        # Missing post entry is only valid for a closed account with zero lamports.
+        if after is None:
+            post_tokens=meta.get("postTokenBalances")
+            lamports=meta.get("postBalances")
+            if (isinstance(post_tokens,list) and not any(isinstance(e,dict) and e.get("accountIndex")==ata_index for e in post_tokens)
+                    and isinstance(lamports,list) and ata_index<len(lamports) and lamports[ata_index]==0):
+                after=Decimal(0)
+        if before != expected or after != 0:
+            continue
+        fill=extract_live_fill(tx,wallet_public_key=public_key,mint=mint,side="sell")
+        if not isinstance(fill,dict) or fill.get("quoteMint") is not None:
+            continue
+        try:
+            tokens,sol,fee=(Decimal(str(fill.get(key))) for key in ("tokenAmount","solAmount","feeSol"))
+        except (InvalidOperation,TypeError,ValueError):
+            continue
+        if tokens!=expected or not sol.is_finite() or sol<=0 or not fee.is_finite() or fee<0:
+            continue
+        event_at=datetime.fromtimestamp(block_time,tz=timezone.utc).isoformat()
+        matches.append({"signature":signature,"token_amount":str(tokens),"sol_amount":str(sol),
+                        "fee_sol":str(fee),"chain_slot":slot,"block_time":event_at,"event_at":event_at})
+    if len(matches)!=1:
+        return False
+    result=await supabase_request(
+        "POST","rpc/sniper_live_position_apply_external_full_sale_evidence",
+        payload={"p_position_id":position_id,"p_expected_quantity":str(expected),"p_fills":matches},
+    )
+    if isinstance(result,dict) and result.get("applied") is True:
+        log.warning("[Sniper] External full SELL reconciled from confirmed ATA transaction position=%s mint=%s signature=%s",
+                    position_id,mint,matches[0]["signature"])
+        return True
+    return False
+
+
 async def reconcile_external_partial_sell_fills(
     supabase_request, *, signature_status_fetcher=fetch_signature_status,
     transaction_fetcher=fetch_confirmed_transaction, limit=3,
@@ -1029,7 +1150,25 @@ async def reconcile_external_partial_sell_fills(
                 pending += 1
                 continue
 
-            balance = await get_wallet_token_balance(public_key, mint)
+            try:
+                balance = await get_wallet_token_balance(public_key, mint)
+            except LiveExecutionError as exc:
+                if str(exc) not in {
+                    "solana_rpc_request_inconclusive", "solana_token_mint_program_unverified",
+                    "solana_token_program_accounts_response_invalid",
+                }:
+                    raise
+                # Indexed RPC outages cannot prove zero. An independently verified
+                # full external transaction can nevertheless reconcile this ledger.
+                if await _reconcile_full_external_sell_without_owner_index(
+                    supabase_request, candidate, expected=expected, opened_at=opened_at,
+                    signature_status_fetcher=signature_status_fetcher,
+                    transaction_fetcher=transaction_fetcher,
+                ):
+                    applied += 1
+                else:
+                    pending += 1
+                continue
             if (
                 not isinstance(balance, dict)
                 or not isinstance(balance.get("decimals"), int)
