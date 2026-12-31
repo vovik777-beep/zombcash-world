@@ -69,7 +69,7 @@ BEGIN
            AND wt.wallet_id = p_wallet_id
            AND wt.signature = p_signature
            AND wt.slot = p_chain_slot
-           AND wt.block_time = pg_catalog.extract(epoch FROM p_block_time)::bigint
+           AND wt.block_time = extract(epoch FROM p_block_time)::bigint
     ) THEN
         RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'external_burn_wallet_transaction_mismatch');
     END IF;
