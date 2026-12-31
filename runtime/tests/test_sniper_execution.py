@@ -1723,16 +1723,23 @@ class SolanaRpcFailoverDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         ]
         empty = {"jsonrpc": "2.0", "result": {"value": [None]}}
         response = AsyncMock(side_effect=[(200, empty, None), (200, empty, None)])
-        with (
-            patch("sniper_execution._rpc_providers", return_value=providers),
-            patch("sniper_execution._rpc_response_once", response),
-            patch("sniper_execution.ClientSession") as factory,
-        ):
-            context = factory.return_value
-            context.__aenter__ = AsyncMock(return_value=MagicMock())
-            context.__aexit__ = AsyncMock(return_value=False)
-            result = await execution._solana_rpc_call("getSignatureStatuses", [["sig"], {"searchTransactionHistory": True}])
-        self.assertEqual(result, empty["result"])
+        cooldowns = execution._PROVIDER_TRANSPORT_COOLDOWN_UNTIL
+        previous = dict(cooldowns)
+        try:
+            cooldowns.clear()
+            with (
+                patch("sniper_execution._rpc_providers", return_value=providers),
+                patch("sniper_execution._rpc_response_once", response),
+                patch("sniper_execution.ClientSession") as factory,
+            ):
+                context = factory.return_value
+                context.__aenter__ = AsyncMock(return_value=MagicMock())
+                context.__aexit__ = AsyncMock(return_value=False)
+                result = await execution._solana_rpc_call("getSignatureStatuses", [["sig"], {"searchTransactionHistory": True}])
+            self.assertEqual(result, empty["result"])
+        finally:
+            cooldowns.clear()
+            cooldowns.update(previous)
 
     async def test_single_null_transaction_lookup_is_not_proof_of_absence(self):
         import sniper_execution as execution
