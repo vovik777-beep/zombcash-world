@@ -71,6 +71,27 @@ class MayhemParkingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, (False, "safe_sell_route_available", Decimal("10")))
         chain.assert_not_awaited()
 
+    async def test_mayhem_can_park_on_rpc_inconclusive_after_exact_balance_and_curve_proof(self):
+        for error in (
+            "solana_rpc_request_inconclusive",
+            "canonical_sell_balance_unverified",
+            "no_eligible_providers",
+            "live_sell_route_check_inconclusive:jupiter:http_429",
+        ):
+            with self.subTest(error=error):
+                result, probe, chain = await self.check(route_error=error)
+                self.assertEqual(
+                    result,
+                    (True, engine._MAYHEM_CURVE_PARK_VERIFICATION, Decimal("10")),
+                )
+                probe.assert_awaited_once()
+                chain.assert_awaited_once_with("mint")
+
+    async def test_non_mayhem_rpc_inconclusive_never_parks(self):
+        result, _, chain = await self.check(allow=False, route_error="solana_rpc_request_inconclusive")
+        self.assertFalse(result[0])
+        chain.assert_not_awaited()
+
     async def test_replenished_curve_and_wallet_mismatch_hold_slot(self):
         result, _, _ = await self.check(fresh_curve=False)
         self.assertEqual(result, (False, "mayhem_curve_proof_missing_or_changed", None))
