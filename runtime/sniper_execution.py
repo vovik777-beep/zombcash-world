@@ -188,7 +188,7 @@ def _rpc_outage(status, body):
 
 def _cooldown_provider(name, status=None, body=None, retry_after=None, *, scope=None):
     global _QUICKNODE_COOLDOWN_UNTIL
-    if status is None and scope in {"read", "broadcast", "simulation"}:
+    if status is None and (scope in {"read", "broadcast", "simulation"} or (isinstance(scope, str) and scope.startswith("method:"))):
         now = time.monotonic()
         key = (name, scope)
         previous = _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get(key, 0)
@@ -455,7 +455,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
             base64.b64encode(_simulation_only_bytes(base64.b64decode(params[0], validate=True))).decode("ascii"),
             {**params[1], "sigVerify": False},
         ]
-    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getProgramAccounts", "getMultipleAccounts", "getBalance"}
+    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getProgramAccounts", "getMultipleAccounts", "getTokenSupply", "getBalance"}
     providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
     # Some gateways reject specific indexed read methods (e.g. token account
     # enumeration) while their other methods and sendTransaction remain healthy.
@@ -562,7 +562,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                     "Solana RPC attempt provider=%s method=%s outcome=exception reason=%s error_type=%s elapsed_ms=%d",
                     provider_name, method, reason, error_type, elapsed_ms,
                 )
-                _cooldown_provider(provider_name, scope="read")
+                _cooldown_provider(provider_name, scope="method:" + method)
     log.warning(
         "Solana RPC failover exhausted method=%s attempted=%d successful_response=%s",
         method, attempted, successful_response,
