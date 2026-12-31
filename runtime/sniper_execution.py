@@ -54,6 +54,18 @@ def _pumpportal_trade_local_url() -> tuple[str, bool]:
         ))
     return url, configured
 
+def _pumpportal_local_url_without_api_key(url: str) -> str:
+    """Return the official Local endpoint without Lightning-style API-key query args."""
+    parsed = urlsplit(str(url or ""))
+    if (parsed.hostname or "").lower() not in {"pumpportal.fun", "www.pumpportal.fun"}:
+        return str(url or "")
+    query = [
+        (key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in {"api-key", "api_key"}
+    ]
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+
+
 JUPITER_SWAP_V2_URL = "https://api.jup.ag/swap/v2"
 # All /order requests share one organisation-wide Jupiter rate-limit bucket.
 # Serialize order acquisition and honor the provider's sliding-window reset
@@ -1174,6 +1186,23 @@ async def _build_pumpportal_message(session, trade_request: dict, user_pubkey: P
         raw, status, content_type = await _pumpportal_post_unsigned(
             session, trade_url, form_payload=trade_request,
         )
+    # The official Local API documentation specifies /api/trade-local without
+    # an API-key query parameter. API keys are documented for the Lightning API.
+    # Older deployments may have appended PUMPPORTAL_API_KEY to the Local URL;
+    # if that URL is rejected, retry the same unsigned build without that
+    # Lightning-style parameter before declaring the provider unavailable.
+    keyless_trade_url = _pumpportal_local_url_without_api_key(trade_url)
+    if status == 400 and keyless_trade_url != trade_url:
+        raw, status, content_type = await _pumpportal_post_unsigned(
+            session, keyless_trade_url, json_payload=trade_request,
+        )
+        if status == 400:
+            raw, status, content_type = await _pumpportal_post_unsigned(
+                session, keyless_trade_url, form_payload=trade_request,
+            )
+        if status == 200:
+            api_key_configured = False
+            log.info("PumpPortal Local unsigned build succeeded without Lightning API-key query parameter")
     # BUY requests omit pool and use PumpPortal's documented default.
     # Only SELL may need an explicit Raydium route after the default route fails.
     # Never probe undocumented pool names or send "auto" as a provider value.
