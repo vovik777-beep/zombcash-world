@@ -3910,7 +3910,7 @@ async def process_live_exit_positions(
                     # a failed 6024 order remains blocked by the database gate.
                     recovered = await _verified_retryable_exit_balance(
                         supabase_request, previous_exit_candidate, mint_for_recovery,
-                        position_id=position_id,
+                        position_id=str(row.get("position_id") or ""),
                         expected_quantity=Decimal(str(row.get("quantity") or "0")),
                     )
                     # Age alone cannot prove a pending SELL failed. The
@@ -3937,7 +3937,7 @@ async def process_live_exit_positions(
                         candidate_id = str(candidates[0]["order_id"])
                         recovered = await _verified_retryable_exit_balance(
                             supabase_request, candidate_id, mint_for_recovery,
-                            position_id=position_id,
+                            position_id=str(row.get("position_id") or ""),
                             expected_quantity=Decimal(str(row.get("quantity") or "0")),
                         )
                         if recovered:
