@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ def load_functions():
               log=logging.getLogger(__name__), VersionedTransaction=SyntheticTx,
               ClientSession=None, ClientTimeout=lambda **kwargs: kwargs,
               _QUICKNODE_COOLDOWN_UNTIL=0., _PROVIDER_COOLDOWN_UNTIL={}, _PROVIDER_TRANSPORT_COOLDOWN_UNTIL={},
+              _EXECUTION_READ_EMERGENCY_LAST_ATTEMPT={}, _EXECUTION_READ_EMERGENCY_LOCK=threading.Lock(),
               _PUBLICNODE_RPC="https://solana-rpc.publicnode.com")
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ROOT/"sniper_execution.py"), "exec"), ns)
     return ns
@@ -70,6 +72,19 @@ class RpcResilienceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             cooldowns.clear()
             cooldowns.update(previous)
+
+    def test_emergency_read_fallback_can_bypass_expired_provider_cooldowns(self):
+        ns = self.ns
+        now = time.monotonic()
+        for name in ("publicnode", "quicknode", "chainstack", "alchemy", "solanatracker", "onfinality", "helius", "solana_public"):
+            ns["_PROVIDER_COOLDOWN_UNTIL"][name] = now + 300
+        normal = ns["_rpc_providers"](reserve_first=True, execution_read=True)
+        self.assertEqual(normal, [])
+        emergency = ns["_rpc_providers"](reserve_first=True, execution_read=True, bypass_cooldown=True)
+        self.assertTrue(emergency)
+        self.assertIn("publicnode", [item[2] for item in emergency])
+        self.assertIn("helius", [item[2] for item in emergency])
+        self.assertNotIn("solana_public", [item[2] for item in ns["_rpc_providers"](broadcast=True)])
 
     def test_execution_read_provider_group_includes_token_supply_and_multi_account_reads(self):
         source = (ROOT / "sniper_execution.py").read_text()
