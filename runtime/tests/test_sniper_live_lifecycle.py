@@ -1469,5 +1469,41 @@ class LiveLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error_code=pumpportal_transaction_build_failed", captured.output[0])
 
 
+    async def test_sell_uses_positive_canonical_ata_when_owner_enumeration_is_inconclusive(self):
+        request, calls = self.make_supabase()
+        executed = []
+
+        async def token_balance_checker(public_key, mint):
+            raise LiveExecutionError("solana_rpc_request_inconclusive")
+
+        async def canonical_balance(public_key, mint):
+            self.assertEqual(public_key, WALLET)
+            self.assertEqual(mint, MINT)
+            return {
+                "amount": "125.5",
+                "rawAmount": "125500",
+                "decimals": 3,
+                "balanceScope": "canonical_positive_lower_bound",
+            }
+
+        async def executor(**kwargs):
+            executed.append(kwargs)
+            return {"status": "failed", "errorCode": "test_executor_stop"}
+
+        with patch("sniper_live_lifecycle.get_positive_canonical_sell_balance", new=canonical_balance):
+            result = await submit_live_order(
+                telegram_id=1, client_order_id=ORDER_ID, mint=MINT, side="sell",
+                amount=1000, supabase_request=request, executor=executor,
+                token_balance_checker=token_balance_checker,
+                balance_checker=self.balance_ok, allow_manual_exit=True,
+                pool="shrine", preflight_verified=True,
+            )
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["errorCode"], "test_executor_stop")
+        self.assertEqual(len(executed), 1)
+        self.assertEqual(executed[0]["amount"], 125.5)
+        self.assertEqual(executed[0]["pool"], "shrine")
+
 if __name__ == "__main__":
     unittest.main()
