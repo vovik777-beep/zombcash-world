@@ -31,6 +31,7 @@ from sniper_execution import (
     fetch_wallet_signatures_since_with_status,
     get_wallet_sol_balance_lamports,
     get_wallet_token_balance,
+    get_positive_canonical_sell_balance,
     live_buy_enabled,
     classify_signature_status,
     live_execution_enabled,
@@ -1610,7 +1611,19 @@ async def submit_live_order(
         # Never ask PumpPortal to sell more than the wallet currently owns.
         # This read uses Helius first and QuickNode as a read-only fallback.
         try:
-            token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
+            try:
+                token_balance = await token_balance_checker(str(wallet["publicKey"]), mint)
+            except LiveExecutionError as balance_error:
+                # Owner-wide token-account enumeration may be method-restricted
+                # on every currently eligible RPC even while direct account reads
+                # remain healthy. For SELL only, use the canonical ATA as a
+                # positive lower bound; it can safely cap a SELL but must never
+                # be used to prove zero balance or reconcile/close a position.
+                if str(balance_error) != "solana_rpc_request_inconclusive":
+                    raise
+                token_balance = await get_positive_canonical_sell_balance(
+                    str(wallet["publicKey"]), mint
+                )
             available = Decimal(str(token_balance.get("amount", "0"))) if isinstance(token_balance, dict) else Decimal("0")
             decimals = int(token_balance.get("decimals", 0)) if isinstance(token_balance, dict) else -1
             if not available.is_finite() or available <= 0 or not 0 <= decimals <= 18:
