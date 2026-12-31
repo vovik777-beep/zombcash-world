@@ -455,7 +455,7 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
             base64.b64encode(_simulation_only_bytes(base64.b64decode(params[0], validate=True))).decode("ascii"),
             {**params[1], "sigVerify": False},
         ]
-    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getProgramAccounts", "getMultipleAccounts", "getTokenSupply", "getBalance"}
+    execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getAccountInfo", "getProgramAccounts", "getMultipleAccounts", "getTokenSupply", "getBalance"}
     providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
     # Some gateways reject specific indexed read methods (e.g. token account
     # enumeration) while their other methods and sendTransaction remain healthy.
@@ -643,12 +643,11 @@ async def _get_wallet_token_balance_via_program_accounts(public_key: str, mint: 
     after every returned account has passed binary owner/mint/program checks.
     """
     # Fetch the mint first to select exactly one token program.
-    mint_result = await _solana_rpc_call(
-        "getMultipleAccounts",
-        [[mint], {"encoding": "jsonParsed", "commitment": "confirmed"}],
+    mint_account = await _solana_rpc_call(
+        "getAccountInfo",
+        [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}],
     )
-    mint_values = mint_result.get("value") if isinstance(mint_result, dict) else None
-    mint_account = mint_values[0] if isinstance(mint_values, list) and len(mint_values) == 1 else None
+    mint_account = mint_account.get("value") if isinstance(mint_account, dict) else None
     programs = (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID)
     if not isinstance(mint_account, dict) or mint_account.get("owner") not in programs:
         raise LiveExecutionError("solana_token_mint_program_unverified")
