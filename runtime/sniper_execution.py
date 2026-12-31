@@ -654,9 +654,10 @@ async def _get_wallet_token_balance_via_program_accounts(public_key: str, mint: 
         raise LiveExecutionError("solana_token_mint_program_unverified")
     parsed_mint = mint_account.get("data", {}).get("parsed", {}) if isinstance(mint_account.get("data"), dict) else {}
     mint_info = parsed_mint.get("info", {}) if isinstance(parsed_mint, dict) else {}
-    decimals = mint_info.get("decimals")
-    if (parsed_mint.get("type") != "mint" or not isinstance(decimals, int)
-            or isinstance(decimals, bool) or not 0 <= decimals <= 18):
+    decimals = mint_info.get("decimals") if isinstance(mint_info, dict) else None
+    if (not isinstance(parsed_mint, dict) or parsed_mint.get("type") != "mint"
+            or not isinstance(decimals, int) or isinstance(decimals, bool)
+            or not 0 <= decimals <= 18):
         raise LiveExecutionError("solana_token_mint_decimals_unverified")
     program = mint_account["owner"]
     accounts_result = await _solana_rpc_call(
