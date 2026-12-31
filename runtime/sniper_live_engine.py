@@ -1992,6 +1992,7 @@ async def _prepare_safe_live_sell_chunk(
     bypass_preflight_cooldown: bool = False,
     preview_details: dict | None = None,
     manual_probe: bool = False,
+    parking_probe: bool = False,
 ) -> tuple[Decimal, Decimal, str]:
     """Choose a fresh-quote SELL chunk that passes unsigned on-chain simulation."""
     if not bypass_preflight_cooldown and _live_sell_preflight_cooldown_active(telegram_id, mint):
@@ -2052,8 +2053,9 @@ async def _prepare_safe_live_sell_chunk(
     if manual_probe:
         # Manual preview/execution must visit all venues before the HTTP
         # deadline. A smaller probe is not proof that a venue is illiquid.
-        route_attempts = [(pool, min(attempts, 2)) for pool, attempts in route_attempts]
+        route_attempts = [(pool, min(attempts, 1 if parking_probe else 2)) for pool, attempts in route_attempts]
     proven_absent_routes: set[str] = set()
+    conclusively_checked_routes: set[str] = set()
     for pool, attempts in route_attempts:
         candidate = initial_candidate
         shrine_pool_address: str | None = None
@@ -2122,6 +2124,7 @@ async def _prepare_safe_live_sell_chunk(
                     ))
                 ):
                     proven_absent_routes.add(pool)
+                    conclusively_checked_routes.add(pool)
                     break
                 if require_conclusive_routes and not definitive_no_route:
                     route_check_inconclusive = True
@@ -2177,6 +2180,9 @@ async def _prepare_safe_live_sell_chunk(
                 log.warning("Live SELL preflight returned an inconclusive response mint=%s pool=%s",
                             mint, pool)
                 break
+            # A well-formed unsigned simulation proves this venue was checked,
+            # even if it is rejected or the resulting swap is uneconomic.
+            conclusively_checked_routes.add(pool)
             if (simulation.get("ok") is False
                     and simulation.get("error") is None
                     and not simulation.get("logs")):
@@ -2278,9 +2284,9 @@ async def _prepare_safe_live_sell_chunk(
                 break
             candidate = next_candidate
 
-    if manual_probe and require_conclusive_routes and any(pool not in proven_absent_routes for pool, _ in route_attempts):
-        # A bounded probe is proof only for a venue that explicitly has no
-        # market, or rejected even the minimum representable amount.
+    if manual_probe and require_conclusive_routes and any(pool not in conclusively_checked_routes for pool, _ in route_attempts):
+        # Every venue must return a definitive route absence or a well-formed
+        # unsigned simulation. Provider errors/cooldowns never prove illiquidity.
         route_check_inconclusive = True
         route_check_inconclusive_reasons.append("manual:bounded_probe_no_safe_route")
     if route_check_inconclusive:
@@ -2313,6 +2319,74 @@ async def _prepare_safe_live_sell_chunk(
         mint, LIVE_SELL_PREFLIGHT_COOLDOWN_SECONDS,
     )
     raise RuntimeError("live_sell_no_safe_chunk")
+
+
+async def _verified_live_park_preflight(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    telegram_id: int,
+    mint: str,
+    quantity: Decimal,
+    simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
+    expected_exit_sol: Decimal | None = None,
+) -> tuple[bool, str, Decimal | None]:
+    """Prove exact wallet balance and exhaustively probe SELL venues before parking."""
+    settings, wallet = await asyncio.gather(
+        supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
+        supabase_request("POST", "rpc/sniper_wallet_get", payload={"p_telegram_id": telegram_id}),
+    )
+    if (
+        not isinstance(settings, dict)
+        or not isinstance(wallet, dict)
+        or not wallet.get("publicKey")
+        or wallet.get("status") != "active"
+        or wallet.get("custodyMode") != "managed"
+    ):
+        return False, "active_managed_wallet_required", None
+
+    async def exact_positive_balance() -> tuple[Decimal, int] | None:
+        raw = await get_wallet_token_balance(str(wallet["publicKey"]), mint)
+        if not isinstance(raw, dict):
+            return None
+        try:
+            amount = Decimal(str(raw.get("amount", "0")))
+            decimals = int(raw.get("decimals", -1))
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        if not amount.is_finite() or amount <= 0 or not 0 <= decimals <= 18:
+            return None
+        unit = Decimal(1).scaleb(-decimals)
+        if amount.quantize(unit, rounding=ROUND_DOWN) != quantity.quantize(unit, rounding=ROUND_DOWN):
+            return None
+        return amount, decimals
+
+    balance = await exact_positive_balance()
+    if balance is None:
+        return False, "wallet_balance_missing_or_mismatched", None
+
+    try:
+        await _prepare_safe_live_sell_chunk(
+            supabase_request,
+            telegram_id=telegram_id,
+            mint=mint,
+            remaining=balance[0],
+            simulator=simulator,
+            expected_exit_sol=expected_exit_sol,
+            require_conclusive_routes=True,
+            bypass_preflight_cooldown=True,
+            manual_probe=True,
+            parking_probe=True,
+        )
+        return False, "safe_sell_route_available", balance[0]
+    except RuntimeError as exc:
+        detail = str(exc).strip()
+        if detail not in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
+            return False, detail[:120] or "sell_route_check_inconclusive", None
+
+    final_balance = await exact_positive_balance()
+    if final_balance is None:
+        return False, "wallet_balance_changed_after_route_probe", None
+    return True, "all_sell_routes_checked_no_safe_chunk", final_balance[0]
 
 
 async def _submit_live_sell_in_chunks(
@@ -4089,25 +4163,45 @@ async def process_live_exit_positions(
                 # The database RPC refuses to start/reset this timer on pending,
                 # unknown, or confirmed-but-unapplied SELL orders.
                 try:
-                    noted = await supabase_request(
-                        "POST", "rpc/sniper_live_position_note_exit_unavailable",
-                        payload={
-                            "p_position_id": str(row.get("position_id") or ""),
-                            "p_reason": detail,
-                        },
+                    verified, verification_reason, verified_quantity = await _verified_live_park_preflight(
+                        supabase_request,
+                        telegram_id=telegram_id,
+                        mint=str(row.get("mint") or ""),
+                        quantity=Decimal(str(fresh_row.get("quantity") or row.get("quantity") or "0")),
+                        simulator=simulate_sell,
+                        expected_exit_sol=(
+                            Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
+                            if _live_mark_is_fresh(fresh_row, (now or datetime.now(timezone.utc)).astimezone(timezone.utc))
+                            else None
+                        ),
                     )
-                    if noted is True:
-                        parked = await supabase_request(
-                            "POST", "rpc/sniper_live_position_park_after_exit_failure",
+                    log.info(
+                        "[Sniper] Verified park preflight mint=%s eligible=%s reason=%s balance=%s",
+                        str(row.get("mint") or ""), verified, verification_reason,
+                        str(verified_quantity) if verified_quantity is not None else "unavailable",
+                    )
+                    noted = False
+                    if verified and verified_quantity is not None:
+                        noted = await supabase_request(
+                            "POST", "rpc/sniper_live_position_note_exit_unavailable",
                             payload={
                                 "p_position_id": str(row.get("position_id") or ""),
-                                "p_reason": "automatic_exit_unavailable_for_5m; balance and cost basis preserved",
+                                "p_reason": detail,
+                            },
+                        )
+                    if noted is True:
+                        parked = await supabase_request(
+                            "POST", "rpc/sniper_live_position_park_after_verified_exit_failure",
+                            payload={
+                                "p_position_id": str(row.get("position_id") or ""),
+                                "p_verified_quantity": str(verified_quantity),
+                                "p_reason": "verified_wallet_balance_and_all_sell_routes_unavailable; token balance and cost basis preserved",
                                 "p_min_age_seconds": 300,
                             },
                         )
                         if parked is True:
                             log.warning(
-                                "[Sniper] Position parked after 5m without safe exit route mint=%s position=%s",
+                                "[Sniper] Position parked after verified balance and SELL-route checks mint=%s position=%s",
                                 str(row.get("mint") or ""), str(row.get("position_id") or ""),
                             )
                             return
