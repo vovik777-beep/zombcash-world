@@ -203,6 +203,73 @@ class WalletRentSafetyTests(unittest.TestCase):
         self.assertEqual(str(instructions[0].accounts[2].pubkey),rent.WALLET)
 
 
+class WalletRentInventoryFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_healthy_owner_lookup_skips_program_scan(self):
+        account, _ = row()
+        result = {"value": [account]}
+        with patch.object(rent, "_rent_rpc", new=AsyncMock(return_value=result)) as rpc:
+            self.assertEqual(await rent._wallet_token_program_snapshot(TOKEN_PROGRAM), result)
+        rpc.assert_awaited_once_with("getTokenAccountsByOwner", [
+            rent.WALLET, {"programId": TOKEN_PROGRAM},
+            {"encoding": "jsonParsed", "commitment": "confirmed"},
+        ])
+
+    async def test_filtered_fallback_keeps_funded_sibling_and_blocks_close(self):
+        empty, mint = row()
+        funded, _ = row("1", mint=mint)
+        funded["pubkey"] = str(Pubkey.new_unique())
+        with patch.object(rent, "_rent_rpc", new=AsyncMock(side_effect=[
+                rent.ReclaimRejected("owner_lookup_unavailable"), [empty, funded]])) as rpc:
+            snapshot = await rent._wallet_token_program_snapshot(TOKEN_PROGRAM)
+        self.assertEqual(snapshot["value"], [empty, funded])
+        self.assertEqual(rent._safe_items([snapshot], {mint}), [])
+        rpc.assert_awaited_with("getProgramAccounts", [
+            TOKEN_PROGRAM, {"encoding": "jsonParsed", "commitment": "confirmed",
+                            "filters": [{"memcmp": {"offset": 32, "bytes": rent.WALLET}}, {"dataSize": 165}]},
+        ])
+
+    async def test_token_2022_fallback_does_not_filter_out_extensions(self):
+        account, mint = row()
+        program = rent.TOKEN_2022_PROGRAM
+        account["account"]["owner"] = program
+        account["account"]["data"]["parsed"]["info"]["extensions"] = [{"extension": "immutableOwner"}]
+        account["pubkey"] = str(Pubkey.find_program_address(
+            [bytes(Pubkey.from_string(rent.WALLET)), bytes(Pubkey.from_string(program)),
+             bytes(Pubkey.from_string(mint))], Pubkey.from_string(ASSOCIATED_TOKEN_PROGRAM))[0])
+        with patch.object(rent, "_rent_rpc", new=AsyncMock(side_effect=[None, [account]])) as rpc:
+            snapshot = await rent._wallet_token_program_snapshot(program)
+        self.assertEqual(len(rent._safe_items([snapshot], {mint})), 1)
+        rpc.assert_awaited_with("getProgramAccounts", [
+            program, {"encoding": "jsonParsed", "commitment": "confirmed",
+                      "filters": [{"memcmp": {"offset": 32, "bytes": rent.WALLET}}, "tokenAccountState"]},
+        ])
+
+    async def test_fallback_rejects_wrong_owner_duplicate_and_malformed_records(self):
+        account, _ = row()
+        wrong, _ = row()
+        wrong["account"]["data"]["parsed"]["info"]["owner"] = str(Pubkey.new_unique())
+        for response in ([wrong], [account, account], [{}], {"value": []}):
+            with patch.object(rent, "_rent_rpc", new=AsyncMock(side_effect=[
+                    rent.ReclaimRejected("owner_lookup_unavailable"), response])):
+                with self.assertRaisesRegex(rent.ReclaimRejected, "rent_program_account_snapshot_"):
+                    await rent._wallet_token_program_snapshot(TOKEN_PROGRAM)
+
+    async def test_failed_program_scan_cannot_persist_or_authorize_partial_inventory(self):
+        async def scan(program):
+            if program == rent.TOKEN_2022_PROGRAM:
+                raise rent.ReclaimRejected("rent_program_account_snapshot_unavailable")
+            return {"value": []}
+        req = AsyncMock()
+        with patch.object(rent, "_control", new=AsyncMock(return_value={
+                "ok": True, "public_key": rent.WALLET, "eligible_mints": []})), patch.object(
+                rent, "_wallet_token_program_snapshot", side_effect=scan), patch.object(
+                rent, "_quote_batch", new=AsyncMock()) as quote:
+            with self.assertRaisesRegex(rent.ReclaimRejected, "rent_program_account_snapshot_unavailable"):
+                await rent._build_close_preview(123, req, include_bulk=True)
+        req.assert_not_awaited()
+        quote.assert_not_awaited()
+
+
 class WalletRentFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_requires_explicit_confirmation_before_any_request(self):
         req=AsyncMock()
