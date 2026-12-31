@@ -2787,6 +2787,8 @@ async def manual_close_live_position(
                 retry_verified = await _verified_retryable_exit_balance(
                     supabase_request, previous_exit, mint,
                     retry_gate_authorized=True,
+                    position_id=normalized_position_id,
+                    expected_quantity=quantity,
                 )
                 if not retry_verified:
                     confirmed_balance = await _verified_confirmed_sell_wallet_balance(
@@ -2907,12 +2909,87 @@ async def _signed_sell_chain_status_allows_retry(signature: str, expected_order_
         return False
 
 
+async def _reconcile_failed_sell_external_zero_balance(
+    supabase_request: Callable[..., Awaitable[Any]],
+    *,
+    wallet: dict,
+    balance: dict,
+    position_id: str,
+    order_id: str,
+    mint: str,
+    expected_quantity: Decimal,
+) -> bool:
+    """Release a slot only when a failed SELL has no fill and the wallet is exactly empty."""
+    try:
+        if wallet.get("orderStatus") != "failed" or wallet.get("hasFill") is True:
+            return False
+        public_key = str(wallet.get("publicKey") or "")
+        signature = str(wallet.get("signature") or "").strip()
+        if not public_key or not position_id or not expected_quantity.is_finite() or expected_quantity <= 0:
+            return False
+        raw_amount = Decimal(str(balance.get("rawAmount", "NaN")))
+        decimals = balance.get("decimals")
+        amount = Decimal(str(balance.get("amount", "NaN")))
+        if (
+            not raw_amount.is_finite() or raw_amount != 0
+            or not amount.is_finite() or amount != 0
+            or not isinstance(decimals, int) or isinstance(decimals, bool)
+            or decimals < 0 or decimals > 18
+        ):
+            return False
+
+        # A signature-bearing failed SELL needs explicit on-chain error proof.
+        # A missing signature means no transaction signature was persisted;
+        # the SQL RPC still checks for fills, newer sells and pending orders.
+        chain_failure_verified = False
+        if signature:
+            transaction = await _solana_rpc_call(
+                "getTransaction",
+                [signature, {
+                    "encoding": "json",
+                    "commitment": "confirmed",
+                    "maxSupportedTransactionVersion": 0,
+                }],
+            )
+            meta = transaction.get("meta") if isinstance(transaction, dict) else None
+            if not isinstance(meta, dict) or "err" not in meta or meta.get("err") is None:
+                return False
+            chain_failure_verified = True
+
+        result = await supabase_request(
+            "POST", "rpc/sniper_live_position_close_external_zero_balance",
+            payload={
+                "p_position_id": position_id,
+                "p_order_id": order_id,
+                "p_expected_quantity": str(expected_quantity),
+                "p_observed_raw_amount": "0",
+                "p_observed_decimals": decimals,
+                "p_chain_failure_verified": chain_failure_verified,
+            },
+        )
+        closed = isinstance(result, dict) and result.get("closed") is True
+        log.info(
+            "[Sniper] Failed SELL zero-balance reconciliation order=%s mint=%s closed=%s reason=%s",
+            order_id, mint, closed,
+            result.get("reason") if isinstance(result, dict) else "invalid_response",
+        )
+        return closed
+    except (Exception, InvalidOperation, TypeError, ValueError) as exc:
+        log.warning(
+            "[Sniper] Failed SELL zero-balance reconciliation unavailable order=%s mint=%s (%s)",
+            order_id, mint, type(exc).__name__,
+        )
+        return False
+
+
 async def _verified_retryable_exit_balance(
     supabase_request: Callable[..., Awaitable[Any]],
     order_id: str,
     mint: str,
     *,
     retry_gate_authorized: bool = False,
+    position_id: str | None = None,
+    expected_quantity: Decimal | None = None,
 ) -> bool:
     """Resume only a terminal SELL whose signature agrees with its DB status."""
     try:
@@ -2963,6 +3040,16 @@ async def _verified_retryable_exit_balance(
                 "[Sniper] Live exit retry has zero token balance order=%s mint=%s",
                 order_id, mint,
             )
+            if position_id and expected_quantity is not None:
+                await _reconcile_failed_sell_external_zero_balance(
+                    supabase_request,
+                    wallet=wallet,
+                    balance=balance,
+                    position_id=position_id,
+                    order_id=order_id,
+                    mint=mint,
+                    expected_quantity=expected_quantity,
+                )
             return False
         log.info(
             "[Sniper] Live exit retry token balance verified order=%s mint=%s amount=%s",
@@ -3822,7 +3909,9 @@ async def process_live_exit_positions(
                     # Keep the position's own last-exit order authoritative:
                     # a failed 6024 order remains blocked by the database gate.
                     recovered = await _verified_retryable_exit_balance(
-                        supabase_request, previous_exit_candidate, mint_for_recovery
+                        supabase_request, previous_exit_candidate, mint_for_recovery,
+                        position_id=str(row.get("position_id") or ""),
+                        expected_quantity=Decimal(str(row.get("quantity") or "0")),
                     )
                     # Age alone cannot prove a pending SELL failed. The
                     # reconciliation pass above must make it terminal first.
@@ -3847,7 +3936,9 @@ async def process_live_exit_positions(
                     if candidates:
                         candidate_id = str(candidates[0]["order_id"])
                         recovered = await _verified_retryable_exit_balance(
-                            supabase_request, candidate_id, mint_for_recovery
+                            supabase_request, candidate_id, mint_for_recovery,
+                            position_id=str(row.get("position_id") or ""),
+                            expected_quantity=Decimal(str(row.get("quantity") or "0")),
                         )
                         if recovered:
                             log.info(
@@ -4093,6 +4184,8 @@ async def process_live_exit_positions(
                             retry_verified = await _verified_retryable_exit_balance(
                                 supabase_request, fresh_previous_exit, mint,
                                 retry_gate_authorized=True,
+                                position_id=position_id,
+                                expected_quantity=fresh_quantity,
                             )
                         if not retry_verified:
                             confirmed_balance = await _verified_confirmed_sell_wallet_balance(
