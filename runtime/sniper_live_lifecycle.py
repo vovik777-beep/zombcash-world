@@ -493,7 +493,12 @@ async def reconcile_unknown_live_orders(
             # leaving the order unknown. A null result is inconclusive, never a
             # reason to mark the order failed or to broadcast it again.
             if classified not in {"confirmed", "failed"}:
-                transaction = await transaction_fetcher(signature)
+                # A timeout or an unavailable absence quorum is not a negative
+                # chain result. Keep the original order locked in this case.
+                if transaction_fetcher is fetch_confirmed_transaction:
+                    transaction = await transaction_fetcher(signature, require_definitive_absence=True)
+                else:
+                    transaction = await transaction_fetcher(signature)
                 meta = transaction.get("meta") if isinstance(transaction, dict) else None
                 if isinstance(meta, dict) and "err" in meta:
                     classified = "failed" if meta.get("err") is not None else "confirmed"
