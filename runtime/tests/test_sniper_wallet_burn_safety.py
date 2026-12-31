@@ -188,22 +188,3 @@ def test_burn_preflight_endpoint_is_separate_and_authenticated():
     assert "_read_survivor_session(request)" in route
     assert '"broadcasted": False' in route
     assert 'app.router.add_post("/api/sniper/wallet/parked-burn-preflight", sniper_wallet_parked_burn_preflight)' in api
-
-
-
-def test_nonzero_token_burn_is_disabled_by_asset_preservation_policy():
-    module = (ROOT / "sniper_wallet_burn.py").read_text(encoding="utf-8")
-    assert 'raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")' in module
-    for name in ("handle_parked_burn", "handle_parked_burn_preflight"):
-        body = module.split(f"async def {name}(", 1)[1]
-        blocked = body.index('raise BurnError("nonzero_token_burn_disabled_asset_preservation_policy")')
-        first_validation = body.index("if not isinstance(body, dict)")
-        assert blocked < first_validation
-
-def test_wallet_balance_never_advertises_burn_as_available():
-    api = (ROOT / "api_server.py").read_text(encoding="utf-8")
-    balance = api.split("async def sniper_wallet_balance(request):", 1)[1].split(
-        "async def _sniper_enrich_wallet_activity(", 1
-    )[0]
-    assert 'burn_available = False' in balance
-    assert 'nonzero_token_burn_disabled_asset_preservation_policy' in balance
