@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS sniper.wallet_external_burn_events (
 CREATE INDEX IF NOT EXISTS wallet_external_burn_events_user_time_idx
     ON sniper.wallet_external_burn_events (telegram_id, block_time DESC);
 
+ALTER TABLE sniper.wallet_external_burn_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE sniper.wallet_external_burn_events FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE sniper.wallet_external_burn_events TO service_role;
+
 CREATE OR REPLACE FUNCTION public.sniper_wallet_external_burn_reconcile(
     p_telegram_id bigint,
     p_wallet_id uuid,
