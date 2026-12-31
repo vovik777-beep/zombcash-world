@@ -69,6 +69,31 @@ class RpcRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await execution.fetch_confirmed_transaction(
                 "1" * 88, attempts=1, require_definitive_absence=True))
 
+    async def test_method_restriction_does_not_disable_broadcast_or_other_reads(self):
+        calls = []
+        async def rpc(session, url, headers, payload, *, deadline):
+            calls.append((url, payload["method"]))
+            if url == "https://publicnode.example" and payload["method"] == "getTokenAccountsByOwner":
+                return 403, {"error": {"code": -32602, "message": "method restricted"}}, None
+            return 200, {"result": {"value": []}}, None
+        with patch.object(execution, "_rpc_response_once", side_effect=rpc):
+            await execution._solana_rpc_call("getTokenAccountsByOwner", [])
+            await execution._solana_rpc_call("getTokenAccountsByOwner", [])
+            await execution._solana_rpc_call("getBalance", [])
+        self.assertEqual(calls.count(("https://publicnode.example", "getTokenAccountsByOwner")), 1)
+        self.assertIn(("https://publicnode.example", "getBalance"), calls)
+        self.assertIn("publicnode", self.names(broadcast=True))
+        self.assertNotIn("publicnode", execution._PROVIDER_COOLDOWN_UNTIL)
+
+    async def test_account_forbidden_still_blocks_provider(self):
+        async def rpc(session, url, headers, payload, *, deadline):
+            if url == "https://publicnode.example":
+                return 403, {"error": {"code": -32602, "message": "Invalid API key"}}, None
+            return 200, {"result": {"value": []}}, None
+        with patch.object(execution, "_rpc_response_once", side_effect=rpc):
+            await execution._solana_rpc_call("getTokenAccountsByOwner", [])
+        self.assertNotIn("publicnode", self.names(broadcast=True))
+
     async def test_malformed_status_is_not_absence_evidence(self):
         async def rpc(session, url, headers, payload, *, deadline):
             if url == "https://publicnode.example":
