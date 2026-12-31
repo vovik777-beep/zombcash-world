@@ -445,6 +445,12 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
         ]
     execution_read = method in {"getSignatureStatuses", "getTransaction", "getSignaturesForAddress", "getTokenAccountsByOwner", "getBalance"}
     providers = _rpc_providers(reserve_first=True, **({"execution_read": True} if execution_read else {}))
+    # Some gateways reject specific indexed read methods (e.g. token account
+    # enumeration) while their other methods and sendTransaction remain healthy.
+    providers = [
+        item for item in providers
+        if time.monotonic() >= _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get((item[2], "method:" + method), 0)
+    ]
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     timeout = ClientTimeout(total=8, connect=3)
     last_result = None
@@ -462,6 +468,29 @@ async def _solana_rpc_call(method: str, params: list) -> Any:
                 http_status, data, retry_after = await _rpc_response_once(
                     session, rpc_url, headers, payload, deadline=3.0)
                 elapsed_ms = int((time.monotonic() - started) * 1000)
+                rpc_error = data.get("error") if isinstance(data, dict) else None
+                # A structured method/parameter restriction is not an account
+                # authentication failure. In particular, production returned
+                # HTTP 403 + JSON-RPC -32602 for getTokenAccountsByOwner.
+                # Never downgrade 401/429, explicit account/auth or quota errors.
+                err_text = str(rpc_error.get("message") or "").lower() if isinstance(rpc_error, dict) else ""
+                if (
+                    http_status == 403 and isinstance(rpc_error, dict)
+                    and str(rpc_error.get("code")) in {"-32601", "-32602"}
+                    and not any(marker in err_text for marker in (
+                        "api key", "unauthorized", "authentication", "quota", "credit",
+                        "rate limit", "subscription", "account suspended", "access token",
+                    ))
+                ):
+                    key = (provider_name, "method:" + method)
+                    _PROVIDER_TRANSPORT_COOLDOWN_UNTIL[key] = max(
+                        _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get(key, 0), time.monotonic() + 300.0
+                    )
+                    log.warning(
+                        "Solana RPC method restricted provider=%s method=%s http=403 rpc_code=%s cooldown_s=300",
+                        provider_name, method, str(rpc_error["code"]),
+                    )
+                    continue
                 if _rpc_outage(http_status, data):
                     reason, rpc_code = _rpc_diagnostic_fields(http_status, data)
                     log.warning(
