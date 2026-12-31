@@ -4360,11 +4360,14 @@ async def process_live_exit_positions(
 
 
 async def parked_position_recovery_worker(supabase_request, state) -> None:
-    """Attempt one safe, batched SELL pass over parked LIVE positions every hour."""
-    interval = 3600.0
+    """Recheck parked LIVE positions frequently without reoccupying trading slots."""
+    # Parking removes a position from the active slot pool, not from exit
+    # management. Recheck route availability on a short bounded cadence so a
+    # recovered venue does not strand assets for an hour.
+    interval = 30.0
     state["parkedRecoveryIntervalSeconds"] = int(interval)
-    state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
-    log.info("[Sniper] Hourly parked recovery worker started interval_s=%s", int(interval))
+    state["parkedRecoveryStatus"] = "waiting_for_recovery_window"
+    log.info("[Sniper] Parked exit recovery worker started interval_s=%s", int(interval))
     while True:
         try:
             await asyncio.sleep(interval)
@@ -4446,21 +4449,21 @@ async def parked_position_recovery_worker(supabase_request, state) -> None:
                             partial += 1
                         else:
                             deferred += 1
-                            log.info("[Sniper] Hourly parked SELL deferred mint=%s status=%s code=%s",
+                            log.info("[Sniper] Parked SELL recovery deferred mint=%s status=%s code=%s",
                                      mint, status, str((result or {}).get("errorCode") or "none")[:80])
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     errors += 1
-                    log.warning("[Sniper] Hourly parked SELL failed mint=%s (%s)",
+                    log.warning("[Sniper] Parked SELL recovery failed mint=%s (%s)",
                                 str(row.get("mint") or "")[:16], type(exc).__name__)
             state["parkedRecoveryLastAt"] = int(time.time() * 1000)
             state["parkedRecoveryLastSweep"] = {
                 "checked": checked, "sold": sold, "partial": partial,
                 "deferred": deferred, "errors": errors,
             }
-            state["parkedRecoveryStatus"] = "waiting_for_hourly_window"
-            log.info("[Sniper] Hourly parked recovery checked=%s sold=%s partial=%s deferred=%s errors=%s",
+            state["parkedRecoveryStatus"] = "waiting_for_recovery_window"
+            log.info("[Sniper] Parked exit recovery checked=%s sold=%s partial=%s deferred=%s errors=%s",
                      checked, sold, partial, deferred, errors)
         except asyncio.CancelledError:
             raise
