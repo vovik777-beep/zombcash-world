@@ -65,8 +65,8 @@ class PositiveCanonicalSellBalanceTests(unittest.IsolatedAsyncioTestCase):
             async def rpc(method, params):
                 if method == "getTokenAccountsByOwner":
                     raise execution.LiveExecutionError("solana_rpc_request_inconclusive")
-                if method == "getMultipleAccounts":
-                    return {"value": [mint_account]}
+                if method == "getAccountInfo":
+                    return {"value": mint_account}
                 if method == "getProgramAccounts":
                     self.assertEqual(params[0], program)
                     self.assertEqual(params[1]["filters"], [
@@ -90,8 +90,8 @@ class PositiveCanonicalSellBalanceTests(unittest.IsolatedAsyncioTestCase):
         async def rpc(method, params):
             if method == "getTokenAccountsByOwner":
                 raise execution.LiveExecutionError("solana_rpc_request_inconclusive")
-            if method == "getMultipleAccounts":
-                return {"value": [mint_account]}
+            if method == "getAccountInfo":
+                return {"value": mint_account}
             if method == "getProgramAccounts":
                 return []
             raise AssertionError(method)
