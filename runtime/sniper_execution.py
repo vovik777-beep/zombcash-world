@@ -711,9 +711,11 @@ def build_pumpportal_trade_request(
         "slippage": max_slippage_bps / 100,
         "priorityFee": priority_fee_sol,
     }
-    # "auto" is an explicit PumpPortal route. Omitting pool means "pump"
-    # and must remain a separate, deliberate fallback candidate.
-    payload["pool"] = pool
+    # For SELL route discovery, "auto" is an explicit documented selector;
+    # omitting pool means the provider's default "pump" route. Preserve the
+    # established BUY payload (no pool field) to avoid changing entry behavior.
+    if pool != "auto" or side == "sell":
+        payload["pool"] = pool
     return payload
 
 
