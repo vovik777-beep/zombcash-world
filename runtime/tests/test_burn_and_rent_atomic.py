@@ -130,7 +130,7 @@ def test_receipt_reconciles_native_sol_from_confirmed_metadata():
 
 
 def test_combined_confirmation_rejects_all_token_burns():
-    source=(ROOT/"sniper_wallet_burn.py").read_text()
+    source=SOURCE.read_text()
     node=next(n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef) and n.name=="handle_parked_burn")
     class BurnError(RuntimeError):
         def __init__(self,code): self.code=code
@@ -175,7 +175,7 @@ def test_external_evidence_checks_exact_account_and_latest_signature():
 
 
 def test_external_burn_is_disabled_before_external_provenance_or_signing():
-    source=(ROOT/"sniper_wallet_burn.py").read_text()
+    source=SOURCE.read_text()
     nodes=[n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef)
            and n.name in ("handle_parked_burn","handle_parked_burn_preflight")]
     class BurnError(RuntimeError):
