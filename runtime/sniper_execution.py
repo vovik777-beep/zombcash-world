@@ -591,13 +591,38 @@ async def fetch_signature_status(signature: str) -> dict | None:
     return values[0]
 
 async def check_execution_rpc() -> bool:
-    """Perform a minimal RPC preflight only when an operator is enabling Live."""
+    """Check execution RPC with independent read methods before allowing manual SELL.
+
+    Some providers restrict or cool down getSlot while remaining healthy for
+    account reads used by the actual SELL path. Do not equate one method's
+    failure with total RPC outage: fall back to a read-only sysvar account
+    request. This never signs, broadcasts, or changes trading state.
+    """
     try:
         slot = await _solana_rpc_call("getSlot", [{"commitment": "confirmed"}])
-        return isinstance(slot, int) and not isinstance(slot, bool) and slot > 0
+        if isinstance(slot, int) and not isinstance(slot, bool) and slot > 0:
+            return True
     except Exception as exc:
-        log.warning("Live execution RPC preflight failed (%s)", type(exc).__name__)
-        return False
+        log.warning("Live execution RPC getSlot probe failed (%s); trying account-read fallback", type(exc).__name__)
+    try:
+        result = await _solana_rpc_call(
+            "getMultipleAccounts",
+            [["SysvarRent111111111111111111111111111111111"],
+             {"encoding": "base64", "commitment": "confirmed"}],
+        )
+        values = result.get("value") if isinstance(result, dict) else None
+        healthy = (
+            isinstance(values, list) and len(values) == 1
+            and isinstance(values[0], dict)
+            and values[0].get("owner") == "Sysvar1111111111111111111111111111111111111"
+        )
+        if healthy:
+            log.info("Live execution RPC preflight passed via getMultipleAccounts fallback")
+            return True
+        log.warning("Live execution RPC account-read fallback returned an invalid response")
+    except Exception as exc:
+        log.warning("Live execution RPC account-read fallback failed (%s)", type(exc).__name__)
+    return False
 
 
 async def get_wallet_sol_balance_lamports(public_key: str) -> int:

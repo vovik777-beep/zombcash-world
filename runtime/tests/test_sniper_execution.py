@@ -1094,6 +1094,21 @@ class SniperExecutionTests(unittest.TestCase):
         with patch("sniper_execution._solana_rpc_call", new=AsyncMock(side_effect=RuntimeError("offline"))):
             self.assertFalse(asyncio.run(check_execution_rpc()))
 
+    def test_execution_rpc_preflight_falls_back_when_getslot_is_restricted(self):
+        async def rpc(method, params):
+            if method == "getSlot":
+                raise RuntimeError("method restricted")
+            self.assertEqual(method, "getMultipleAccounts")
+            self.assertEqual(params[0], ["SysvarRent111111111111111111111111111111111"])
+            return {"value": [{
+                "owner": "Sysvar1111111111111111111111111111111111111",
+                "executable": False,
+                "lamports": 1,
+                "data": ["", "base64"],
+            }]}
+        with patch("sniper_execution._solana_rpc_call", new=rpc):
+            self.assertTrue(asyncio.run(check_execution_rpc()))
+
     def test_code_readiness_requires_an_https_execution_rpc(self):
         with patch.dict(os.environ, {
             "HELIUS_RPC_URL": "",
