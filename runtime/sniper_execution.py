@@ -188,7 +188,7 @@ def _rpc_outage(status, body):
 
 def _cooldown_provider(name, status=None, body=None, retry_after=None, *, scope=None):
     global _QUICKNODE_COOLDOWN_UNTIL
-    if status is None and scope in {"read", "broadcast", "simulation"}:
+    if status is None and (scope in {"read", "broadcast", "simulation"} or (isinstance(scope, str) and scope.startswith("method:"))):
         now = time.monotonic()
         key = (name, scope)
         previous = _PROVIDER_TRANSPORT_COOLDOWN_UNTIL.get(key, 0)
