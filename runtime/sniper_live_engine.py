@@ -2148,11 +2148,17 @@ async def _prepare_safe_live_sell_chunk(
                 if "rate_limited" in error_text or "http_429" in error_text or "429" in error_text:
                     route_check_inconclusive = True
                     route_check_inconclusive_reasons.append(f"{pool}:rate_limited")
-                    _record_live_sell_provider_rate_limit(_sell_provider_key(pool))
-                    log.warning(
-                        "%s SELL provider rate-limited; pausing this provider for %.0fs",
-                        pool, LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS,
-                    )
+                    if pool != "jupiter":
+                        _record_live_sell_provider_rate_limit(_sell_provider_key(pool))
+                        log.warning(
+                            "%s SELL provider rate-limited; pausing this provider for %.0fs",
+                            pool, LIVE_SELL_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS,
+                        )
+                    else:
+                        # Jupiter's shared order limiter already honors its
+                        # x-ratelimit-reset / Retry-After headers. Do not layer
+                        # a second fixed 30s cooldown over that exact reset.
+                        log.warning("Jupiter SELL route deferred to shared order cooldown")
                     break
                 if _sell_probe_transient_failure(exc):
                     # Smaller sizes cannot repair a transport/provider failure.
