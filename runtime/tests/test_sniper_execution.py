@@ -1748,6 +1748,22 @@ class PreLaunchPumpPortal400RetryTests(unittest.TestCase):
             self.assertNotIn("api-key", parse_qs(urlsplit(url).query))
 
 
+    def test_local_api_keyless_retry_strips_only_official_pumpportal_query_key(self):
+        from sniper_execution import _pumpportal_local_url_without_api_key
+
+        self.assertEqual(
+            _pumpportal_local_url_without_api_key(
+                "https://pumpportal.fun/api/trade-local?api-key=secret&keep=1"
+            ),
+            "https://pumpportal.fun/api/trade-local?keep=1",
+        )
+        self.assertEqual(
+            _pumpportal_local_url_without_api_key(
+                "https://proxy.example/api/trade-local?api-key=proxy-token"
+            ),
+            "https://proxy.example/api/trade-local?api-key=proxy-token",
+        )
+
     def test_only_prelaunch_buy_retries_http400_before_signing(self):
         from pathlib import Path
         runtime_dir = Path(__file__).parents[1]
