@@ -481,6 +481,86 @@ def _account_inventory(results, eligible_mints, tracked_mints, safe_items=None, 
             "hasUnknown": unknown}
 
 
+def _validate_rent_program_snapshot(accounts, program):
+    if not isinstance(accounts, list):
+        raise ReclaimRejected("rent_program_account_snapshot_unavailable")
+    seen = set()
+    for row in accounts:
+        try:
+            account = row["account"]
+            parsed = account["data"]["parsed"]
+            info = parsed["info"]
+            address = row["pubkey"]
+            mint = info["mint"]
+            amount = info["tokenAmount"]["amount"]
+            decimals = info["tokenAmount"]["decimals"]
+            if (not isinstance(address, str) or str(Pubkey.from_string(address)) != address
+                    or address in seen or not isinstance(mint, str)
+                    or str(Pubkey.from_string(mint)) != mint
+                    or account["owner"] != program or account.get("executable") is not False
+                    or parsed["type"] != "account" or info["owner"] != WALLET
+                    or info.get("state") not in ("initialized", "frozen")
+                    or not isinstance(amount, str) or not amount.isascii() or not amount.isdigit()
+                    or len(amount) > 20 or int(amount) >= 2**64
+                    or type(decimals) is not int or not 0 <= decimals <= 18
+                    or type(account["lamports"]) is not int or account["lamports"] < 0):
+                raise ValueError("invalid_program_account_snapshot_record")
+            seen.add(address)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ReclaimRejected("rent_program_account_snapshot_incomplete") from exc
+    return {"value": accounts}
+
+
+_RENT_PUBLIC_RPC_URL = "https://solana.drpc.org"
+_RENT_PUBLIC_RPC_LOCK = asyncio.Lock()
+_RENT_PUBLIC_RPC_NEXT = 0.0
+_RENT_PUBLIC_RPC_COOLDOWN = 0.0
+
+
+async def _rent_public_owner_snapshot(program):
+    """Independent public mainnet endpoint, rent inventory reads ONLY."""
+    global _RENT_PUBLIC_RPC_NEXT, _RENT_PUBLIC_RPC_COOLDOWN
+    if program not in (TOKEN_PROGRAM, TOKEN_2022_PROGRAM):
+        raise ReclaimRejected("rent_token_program_invalid")
+    from sniper_execution import _rpc_response_once
+    async with _RENT_PUBLIC_RPC_LOCK:
+        now = time.monotonic()
+        if now < _RENT_PUBLIC_RPC_COOLDOWN:
+            raise ReclaimRejected("rent_public_inventory_rpc_cooldown")
+        if now < _RENT_PUBLIC_RPC_NEXT:
+            await asyncio.sleep(_RENT_PUBLIC_RPC_NEXT - now)
+        _RENT_PUBLIC_RPC_NEXT = time.monotonic() + 1.1
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "getTokenAccountsByOwner",
+                   "params": [WALLET, {"programId": program},
+                              {"encoding": "jsonParsed", "commitment": "confirmed"}]}
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=8, connect=3)) as session:
+                status, body, retry_after = await _rpc_response_once(
+                    session, _RENT_PUBLIC_RPC_URL, {}, payload, deadline=6.0)
+        except Exception as exc:
+            _RENT_PUBLIC_RPC_COOLDOWN = time.monotonic() + 30
+            log.warning("Rent independent public inventory RPC unavailable type=%s", type(exc).__name__)
+            raise ReclaimRejected("rent_public_inventory_rpc_unavailable") from exc
+        if status != 200 or not isinstance(body, dict) or body.get("error"):
+            delay = 60.0
+            if status == 429 and retry_after:
+                try:
+                    delay = max(delay, min(float(retry_after), 3600.0))
+                except (TypeError, ValueError):
+                    pass
+            _RENT_PUBLIC_RPC_COOLDOWN = time.monotonic() + delay
+            log.warning("Rent independent public inventory RPC rejected http=%s", status)
+            raise ReclaimRejected("rent_public_inventory_rpc_unavailable")
+        result = body.get("result")
+        context = result.get("context") if isinstance(result, dict) else None
+        if not isinstance(context, dict) or type(context.get("slot")) is not int or context["slot"] <= 0:
+            raise ReclaimRejected("rent_public_inventory_rpc_invalid")
+        validated = _validate_rent_program_snapshot(result.get("value"), program)
+        log.info("Rent independent public inventory RPC succeeded program=%s accounts=%d",
+                 program, len(validated["value"]))
+        return {**validated, "context": context}
+
+
 async def _wallet_token_program_snapshot(program):
     """Complete read-only owner inventory for one SPL token program.
 
@@ -509,38 +589,18 @@ async def _wallet_token_program_snapshot(program):
     # owner indexes without limiting the account's size.
     filters = [{"memcmp": {"offset": 32, "bytes": WALLET}},
                {"dataSize": 165} if program == TOKEN_PROGRAM else "tokenAccountState"]
-    accounts = await _rent_rpc("getProgramAccounts", [
-        program, {"encoding": "jsonParsed", "commitment": "confirmed", "filters": filters},
-    ])
-    if not isinstance(accounts, list):
-        raise ReclaimRejected("rent_program_account_snapshot_unavailable")
-    seen = set()
-    for row in accounts:
-        try:
-            account = row["account"]
-            parsed = account["data"]["parsed"]
-            info = parsed["info"]
-            address = row["pubkey"]
-            mint = info["mint"]
-            amount = info["tokenAmount"]["amount"]
-            decimals = info["tokenAmount"]["decimals"]
-            if (not isinstance(address, str) or str(Pubkey.from_string(address)) != address
-                    or address in seen or not isinstance(mint, str)
-                    or str(Pubkey.from_string(mint)) != mint
-                    or account["owner"] != program or account.get("executable") is not False
-                    or parsed["type"] != "account" or info["owner"] != WALLET
-                    or info.get("state") not in ("initialized", "frozen")
-                    or not isinstance(amount, str) or not amount.isascii() or not amount.isdigit()
-                    or len(amount) > 20 or int(amount) >= 2**64
-                    or type(decimals) is not int or not 0 <= decimals <= 18
-                    or type(account["lamports"]) is not int or account["lamports"] < 0):
-                raise ValueError("invalid_program_account_snapshot_record")
-            seen.add(address)
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise ReclaimRejected("rent_program_account_snapshot_incomplete") from exc
+    try:
+        accounts = await _rent_rpc("getProgramAccounts", [
+            program, {"encoding": "jsonParsed", "commitment": "confirmed", "filters": filters},
+        ])
+    except ReclaimRejected:
+        # All configured indexed providers failed. This dedicated endpoint
+        # handles only the explicit operator inventory, never trading/relay.
+        return await _rent_public_owner_snapshot(program)
+    validated = _validate_rent_program_snapshot(accounts, program)
     log.info("Rent wallet inventory filtered program accounts succeeded program=%s accounts=%d",
              program, len(accounts))
-    return {"value": accounts}
+    return validated
 
 
 async def _build_close_preview(telegram_id, req, *, include_bulk=False):
