@@ -1973,6 +1973,24 @@ def _sell_expected_out_lamports(
     return None
 
 
+def _sell_gross_quote_lamports(simulation: dict) -> Decimal | None:
+    """An explicit gross output, never a slippage minimum or a market mark."""
+    values = []
+    for field in ("outAmount", "expectedOut"):
+        try:
+            value = Decimal(str(simulation.get(field)))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if value.is_finite() and value > 0:
+            values.append(value)
+    return max(values) if values else None
+
+
+def _economic_mark_below_fee(mark: Decimal | None) -> bool:
+    return (mark is not None and mark.is_finite()
+            and 0 < mark * Decimal("1000000000") < _sell_min_fee_lamports())
+
+
 def _sell_min_fee_lamports() -> Decimal:
     # One base signature fee plus the configured priority-fee cap (currently 1,000 lamports).
     try:
@@ -2255,6 +2273,16 @@ async def _prepare_safe_live_sell_chunk(
                     candidate=candidate, remaining=remaining,
                 )
                 minimum_out = _sell_min_fee_lamports()
+                if parking_probe and preview_details is not None:
+                    gross = _sell_gross_quote_lamports(simulation)
+                    if gross is not None and gross >= minimum_out:
+                        preview_details["economicAlternativePossible"] = True
+                    if (candidate == remaining == available
+                            and estimated_out is not None and estimated_out < minimum_out
+                            and (gross is None or gross < minimum_out)):
+                        preview_details.setdefault("fullPositionBelowFeeRoutes", set()).add(pool)
+                        if pool == "jupiter" and gross is not None:
+                            preview_details["fullPositionJupiterGrossLamports"] = gross
                 if estimated_out is not None and estimated_out < minimum_out:
                     log.warning(
                         "Live SELL chunk rejected as uneconomic mint=%s pool=%s amount=%s expected_out_lamports=%s minimum_fee_lamports=%s",
@@ -2397,6 +2425,8 @@ async def _prepare_safe_live_sell_chunk(
 
 _MAYHEM_CURVE_PARK_REASON = "mayhem_curve_below_fee; alternate_routes_unverified; balance_preserved"
 _MAYHEM_CURVE_PARK_VERIFICATION = "mayhem_curve_below_fee_alternate_routes_unverified"
+_ECONOMIC_PARK_VERIFICATION = "economic_full_position_below_fee_alternate_routes_unverified"
+_ECONOMIC_PARK_REASON = "economic_below_fee; alternate_routes_unverified; balance_preserved"
 
 
 async def _mayhem_curve_reserve_below_fee(mint: str) -> bool:
@@ -2430,11 +2460,12 @@ async def _verified_live_park_preflight(
     simulator: Callable[..., Awaitable[dict]] = simulate_pumpportal_sell,
     expected_exit_sol: Decimal | None = None,
     allow_mayhem_curve_park: bool = False,
+    allow_economic_park: bool = False,
 ) -> tuple[bool, str, Decimal | None]:
     """Prove exact wallet balance and probe SELL venues before parking.
 
-    Mayhem exception is for non-destructive slot release only. It is never
-    evidence of universal illiquidity and must not authorize a burn.
+    Mayhem and economic exceptions are for non-destructive slot release only.
+    Neither is evidence of universal illiquidity or authorization to burn.
     """
     settings, wallet = await asyncio.gather(
         supabase_request("POST", "rpc/sniper_user_settings_get", payload={"p_telegram_id": telegram_id}),
@@ -2470,6 +2501,9 @@ async def _verified_live_park_preflight(
         return False, "wallet_balance_missing_or_mismatched", None
 
     mayhem_unverified_alternatives = False
+    economic_unverified_alternatives = False
+    economic_preview: dict = {}
+    probe_started = time.monotonic()
     try:
         await _prepare_safe_live_sell_chunk(
             supabase_request,
@@ -2482,6 +2516,7 @@ async def _verified_live_park_preflight(
             bypass_preflight_cooldown=True,
             manual_probe=True,
             parking_probe=True,
+            **({"preview_details": economic_preview} if allow_economic_park else {}),
         )
         return False, "safe_sell_route_available", balance[0]
     except RuntimeError as exc:
@@ -2499,17 +2534,35 @@ async def _verified_live_park_preflight(
                 or "provider" in detail.lower()
                 or "route_unavailable" in detail.lower()
             )
-            if not (allow_mayhem_curve_park and inconclusive_route_probe):
+            # An unavailable venue alone is never evidence. Require a fresh
+            # below-fee mark, an explicit full-position gross Jupiter quote,
+            # and a successful full-position simulation at a second provider.
+            routes = economic_preview.get("fullPositionBelowFeeRoutes", set())
+            gross = economic_preview.get("fullPositionJupiterGrossLamports")
+            economic_unverified_alternatives = (
+                allow_economic_park and inconclusive_route_probe
+                and _economic_mark_below_fee(expected_exit_sol)
+                and isinstance(gross, Decimal) and 0 < gross < _sell_min_fee_lamports()
+                and "jupiter" in routes and bool(routes - {"jupiter"})
+                and not economic_preview.get("economicAlternativePossible")
+                and time.monotonic() - probe_started <= 60
+            )
+            mayhem_unverified_alternatives = (
+                not economic_unverified_alternatives and allow_mayhem_curve_park
+                and inconclusive_route_probe
+            )
+            if not (economic_unverified_alternatives or mayhem_unverified_alternatives):
                 return False, detail[:120] or "sell_route_check_inconclusive", None
-            # Route/RPC failure is not proof of illiquidity. For Mayhem only,
-            # permit non-destructive parking when an exact positive wallet
-            # balance is independently verified twice AND a fresh on-chain
-            # non-migrated SOL curve is below the fee floor. No SELL/BURN.
-            mayhem_unverified_alternatives = True
 
     final_balance = await exact_positive_balance()
-    if final_balance is None:
+    if final_balance is None or final_balance != balance:
         return False, "wallet_balance_changed_after_route_probe", None
+    if economic_unverified_alternatives:
+        if time.monotonic() - probe_started > 60:
+            return False, "economic_park_evidence_expired", None
+        log.info("[Sniper] Economic park proof: full Jupiter gross=%s lamports; below-fee simulations=%s mint=%s",
+                 gross, sorted(routes), mint)
+        return True, _ECONOMIC_PARK_VERIFICATION, final_balance[0]
     if mayhem_unverified_alternatives:
         if not await _mayhem_curve_reserve_below_fee(mint):
             return False, "mayhem_curve_proof_missing_or_changed", None
@@ -4076,6 +4129,7 @@ async def process_live_exit_positions(
 
     async def _execute_position(row, reason, telegram_id, detected_at):
         nonlocal triggered, errors, changed_signal
+        fresh_row = None
         try:
             position_id = str(row.get("position_id") or "")
             mint = str(row.get("mint") or "")
@@ -4406,8 +4460,20 @@ async def process_live_exit_positions(
                 _record_live_sell_preflight_failure(
                     telegram_id, mint, cooldown_seconds=LIVE_SELL_TRANSIENT_PROBE_RETRY_SECONDS,
                 )
-            # Keep the existing definitive-failure parking branch and add
-            # only a separate verified Mayhem exception for inconclusive routes.
+            # Non-destructive economic parking requires current market evidence.
+            # Missing or stale marks never qualify for the new exception.
+            park_mark = None
+            mark_current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            if fresh_row is not None and _live_mark_is_fresh(fresh_row, mark_current):
+                try:
+                    park_mark = Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
+            mark_at = _parse_datetime((fresh_row or {}).get("last_mark_at"))
+            economic_park = (
+                mark_at is not None and 0 <= (mark_current - mark_at).total_seconds() <= 20
+                and _economic_mark_below_fee(park_mark)
+            )
             mayhem_curve_park = False
             check_park = False
             if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
@@ -4426,8 +4492,8 @@ async def process_live_exit_positions(
                 or "route_unavailable" in detail.lower()
             ):
                 mayhem_curve_park = await _mayhem_curve_reserve_below_fee(mint)
-                check_park = mayhem_curve_park
-            if check_park:
+                check_park = mayhem_curve_park or economic_park
+            if check_park and fresh_row is not None:
                 # Start a persistent-unavailability timer. Price/slippage and
                 # liquidity failures must persist for five minutes before parking.
                 # The database RPC refuses to start/reset this timer on pending,
@@ -4439,12 +4505,9 @@ async def process_live_exit_positions(
                         mint=str(row.get("mint") or ""),
                         quantity=Decimal(str(fresh_row.get("quantity") or row.get("quantity") or "0")),
                         simulator=simulate_sell,
-                        expected_exit_sol=(
-                            Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
-                            if _live_mark_is_fresh(fresh_row, (now or datetime.now(timezone.utc)).astimezone(timezone.utc))
-                            else None
-                        ),
+                        expected_exit_sol=park_mark,
                         **({"allow_mayhem_curve_park": True} if mayhem_curve_park else {}),
+                        **({"allow_economic_park": True} if economic_park else {}),
                     )
                     log.info(
                         "[Sniper] Verified park preflight mint=%s eligible=%s reason=%s balance=%s",
@@ -4457,8 +4520,9 @@ async def process_live_exit_positions(
                             "POST", "rpc/sniper_live_position_note_exit_unavailable",
                             payload={
                                 "p_position_id": str(row.get("position_id") or ""),
-                                "p_reason": (_MAYHEM_CURVE_PARK_VERIFICATION
-                                             if verification_reason == _MAYHEM_CURVE_PARK_VERIFICATION else detail),
+                                "p_reason": (verification_reason if verification_reason in {
+                                    _MAYHEM_CURVE_PARK_VERIFICATION, _ECONOMIC_PARK_VERIFICATION,
+                                } else detail),
                             },
                         )
                     if noted is True:
@@ -4469,6 +4533,8 @@ async def process_live_exit_positions(
                                 "p_verified_quantity": str(verified_quantity),
                                 "p_reason": (_MAYHEM_CURVE_PARK_REASON
                                              if verification_reason == _MAYHEM_CURVE_PARK_VERIFICATION
+                                             else _ECONOMIC_PARK_REASON
+                                             if verification_reason == _ECONOMIC_PARK_VERIFICATION
                                              else "verified_wallet_balance_and_all_sell_routes_unavailable; token balance and cost basis preserved"),
                                 "p_min_age_seconds": 300,
                             },
