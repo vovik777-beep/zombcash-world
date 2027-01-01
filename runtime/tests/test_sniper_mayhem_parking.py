@@ -109,3 +109,75 @@ class MayhemParkingTests(unittest.IsolatedAsyncioTestCase):
                                                        {"amount": "9", "decimals": 2}])
         self.assertEqual(result, (False, "wallet_balance_changed_after_route_probe", None))
         chain.assert_not_awaited()
+
+
+class EconomicParkingTests(unittest.IsolatedAsyncioTestCase):
+    async def check(self, *, jupiter=None, second=True, mark=Decimal("0.000002"),
+                    balances=None, chunk=Decimal("100"), strict_only=False):
+        async def request(method, path, **kwargs):
+            if path.endswith("sniper_user_settings_get"):
+                return {"max_slippage_bps": 300}
+            if path.endswith("sniper_wallet_get"):
+                return {"publicKey": "wallet", "status": "active", "custodyMode": "managed"}
+            raise AssertionError(path)
+
+        async def simulate(**kwargs):
+            if kwargs["pool"] == "jupiter":
+                if jupiter is False:
+                    raise RuntimeError("jupiter_timeout")
+                return jupiter if jupiter is not None else {
+                    "ok": True, "outAmount": "1800", "minAmountOut": "1743"}
+            if kwargs["pool"] == "shrine" and second:
+                return {"ok": True}
+            raise RuntimeError("pumpportal_http_400")
+
+        balance = {"amount": "10", "rawAmount": "1000", "decimals": 2}
+        read = AsyncMock(return_value=balance) if balances is None else AsyncMock(side_effect=balances)
+        with patch.object(engine, "get_wallet_token_balance", read), patch.object(
+            engine, "_sell_min_fee_lamports", return_value=Decimal("6000")
+        ), patch.object(engine, "_configured_live_sell_chunk_limit", return_value=chunk), patch.object(
+            engine, "_live_sell_provider_rate_limited", return_value=False
+        ), patch.object(engine, "_record_live_sell_preflight_failure"):
+            if strict_only:
+                with self.assertRaisesRegex(RuntimeError, "live_sell_route_check_inconclusive"):
+                    await engine._prepare_safe_live_sell_chunk(
+                        request, telegram_id=1, mint="mint", remaining=Decimal("10"),
+                        simulator=simulate, expected_exit_sol=mark,
+                        require_conclusive_routes=True, bypass_preflight_cooldown=True, manual_probe=True)
+                return
+            return await engine._verified_live_park_preflight(
+                request, telegram_id=1, mint="mint", quantity=Decimal("10"),
+                simulator=simulate, expected_exit_sol=mark, allow_economic_park=True)
+
+    async def test_full_position_dust_with_successful_alternate_simulation_can_park(self):
+        self.assertEqual(await self.check(),
+                         (True, engine._ECONOMIC_PARK_VERIFICATION, Decimal("10")))
+
+    async def test_minimum_is_not_gross_quote(self):
+        self.assertFalse((await self.check(jupiter={"ok": True, "minAmountOut": "1743"}))[0])
+
+    async def test_gross_above_fee_blocks_even_if_slippage_minimum_is_low(self):
+        self.assertFalse((await self.check(jupiter={"ok": True, "outAmount": "6500",
+                                                   "minAmountOut": "1743"}))[0])
+
+    async def test_viable_route_blocks_parking(self):
+        result = await self.check(jupiter={"ok": True, "outAmount": "9000", "minAmountOut": "8000"})
+        self.assertEqual(result[1], "safe_sell_route_available")
+
+    async def test_rpc_failure_or_missing_second_simulation_is_not_proof(self):
+        self.assertFalse((await self.check(jupiter=False))[0])
+        self.assertFalse((await self.check(second=False))[0])
+
+    async def test_missing_or_non_dust_mark_and_partial_probe_do_not_qualify(self):
+        for mark in (None, Decimal("0"), Decimal("0.01"), Decimal("NaN")):
+            with self.subTest(mark=mark):
+                self.assertFalse((await self.check(mark=mark))[0])
+        self.assertFalse((await self.check(chunk=Decimal("5")))[0])
+
+    async def test_changed_balance_blocks_parking(self):
+        balance = {"amount": "10", "decimals": 2}
+        self.assertFalse((await self.check(balances=[
+            balance, balance, {"amount": "9", "decimals": 2}]))[0])
+
+    async def test_strict_burn_probe_still_rejects_inconclusive_routes(self):
+        await self.check(strict_only=True)
