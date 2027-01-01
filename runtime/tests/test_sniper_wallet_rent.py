@@ -270,6 +270,48 @@ class WalletRentInventoryFallbackTests(unittest.IsolatedAsyncioTestCase):
         quote.assert_not_awaited()
 
 
+class IndependentRentInventoryRpcTests(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_owner_method_is_used_only_after_both_shared_methods_fail(self):
+        account, _ = row()
+        with patch.object(rent, "_rent_rpc", new=AsyncMock(side_effect=[
+            rent.ReclaimRejected("owner_unavailable"), rent.ReclaimRejected("program_unavailable")
+        ])) as shared, patch.object(rent, "_rent_public_owner_snapshot",
+                                    new=AsyncMock(return_value={"value": [account]})) as public:
+            result = await rent._wallet_token_program_snapshot(TOKEN_PROGRAM)
+        self.assertEqual(result, {"value": [account]})
+        self.assertEqual([call.args[0] for call in shared.await_args_list],
+                         ["getTokenAccountsByOwner", "getProgramAccounts"])
+        public.assert_awaited_once_with(TOKEN_PROGRAM)
+
+    async def test_public_snapshot_validates_full_owner_records(self):
+        account, _ = row()
+        body = {"result": {"context": {"slot": 12345}, "value": [account]}}
+        with patch.object(rent, "_RENT_PUBLIC_RPC_LOCK", asyncio.Lock()), patch.object(
+            rent, "_RENT_PUBLIC_RPC_NEXT", 0.0), patch.object(rent, "_RENT_PUBLIC_RPC_COOLDOWN", 0.0), patch(
+            "sniper_execution._rpc_response_once", new=AsyncMock(return_value=(200, body, None))
+        ) as rpc:
+            result = await rent._rent_public_owner_snapshot(TOKEN_PROGRAM)
+        self.assertEqual(result["value"], [account])
+        args = rpc.await_args.args
+        self.assertEqual(args[1], rent._RENT_PUBLIC_RPC_URL)
+        self.assertEqual(args[2], {})
+        self.assertEqual(args[3]["method"], "getTokenAccountsByOwner")
+        self.assertEqual(args[3]["params"][0], rent.WALLET)
+
+    async def test_rate_limit_is_not_retried_immediately(self):
+        with patch.object(rent, "_RENT_PUBLIC_RPC_LOCK", asyncio.Lock()), patch.object(
+            rent, "_RENT_PUBLIC_RPC_NEXT", 0.0), patch.object(rent, "_RENT_PUBLIC_RPC_COOLDOWN", 0.0), patch(
+            "sniper_execution._rpc_response_once",
+            new=AsyncMock(return_value=(429, {"error": {"code": 429}}, "120"))
+        ) as rpc:
+            with self.assertRaisesRegex(rent.ReclaimRejected, "rent_public_inventory_rpc_unavailable"):
+                await rent._rent_public_owner_snapshot(TOKEN_PROGRAM)
+            with self.assertRaisesRegex(rent.ReclaimRejected, "rent_public_inventory_rpc_cooldown"):
+                await rent._rent_public_owner_snapshot(TOKEN_PROGRAM)
+            self.assertGreaterEqual(rent._RENT_PUBLIC_RPC_COOLDOWN - time.monotonic(), 119)
+        rpc.assert_awaited_once()
+
+
 class WalletRentFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_requires_explicit_confirmation_before_any_request(self):
         req=AsyncMock()
