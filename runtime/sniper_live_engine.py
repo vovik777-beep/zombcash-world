@@ -4469,11 +4469,10 @@ async def process_live_exit_positions(
                     park_mark = Decimal(str(fresh_row.get("expected_exit_sol") or "0"))
                 except (InvalidOperation, TypeError, ValueError):
                     pass
-            mark_at = _parse_datetime((fresh_row or {}).get("last_mark_at"))
-            economic_park = (
-                mark_at is not None and 0 <= (mark_current - mark_at).total_seconds() <= 20
-                and _economic_mark_below_fee(park_mark)
-            )
+            # Use the existing 90-second LIVE mark freshness policy. The
+            # independent Jupiter quote and second simulation are fetched now;
+            # the extra 20-second cutoff would starve slow/restarted sweeps.
+            economic_park = _economic_mark_below_fee(park_mark)
             mayhem_curve_park = False
             check_park = False
             if detail in {"live_sell_below_fee_floor", "live_sell_no_safe_chunk"}:
